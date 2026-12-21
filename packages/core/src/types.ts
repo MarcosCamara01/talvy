@@ -1,0 +1,177 @@
+import { z } from "zod";
+
+export type EntityId = string | number;
+
+export const entityIdSchema = z.union([z.string(), z.number()]);
+
+export interface SessionKey {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly sessionId: string;
+}
+
+export const sessionKeySchema = z.strictObject({
+  tenantId: z.string().min(1),
+  userId: z.string().min(1),
+  sessionId: z.string().min(1),
+});
+
+export interface TalvyContext extends SessionKey {
+  readonly roles: readonly string[];
+  readonly claims?: Readonly<Record<string, unknown>>;
+}
+
+export type ActionRisk = "reversible" | "irreversible";
+
+export const actionRiskSchema = z.enum(["reversible", "irreversible"]);
+
+export type ExecutionActor = "agent" | "human";
+
+export const executionActorSchema = z.enum(["agent", "human"]);
+
+export type FilterOperator = "eq" | "gte" | "lte" | "contains";
+
+export const filterOperatorSchema = z.enum(["eq", "gte", "lte", "contains"]);
+
+export type FieldKind = "string" | "number" | "integer" | "boolean";
+
+export const fieldKindSchema = z.enum(["string", "number", "integer", "boolean"]);
+
+export type AggregateSpec =
+  | { readonly kind: "count" }
+  | { readonly kind: "sum" | "avg" | "min" | "max"; readonly field: string };
+
+export const aggregateSpecSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("count"),
+  }),
+  z.strictObject({
+    kind: z.literal("sum"),
+    field: z.string().min(1),
+  }),
+  z.strictObject({
+    kind: z.literal("avg"),
+    field: z.string().min(1),
+  }),
+  z.strictObject({
+    kind: z.literal("min"),
+    field: z.string().min(1),
+  }),
+  z.strictObject({
+    kind: z.literal("max"),
+    field: z.string().min(1),
+  }),
+]);
+
+export interface PendingConfirmationView {
+  readonly confirmationId: string;
+  readonly entity: string;
+  readonly action: string;
+  readonly summary: string;
+  readonly ids: readonly EntityId[];
+  readonly total: number | null;
+  readonly expiresAt: string;
+}
+
+export const pendingConfirmationViewSchema = z.strictObject({
+  confirmationId: z.string().min(1),
+  entity: z.string().min(1),
+  action: z.string().min(1),
+  summary: z.string(),
+  ids: z.array(entityIdSchema),
+  total: z.number().nullable(),
+  expiresAt: z.string().min(1),
+});
+
+export interface CardDescriptor<TRow = Record<string, unknown>> {
+  readonly kind: "talvy_card";
+  readonly entity: string;
+  readonly query: Readonly<Record<string, unknown>>;
+  readonly rows: readonly TRow[];
+  readonly ids: readonly EntityId[];
+  readonly total: number | null;
+  readonly aggregate: AggregateSpec;
+  readonly count: number;
+  readonly ref?: string;
+  readonly pendingConfirmation?: PendingConfirmationView;
+}
+
+export const cardDescriptorSchema = z.strictObject({
+  kind: z.literal("talvy_card"),
+  entity: z.string().min(1),
+  query: z.record(z.string(), z.unknown()),
+  rows: z.array(z.record(z.string(), z.unknown())),
+  ids: z.array(entityIdSchema),
+  total: z.number().nullable(),
+  aggregate: aggregateSpecSchema,
+  count: z.number().int().nonnegative(),
+  ref: z.string().min(1).exactOptional(),
+  pendingConfirmation: pendingConfirmationViewSchema.exactOptional(),
+});
+
+export type ActionExecutionResult =
+  | {
+      readonly status: "executed";
+      readonly done: true;
+      readonly receiptId: string;
+      readonly entity: string;
+      readonly action: string;
+      readonly ids: readonly EntityId[];
+      readonly total: number | null;
+      readonly data?: unknown;
+      readonly card?: CardDescriptor;
+    }
+  | {
+      readonly status: "awaiting_human_confirmation";
+      readonly done: false;
+      readonly confirmation: PendingConfirmationView;
+      readonly card?: CardDescriptor;
+    }
+  | {
+      readonly status: "guard_rejected";
+      readonly done: false;
+      readonly reason: string;
+      readonly total: number | null;
+    };
+
+export const actionExecutionResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({
+    status: z.literal("executed"),
+    done: z.literal(true),
+    receiptId: z.string().min(1),
+    entity: z.string().min(1),
+    action: z.string().min(1),
+    ids: z.array(entityIdSchema),
+    total: z.number().nullable(),
+    data: z.unknown().exactOptional(),
+    card: cardDescriptorSchema.exactOptional(),
+  }),
+  z.strictObject({
+    status: z.literal("awaiting_human_confirmation"),
+    done: z.literal(false),
+    confirmation: pendingConfirmationViewSchema,
+    card: cardDescriptorSchema.exactOptional(),
+  }),
+  z.strictObject({
+    status: z.literal("guard_rejected"),
+    done: z.literal(false),
+    reason: z.string().min(1),
+    total: z.number().nullable(),
+  }),
+]);
+
+export interface TalvyTelemetry {
+  readonly llmInferences: number;
+  readonly llmTokens: number;
+  readonly zeroInferenceActions: number;
+  readonly sqlQueries: number;
+  readonly lastEventAt: string | null;
+}
+
+export const talvyTelemetrySchema = z.strictObject({
+  llmInferences: z.number().int().nonnegative(),
+  llmTokens: z.number().int().nonnegative(),
+  zeroInferenceActions: z.number().int().nonnegative(),
+  sqlQueries: z.number().int().nonnegative(),
+  lastEventAt: z.string().nullable(),
+});
