@@ -1,0 +1,273 @@
+import {
+  TALVY_ROUTES,
+  talvyActionRequestSchema,
+  talvyConfirmRequestSchema,
+  talvyQueryRequestSchema,
+  type TalvyRoutePath,
+} from "@talvy/client/protocol";
+import {
+  TalvyError,
+  type ActionExecutionResult,
+  type CardDescriptor,
+  type ExecuteActionInput,
+  type ExecuteActionOptions,
+  type LedgerSnapshot,
+  type TalvyContext,
+  type TalvyRuntime,
+} from "@talvy/core";
+import { NextResponse, type NextRequest } from "next/server";
+import type { z } from "zod";
+import {
+  toErrorResponse,
+  validateOrigin,
+  type ValidateOriginOptions,
+} from "./security.js";
+
+export interface TalvyNextRouteContext {
+  readonly params: Promise<{
+    readonly talvy?: readonly string[] | undefined;
+  }>;
+}
+
+export interface TalvyNextHandlerConfig<TCtx extends TalvyContext> {
+  readonly runtime: TalvyRuntime<TCtx>;
+  readonly getContext: (req: NextRequest) => Promise<TCtx | null> | TCtx | null;
+  readonly allowedOrigins?: readonly string[];
+  readonly requireOrigin?: boolean;
+  readonly getLiveState?: (
+    ctx: TCtx,
+  ) => Promise<Readonly<Record<string, unknown>>> | Readonly<Record<string, unknown>>;
+  readonly afterActionCard?: (
+    ctx: TCtx,
+    entity: string,
+  ) => Promise<CardDescriptor | undefined> | CardDescriptor | undefined;
+}
+
+export interface TalvyNextHandler {
+  readonly GET: (
+    req: NextRequest,
+    routeCtx: TalvyNextRouteContext,
+  ) => Promise<NextResponse>;
+  readonly POST: (
+    req: NextRequest,
+    routeCtx: TalvyNextRouteContext,
+  ) => Promise<NextResponse>;
+}
+
+interface QueryResponsePayload {
+  readonly card: CardDescriptor;
+  readonly sqlQueries: number;
+  readonly state?: Readonly<Record<string, unknown>>;
+}
+
+interface ActionResponsePayload {
+  readonly result: ActionExecutionResult;
+  readonly card?: CardDescriptor;
+  readonly state?: Readonly<Record<string, unknown>>;
+}
+
+interface StateResponsePayload {
+  readonly state: Readonly<Record<string, unknown>>;
+  readonly ledger: Readonly<Record<string, unknown>>;
+}
+
+async function resolveRoute(
+  routeCtx: TalvyNextRouteContext,
+): Promise<TalvyRoutePath | null> {
+  const { talvy } = await routeCtx.params;
+  if (!Array.isArray(talvy) || talvy.length !== 1) {
+    return null;
+  }
+
+  const segment = talvy[0];
+  switch (segment) {
+    case TALVY_ROUTES.query:
+    case TALVY_ROUTES.action:
+    case TALVY_ROUTES.confirm:
+    case TALVY_ROUTES.state:
+      return segment;
+    default:
+      return null;
+  }
+}
+
+async function requireContext<TCtx extends TalvyContext>(
+  config: TalvyNextHandlerConfig<TCtx>,
+  req: NextRequest,
+): Promise<TCtx> {
+  const ctx = await config.getContext(req);
+  if (ctx === null) {
+    throw new TalvyError("UNAUTHORIZED", "Authentication required");
+  }
+  return ctx;
+}
+
+async function readJsonBody(req: NextRequest): Promise<unknown> {
+  try {
+    return await req.json();
+  } catch (error) {
+    throw new TalvyError("INVALID_INPUT", "Invalid JSON request body", {
+      cause: error,
+    });
+  }
+}
+
+function parseBody<T>(schema: z.ZodType<T>, rawBody: unknown, label: string): T {
+  const parsed = schema.safeParse(rawBody);
+  if (!parsed.success) {
+    throw new TalvyError("INVALID_INPUT", `Invalid ${label} request payload`, {
+      details: parsed.error.issues,
+    });
+  }
+  return parsed.data;
+}
+
+function toLedgerRecord(snapshot: LedgerSnapshot): Readonly<Record<string, unknown>> {
+  return {
+    epoch: snapshot.epoch,
+    upToTurn: snapshot.upToTurn,
+    recentSelections: snapshot.recentSelections,
+    recentMutations: snapshot.recentMutations,
+    recentUiEvents: snapshot.recentUiEvents,
+  };
+}
+
+async function buildActionResponse<TCtx extends TalvyContext>(
+  config: TalvyNextHandlerConfig<TCtx>,
+  ctx: TCtx,
+  result: ActionExecutionResult,
+): Promise<ActionResponsePayload> {
+  const card =
+    result.status === "executed" && config.afterActionCard !== undefined
+      ? await config.afterActionCard(ctx, result.entity)
+      : undefined;
+
+  const liveState =
+    config.getLiveState !== undefined ? await config.getLiveState(ctx) : undefined;
+
+  return {
+    result,
+    ...(card !== undefined ? { card } : {}),
+    ...(liveState !== undefined ? { state: { ...liveState } } : {}),
+  };
+}
+
+export function createTalvyHandler<TCtx extends TalvyContext>(
+  config: TalvyNextHandlerConfig<TCtx>,
+): TalvyNextHandler {
+  const originOptions: ValidateOriginOptions | undefined =
+    config.requireOrigin !== undefined
+      ? { requireOrigin: config.requireOrigin }
+      : undefined;
+
+  async function GET(
+    req: NextRequest,
+    routeCtx: TalvyNextRouteContext,
+  ): Promise<NextResponse> {
+    try {
+      const ctx = await requireContext(config, req);
+      const route = await resolveRoute(routeCtx);
+      if (route !== TALVY_ROUTES.state) {
+        throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
+      }
+
+      const state =
+        config.getLiveState !== undefined ? await config.getLiveState(ctx) : {};
+      const ledgerSnapshot = await config.runtime.ledger.getSnapshot(ctx);
+
+      const payload: StateResponsePayload = {
+        state: { ...state },
+        ledger: toLedgerRecord(ledgerSnapshot),
+      };
+      return NextResponse.json(payload);
+    } catch (error) {
+      return toErrorResponse(error);
+    }
+  }
+
+  async function POST(
+    req: NextRequest,
+    routeCtx: TalvyNextRouteContext,
+  ): Promise<NextResponse> {
+    try {
+      const ctx = await requireContext(config, req);
+
+      if (!validateOrigin(req, config.allowedOrigins, originOptions)) {
+        throw new TalvyError("FORBIDDEN", "Cross-origin request rejected");
+      }
+
+      const route = await resolveRoute(routeCtx);
+      if (route === null) {
+        throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
+      }
+
+      switch (route) {
+        case TALVY_ROUTES.query: {
+          const rawBody = await readJsonBody(req);
+          const body = parseBody(talvyQueryRequestSchema, rawBody, "query");
+          const queryResult = await config.runtime.query(
+            ctx,
+            body.entity,
+            body.params,
+            { actor: "human" },
+          );
+          const liveState =
+            config.getLiveState !== undefined
+              ? await config.getLiveState(ctx)
+              : undefined;
+
+          const payload: QueryResponsePayload = {
+            card: queryResult.card,
+            sqlQueries: queryResult.sqlQueries,
+            ...(liveState !== undefined ? { state: { ...liveState } } : {}),
+          };
+          return NextResponse.json(payload);
+        }
+
+        case TALVY_ROUTES.action: {
+          const rawBody = await readJsonBody(req);
+          const body = parseBody(talvyActionRequestSchema, rawBody, "action");
+          const actionInput: ExecuteActionInput = {
+            ...(body.ids !== undefined ? { ids: body.ids } : {}),
+            ...(body.ref !== undefined ? { ref: body.ref } : {}),
+            ...(body.params !== undefined ? { params: body.params } : {}),
+          };
+          const actionOptions: ExecuteActionOptions = {
+            actor: "human",
+            ...(body.confirmed !== undefined ? { confirmed: body.confirmed } : {}),
+          };
+
+          const result = await config.runtime.executeAction(
+            ctx,
+            body.entity,
+            body.action,
+            actionInput,
+            actionOptions,
+          );
+          const payload = await buildActionResponse(config, ctx, result);
+          return NextResponse.json(payload);
+        }
+
+        case TALVY_ROUTES.confirm: {
+          const rawBody = await readJsonBody(req);
+          const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirm");
+          const result = await config.runtime.confirmAction(ctx, body.confirmationId);
+          const payload = await buildActionResponse(config, ctx, result);
+          return NextResponse.json(payload);
+        }
+
+        case TALVY_ROUTES.state:
+          throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
+
+        default: {
+          const _exhaustive: never = route;
+          return _exhaustive;
+        }
+      }
+    } catch (error) {
+      return toErrorResponse(error);
+    }
+  }
+
+  return { GET, POST };
+}
