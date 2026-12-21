@@ -1,0 +1,30 @@
+{
+  "name": "@talvy/mcp",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@talvy/client": "workspace:*",
+    "@talvy/core": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0"
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.18.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@talvy/drizzle": "workspace:*",
+    "drizzle-orm": "^0.45.4"
+  }
+}

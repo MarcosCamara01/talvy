@@ -1,0 +1,644 @@
+import { createClient, type Client as LibsqlClient } from "@libsql/client";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  createTalvyRuntime,
+  defineAction,
+  type TalvyContext,
+} from "@talvy/core";
+import {
+  createDrizzleSessionStore,
+  drizzleEntity,
+  ensureTalvySessionStoreSchema,
+} from "@talvy/drizzle";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/libsql";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  createTalvyMcpHttpHandler,
+  createTalvyMcpServer,
+  entityResourceUri,
+  MCP_APP_MIME_TYPE,
+  renderMcpAppHtml,
+} from "../src/index.js";
+
+const productsTable = sqliteTable("products", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  name: text("name").notNull(),
+  category: text("category").notNull(),
+  priceCents: integer("price_cents").notNull(),
+  stock: integer("stock").notNull(),
+  active: integer("active", { mode: "boolean" }).notNull(),
+  wholesaleCostCents: integer("wholesale_cost_cents").notNull(),
+  internalCostMargin: real("internal_cost_margin").notNull(),
+});
+
+const productSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  name: z.string(),
+  category: z.string(),
+  priceCents: z.number().int(),
+  stock: z.number().int(),
+  active: z.boolean(),
+  wholesaleCostCents: z.number().int(),
+  internalCostMargin: z.number(),
+});
+
+const acmeAdminCtx: TalvyContext = {
+  tenantId: "tenant_acme",
+  userId: "user_alice",
+  sessionId: "sess_acme_1",
+  roles: ["admin", "reader"],
+};
+
+const acmeReaderOnlyCtx: TalvyContext = {
+  tenantId: "tenant_acme",
+  userId: "user_charlie",
+  sessionId: "sess_acme_2",
+  roles: ["reader"],
+};
+
+const unauthorizedCtx: TalvyContext = {
+  tenantId: "tenant_acme",
+  userId: "user_guest",
+  sessionId: "sess_guest_1",
+  roles: ["guest"],
+};
+
+const globexAdminCtx: TalvyContext = {
+  tenantId: "tenant_globex",
+  userId: "user_bob",
+  sessionId: "sess_globex_1",
+  roles: ["admin", "reader"],
+};
+
+const textContentBlockSchema = z.object({
+  type: z.literal("text"),
+  text: z.string(),
+});
+
+const toolCallEnvelopeSchema = z.object({
+  isError: z.boolean().optional(),
+  content: z.array(textContentBlockSchema),
+  structuredContent: z.record(z.string(), z.unknown()).optional(),
+  _meta: z
+    .object({
+      ui: z
+        .object({
+          resourceUri: z.string(),
+        })
+        .optional(),
+    })
+    .optional(),
+});
+
+const selectOutputSchema = z.object({
+  entity: z.string(),
+  count: z.number().int(),
+  total: z.number().nullable(),
+  ids: z.array(z.union([z.string(), z.number()])),
+  ref: z.string().optional(),
+  _talvyCard: z.object({
+    kind: z.literal("talvy_card"),
+    entity: z.string(),
+    rows: z.array(z.record(z.string(), z.unknown())),
+  }),
+});
+
+const awaitingConfirmationSchema = z.object({
+  status: z.literal("awaiting_human_confirmation"),
+  done: z.literal(false),
+  confirmation: z.object({
+    confirmationId: z.string().min(1),
+    entity: z.string(),
+    action: z.string(),
+    summary: z.string(),
+    ids: z.array(z.union([z.string(), z.number()])),
+  }),
+});
+
+const executedActionSchema = z.object({
+  status: z.literal("executed"),
+  done: z.literal(true),
+  receiptId: z.string().min(1),
+  entity: z.string(),
+  action: z.string(),
+  ids: z.array(z.union([z.string(), z.number()])),
+});
+
+const publicErrorSchema = z.object({
+  error: z.object({
+    code: z.string(),
+    message: z.string(),
+  }),
+});
+
+const jsonRpcSuccessSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number()]),
+  result: z.record(z.string(), z.unknown()),
+});
+
+const openClients: LibsqlClient[] = [];
+const openMcpClosers: Array<() => Promise<void>> = [];
+
+afterEach(async () => {
+  while (openMcpClosers.length > 0) {
+    const close = openMcpClosers.pop();
+    if (close !== undefined) {
+      await close();
+    }
+  }
+  while (openClients.length > 0) {
+    openClients.pop()?.close();
+  }
+});
+
+async function createSqliteFixture() {
+  const libsql = createClient({ url: ":memory:" });
+  openClients.push(libsql);
+
+  await libsql.execute(`
+    CREATE TABLE products (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      price_cents INTEGER NOT NULL,
+      stock INTEGER NOT NULL,
+      active INTEGER NOT NULL,
+      wholesale_cost_cents INTEGER NOT NULL,
+      internal_cost_margin REAL NOT NULL
+    )
+  `);
+
+  await ensureTalvySessionStoreSchema(libsql);
+
+  const db = drizzle(libsql);
+
+  await db.insert(productsTable).values([
+    {
+      id: 1,
+      tenantId: "tenant_acme",
+      name: "Cotton Tee",
+      category: "apparel",
+      priceCents: 2500,
+      stock: 10,
+      active: true,
+      wholesaleCostCents: 900,
+      internalCostMargin: 0.64,
+    },
+    {
+      id: 2,
+      tenantId: "tenant_acme",
+      name: "Wool Sweater",
+      category: "apparel",
+      priceCents: 6500,
+      stock: 4,
+      active: true,
+      wholesaleCostCents: 2400,
+      internalCostMargin: 0.63,
+    },
+    {
+      id: 3,
+      tenantId: "tenant_acme",
+      name: "Ceramic Mug",
+      category: "kitchen",
+      priceCents: 1400,
+      stock: 12,
+      active: true,
+      wholesaleCostCents: 400,
+      internalCostMargin: 0.71,
+    },
+    {
+      id: 4,
+      tenantId: "tenant_globex",
+      name: "Globex Laser",
+      category: "hardware",
+      priceCents: 9900,
+      stock: 3,
+      active: true,
+      wholesaleCostCents: 3100,
+      internalCostMargin: 0.68,
+    },
+  ]);
+
+  const products = drizzleEntity({
+    name: "products",
+    description: "Catalog products",
+    db,
+    table: productsTable,
+    schema: productSchema,
+    expose: ["id", "name", "category", "priceCents", "stock", "active"],
+    authorizeRead: (ctx) => ctx.roles.includes("reader"),
+    scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    actions: {
+      restock: defineAction({
+        risk: "reversible",
+        description: "Set inventory stock level",
+        params: { stock: z.number().int().nonnegative() },
+        authorize: ({ ctx }) => ctx.roles.includes("admin"),
+        execute: async ({ ids, params, tx }) => {
+          for (const id of ids) {
+            if (typeof id !== "number") {
+              continue;
+            }
+            await tx
+              .update(productsTable)
+              .set({ stock: params.stock })
+              .where(eq(productsTable.id, id));
+          }
+          return { updated: ids.length };
+        },
+      }),
+      discontinue: defineAction({
+        risk: "irreversible",
+        description: "Permanently discontinue selected products",
+        params: {},
+        authorize: ({ ctx }) => ctx.roles.includes("admin"),
+        summarize: ({ rows }) => `Discontinue ${rows.length} product(s)`,
+        execute: async ({ ids, tx }) => {
+          for (const id of ids) {
+            if (typeof id !== "number") {
+              continue;
+            }
+            await tx
+              .update(productsTable)
+              .set({ active: false })
+              .where(eq(productsTable.id, id));
+          }
+          return { discontinued: ids.length };
+        },
+      }),
+    },
+  });
+
+  const store = createDrizzleSessionStore(db);
+  const runtime = createTalvyRuntime({
+    entities: [products],
+    store,
+  });
+
+  return { db, runtime };
+}
+
+function makeMcpPostRequest(
+  payload: unknown,
+  headers?: Readonly<Record<string, string>>,
+): Request {
+  return new Request("https://example.test/api/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...headers,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+describe("@talvy/mcp", () => {
+  it("renders self-contained MCP App HTML with safe XSS escaping", () => {
+    expect(entityResourceUri("products")).toBe("ui://talvy/entity/products");
+
+    const html = renderMcpAppHtml({
+      entityName: "products",
+      title: 'Products </script><img src=x onerror="alert(1)">',
+      endpoint: "/api/talvy/",
+    });
+
+    expect(html).toContain("<talvy-card");
+    expect(html).toContain("ui/notifications/tool-result");
+    expect(html).toContain("talvy/card-update");
+    expect(html).toContain("talvy/query");
+    expect(html).toContain("talvy/action");
+    expect(html).toContain("talvy/confirm");
+    expect(html).not.toContain('</script><img src=x onerror="alert(1)">');
+    expect(html).toContain("&lt;/script&gt;&lt;img");
+    expect(html).toContain("\\u003c/script\\u003e");
+  });
+
+  it("exposes tools, MCP App resources, scoped queries, confirmation gating, and auth errors over InMemoryTransport", async () => {
+    const { db, runtime } = await createSqliteFixture();
+    let currentCtx: TalvyContext = acmeAdminCtx;
+
+    const server = createTalvyMcpServer({
+      name: "talvy-test-server",
+      version: "0.1.0",
+      runtime,
+      resolveContext: () => currentCtx,
+      appEndpoint: "/api/talvy",
+    });
+
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const client = new Client({
+      name: "talvy-test-client",
+      version: "0.1.0",
+    });
+
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    openMcpClosers.push(async () => {
+      await client.close();
+      await server.close();
+    });
+
+    const toolsResult = await client.listTools();
+    const toolNames = toolsResult.tools.map((tool) => tool.name);
+    expect(toolNames).toEqual([
+      "products_select",
+      "products_apply_selection",
+      "products_commit",
+    ]);
+
+    for (const tool of toolsResult.tools) {
+      expect(tool._meta).toEqual({
+        ui: {
+          resourceUri: "ui://talvy/entity/products",
+        },
+      });
+    }
+
+    const resourcesResult = await client.listResources();
+    expect(resourcesResult.resources).toEqual([
+      expect.objectContaining({
+        uri: "ui://talvy/entity/products",
+        mimeType: MCP_APP_MIME_TYPE,
+      }),
+    ]);
+
+    const readRes = await client.readResource({
+      uri: "ui://talvy/entity/products",
+    });
+    expect(readRes.contents).toHaveLength(1);
+    const firstResource = readRes.contents[0];
+    expect(firstResource).toBeDefined();
+    expect(firstResource?.mimeType).toBe(MCP_APP_MIME_TYPE);
+    if (firstResource !== undefined && "text" in firstResource) {
+      expect(firstResource.text).toContain("<talvy-card");
+      expect(firstResource.text).toContain("ui/notifications/tool-result");
+      expect(firstResource.text).toContain("/api/talvy");
+    } else {
+      throw new Error("Expected text resource content");
+    }
+
+    const selectRaw = await client.callTool({
+      name: "products_select",
+      arguments: {
+        category: "apparel",
+        orderBy: "priceCents:asc",
+      },
+    });
+    const selectEnvelope = toolCallEnvelopeSchema.parse(selectRaw);
+    expect(selectEnvelope.isError).toBeUndefined();
+    expect(selectEnvelope._meta?.ui?.resourceUri).toBe(
+      "ui://talvy/entity/products",
+    );
+    expect(selectEnvelope.structuredContent).toBeDefined();
+
+    const firstSelectText = selectEnvelope.content[0]?.text ?? "";
+    const parsedSelect = selectOutputSchema.parse(JSON.parse(firstSelectText));
+    expect(parsedSelect.ids).toEqual([1, 2]);
+    expect(parsedSelect.count).toBe(2);
+    expect(parsedSelect.ref).toBeDefined();
+
+    for (const row of parsedSelect._talvyCard.rows) {
+      expect(row).not.toHaveProperty("wholesaleCostCents");
+      expect(row).not.toHaveProperty("internalCostMargin");
+      expect(row).not.toHaveProperty("tenantId");
+    }
+
+    const restockRaw = await client.callTool({
+      name: "products_apply_selection",
+      arguments: {
+        ref: parsedSelect.ref,
+        action: "restock",
+        params: { stock: 25 },
+      },
+    });
+    const restockEnvelope = toolCallEnvelopeSchema.parse(restockRaw);
+    expect(restockEnvelope.isError).toBeUndefined();
+    const parsedRestock = executedActionSchema.parse(
+      JSON.parse(restockEnvelope.content[0]?.text ?? ""),
+    );
+    expect(parsedRestock.ids).toEqual([1, 2]);
+
+    const afterRestock = await db
+      .select()
+      .from(productsTable)
+      .where(eq(productsTable.id, 1));
+    expect(afterRestock[0]?.stock).toBe(25);
+
+    const discontinueRaw = await client.callTool({
+      name: "products_commit",
+      arguments: {
+        ids: [1, 2],
+        action: "discontinue",
+      },
+    });
+    const discontinueEnvelope = toolCallEnvelopeSchema.parse(discontinueRaw);
+    expect(discontinueEnvelope.isError).toBeUndefined();
+    const parsedDiscontinue = awaitingConfirmationSchema.parse(
+      JSON.parse(discontinueEnvelope.content[0]?.text ?? ""),
+    );
+    expect(parsedDiscontinue.status).toBe("awaiting_human_confirmation");
+    expect(parsedDiscontinue.done).toBe(false);
+    expect(parsedDiscontinue.confirmation.action).toBe("discontinue");
+    expect(parsedDiscontinue.confirmation.ids).toEqual([1, 2]);
+
+    const untouchedRows = await db
+      .select()
+      .from(productsTable)
+      .where(eq(productsTable.id, 1));
+    expect(untouchedRows[0]?.active).toBe(true);
+
+    currentCtx = acmeReaderOnlyCtx;
+    const forbiddenActionRaw = await client.callTool({
+      name: "products_commit",
+      arguments: {
+        ids: [1],
+        action: "restock",
+        params: { stock: 99 },
+      },
+    });
+    const forbiddenActionEnvelope =
+      toolCallEnvelopeSchema.parse(forbiddenActionRaw);
+    expect(forbiddenActionEnvelope.isError).toBe(true);
+    const forbiddenActionJson = publicErrorSchema.parse(
+      JSON.parse(forbiddenActionEnvelope.content[0]?.text ?? ""),
+    );
+    expect(forbiddenActionJson.error.code).toBe("FORBIDDEN");
+
+    currentCtx = unauthorizedCtx;
+    const forbiddenReadRaw = await client.callTool({
+      name: "products_select",
+      arguments: {},
+    });
+    const forbiddenReadEnvelope =
+      toolCallEnvelopeSchema.parse(forbiddenReadRaw);
+    expect(forbiddenReadEnvelope.isError).toBe(true);
+    const forbiddenReadText = forbiddenReadEnvelope.content[0]?.text ?? "";
+    expect(forbiddenReadText).not.toContain("at ");
+    const forbiddenReadJson = publicErrorSchema.parse(
+      JSON.parse(forbiddenReadText),
+    );
+    expect(forbiddenReadJson.error.code).toBe("FORBIDDEN");
+  });
+
+  it("handles stateless Streamable HTTP authentication, initialize, tools/list, and isolated tools/call", async () => {
+    const { runtime } = await createSqliteFixture();
+
+    const handler = createTalvyMcpHttpHandler({
+      name: "talvy-http-mcp",
+      version: "0.1.0",
+      runtime,
+      getContext: (req) => {
+        const token = req.headers.get("authorization");
+        if (token === "Bearer acme-token") {
+          return acmeAdminCtx;
+        }
+        if (token === "Bearer globex-token") {
+          return globexAdminCtx;
+        }
+        return null;
+      },
+    });
+
+    const unauthRes = await handler(
+      makeMcpPostRequest({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      }),
+    );
+    expect(unauthRes.status).toBe(401);
+    const unauthBody = publicErrorSchema.parse(await unauthRes.json());
+    expect(unauthBody.error.code).toBe("UNAUTHORIZED");
+
+    const initRes = await handler(
+      makeMcpPostRequest(
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: {
+              name: "http-test-client",
+              version: "1.0.0",
+            },
+          },
+        },
+        { authorization: "Bearer acme-token" },
+      ),
+    );
+    expect(initRes.status).toBe(200);
+    const initJson = jsonRpcSuccessSchema.parse(await initRes.json());
+    const initResult = z
+      .object({
+        serverInfo: z.object({
+          name: z.string(),
+          version: z.string(),
+        }),
+      })
+      .parse(initJson.result);
+    expect(initResult.serverInfo).toEqual({
+      name: "talvy-http-mcp",
+      version: "0.1.0",
+    });
+
+    const listRes = await handler(
+      makeMcpPostRequest(
+        {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/list",
+          params: {},
+        },
+        { authorization: "Bearer acme-token" },
+      ),
+    );
+    expect(listRes.status).toBe(200);
+    const listJson = jsonRpcSuccessSchema.parse(await listRes.json());
+    const listResult = z
+      .object({
+        tools: z.array(
+          z.object({
+            name: z.string(),
+            _meta: z
+              .object({
+                ui: z.object({
+                  resourceUri: z.string(),
+                }),
+              })
+              .optional(),
+          }),
+        ),
+      })
+      .parse(listJson.result);
+    expect(listResult.tools.map((t) => t.name)).toEqual([
+      "products_select",
+      "products_apply_selection",
+      "products_commit",
+    ]);
+    expect(listResult.tools[0]?._meta?.ui.resourceUri).toBe(
+      "ui://talvy/entity/products",
+    );
+
+    const [acmeCallRes, globexCallRes] = await Promise.all([
+      handler(
+        makeMcpPostRequest(
+          {
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: {
+              name: "products_select",
+              arguments: {},
+            },
+          },
+          { authorization: "Bearer acme-token" },
+        ),
+      ),
+      handler(
+        makeMcpPostRequest(
+          {
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: {
+              name: "products_select",
+              arguments: {},
+            },
+          },
+          { authorization: "Bearer globex-token" },
+        ),
+      ),
+    ]);
+
+    expect(acmeCallRes.status).toBe(200);
+    expect(globexCallRes.status).toBe(200);
+
+    const acmeRpc = jsonRpcSuccessSchema.parse(await acmeCallRes.json());
+    const globexRpc = jsonRpcSuccessSchema.parse(await globexCallRes.json());
+
+    const acmeToolEnvelope = toolCallEnvelopeSchema.parse(acmeRpc.result);
+    const globexToolEnvelope = toolCallEnvelopeSchema.parse(globexRpc.result);
+
+    const acmeData = selectOutputSchema.parse(
+      JSON.parse(acmeToolEnvelope.content[0]?.text ?? ""),
+    );
+    const globexData = selectOutputSchema.parse(
+      JSON.parse(globexToolEnvelope.content[0]?.text ?? ""),
+    );
+
+    expect(acmeData.ids).toEqual([1, 2, 3]);
+    expect(globexData.ids).toEqual([4]);
+  });
+});
