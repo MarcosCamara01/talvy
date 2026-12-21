@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-22T00:13:00Z	phase-1-scaffold	initialized pnpm workspace with strict tsconfig, vitest, tsup, and verify-all hygiene lever	scaffold and verification come before features so every later phase runs the same checks	package.json, scripts/verify-all.mjs	pnpm install and verify passed

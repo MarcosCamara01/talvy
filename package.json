@@ -1,0 +1,26 @@
+{
+  "name": "talvy-monorepo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --filter './packages/*' build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:e2e": "pnpm --filter @talvy/next-store test:e2e",
+    "verify": "node scripts/verify-all.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "jsdom": "^26.1.0",
+    "tsup": "^9.0.0",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}

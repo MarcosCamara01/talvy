@@ -1,0 +1,84 @@
+#!/usr/bin/env node
+import { execSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join, relative } from "node:path";
+
+const ROOT = process.cwd();
+const INCLUDE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".md", ".json"]);
+const IGNORE_DIRS = new Set([
+  "node_modules",
+  "dist",
+  ".next",
+  ".git",
+  "playwright-report",
+  "test-results",
+]);
+
+const SPANISH_PATTERNS = [
+  /[¿¡]/,
+  /\b(carrito|favoritos|proveedores|pedidos|confirmar pedido|añadir al carrito|búsqueda|usuario)\b/i,
+];
+const NARRATING_COMMENT = /^\s*\/\/\s*(?:Phase|Step)\s+\d+\s*:/;
+
+function walk(dir, out = []) {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir)) {
+    if (IGNORE_DIRS.has(entry)) continue;
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) walk(full, out);
+    else if (INCLUDE_EXT.has(extname(entry))) out.push(full);
+  }
+  return out;
+}
+
+function checkHygiene() {
+  const files = [...walk(join(ROOT, "packages")), ...walk(join(ROOT, "examples"))];
+  const violations = [];
+  for (const file of files) {
+    const rel = relative(ROOT, file);
+    const lines = readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, idx) => {
+      for (const re of SPANISH_PATTERNS) {
+        if (re.test(line)) {
+          violations.push(`${rel}:${idx + 1}: non-English text detected`);
+        }
+      }
+      if (NARRATING_COMMENT.test(line)) {
+        violations.push(`${rel}:${idx + 1}: narrating phase/step comment detected`);
+      }
+    });
+  }
+  if (violations.length > 0) {
+    console.error("Hygiene check failed:\n" + violations.join("\n"));
+    process.exit(1);
+  }
+  console.log(`Hygiene check passed (${files.length} files scanned).`);
+}
+
+function run(cmd) {
+  console.log(`\n> ${cmd}`);
+  execSync(cmd, { stdio: "inherit", cwd: ROOT });
+}
+
+checkHygiene();
+
+const hasPackages =
+  existsSync(join(ROOT, "packages")) &&
+  readdirSync(join(ROOT, "packages")).some((d) =>
+    existsSync(join(ROOT, "packages", d, "package.json")),
+  );
+
+if (hasPackages) {
+  run("pnpm build");
+  run("pnpm typecheck");
+  run("pnpm test");
+} else {
+  console.log("No packages yet; scaffold check passed.");
+}
+
+if (process.argv.includes("--e2e")) {
+  run("pnpm test:e2e");
+}
+
+console.log("\nAll verification checks passed.");
