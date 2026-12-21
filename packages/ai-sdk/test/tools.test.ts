@@ -1,0 +1,438 @@
+import { createClient, type Client } from "@libsql/client";
+import {
+  createTalvyRuntime,
+  defineAction,
+  type TalvyContext,
+} from "@talvy/core";
+import {
+  createDrizzleSessionStore,
+  drizzleEntity,
+  ensureTalvySessionStoreSchema,
+} from "@talvy/drizzle";
+import { generateText, stepCountIs } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/libsql";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { talvyToAiTools } from "../src/index.js";
+
+const productsTable = sqliteTable("products", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  name: text("name").notNull(),
+  category: text("category").notNull(),
+  priceCents: integer("price_cents").notNull(),
+  stock: integer("stock").notNull(),
+  active: integer("active", { mode: "boolean" }).notNull(),
+  wholesaleCostCents: integer("wholesale_cost_cents").notNull(),
+  internalCostMargin: real("internal_cost_margin").notNull(),
+});
+
+const suppliersTable = sqliteTable("suppliers", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  name: text("name").notNull(),
+});
+
+const productSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  name: z.string(),
+  category: z.string(),
+  priceCents: z.number().int(),
+  stock: z.number().int(),
+  active: z.boolean(),
+  wholesaleCostCents: z.number().int(),
+  internalCostMargin: z.number(),
+});
+
+const supplierSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  name: z.string(),
+});
+
+const adminCtx: TalvyContext = {
+  tenantId: "tenant_acme",
+  userId: "user_alice",
+  sessionId: "sess_tools_1",
+  roles: ["admin"],
+};
+
+const viewerCtx: TalvyContext = {
+  tenantId: "tenant_acme",
+  userId: "user_bob",
+  sessionId: "sess_tools_2",
+  roles: ["viewer"],
+};
+
+const openClients: Client[] = [];
+
+afterEach(() => {
+  while (openClients.length > 0) {
+    openClients.pop()?.close();
+  }
+});
+
+async function createFixture() {
+  const client = createClient({ url: ":memory:" });
+  openClients.push(client);
+
+  await client.execute(`
+    CREATE TABLE products (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      price_cents INTEGER NOT NULL,
+      stock INTEGER NOT NULL,
+      active INTEGER NOT NULL,
+      wholesale_cost_cents INTEGER NOT NULL,
+      internal_cost_margin REAL NOT NULL
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE suppliers (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL
+    )
+  `);
+
+  await ensureTalvySessionStoreSchema(client);
+
+  const db = drizzle(client);
+  await db.insert(productsTable).values([
+    {
+      id: 1,
+      tenantId: "tenant_acme",
+      name: "Thermal Flask",
+      category: "kitchen",
+      priceCents: 2400,
+      stock: 5,
+      active: true,
+      wholesaleCostCents: 800,
+      internalCostMargin: 0.67,
+    },
+    {
+      id: 2,
+      tenantId: "tenant_acme",
+      name: "Ceramic Mug",
+      category: "kitchen",
+      priceCents: 1200,
+      stock: 12,
+      active: true,
+      wholesaleCostCents: 400,
+      internalCostMargin: 0.66,
+    },
+    {
+      id: 3,
+      tenantId: "tenant_globex",
+      name: "Globex Prototype",
+      category: "hardware",
+      priceCents: 9900,
+      stock: 20,
+      active: true,
+      wholesaleCostCents: 2000,
+      internalCostMargin: 0.8,
+    },
+  ]);
+
+  await db.insert(suppliersTable).values([
+    { id: 10, tenantId: "tenant_acme", name: "Nordic Goods" },
+  ]);
+
+  const products = drizzleEntity({
+    name: "products",
+    description: "Catalog products",
+    db,
+    table: productsTable,
+    schema: productSchema,
+    expose: ["id", "name", "category", "priceCents", "stock", "active"],
+    scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    actions: {
+      restock: defineAction({
+        risk: "reversible",
+        description: "Set product stock level",
+        params: { stock: z.number().int().nonnegative() },
+        authorize: ({ ctx }) => ctx.roles.includes("admin"),
+        execute: async ({ ids, params, tx }) => {
+          for (const id of ids) {
+            if (typeof id === "number") {
+              await tx
+                .update(productsTable)
+                .set({ stock: params.stock })
+                .where(eq(productsTable.id, id));
+            }
+          }
+          return { updated: ids.length };
+        },
+      }),
+      archive: defineAction({
+        risk: "irreversible",
+        description: "Permanently deactivate products",
+        params: { reason: z.string().min(1) },
+        authorize: ({ ctx }) => ctx.roles.includes("admin"),
+        summarize: ({ rows, params }) =>
+          `Archive ${rows.length} product(s): ${params.reason}`,
+        execute: async ({ ids, tx }) => {
+          for (const id of ids) {
+            if (typeof id === "number") {
+              await tx
+                .update(productsTable)
+                .set({ active: false })
+                .where(eq(productsTable.id, id));
+            }
+          }
+          return { archived: ids.length };
+        },
+      }),
+    },
+  });
+
+  const suppliers = drizzleEntity({
+    name: "suppliers",
+    db,
+    table: suppliersTable,
+    schema: supplierSchema,
+    expose: ["id", "name"],
+    scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+  });
+
+  const store = createDrizzleSessionStore(db);
+  const runtime = createTalvyRuntime({
+    entities: [products, suppliers],
+    store,
+  });
+
+  return { db, runtime };
+}
+
+const zeroUsage = {
+  inputTokens: {
+    total: 10,
+    noCache: 10,
+    cacheRead: 0,
+    cacheWrite: 0,
+  },
+  outputTokens: {
+    total: 10,
+    text: 10,
+    reasoning: 0,
+  },
+};
+
+describe("talvyToAiTools", () => {
+  it("converts registered entities in deterministic order and supports entity subset filtering", async () => {
+    const { runtime } = await createFixture();
+
+    const allTools = talvyToAiTools({ runtime, ctx: adminCtx });
+    expect(Object.keys(allTools)).toEqual([
+      "products_select",
+      "products_apply_selection",
+      "products_commit",
+      "suppliers_select",
+    ]);
+
+    const filteredTools = talvyToAiTools({
+      runtime,
+      ctx: adminCtx,
+      entities: ["suppliers"],
+    });
+    expect(Object.keys(filteredTools)).toEqual(["suppliers_select"]);
+  });
+
+  it("executes select tool returning _talvyCard with tenant isolation and zero unexposed columns", async () => {
+    const { runtime } = await createFixture();
+    const tools = talvyToAiTools({ runtime, ctx: adminCtx });
+
+    const selectTool = tools["products_select"];
+    expect(selectTool?.execute).toBeDefined();
+
+    const output = await selectTool?.execute?.(
+      { orderBy: "id:asc" },
+      { toolCallId: "tc_1", messages: [], context: {} },
+    );
+
+    expect(output).toBeDefined();
+    if (output === undefined || !("aggregate" in output)) {
+      throw new Error("Expected select tool output");
+    }
+
+    expect(output.entity).toBe("products");
+    expect(output.ids).toEqual([1, 2]);
+    expect(output.ref).toBeDefined();
+    expect(output._talvyCard.kind).toBe("talvy_card");
+    expect(output._talvyCard.rows).toHaveLength(2);
+
+    for (const row of output._talvyCard.rows) {
+      expect(row).not.toHaveProperty("wholesaleCostCents");
+      expect(row).not.toHaveProperty("internalCostMargin");
+      expect(row).not.toHaveProperty("tenantId");
+    }
+    for (const row of output.preview ?? []) {
+      expect(row).not.toHaveProperty("wholesaleCostCents");
+      expect(row).not.toHaveProperty("internalCostMargin");
+    }
+  });
+
+  it("executes reversible actions directly and stages human confirmation for irreversible actions", async () => {
+    const { db, runtime } = await createFixture();
+    const tools = talvyToAiTools({ runtime, ctx: adminCtx });
+
+    const selectOut = await tools["products_select"]?.execute?.(
+      { category: "kitchen", orderBy: "id:asc" },
+      { toolCallId: "tc_sel", messages: [], context: {} },
+    );
+    if (selectOut === undefined || !("ref" in selectOut) || selectOut.ref === undefined) {
+      throw new Error("Expected selection ref");
+    }
+
+    const restockOut = await tools["products_apply_selection"]?.execute?.(
+      {
+        ref: selectOut.ref,
+        action: "restock",
+        params: { stock: 40 },
+      },
+      { toolCallId: "tc_restock", messages: [], context: {} },
+    );
+
+    expect(restockOut).toMatchObject({
+      status: "executed",
+      done: true,
+      entity: "products",
+      action: "restock",
+      ids: [1, 2],
+    });
+
+    const updatedRows = await db
+      .select()
+      .from(productsTable)
+      .where(eq(productsTable.id, 1));
+    expect(updatedRows[0]?.stock).toBe(40);
+
+    const archiveOut = await tools["products_commit"]?.execute?.(
+      {
+        ids: [1],
+        action: "archive",
+        params: { reason: "Seasonal clearance" },
+      },
+      { toolCallId: "tc_archive", messages: [], context: {} },
+    );
+
+    expect(archiveOut).toMatchObject({
+      status: "awaiting_human_confirmation",
+      done: false,
+      confirmation: {
+        entity: "products",
+        action: "archive",
+        ids: [1],
+        summary: "Archive 1 product(s): Seasonal clearance",
+      },
+    });
+    expect(archiveOut).toHaveProperty("_talvyCard.pendingConfirmation.confirmationId");
+
+    // Irreversible action must NOT have mutated the DB prior to human confirmation.
+    const untouchedRows = await db
+      .select()
+      .from(productsTable)
+      .where(eq(productsTable.id, 1));
+    expect(untouchedRows[0]?.active).toBe(true);
+  });
+
+  it("catches TalvyError and returns a structured public error object without crashing the stream", async () => {
+    const { runtime } = await createFixture();
+    const viewerTools = talvyToAiTools({ runtime, ctx: viewerCtx });
+
+    const forbiddenOut = await viewerTools["products_commit"]?.execute?.(
+      {
+        ids: [1],
+        action: "restock",
+        params: { stock: 99 },
+      },
+      { toolCallId: "tc_forbidden", messages: [], context: {} },
+    );
+
+    expect(forbiddenOut).toEqual({
+      isError: true,
+      error: {
+        code: "FORBIDDEN",
+        message: 'Not authorized to execute "restock" on entity "products"',
+      },
+    });
+
+    const unknownRefOut = await viewerTools["products_apply_selection"]?.execute?.(
+      {
+        ref: "ref_does_not_exist",
+        action: "restock",
+        params: { stock: 10 },
+      },
+      { toolCallId: "tc_unknown_ref", messages: [], context: {} },
+    );
+
+    expect(unknownRefOut).toMatchObject({
+      isError: true,
+      error: {
+        code: "UNKNOWN_REF",
+      },
+    });
+  });
+
+  it("integrates directly with AI SDK generateText and executes tool calls end-to-end", async () => {
+    const { runtime } = await createFixture();
+    const tools = talvyToAiTools({ runtime, ctx: adminCtx });
+
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call_select_1",
+              toolName: "products_select",
+              input: JSON.stringify({ orderBy: "id:asc" }),
+            },
+          ],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: zeroUsage,
+          warnings: [],
+        },
+        {
+          content: [
+            {
+              type: "text",
+              text: "Found 2 products in your catalog.",
+            },
+          ],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: zeroUsage,
+          warnings: [],
+        },
+      ],
+    });
+
+    const result = await generateText({
+      model,
+      system: "You are a catalog assistant.",
+      messages: [{ role: "user", content: "List my products." }],
+      tools,
+      stopWhen: stepCountIs(3),
+    });
+
+    expect(result.text).toBe("Found 2 products in your catalog.");
+    expect(result.steps).toHaveLength(2);
+    expect(result.steps[0]?.toolResults).toHaveLength(1);
+    expect(result.steps[0]?.toolResults[0]?.output).toMatchObject({
+      entity: "products",
+      count: 2,
+      ids: [1, 2],
+      _talvyCard: {
+        kind: "talvy_card",
+        entity: "products",
+      },
+    });
+  });
+});

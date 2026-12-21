@@ -1,0 +1,223 @@
+import { describe, expect, it } from "vitest";
+import {
+  extractToolCallsFromSteps,
+  verifyAiSdkResult,
+  type AiSdkStepLike,
+} from "../src/index.js";
+
+describe("extractToolCallsFromSteps and verifyAiSdkResult", () => {
+  it("verifies a confirmed mutation receipt from AI SDK v7 toolResults (output property)", () => {
+    const steps: readonly AiSdkStepLike[] = [
+      {
+        toolCalls: [
+          {
+            toolCallId: "tc_1",
+            toolName: "products_commit",
+            input: { ids: [1, 2], action: "restock", params: { stock: 25 } },
+          },
+        ],
+        toolResults: [
+          {
+            type: "tool-result",
+            toolCallId: "tc_1",
+            toolName: "products_commit",
+            input: { ids: [1, 2], action: "restock", params: { stock: 25 } },
+            output: {
+              status: "executed",
+              done: true,
+              receiptId: "rcpt_123",
+              entity: "products",
+              action: "restock",
+              ids: [1, 2],
+              total: null,
+            },
+          },
+        ],
+      },
+    ];
+
+    const calls = extractToolCallsFromSteps(steps);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.toolName).toBe("products_commit");
+    expect(calls[0]?.args).toEqual({
+      ids: [1, 2],
+      action: "restock",
+      params: { stock: 25 },
+    });
+
+    const outcome = verifyAiSdkResult({
+      steps,
+      expectedWriteTools: ["products_commit", "products_apply_selection"],
+    });
+
+    expect(outcome).toEqual({
+      kind: "confirmed",
+      receipt: {
+        receiptId: "rcpt_123",
+        toolName: "products_commit",
+        entity: "products",
+        action: "restock",
+        ids: [1, 2],
+        done: true,
+        status: "executed",
+      },
+    });
+  });
+
+  it("verifies awaiting_human_confirmation when an irreversible action stages a confirmation card", () => {
+    const confirmation = {
+      confirmationId: "conf_abc",
+      entity: "products",
+      action: "archive",
+      summary: "Archive 1 product",
+      ids: [1],
+      total: null,
+      expiresAt: "2026-12-22T01:00:00.000Z",
+    };
+
+    const steps: readonly AiSdkStepLike[] = [
+      {
+        toolResults: [
+          {
+            toolCallId: "tc_2",
+            toolName: "products_commit",
+            args: { ids: [1], action: "archive" },
+            result: {
+              status: "awaiting_human_confirmation",
+              done: false,
+              confirmation,
+              _talvyCard: {
+                kind: "talvy_card",
+                entity: "products",
+                query: { action: "archive", ids: [1] },
+                rows: [{ id: 1, name: "Mug" }],
+                ids: [1],
+                total: null,
+                aggregate: { kind: "count" },
+                count: 1,
+                pendingConfirmation: confirmation,
+              },
+            },
+          },
+        ],
+      },
+    ];
+
+    const outcome = verifyAiSdkResult({
+      steps,
+      expectedWriteTools: ["products_commit"],
+    });
+
+    expect(outcome).toEqual({
+      kind: "awaiting_human_confirmation",
+      confirmation,
+    });
+  });
+
+  it("verifies rejected outcome for guard_rejected and TalvyError tool outputs", () => {
+    const guardSteps: readonly AiSdkStepLike[] = [
+      {
+        toolResults: [
+          {
+            toolCallId: "tc_guard",
+            toolName: "products_apply_selection",
+            input: { ref: "ref_1", action: "discount" },
+            output: {
+              status: "guard_rejected",
+              done: false,
+              reason: "Cannot discount out-of-stock product",
+              total: null,
+            },
+          },
+        ],
+      },
+    ];
+
+    expect(
+      verifyAiSdkResult({
+        steps: guardSteps,
+        expectedWriteTools: ["products_apply_selection"],
+      }),
+    ).toEqual({
+      kind: "rejected",
+      reason: "Cannot discount out-of-stock product",
+    });
+
+    const talvyErrSteps: readonly AiSdkStepLike[] = [
+      {
+        toolResults: [
+          {
+            toolCallId: "tc_err",
+            toolName: "products_commit",
+            input: { ids: [1], action: "restock" },
+            output: {
+              isError: true,
+              error: {
+                code: "FORBIDDEN",
+                message: 'Not authorized to execute "restock" on entity "products"',
+              },
+            },
+          },
+        ],
+      },
+    ];
+
+    expect(
+      verifyAiSdkResult({
+        steps: talvyErrSteps,
+        expectedWriteTools: ["products_commit"],
+      }),
+    ).toEqual({
+      kind: "rejected",
+      reason: 'Not authorized to execute "restock" on entity "products"',
+    });
+  });
+
+  it("returns unconfirmed when model emits prose with zero write tool calls", () => {
+    const emptySteps: readonly AiSdkStepLike[] = [
+      {
+        toolCalls: [],
+        toolResults: [],
+      },
+    ];
+
+    expect(
+      verifyAiSdkResult({
+        steps: emptySteps,
+        expectedWriteTools: ["products_commit", "products_apply_selection"],
+      }),
+    ).toEqual({
+      kind: "unconfirmed",
+      retried: false,
+    });
+
+    const readOnlySteps: readonly AiSdkStepLike[] = [
+      {
+        toolResults: [
+          {
+            toolCallId: "tc_read",
+            toolName: "products_select",
+            input: {},
+            output: {
+              entity: "products",
+              count: 1,
+              total: 1,
+              aggregate: { kind: "count" },
+              ids: [1],
+            },
+          },
+        ],
+      },
+    ];
+
+    expect(
+      verifyAiSdkResult({
+        steps: readOnlySteps,
+        expectedWriteTools: ["products_commit"],
+      }),
+    ).toEqual({
+      kind: "unconfirmed",
+      retried: false,
+    });
+  });
+});
