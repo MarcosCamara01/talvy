@@ -1,0 +1,419 @@
+import {
+  DEFAULT_HTTP_STATUS_BY_CODE,
+  TalvyError,
+  type EntityId,
+  type TalvyErrorCode,
+  type TalvyTelemetry,
+} from "@talvy/core/client";
+import type { z } from "zod";
+import {
+  TALVY_ROUTES,
+  talvyActionResponseSchema,
+  talvyErrorEnvelopeSchema,
+  talvyQueryResponseSchema,
+  talvyStateResponseSchema,
+  type TalvyActionRequest,
+  type TalvyActionResponse,
+  type TalvyConfirmRequest,
+  type TalvyQueryRequest,
+  type TalvyQueryResponse,
+  type TalvyRoutePath,
+  type TalvyStateResponse,
+} from "./protocol.js";
+
+export interface TalvyClientTransport {
+  query(req: TalvyQueryRequest): Promise<TalvyQueryResponse>;
+  act(req: TalvyActionRequest): Promise<TalvyActionResponse>;
+  confirm(req: TalvyConfirmRequest): Promise<TalvyActionResponse>;
+  getState(): Promise<TalvyStateResponse>;
+}
+
+export interface TalvyClientSnapshot {
+  readonly telemetry: TalvyTelemetry;
+  readonly liveState: Readonly<Record<string, unknown>> | null;
+}
+
+export interface TalvyClientOptions {
+  readonly endpoint?: string;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly transport?: TalvyClientTransport;
+  readonly initialState?: Readonly<Record<string, unknown>> | null;
+  readonly onTelemetry?: (telemetry: TalvyTelemetry) => void;
+}
+
+export interface TalvyActionInput {
+  readonly entity: string;
+  readonly action: string;
+  readonly ids?: readonly EntityId[];
+  readonly ref?: string;
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly confirmed?: boolean;
+}
+
+export interface RecordLlmTurnInput {
+  readonly inferences?: number;
+  readonly tokens?: number;
+  readonly sqlQueries?: number;
+}
+
+export interface TalvyClient {
+  readonly endpoint: string;
+  query(entity: string, params?: Readonly<Record<string, unknown>>): Promise<TalvyQueryResponse>;
+  query(request: TalvyQueryRequest): Promise<TalvyQueryResponse>;
+  act(request: TalvyActionInput): Promise<TalvyActionResponse>;
+  confirm(confirmationId: string): Promise<TalvyActionResponse>;
+  confirm(request: TalvyConfirmRequest): Promise<TalvyActionResponse>;
+  getState(): Promise<TalvyStateResponse>;
+  recordLlmTurn(input?: RecordLlmTurnInput): void;
+  setLiveState(nextState: Readonly<Record<string, unknown>> | null): void;
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): TalvyClientSnapshot;
+  getServerSnapshot(): TalvyClientSnapshot;
+}
+
+const DEFAULT_ENDPOINT = "/api/talvy";
+
+const INITIAL_TELEMETRY: TalvyTelemetry = Object.freeze({
+  llmInferences: 0,
+  llmTokens: 0,
+  zeroInferenceActions: 0,
+  sqlQueries: 0,
+  lastEventAt: null,
+});
+
+function isTalvyErrorCode(value: string): value is TalvyErrorCode {
+  return Object.prototype.hasOwnProperty.call(DEFAULT_HTTP_STATUS_BY_CODE, value);
+}
+
+function statusToErrorCode(status: number): TalvyErrorCode {
+  switch (status) {
+    case 400:
+      return "INVALID_INPUT";
+    case 401:
+      return "UNAUTHORIZED";
+    case 403:
+      return "FORBIDDEN";
+    case 404:
+      return "NOT_FOUND";
+    case 409:
+      return "CONFLICT";
+    case 410:
+      return "CONFIRMATION_EXPIRED";
+    default:
+      return "INTERNAL_ERROR";
+  }
+}
+
+function normalizeEndpoint(endpoint: string): string {
+  const trimmed = endpoint.trim();
+  if (trimmed === "" || trimmed === "/") {
+    return trimmed === "/" ? "" : DEFAULT_ENDPOINT;
+  }
+  return trimmed.replace(/\/+$/, "");
+}
+
+function buildRouteUrl(endpoint: string, route: TalvyRoutePath): string {
+  return `${endpoint}/${route}`;
+}
+
+function parseBoundary<T>(
+  schema: z.ZodType<T>,
+  payload: unknown,
+  label: string,
+): T {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new TalvyError(
+      "INTERNAL_ERROR",
+      `Invalid Talvy ${label} response payload`,
+      { details: parsed.error.issues },
+    );
+  }
+  return parsed.data;
+}
+
+async function parseErrorResponse(response: Response): Promise<TalvyError> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return new TalvyError(
+      statusToErrorCode(response.status),
+      `Talvy request failed with HTTP ${response.status}`,
+      { httpStatus: response.status },
+    );
+  }
+
+  const parsed = talvyErrorEnvelopeSchema.safeParse(body);
+  if (parsed.success) {
+    const serverCode = parsed.data.error.code;
+    if (isTalvyErrorCode(serverCode)) {
+      return new TalvyError(serverCode, parsed.data.error.message, {
+        httpStatus: response.status,
+      });
+    }
+    return new TalvyError(
+      statusToErrorCode(response.status),
+      parsed.data.error.message,
+      {
+        httpStatus: response.status,
+        details: { serverCode },
+      },
+    );
+  }
+
+  return new TalvyError(
+    statusToErrorCode(response.status),
+    `Talvy request failed with HTTP ${response.status}`,
+    { httpStatus: response.status, details: body },
+  );
+}
+
+function createHttpTransport(
+  endpoint: string,
+  fetchFn: typeof globalThis.fetch,
+  headers?: Readonly<Record<string, string>>,
+): TalvyClientTransport {
+  async function sendJson<T>(
+    route: TalvyRoutePath,
+    method: "GET" | "POST",
+    schema: z.ZodType<T>,
+    body?: unknown,
+  ): Promise<T> {
+    const requestHeaders: Record<string, string> = {
+      Accept: "application/json",
+      ...headers,
+    };
+
+    const init: RequestInit = {
+      method,
+      headers: requestHeaders,
+    };
+
+    if (method === "POST") {
+      requestHeaders["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+
+    const response = await fetchFn(buildRouteUrl(endpoint, route), init);
+    if (!response.ok) {
+      throw await parseErrorResponse(response);
+    }
+
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      throw new TalvyError("INTERNAL_ERROR", `Failed to decode Talvy ${route} JSON response`, {
+        httpStatus: response.status,
+        cause: error,
+      });
+    }
+
+    return parseBoundary(schema, payload, route);
+  }
+
+  return {
+    query(req) {
+      return sendJson(TALVY_ROUTES.query, "POST", talvyQueryResponseSchema, req);
+    },
+    act(req) {
+      return sendJson(TALVY_ROUTES.action, "POST", talvyActionResponseSchema, req);
+    },
+    confirm(req) {
+      return sendJson(TALVY_ROUTES.confirm, "POST", talvyActionResponseSchema, req);
+    },
+    getState() {
+      return sendJson(TALVY_ROUTES.state, "GET", talvyStateResponseSchema);
+    },
+  };
+}
+
+function normalizeQueryRequest(
+  entityOrRequest: string | TalvyQueryRequest,
+  params?: Readonly<Record<string, unknown>>,
+): TalvyQueryRequest {
+  if (typeof entityOrRequest === "string") {
+    return params !== undefined
+      ? { entity: entityOrRequest, params: { ...params } }
+      : { entity: entityOrRequest };
+  }
+  return entityOrRequest.params !== undefined
+    ? { entity: entityOrRequest.entity, params: { ...entityOrRequest.params } }
+    : { entity: entityOrRequest.entity };
+}
+
+function normalizeActionRequest(input: TalvyActionInput): TalvyActionRequest {
+  return {
+    entity: input.entity,
+    action: input.action,
+    ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
+    ...(input.ref !== undefined ? { ref: input.ref } : {}),
+    ...(input.params !== undefined ? { params: { ...input.params } } : {}),
+    ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
+  };
+}
+
+function normalizeConfirmRequest(
+  idOrRequest: string | TalvyConfirmRequest,
+): TalvyConfirmRequest {
+  return typeof idOrRequest === "string"
+    ? { confirmationId: idOrRequest }
+    : { confirmationId: idOrRequest.confirmationId };
+}
+
+function toNonNegativeInt(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.trunc(value);
+}
+
+export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
+  const endpoint = normalizeEndpoint(options?.endpoint ?? DEFAULT_ENDPOINT);
+  const fetchFn = options?.fetch ?? globalThis.fetch;
+  const transport =
+    options?.transport ??
+    createHttpTransport(
+      endpoint,
+      (...args) => {
+        if (typeof fetchFn !== "function") {
+          throw new TalvyError(
+            "INTERNAL_ERROR",
+            "Global fetch is unavailable; provide a custom fetch or transport",
+          );
+        }
+        return fetchFn(...args);
+      },
+      options?.headers,
+    );
+
+  const listeners = new Set<() => void>();
+  const initialSnapshot: TalvyClientSnapshot = Object.freeze({
+    telemetry: INITIAL_TELEMETRY,
+    liveState: options?.initialState ?? null,
+  });
+
+  let snapshot: TalvyClientSnapshot = initialSnapshot;
+
+  function notify(): void {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
+  function commit(
+    nextTelemetry: TalvyTelemetry,
+    nextLiveState: Readonly<Record<string, unknown>> | null,
+    telemetryChanged: boolean,
+  ): void {
+    snapshot = Object.freeze({
+      telemetry: Object.freeze(nextTelemetry),
+      liveState: nextLiveState,
+    });
+    if (telemetryChanged) {
+      options?.onTelemetry?.(snapshot.telemetry);
+    }
+    notify();
+  }
+
+  function recordZeroInferenceInteraction(
+    sqlQueries: number,
+    nextState?: Readonly<Record<string, unknown>>,
+  ): void {
+    const prev = snapshot.telemetry;
+    const nextTelemetry: TalvyTelemetry = {
+      llmInferences: prev.llmInferences,
+      llmTokens: prev.llmTokens,
+      zeroInferenceActions: prev.zeroInferenceActions + 1,
+      sqlQueries: prev.sqlQueries + toNonNegativeInt(sqlQueries),
+      lastEventAt: new Date().toISOString(),
+    };
+    commit(
+      nextTelemetry,
+      nextState !== undefined ? nextState : snapshot.liveState,
+      true,
+    );
+  }
+
+  async function query(
+    entityOrRequest: string | TalvyQueryRequest,
+    params?: Readonly<Record<string, unknown>>,
+  ): Promise<TalvyQueryResponse> {
+    const request = normalizeQueryRequest(entityOrRequest, params);
+    const raw = await transport.query(request);
+    const validated = parseBoundary(talvyQueryResponseSchema, raw, TALVY_ROUTES.query);
+    recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
+    return validated;
+  }
+
+  async function act(input: TalvyActionInput): Promise<TalvyActionResponse> {
+    const request = normalizeActionRequest(input);
+    const raw = await transport.act(request);
+    const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.action);
+    recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
+    return validated;
+  }
+
+  async function confirm(
+    idOrRequest: string | TalvyConfirmRequest,
+  ): Promise<TalvyActionResponse> {
+    const request = normalizeConfirmRequest(idOrRequest);
+    const raw = await transport.confirm(request);
+    const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.confirm);
+    recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
+    return validated;
+  }
+
+  async function getState(): Promise<TalvyStateResponse> {
+    const raw = await transport.getState();
+    const validated = parseBoundary(talvyStateResponseSchema, raw, TALVY_ROUTES.state);
+    commit(snapshot.telemetry, validated.state, false);
+    return validated;
+  }
+
+  function recordLlmTurn(input: RecordLlmTurnInput = {}): void {
+    const prev = snapshot.telemetry;
+    const nextTelemetry: TalvyTelemetry = {
+      llmInferences: prev.llmInferences + toNonNegativeInt(input.inferences ?? 1),
+      llmTokens: prev.llmTokens + toNonNegativeInt(input.tokens ?? 0),
+      sqlQueries: prev.sqlQueries + toNonNegativeInt(input.sqlQueries ?? 0),
+      zeroInferenceActions: prev.zeroInferenceActions,
+      lastEventAt: new Date().toISOString(),
+    };
+    commit(nextTelemetry, snapshot.liveState, true);
+  }
+
+  function setLiveState(nextState: Readonly<Record<string, unknown>> | null): void {
+    commit(snapshot.telemetry, nextState, false);
+  }
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function getSnapshot(): TalvyClientSnapshot {
+    return snapshot;
+  }
+
+  function getServerSnapshot(): TalvyClientSnapshot {
+    return initialSnapshot;
+  }
+
+  return {
+    endpoint,
+    query,
+    act,
+    confirm,
+    getState,
+    recordLlmTurn,
+    setLiveState,
+    subscribe,
+    getSnapshot,
+    getServerSnapshot,
+  };
+}

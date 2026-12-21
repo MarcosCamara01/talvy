@@ -1,0 +1,235 @@
+import {
+  DEFAULT_HTTP_STATUS_BY_CODE,
+  TalvyError,
+  type TalvyErrorCode,
+} from "@talvy/core/client";
+import { z } from "zod";
+import {
+  talvyActionResponseSchema,
+  talvyQueryResponseSchema,
+  talvyStateResponseSchema,
+} from "./protocol.js";
+import type { TalvyClientTransport } from "./rpc.js";
+
+export interface McpTargetWindow {
+  postMessage(message: unknown, targetOrigin: string): void;
+}
+
+export interface McpAppTransportOptions {
+  readonly targetWindow?: McpTargetWindow;
+  readonly targetOrigin?: string;
+  readonly timeoutMs?: number;
+}
+
+type McpRpcMethod =
+  | "talvy/query"
+  | "talvy/action"
+  | "talvy/confirm"
+  | "talvy/state";
+
+interface PendingRpcCall {
+  readonly resolve: (value: unknown) => void;
+  readonly reject: (reason: unknown) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly expectedSource: unknown;
+}
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+const jsonRpcErrorSchema = z.object({
+  code: z.union([z.number(), z.string()]),
+  message: z.string(),
+  data: z.unknown().optional(),
+});
+
+const jsonRpcResponseSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.string().min(1),
+  result: z.unknown().optional(),
+  error: jsonRpcErrorSchema.optional(),
+});
+
+const errorCodeDataSchema = z.object({
+  code: z.string().min(1),
+});
+
+function isTalvyErrorCode(value: string): value is TalvyErrorCode {
+  return Object.prototype.hasOwnProperty.call(DEFAULT_HTTP_STATUS_BY_CODE, value);
+}
+
+function extractTalvyErrorCode(
+  code: number | string,
+  data: unknown,
+): TalvyErrorCode {
+  if (typeof code === "string" && isTalvyErrorCode(code)) {
+    return code;
+  }
+  const parsedData = errorCodeDataSchema.safeParse(data);
+  if (parsedData.success && isTalvyErrorCode(parsedData.data.code)) {
+    return parsedData.data.code;
+  }
+  return "INTERNAL_ERROR";
+}
+
+function parseRpcResult<T>(
+  schema: z.ZodType<T>,
+  payload: unknown,
+  method: McpRpcMethod,
+): T {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new TalvyError(
+      "INTERNAL_ERROR",
+      `Invalid MCP Apps response for ${method}`,
+      { details: parsed.error.issues },
+    );
+  }
+  return parsed.data;
+}
+
+export function createMcpAppTransport(
+  options?: McpAppTransportOptions,
+): TalvyClientTransport {
+  const targetOrigin = options?.targetOrigin ?? "*";
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const pending = new Map<string, PendingRpcCall>();
+  let sequence = 0;
+  let listening = false;
+
+  function detachListenerIfIdle(): void {
+    if (listening && pending.size === 0 && typeof window !== "undefined") {
+      window.removeEventListener("message", handleMessage);
+      listening = false;
+    }
+  }
+
+  function handleMessage(event: MessageEvent<unknown>): void {
+    const parsed = jsonRpcResponseSchema.safeParse(event.data);
+    if (!parsed.success) {
+      return;
+    }
+
+    const entry = pending.get(parsed.data.id);
+    if (entry === undefined) {
+      return;
+    }
+
+    if (event.source !== null && event.source !== entry.expectedSource) {
+      return;
+    }
+
+    pending.delete(parsed.data.id);
+    clearTimeout(entry.timer);
+    detachListenerIfIdle();
+
+    if (parsed.data.error !== undefined) {
+      const errorCode = extractTalvyErrorCode(
+        parsed.data.error.code,
+        parsed.data.error.data,
+      );
+      entry.reject(
+        new TalvyError(errorCode, parsed.data.error.message, {
+          details: parsed.data.error.data,
+        }),
+      );
+      return;
+    }
+
+    entry.resolve(parsed.data.result);
+  }
+
+  function resolveTargetWindow(): McpTargetWindow {
+    if (options?.targetWindow !== undefined) {
+      return options.targetWindow;
+    }
+    if (typeof window !== "undefined" && window.parent !== undefined) {
+      return window.parent;
+    }
+    throw new TalvyError(
+      "INTERNAL_ERROR",
+      "MCP Apps bridge requires a browser window environment",
+    );
+  }
+
+  function sendRequest<T>(
+    method: McpRpcMethod,
+    params: unknown,
+    schema: z.ZodType<T>,
+  ): Promise<T> {
+    if (typeof window === "undefined") {
+      return Promise.reject(
+        new TalvyError(
+          "INTERNAL_ERROR",
+          "MCP Apps bridge requires a browser window environment",
+        ),
+      );
+    }
+
+    const target = resolveTargetWindow();
+    sequence += 1;
+    const id = `talvy-mcp-${sequence}-${Date.now()}`;
+
+    if (!listening) {
+      window.addEventListener("message", handleMessage);
+      listening = true;
+    }
+
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        detachListenerIfIdle();
+        reject(
+          new TalvyError(
+            "INTERNAL_ERROR",
+            `MCP Apps request ${method} timed out after ${timeoutMs}ms`,
+          ),
+        );
+      }, timeoutMs);
+
+      pending.set(id, {
+        resolve,
+        reject,
+        timer,
+        expectedSource: target,
+      });
+
+      try {
+        target.postMessage(
+          {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+          },
+          targetOrigin,
+        );
+      } catch (error) {
+        pending.delete(id);
+        clearTimeout(timer);
+        detachListenerIfIdle();
+        reject(
+          new TalvyError(
+            "INTERNAL_ERROR",
+            `Failed to post MCP Apps message for ${method}`,
+            { cause: error },
+          ),
+        );
+      }
+    }).then((result) => parseRpcResult(schema, result, method));
+  }
+
+  return {
+    query(req) {
+      return sendRequest("talvy/query", req, talvyQueryResponseSchema);
+    },
+    act(req) {
+      return sendRequest("talvy/action", req, talvyActionResponseSchema);
+    },
+    confirm(req) {
+      return sendRequest("talvy/confirm", req, talvyActionResponseSchema);
+    },
+    getState() {
+      return sendRequest("talvy/state", {}, talvyStateResponseSchema);
+    },
+  };
+}
