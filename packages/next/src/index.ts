@@ -9,3 +9,8 @@ export {
   validateOrigin,
   type ValidateOriginOptions,
 } from "./security.js";
+export {
+  createTalvyWellKnownHandler,
+  type TalvyWellKnownHandler,
+  type TalvyWellKnownHandlerOptions,
+} from "./well-known.js";

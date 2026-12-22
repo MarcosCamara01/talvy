@@ -1,5 +1,7 @@
 export * from "./budget.js";
 export * from "./confirmation.js";
+export * from "./discovery-schema.js";
+export * from "./discovery.js";
 export * from "./entity.js";
 export * from "./errors.js";
 export * from "./ledger.js";

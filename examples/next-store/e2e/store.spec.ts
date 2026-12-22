@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { talvyDiscoveryManifestSchema } from "@talvy/client/protocol";
 import { z } from "zod";
 
 const FORBIDDEN_PRIVATE_TOKENS = [
@@ -409,5 +410,34 @@ test.describe("Talvy Store E2E", () => {
     for (const captured of networkPayloads) {
       assertNoPrivateLeak(captured.body, captured.url);
     }
+  });
+
+  test("serves valid /.well-known/talvy.json discovery manifest with zero private field leakage", async ({
+    request,
+    baseURL,
+  }) => {
+    const res = await request.get(`${baseURL}/.well-known/talvy.json`);
+    expect(res.status()).toBe(200);
+    expect(res.headers()["content-type"]).toContain("application/json");
+    expect(res.headers()["cache-control"]).toContain("max-age=60");
+
+    const text = await res.text();
+    assertNoPrivateLeak(text, "/.well-known/talvy.json");
+
+    const parsed = talvyDiscoveryManifestSchema.parse(JSON.parse(text));
+    expect(parsed.schemaVersion).toBe("1.0");
+    expect(parsed.name).toBe("Talvy Store");
+    expect(parsed.endpoints.rpc).toBe("/api/talvy");
+    expect(parsed.endpoints.mcp).toBe("/api/mcp");
+    expect(parsed.capabilities.lazyRelations).toBe(true);
+    expect(parsed.capabilities.twoTierConfirmation).toBe(true);
+
+    const products = parsed.entities.find((e) => e.name === "products");
+    expect(products).toBeDefined();
+    expect(products?.lazyRelations).toContain("reviews");
+    expect(products?.exposedFields).not.toContain("wholesaleCostCents");
+    expect(products?.exposedFields).not.toContain("internalCostMargin");
+    expect(products?.exposedFields).not.toContain("contactEmail");
+    expect(products?.exposedFields).not.toContain("reviewerEmail");
   });
 });

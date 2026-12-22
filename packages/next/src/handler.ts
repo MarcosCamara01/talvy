@@ -2,6 +2,7 @@ import {
   TALVY_ROUTES,
   talvyActionRequestSchema,
   talvyConfirmRequestSchema,
+  talvyExpandRequestSchema,
   talvyQueryRequestSchema,
   type TalvyRoutePath,
 } from "@talvy/client/protocol";
@@ -11,6 +12,7 @@ import {
   type CardDescriptor,
   type ExecuteActionInput,
   type ExecuteActionOptions,
+  type ExpandItem,
   type LedgerSnapshot,
   type TalvyContext,
   type TalvyRuntime,
@@ -60,6 +62,15 @@ interface QueryResponsePayload {
   readonly state?: Readonly<Record<string, unknown>>;
 }
 
+interface ExpandResponsePayload {
+  readonly entity: string;
+  readonly relations: readonly string[];
+  readonly items: readonly ExpandItem[];
+  readonly sqlQueries: number;
+  readonly card?: CardDescriptor;
+  readonly state?: Readonly<Record<string, unknown>>;
+}
+
 interface ActionResponsePayload {
   readonly result: ActionExecutionResult;
   readonly card?: CardDescriptor;
@@ -82,6 +93,7 @@ async function resolveRoute(
   const segment = talvy[0];
   switch (segment) {
     case TALVY_ROUTES.query:
+    case TALVY_ROUTES.expand:
     case TALVY_ROUTES.action:
     case TALVY_ROUTES.confirm:
     case TALVY_ROUTES.state:
@@ -219,6 +231,35 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
           const payload: QueryResponsePayload = {
             card: queryResult.card,
             sqlQueries: queryResult.sqlQueries,
+            ...(liveState !== undefined ? { state: { ...liveState } } : {}),
+          };
+          return NextResponse.json(payload);
+        }
+
+        case TALVY_ROUTES.expand: {
+          const rawBody = await readJsonBody(req);
+          const body = parseBody(talvyExpandRequestSchema, rawBody, "expand");
+          const expandResult = await config.runtime.expand(ctx, body.entity, {
+            ...(body.ids !== undefined ? { ids: body.ids } : {}),
+            ...(body.ref !== undefined ? { ref: body.ref } : {}),
+            relations: body.relations,
+            ...(body.limitPerParent !== undefined
+              ? { limitPerParent: body.limitPerParent }
+              : {}),
+          });
+          const liveState =
+            config.getLiveState !== undefined
+              ? await config.getLiveState(ctx)
+              : undefined;
+
+          const payload: ExpandResponsePayload = {
+            entity: expandResult.entity,
+            relations: expandResult.relations,
+            items: expandResult.items,
+            sqlQueries: expandResult.sqlQueries,
+            ...(expandResult._talvyCard !== undefined
+              ? { card: expandResult._talvyCard }
+              : {}),
             ...(liveState !== undefined ? { state: { ...liveState } } : {}),
           };
           return NextResponse.json(payload);

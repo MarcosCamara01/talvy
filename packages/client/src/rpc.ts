@@ -10,11 +10,14 @@ import {
   TALVY_ROUTES,
   talvyActionResponseSchema,
   talvyErrorEnvelopeSchema,
+  talvyExpandResponseSchema,
   talvyQueryResponseSchema,
   talvyStateResponseSchema,
   type TalvyActionRequest,
   type TalvyActionResponse,
   type TalvyConfirmRequest,
+  type TalvyExpandRequest,
+  type TalvyExpandResponse,
   type TalvyQueryRequest,
   type TalvyQueryResponse,
   type TalvyRoutePath,
@@ -23,6 +26,7 @@ import {
 
 export interface TalvyClientTransport {
   query(req: TalvyQueryRequest): Promise<TalvyQueryResponse>;
+  expand?(req: TalvyExpandRequest): Promise<TalvyExpandResponse>;
   act(req: TalvyActionRequest): Promise<TalvyActionResponse>;
   confirm(req: TalvyConfirmRequest): Promise<TalvyActionResponse>;
   getState(): Promise<TalvyStateResponse>;
@@ -50,6 +54,14 @@ export interface TalvyActionInput {
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
+export interface TalvyExpandInput {
+  readonly entity: string;
+  readonly ids?: readonly EntityId[];
+  readonly ref?: string;
+  readonly relations: readonly string[];
+  readonly limitPerParent?: number;
+}
+
 export interface RecordLlmTurnInput {
   readonly inferences?: number;
   readonly tokens?: number;
@@ -60,6 +72,7 @@ export interface TalvyClient {
   readonly endpoint: string;
   query(entity: string, params?: Readonly<Record<string, unknown>>): Promise<TalvyQueryResponse>;
   query(request: TalvyQueryRequest): Promise<TalvyQueryResponse>;
+  expand(request: TalvyExpandInput): Promise<TalvyExpandResponse>;
   act(request: TalvyActionInput): Promise<TalvyActionResponse>;
   confirm(confirmationId: string): Promise<TalvyActionResponse>;
   confirm(request: TalvyConfirmRequest): Promise<TalvyActionResponse>;
@@ -217,6 +230,9 @@ function createHttpTransport(
     query(req) {
       return sendJson(TALVY_ROUTES.query, "POST", talvyQueryResponseSchema, req);
     },
+    expand(req) {
+      return sendJson(TALVY_ROUTES.expand, "POST", talvyExpandResponseSchema, req);
+    },
     act(req) {
       return sendJson(TALVY_ROUTES.action, "POST", talvyActionResponseSchema, req);
     },
@@ -226,6 +242,18 @@ function createHttpTransport(
     getState() {
       return sendJson(TALVY_ROUTES.state, "GET", talvyStateResponseSchema);
     },
+  };
+}
+
+function normalizeExpandRequest(input: TalvyExpandInput): TalvyExpandRequest {
+  return {
+    entity: input.entity,
+    ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
+    ...(input.ref !== undefined ? { ref: input.ref } : {}),
+    relations: [...input.relations],
+    ...(input.limitPerParent !== undefined
+      ? { limitPerParent: input.limitPerParent }
+      : {}),
   };
 }
 
@@ -346,6 +374,20 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     return validated;
   }
 
+  async function expand(input: TalvyExpandInput): Promise<TalvyExpandResponse> {
+    if (typeof transport.expand !== "function") {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        "Configured Talvy client transport does not implement expand()",
+      );
+    }
+    const request = normalizeExpandRequest(input);
+    const raw = await transport.expand(request);
+    const validated = parseBoundary(talvyExpandResponseSchema, raw, TALVY_ROUTES.expand);
+    recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
+    return validated;
+  }
+
   async function act(input: TalvyActionInput): Promise<TalvyActionResponse> {
     const request = normalizeActionRequest(input);
     const raw = await transport.act(request);
@@ -405,6 +447,7 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
   return {
     endpoint,
     query,
+    expand,
     act,
     confirm,
     getState,
