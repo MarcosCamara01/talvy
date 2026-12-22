@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
 import type {
   ActionRisk,
@@ -13,8 +14,12 @@ const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "aggregate"]);
 const DEFAULT_MAX_ROWS = 100;
 const DEFAULT_LIMIT_CAP = 20;
+const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
+const MAX_ITEMS_PER_PARENT_CAP = 100;
 
 export type OrderDirection = "asc" | "desc";
+
+export type RelationCardinality = "one" | "many";
 
 export interface OrderBySpec {
   readonly field: string;
@@ -68,10 +73,23 @@ export interface EntityLoadByIdsInput<TTx = unknown> {
   readonly tx?: TTx;
 }
 
+export interface EntityExpandInput {
+  readonly ctx: TalvyContext;
+  readonly parentIds: readonly EntityId[];
+  readonly relations: readonly string[];
+  readonly limitPerParent?: number;
+}
+
+export interface EntityExpandResult {
+  readonly expandedByParentId: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly sqlQueries: number;
+}
+
 export interface EntityAdapter<TRow, TTx = unknown> {
   select(input: EntitySelectInput): Promise<EntitySelectResult<TRow>>;
   loadByIds(input: EntityLoadByIdsInput<TTx>): Promise<readonly TRow[]>;
   transaction<TResult>(fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
+  expand?(input: EntityExpandInput): Promise<EntityExpandResult>;
 }
 
 export type GuardResult =
@@ -226,6 +244,18 @@ export interface CompiledAction<
 
 export interface RelationExposeConfig {
   readonly expose: readonly string[];
+  readonly lazy?: boolean;
+  readonly cardinality?: RelationCardinality;
+  readonly maxItemsPerParent?: number;
+}
+
+export interface CompiledRelationMetadata {
+  readonly name: string;
+  readonly expose: readonly string[];
+  readonly lazy: boolean;
+  readonly cardinality: RelationCardinality;
+  readonly maxItemsPerParent: number;
+  readonly itemSchema: z.ZodObject<z.ZodRawShape>;
 }
 
 export interface EntityConfig<
@@ -246,6 +276,7 @@ export interface EntityConfig<
   readonly defaultOrderBy?: OrderBySpec;
   readonly filters?: Readonly<Record<string, readonly FilterOperator[]>>;
   readonly description?: string;
+  readonly optimization?: OptimizationConfig;
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
@@ -263,6 +294,8 @@ export interface CompiledEntity<
   readonly keyKind: "string" | "number" | "integer";
   readonly expose: readonly string[];
   readonly relations: Readonly<Record<string, readonly string[]>>;
+  readonly relationMeta: Readonly<Record<string, CompiledRelationMetadata>>;
+  readonly lazyRelationNames: readonly string[];
   readonly maxRows: number;
   readonly defaultLimit: number;
   readonly defaultOrderBy: OrderBySpec;
@@ -278,11 +311,16 @@ export interface CompiledEntity<
   readonly actions: Readonly<Record<string, CompiledAction<TRow, TCtx, TTx>>>;
   readonly actionNames: readonly string[];
   readonly adapter: EntityAdapter<TRow, TTx>;
+  readonly optimization?: OptimizationConfig;
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
   readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
   parseRow(raw: unknown): Record<string, unknown>;
+  parseExpandedRelation(
+    relationName: string,
+    raw: unknown,
+  ): Record<string, unknown> | readonly Record<string, unknown>[] | null;
   parseFilter(input?: unknown): ParsedFilterQuery;
   parseAggregate(name?: string): AggregateSpec;
   parseOrderBy(raw?: string | OrderBySpec): OrderBySpec;
@@ -643,7 +681,21 @@ export function defineEntity<
   }
   const keyKind: "string" | "number" | "integer" = keyMetadata.kind;
 
+  if (
+    config.optimization?.maxResponseTokens !== undefined &&
+    (!Number.isInteger(config.optimization.maxResponseTokens) ||
+      config.optimization.maxResponseTokens < 1)
+  ) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" optimization.maxResponseTokens must be a positive integer`,
+    );
+  }
+
   const relationsMap: Record<string, readonly string[]> = {};
+  const relationMeta: Record<string, CompiledRelationMetadata> = {};
+  const lazyRelationNames: string[] = [];
+
   if (config.relations !== undefined) {
     for (const [relationName, relationConfig] of Object.entries(config.relations)) {
       if (!IDENTIFIER_PATTERN.test(relationName)) {
@@ -668,14 +720,6 @@ export function defineEntity<
         );
       }
 
-      const unwrappedRelation = unwrapSchema(rawRelationSchema, relationName);
-      if (!(unwrappedRelation.inner instanceof z.ZodObject)) {
-        throw new TalvyError(
-          "INVALID_ENTITY",
-          `Entity "${config.name}" relation "${relationName}" must be a nested ZodObject`,
-        );
-      }
-
       if (!Array.isArray(relationConfig.expose) || relationConfig.expose.length === 0) {
         throw new TalvyError(
           "INVALID_ENTITY",
@@ -683,8 +727,75 @@ export function defineEntity<
         );
       }
 
-      const relationShape: Readonly<Record<string, z.core.$ZodType>> =
-        unwrappedRelation.inner.shape;
+      const lazy = relationConfig.lazy ?? false;
+      if (typeof lazy !== "boolean") {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" relation "${relationName}" lazy must be a boolean`,
+        );
+      }
+
+      const cardinality: RelationCardinality = relationConfig.cardinality ?? "one";
+      if (cardinality !== "one" && cardinality !== "many") {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" relation "${relationName}" cardinality must be "one" or "many"`,
+        );
+      }
+
+      const maxItemsPerParent =
+        relationConfig.maxItemsPerParent ?? DEFAULT_MAX_ITEMS_PER_PARENT;
+      if (
+        !Number.isInteger(maxItemsPerParent) ||
+        maxItemsPerParent < 1 ||
+        maxItemsPerParent > MAX_ITEMS_PER_PARENT_CAP
+      ) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" relation "${relationName}" maxItemsPerParent must be an integer between 1 and ${MAX_ITEMS_PER_PARENT_CAP}`,
+        );
+      }
+
+      const unwrappedRelation = unwrapSchema(rawRelationSchema, relationName);
+      let relationShape: Readonly<Record<string, z.core.$ZodType>>;
+
+      switch (cardinality) {
+        case "one": {
+          if (!(unwrappedRelation.inner instanceof z.ZodObject)) {
+            throw new TalvyError(
+              "INVALID_ENTITY",
+              `Entity "${config.name}" relation "${relationName}" must be a nested ZodObject`,
+            );
+          }
+          relationShape = unwrappedRelation.inner.shape;
+          break;
+        }
+        case "many": {
+          if (!(unwrappedRelation.inner instanceof z.ZodArray)) {
+            throw new TalvyError(
+              "INVALID_ENTITY",
+              `Entity "${config.name}" relation "${relationName}" with cardinality "many" must be a ZodArray of ZodObject`,
+            );
+          }
+          const unwrappedItem = unwrapSchema(
+            unwrappedRelation.inner.element,
+            `${relationName}[]`,
+          );
+          if (!(unwrappedItem.inner instanceof z.ZodObject)) {
+            throw new TalvyError(
+              "INVALID_ENTITY",
+              `Entity "${config.name}" relation "${relationName}" with cardinality "many" must contain ZodObject items`,
+            );
+          }
+          relationShape = unwrappedItem.inner.shape;
+          break;
+        }
+        default: {
+          const _exhaustive: never = cardinality;
+          return _exhaustive;
+        }
+      }
+
       const exposedRelationShape: Record<string, z.core.$ZodType> = {};
       const exposedRelationFields = new Set<string>();
 
@@ -707,26 +818,32 @@ export function defineEntity<
         const path = `${relationName}.${relField}`;
         const unwrappedRelField = unwrapSchema(rawRelFieldSchema, path);
         const kind = inferFieldKind(unwrappedRelField.inner, path);
-        const metadata: FieldMetadata = {
-          path,
-          column: relField,
-          relationName,
-          kind,
-          allowedOps: defaultAllowedOpsForKind(kind),
-          schema: unwrappedRelField.inner,
-        };
 
         exposedRelationFields.add(relField);
         exposedRelationShape[relField] = rawRelFieldSchema;
-        fields[path] = metadata;
-        fieldList.push(metadata);
+
+        // Only "one" relations participate in flat base filters, orderBy, and aggregates to prevent SQL row multiplication.
+        if (cardinality === "one") {
+          const metadata: FieldMetadata = {
+            path,
+            column: relField,
+            relationName,
+            kind,
+            allowedOps: defaultAllowedOpsForKind(kind),
+            schema: unwrappedRelField.inner,
+          };
+          fields[path] = metadata;
+          fieldList.push(metadata);
+        }
       }
 
-      let prunedRelationSchema: z.ZodType = z.object(exposedRelationShape);
+      const itemSchema = z.object(exposedRelationShape);
+      let prunedRelationSchema: z.ZodType =
+        cardinality === "many" ? z.array(itemSchema) : itemSchema;
       if (unwrappedRelation.isNullable) {
         prunedRelationSchema = prunedRelationSchema.nullable();
       }
-      if (unwrappedRelation.isOptional) {
+      if (unwrappedRelation.isOptional || lazy) {
         prunedRelationSchema = prunedRelationSchema.optional();
       }
       if (unwrappedRelation.isReadonly) {
@@ -735,6 +852,17 @@ export function defineEntity<
 
       exposedShape[relationName] = prunedRelationSchema;
       relationsMap[relationName] = [...relationConfig.expose];
+      relationMeta[relationName] = {
+        name: relationName,
+        expose: [...relationConfig.expose],
+        lazy,
+        cardinality,
+        maxItemsPerParent,
+        itemSchema,
+      };
+      if (lazy) {
+        lazyRelationNames.push(relationName);
+      }
     }
   }
 
@@ -971,6 +1099,48 @@ export function defineEntity<
     return parsed.data;
   };
 
+  const parseExpandedRelation = (
+    relationName: string,
+    raw: unknown,
+  ): Record<string, unknown> | readonly Record<string, unknown>[] | null => {
+    const meta = getOwnProperty(relationMeta, relationName);
+    if (meta === undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Unknown relation "${relationName}" for entity "${config.name}"`,
+      );
+    }
+
+    switch (meta.cardinality) {
+      case "one": {
+        const parsed = meta.itemSchema.nullable().safeParse(raw);
+        if (!parsed.success) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
+            { details: parsed.error.issues },
+          );
+        }
+        return parsed.data;
+      }
+      case "many": {
+        const parsed = z.array(meta.itemSchema).safeParse(raw);
+        if (!parsed.success) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
+            { details: parsed.error.issues },
+          );
+        }
+        return parsed.data;
+      }
+      default: {
+        const _exhaustive: never = meta.cardinality;
+        return _exhaustive;
+      }
+    }
+  };
+
   const getPrimaryId = (row: Readonly<Record<string, unknown>>): EntityId => {
     const rawId = getOwnProperty(row, keyName);
     if (typeof rawId === "string" || typeof rawId === "number") {
@@ -989,6 +1159,8 @@ export function defineEntity<
     keyKind,
     expose: [...config.expose],
     relations: relationsMap,
+    relationMeta,
+    lazyRelationNames,
     maxRows,
     defaultLimit,
     defaultOrderBy,
@@ -1004,9 +1176,11 @@ export function defineEntity<
     actions: compiledActions,
     actionNames,
     adapter: config.adapter,
+    ...(config.optimization !== undefined ? { optimization: config.optimization } : {}),
     ...(config.compactPreview !== undefined ? { compactPreview: config.compactPreview } : {}),
     ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
     parseRow,
+    parseExpandedRelation,
     parseFilter,
     parseAggregate,
     parseOrderBy,

@@ -737,3 +737,253 @@ describe("client-safe error and protocol schemas", () => {
     expect(telemetry.zeroInferenceActions).toBe(3);
   });
 });
+
+describe("lazy relations, cardinality one/many, parseExpandedRelation, and expand tool", () => {
+  const reviewSchema = z.object({
+    id: z.number().int(),
+    rating: z.number().int(),
+    comment: z.string(),
+    authorEmail: z.string(),
+    moderationSecret: z.string(),
+  });
+
+  const productWithLazySchema = z.object({
+    id: z.number().int(),
+    name: z.string(),
+    price: z.number(),
+    supplier: supplierSchema.nullable(),
+    reviews: z.array(reviewSchema),
+  });
+
+  it("supports lazy one-to-one and one-to-many relations, metadata, and strict stripping", () => {
+    const entity = defineEntity({
+      name: "products",
+      schema: productWithLazySchema,
+      expose: ["id", "name", "price"],
+      relations: {
+        supplier: {
+          expose: ["name", "country"],
+          lazy: true,
+          cardinality: "one",
+        },
+        reviews: {
+          expose: ["id", "rating", "comment"],
+          lazy: true,
+          cardinality: "many",
+          maxItemsPerParent: 5,
+        },
+      },
+      optimization: {
+        maxResponseTokens: 1500,
+        deduplicate: true,
+      },
+      adapter: createStubAdapter(),
+    });
+
+    expect(entity.lazyRelationNames).toEqual(["supplier", "reviews"]);
+    expect(entity.relationMeta["supplier"]).toMatchObject({
+      name: "supplier",
+      expose: ["name", "country"],
+      lazy: true,
+      cardinality: "one",
+      maxItemsPerParent: 10,
+    });
+    expect(entity.relationMeta["reviews"]).toMatchObject({
+      name: "reviews",
+      expose: ["id", "rating", "comment"],
+      lazy: true,
+      cardinality: "many",
+      maxItemsPerParent: 5,
+    });
+    expect(entity.optimization).toEqual({
+      maxResponseTokens: 1500,
+      deduplicate: true,
+    });
+
+    // Omitted lazy relations must pass parseRow cleanly.
+    expect(
+      entity.parseRow({
+        id: 1,
+        name: "Keyboard",
+        price: 120,
+      }),
+    ).toEqual({
+      id: 1,
+      name: "Keyboard",
+      price: 120,
+    });
+
+    // "one" relation remains filterable/sortable; "many" relation must NOT enter flat filter/order/aggregate specs.
+    expect(entity.fields["supplier.name"]).toBeDefined();
+    expect(entity.filterRules["supplier_name"]).toBeDefined();
+    expect(entity.fields["reviews.rating"]).toBeUndefined();
+    expect(entity.filterRules["reviews_rating"]).toBeUndefined();
+    expect(entity.aggregateSpecs["sum_reviews.rating"]).toBeUndefined();
+    expect(() => entity.parseFilter({ reviews_rating_gte: 4 })).toThrow(TalvyError);
+    expect(() => entity.parseOrderBy("reviews.rating:desc")).toThrow(TalvyError);
+
+    // parseExpandedRelation strips unexposed child fields for both "one" and "many".
+    expect(
+      entity.parseExpandedRelation("supplier", {
+        id: 50,
+        name: "KeyCorp",
+        country: "DE",
+        rating: 4.9,
+        bankAccount: "SECRET",
+        secretMargin: 0.7,
+      }),
+    ).toEqual({
+      name: "KeyCorp",
+      country: "DE",
+    });
+    expect(entity.parseExpandedRelation("supplier", null)).toBeNull();
+
+    expect(
+      entity.parseExpandedRelation("reviews", [
+        {
+          id: 10,
+          rating: 5,
+          comment: "Solid switches",
+          authorEmail: "alice@example.com",
+          moderationSecret: "flagged=false",
+        },
+      ]),
+    ).toEqual([
+      {
+        id: 10,
+        rating: 5,
+        comment: "Solid switches",
+      },
+    ]);
+
+    expect(() => entity.parseExpandedRelation("reviews", { id: 10 })).toThrow(TalvyError);
+    expect(() => entity.parseExpandedRelation("unknownRel", [])).toThrow(TalvyError);
+  });
+
+  it("rejects invalid cardinality, maxItemsPerParent, and optimization values", () => {
+    expect(() =>
+      defineEntity({
+        name: "products",
+        schema: productWithLazySchema,
+        expose: ["id", "name"],
+        relations: {
+          supplier: {
+            expose: ["name"],
+            cardinality: "many",
+          },
+        },
+        adapter: createStubAdapter(),
+      }),
+    ).toThrow(TalvyError);
+
+    expect(() =>
+      defineEntity({
+        name: "products",
+        schema: productWithLazySchema,
+        expose: ["id", "name"],
+        relations: {
+          reviews: {
+            expose: ["id"],
+            cardinality: "one",
+          },
+        },
+        adapter: createStubAdapter(),
+      }),
+    ).toThrow(TalvyError);
+
+    for (const invalidCap of [0, -1, 101, 2.5]) {
+      expect(() =>
+        defineEntity({
+          name: "products",
+          schema: productWithLazySchema,
+          expose: ["id", "name"],
+          relations: {
+            reviews: {
+              expose: ["id"],
+              cardinality: "many",
+              maxItemsPerParent: invalidCap,
+            },
+          },
+          adapter: createStubAdapter(),
+        }),
+      ).toThrow(TalvyError);
+    }
+
+    expect(() =>
+      defineEntity({
+        name: "products",
+        schema: productWithLazySchema,
+        expose: ["id", "name"],
+        optimization: { maxResponseTokens: 0 },
+        adapter: createStubAdapter(),
+      }),
+    ).toThrow(TalvyError);
+  });
+
+  it("emits {entity}_expand descriptor only when lazy relations are declared", () => {
+    const eagerOnly = defineEntity({
+      name: "products",
+      schema: productWithLazySchema,
+      expose: ["id", "name"],
+      relations: {
+        supplier: { expose: ["name"], lazy: false },
+      },
+      adapter: createStubAdapter(),
+    });
+    expect(buildEntityToolDescriptors(eagerOnly).map((t) => t.name)).toEqual([
+      "products_select",
+    ]);
+
+    const withLazy = defineEntity({
+      name: "products",
+      schema: productWithLazySchema,
+      expose: ["id", "name"],
+      relations: {
+        supplier: { expose: ["name"], lazy: false },
+        reviews: { expose: ["id", "rating"], lazy: true, cardinality: "many" },
+      },
+      adapter: createStubAdapter(),
+    });
+
+    const descriptors = buildEntityToolDescriptors(withLazy);
+    expect(descriptors.map((t) => t.name)).toEqual(["products_select", "products_expand"]);
+    expect(descriptors.map((t) => t.kind)).toEqual(["select", "expand"]);
+
+    const expandTool = descriptors[1];
+    expect(expandTool).toBeDefined();
+    if (expandTool !== undefined) {
+      expect(expandTool.description).toContain("reviews");
+      expect(expandTool.description).toContain("ref");
+      expect(expandTool.description).toContain("ids");
+      expect(expandTool.jsonSchema["additionalProperties"]).toBe(false);
+
+      expect(
+        expandTool.inputSchema.parse({
+          ref: "ref_1",
+          relations: ["reviews"],
+          limitPerParent: 5,
+        }),
+      ).toEqual({
+        ref: "ref_1",
+        relations: ["reviews"],
+        limitPerParent: 5,
+      });
+
+      // Eager relation must not be allowed in expand tool input schema.
+      expect(() =>
+        expandTool.inputSchema.parse({
+          ids: [1],
+          relations: ["supplier"],
+        }),
+      ).toThrow();
+
+      expect(() =>
+        expandTool.inputSchema.parse({
+          ids: [1],
+          relations: ["reviews"],
+          limitPerParent: 101,
+        }),
+      ).toThrow();
+    }
+  });
+});

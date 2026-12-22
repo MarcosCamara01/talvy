@@ -590,3 +590,441 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
     expect(verifiedStage.kind).toBe("awaiting_human_confirmation");
   });
 });
+
+describe("createTalvyRuntime lazy relations, expand(), and security", () => {
+  const supplierSchema = z.object({
+    id: z.number().int(),
+    name: z.string(),
+    country: z.string(),
+    secretMargin: z.number(),
+  });
+
+  const reviewSchema = z.object({
+    id: z.number().int(),
+    rating: z.number().int(),
+    comment: z.string(),
+    authorEmail: z.string(),
+  });
+
+  const catalogSchema = z.object({
+    id: z.number().int(),
+    name: z.string(),
+    price: z.number(),
+    tenantId: z.string(),
+    supplier: supplierSchema.nullable(),
+    reviews: z.array(reviewSchema),
+  });
+
+  function createLazyFixture(options?: {
+    now?: () => number;
+    refTtlMs?: number;
+    maxResponseTokens?: number;
+  }) {
+    const dbProducts = [
+      { id: 1, name: "Keyboard", price: 120, tenantId: "tenant_acme" },
+      { id: 2, name: "Mouse", price: 85, tenantId: "tenant_acme" },
+      { id: 99, name: "Other Tenant Laptop", price: 1999, tenantId: "tenant_other" },
+    ];
+
+    const expandSpy = vi.fn(
+      async ({
+        parentIds,
+      }: {
+        readonly ctx: TalvyContext;
+        readonly parentIds: readonly (string | number)[];
+        readonly relations: readonly string[];
+        readonly limitPerParent?: number;
+      }) => {
+        const expandedByParentId: Record<string, Record<string, unknown>> = {};
+        for (const id of parentIds) {
+          if (id === 1) {
+            expandedByParentId["1"] = {
+              supplier: {
+                id: 10,
+                name: "KeyCorp",
+                country: "DE",
+                secretMargin: 0.72,
+              },
+              reviews: [
+                {
+                  id: 101,
+                  rating: 5,
+                  comment: "Excellent tactile feel",
+                  authorEmail: "alice@secret.internal",
+                },
+                {
+                  id: 102,
+                  rating: 4,
+                  comment: "Very sturdy build",
+                  authorEmail: "bob@secret.internal",
+                },
+                {
+                  id: 103,
+                  rating: 3,
+                  comment: "A bit loud",
+                  authorEmail: "carol@secret.internal",
+                },
+              ],
+            };
+          } else if (id === 2) {
+            expandedByParentId["2"] = {
+              supplier: null,
+              reviews: [
+                {
+                  id: 201,
+                  rating: 5,
+                  comment: "Super comfortable",
+                  authorEmail: "dan@secret.internal",
+                },
+              ],
+            };
+          }
+        }
+        return { expandedByParentId, sqlQueries: 2 };
+      },
+    );
+
+    const catalogEntity = defineEntity({
+      name: "catalog",
+      schema: catalogSchema,
+      expose: ["id", "name", "price"],
+      relations: {
+        supplier: {
+          expose: ["name", "country"],
+          lazy: true,
+          cardinality: "one",
+        },
+        reviews: {
+          expose: ["id", "rating", "comment"],
+          lazy: true,
+          cardinality: "many",
+          maxItemsPerParent: 2,
+        },
+      },
+      authorizeRead: (ctx) => ctx.roles.includes("buyer"),
+      adapter: {
+        async select({ ctx, limit }) {
+          const scoped = dbProducts
+            .filter((row) => row.tenantId === ctx.tenantId)
+            .slice(0, limit);
+          return {
+            rows: scoped,
+            ids: scoped.map((row) => row.id),
+            total: scoped.length,
+            sqlQueries: 1,
+          };
+        },
+        async loadByIds({ ctx, ids }) {
+          const idSet = new Set(ids);
+          return dbProducts.filter(
+            (row) => row.tenantId === ctx.tenantId && idSet.has(row.id),
+          );
+        },
+        async transaction(fn) {
+          return fn({ txId: "tx_cat" });
+        },
+        expand: expandSpy,
+      },
+      actions: {
+        touch: {
+          risk: "reversible",
+          authorize: ({ ctx }) => ctx.roles.includes("buyer"),
+          execute: async () => ({ touched: true }),
+        },
+      },
+    });
+
+    const store = createInMemoryTestStore(
+      options?.now !== undefined ? { now: options.now } : undefined,
+    );
+    const runtime = createTalvyRuntime({
+      entities: [catalogEntity],
+      store,
+      ...(options?.now !== undefined ? { now: options.now } : {}),
+      ...(options?.refTtlMs !== undefined ? { refTtlMs: options.refTtlMs } : {}),
+      ...(options?.maxResponseTokens !== undefined
+        ? { optimization: { maxResponseTokens: options.maxResponseTokens } }
+        : {}),
+    });
+
+    return { runtime, store, expandSpy };
+  }
+
+  it("advertises expandable relations on select and expands via ref and ids with strict child stripping", async () => {
+    const { runtime, expandSpy } = createLazyFixture();
+
+    expect(runtime.getToolDescriptors().map((d) => d.name)).toEqual([
+      "catalog_select",
+      "catalog_expand",
+      "catalog_apply_selection",
+      "catalog_commit",
+    ]);
+
+    const selectOut = await runtime.callTool(buyerCtx, "catalog_select", {});
+    expect("expandable" in selectOut && selectOut.expandable).toEqual(["supplier", "reviews"]);
+    if (!("ref" in selectOut) || selectOut.ref === undefined) {
+      throw new Error("Expected ref on select output");
+    }
+
+    const expandOut = await runtime.callTool(buyerCtx, "catalog_expand", {
+      ref: selectOut.ref,
+      relations: ["supplier", "reviews"],
+    });
+    expect("items" in expandOut).toBe(true);
+    if (!("items" in expandOut)) {
+      throw new Error("Expected ExpandToolResult");
+    }
+
+    expect(expandOut.entity).toBe("catalog");
+    expect(expandOut.relations).toEqual(["supplier", "reviews"]);
+    expect(expandOut.sqlQueries).toBe(2);
+    expect(expandOut.items).toEqual([
+      {
+        id: 1,
+        data: {
+          supplier: { name: "KeyCorp", country: "DE" },
+          // Capped to maxItemsPerParent: 2 and authorEmail stripped.
+          reviews: [
+            { id: 101, rating: 5, comment: "Excellent tactile feel" },
+            { id: 102, rating: 4, comment: "Very sturdy build" },
+          ],
+        },
+      },
+      {
+        id: 2,
+        data: {
+          supplier: null,
+          reviews: [{ id: 201, rating: 5, comment: "Super comfortable" }],
+        },
+      },
+    ]);
+    expect(expandSpy).toHaveBeenCalledTimes(1);
+
+    // Explicit ids + limitPerParent works as well.
+    const byIds = await runtime.expand(buyerCtx, "catalog", {
+      ids: [1],
+      relations: ["reviews"],
+      limitPerParent: 1,
+    });
+    expect(byIds.items).toEqual([
+      {
+        id: 1,
+        data: {
+          reviews: [{ id: 101, rating: 5, comment: "Excellent tactile feel" }],
+        },
+      },
+    ]);
+  });
+
+  it("enforces authorizeRead, parent scope re-verification via loadByIds, ref validity, and stale ref rejection", async () => {
+    let clock = 1_700_000_000_000;
+    const { runtime, expandSpy } = createLazyFixture({
+      now: () => clock,
+      refTtlMs: 10_000,
+    });
+
+    // Unauthorized caller
+    await expectTalvyErrorCode(
+      runtime.expand(guestCtx, "catalog", { ids: [1], relations: ["reviews"] }),
+      "FORBIDDEN",
+    );
+
+    // Cross-tenant parent ID 99 fails loadByIds scope re-verification before adapter.expand runs.
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { ids: [99], relations: ["reviews"] }),
+      "NOT_FOUND",
+    );
+    expect(expandSpy).not.toHaveBeenCalled();
+
+    // Both ref and ids or neither must fail.
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { ref: "ref_1", ids: [1], relations: ["reviews"] }),
+      "INVALID_INPUT",
+    );
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { relations: ["reviews"] }),
+      "INVALID_INPUT",
+    );
+
+    // Unknown ref fails.
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { ref: "ref_missing", relations: ["reviews"] }),
+      "UNKNOWN_REF",
+    );
+
+    // Stale ref after mutation fails with STALE_REF.
+    const query1 = await runtime.query(buyerCtx, "catalog", {});
+    const ref1 = query1.ref ?? "";
+    await runtime.executeAction(buyerCtx, "catalog", "touch", { ref: ref1 });
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { ref: ref1, relations: ["reviews"] }),
+      "STALE_REF",
+    );
+
+    // Expired ref fails with STALE_REF.
+    const query2 = await runtime.query(buyerCtx, "catalog", {});
+    const ref2 = query2.ref ?? "";
+    clock += 11_000;
+    await expectTalvyErrorCode(
+      runtime.expand(buyerCtx, "catalog", { ref: ref2, relations: ["reviews"] }),
+      "STALE_REF",
+    );
+    expect(expandSpy).not.toHaveBeenCalled();
+  });
+
+  it("applies maxResponseTokens budgeting to expand results", async () => {
+    const { runtime } = createLazyFixture({ maxResponseTokens: 45 });
+
+    const expanded = await runtime.expand(buyerCtx, "catalog", {
+      ids: [1, 2],
+      relations: ["supplier", "reviews"],
+    });
+
+    expect(expanded.items.length).toBeLessThan(2);
+    expect(expanded.truncated).toBeDefined();
+    expect(expanded.truncated?.totalIds).toBe(2);
+  });
+});
+
+describe("createTalvyRuntime epoch-scoped deduplication and response budgeting", () => {
+  it("deduplicates unchanged preview rows in the same epoch and resets after entity mutation or compaction", async () => {
+    const dbRows = [
+      { id: 1, name: "Mechanical Keyboard", category: "hardware", price: 120, stock: 5 },
+      { id: 2, name: "Ergonomic Mouse", category: "hardware", price: 85, stock: 10 },
+    ];
+
+    const createProductsEntity = () =>
+      defineEntity({
+        name: "products",
+        schema: z.object({
+          id: z.number().int(),
+          name: z.string(),
+          category: z.string(),
+          price: z.number(),
+          stock: z.number().int(),
+        }),
+        expose: ["id", "name", "category", "price", "stock"],
+        adapter: {
+          async select() {
+            const copy = dbRows.map((row) => ({ ...row }));
+            return {
+              rows: copy,
+              ids: copy.map((row) => row.id),
+              total: copy.length,
+              sqlQueries: 1,
+            };
+          },
+          async loadByIds({ ids }) {
+            const idSet = new Set(ids);
+            return dbRows.filter((row) => idSet.has(row.id)).map((row) => ({ ...row }));
+          },
+          async transaction(fn) {
+            return fn({ txId: "tx_1" });
+          },
+        },
+        actions: {
+          restock: {
+            risk: "reversible",
+            authorize: () => true,
+            execute: async () => ({ ok: true }),
+          },
+        },
+      });
+
+    const createNotesEntity = () =>
+      defineEntity({
+        name: "notes",
+        schema: z.object({ id: z.number().int(), text: z.string() }),
+        expose: ["id", "text"],
+        adapter: {
+          async select() {
+            return {
+              rows: [{ id: 1, text: "hello" }],
+              ids: [1],
+              total: 1,
+              sqlQueries: 1,
+            };
+          },
+          async loadByIds() {
+            return [{ id: 1, text: "hello" }];
+          },
+          async transaction(fn) {
+            return fn({ txId: "tx_2" });
+          },
+        },
+        actions: {
+          bump: {
+            risk: "reversible",
+            authorize: () => true,
+            execute: async () => ({ ok: true }),
+          },
+        },
+      });
+
+    const store = createInMemoryTestStore();
+    const runtimeA = createTalvyRuntime({
+      entities: [createProductsEntity(), createNotesEntity()],
+      store,
+      ledger: { compactionTurnInterval: 1 },
+      optimization: { deduplicate: true },
+    });
+
+    // First select: full preview rows returned.
+    const first = await runtimeA.callTool(buyerCtx, "products_select", {});
+    expect("preview" in first && first.preview).toEqual(dbRows);
+
+    // Second select on a brand-new runtime instance backed by the same SessionStore (proves zero in-RAM state).
+    const runtimeB = createTalvyRuntime({
+      entities: [createProductsEntity(), createNotesEntity()],
+      store,
+      ledger: { compactionTurnInterval: 1 },
+      optimization: { deduplicate: true },
+    });
+
+    // Change row 2 price in DB without a Talvy mutation: row 1 should dedup, row 2 should send full updated row.
+    const secondRow = dbRows[1];
+    if (secondRow !== undefined) {
+      secondRow.price = 99;
+    }
+
+    const second = await runtimeB.callTool(buyerCtx, "products_select", {});
+    expect("preview" in second && second.preview).toEqual([
+      { id: 1, _seen: true },
+      { id: 2, name: "Ergonomic Mouse", category: "hardware", price: 99, stock: 10 },
+    ]);
+    if ("_talvyCard" in second && second._talvyCard !== undefined) {
+      expect(second._talvyCard.rows).toHaveLength(2);
+      expect(second._talvyCard.rows[0]?.["name"]).toBe("Mechanical Keyboard");
+    }
+
+    // Mutating a different entity ("notes") must NOT clear "products" seen rows.
+    await runtimeB.executeAction(buyerCtx, "notes", "bump", { ids: [1] });
+    const afterOtherMutation = await runtimeB.callTool(buyerCtx, "products_select", {});
+    expect("preview" in afterOtherMutation && afterOtherMutation.preview).toEqual([
+      { id: 1, _seen: true },
+      { id: 2, _seen: true },
+    ]);
+
+    // Mutating "products" MUST reset deduplication for "products".
+    await runtimeB.executeAction(buyerCtx, "products", "restock", { ids: [1] });
+    const afterOwnMutation = await runtimeB.callTool(buyerCtx, "products_select", {});
+    expect("preview" in afterOwnMutation && afterOwnMutation.preview).toEqual(dbRows);
+
+    // Record a turn and compact into a new epoch; deduplication MUST reset across epochs.
+    await runtimeB.ledger.recordTurn({
+      key: buyerCtx,
+      userMessage: "list products",
+      assistantText: "Listed products.",
+    });
+    const built = await runtimeB.ledger.buildPrompt({
+      key: buyerCtx,
+      systemPrompt: "sys",
+      userMessage: "show again",
+    });
+    expect(built.compacted).toBe(true);
+    expect(built.epoch).toBe(1);
+
+    const afterCompaction = await runtimeB.callTool(buyerCtx, "products_select", {});
+    expect("preview" in afterCompaction && afterCompaction.preview).toEqual(dbRows);
+  });
+});

@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CompiledEntity } from "./entity.js";
 import type { TalvyContext } from "./types.js";
 
-export type TalvyToolKind = "select" | "apply_selection" | "commit";
+export type TalvyToolKind = "select" | "apply_selection" | "commit" | "expand";
 
 export interface TalvyToolDescriptor {
   readonly name: string;
@@ -64,6 +64,26 @@ export function buildEntityToolDescriptors<
     inputSchema: entity.filterSchema,
     jsonSchema: toCleanJsonSchema(entity.filterSchema),
   });
+
+  const [firstLazyRelation, ...restLazyRelations] = entity.lazyRelationNames;
+  if (firstLazyRelation !== undefined) {
+    const lazyRelationTuple: [string, ...string[]] = [firstLazyRelation, ...restLazyRelations];
+    const expandSchema = z.strictObject({
+      ref: z.string().min(1).exactOptional(),
+      ids: entity.idsSchema.exactOptional(),
+      relations: z.array(z.enum(lazyRelationTuple)).min(1),
+      limitPerParent: z.number().int().min(1).max(100).exactOptional(),
+    });
+
+    descriptors.push({
+      name: `${entity.name}_expand`,
+      entity: entity.name,
+      kind: "expand",
+      description: `Expand lazy relations (${entity.lazyRelationNames.join(", ")}) for "${entity.name}" records. Provide exactly one of "ref" or "ids".`,
+      inputSchema: expandSchema,
+      jsonSchema: toCleanJsonSchema(expandSchema),
+    });
+  }
 
   const [firstAction, ...restActions] = entity.actionNames;
   if (firstAction !== undefined) {
