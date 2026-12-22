@@ -645,3 +645,622 @@ describe("drizzleEntity adapter", () => {
     expect(row1AfterRollback[0]?.priceCents).toBe(2500);
   });
 });
+
+const scopedSuppliersTable = sqliteTable("scoped_suppliers", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  name: text("name").notNull(),
+  country: text("country").notNull(),
+  rating: real("rating").notNull(),
+  secretKickbackPct: real("secret_kickback_pct").notNull(),
+});
+
+const scopedProductsTable = sqliteTable("scoped_products", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  name: text("name").notNull(),
+  priceCents: integer("price_cents").notNull(),
+  supplierId: integer("supplier_id"),
+});
+
+const reviewsTable = sqliteTable("product_reviews", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  productId: integer("product_id").notNull(),
+  rating: integer("rating").notNull(),
+  comment: text("comment").notNull(),
+  reviewerEmail: text("reviewer_email").notNull(),
+});
+
+const scopedSupplierSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  name: z.string(),
+  country: z.string(),
+  rating: z.number(),
+  secretKickbackPct: z.number(),
+});
+
+const reviewSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  productId: z.number().int(),
+  rating: z.number().int(),
+  comment: z.string(),
+  reviewerEmail: z.string(),
+});
+
+const scopedProductSchema = z.object({
+  id: z.number().int(),
+  tenantId: z.string(),
+  name: z.string(),
+  priceCents: z.number().int(),
+  supplierId: z.number().int().nullable(),
+  supplier: scopedSupplierSchema.nullable(),
+  reviews: z.array(reviewSchema),
+});
+
+async function createV02TestFixture() {
+  const client = createClient({ url: ":memory:" });
+  openClients.push(client);
+
+  await client.execute(`
+    CREATE TABLE scoped_suppliers (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      country TEXT NOT NULL,
+      rating REAL NOT NULL,
+      secret_kickback_pct REAL NOT NULL
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE scoped_products (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      price_cents INTEGER NOT NULL,
+      supplier_id INTEGER
+    )
+  `);
+
+  await client.execute(`
+    CREATE TABLE product_reviews (
+      id INTEGER PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      product_id INTEGER NOT NULL,
+      rating INTEGER NOT NULL,
+      comment TEXT NOT NULL,
+      reviewer_email TEXT NOT NULL
+    )
+  `);
+
+  await ensureTalvySessionStoreSchema(client);
+
+  const sqlLog: string[] = [];
+  const db = drizzle(client, {
+    logger: {
+      logQuery(query) {
+        sqlLog.push(query);
+      },
+    },
+  });
+
+  await db.insert(scopedSuppliersTable).values([
+    {
+      id: 10,
+      tenantId: "tenant_acme",
+      name: "Nordic Parts",
+      country: "SE",
+      rating: 4.8,
+      secretKickbackPct: 12.5,
+    },
+    {
+      id: 20,
+      tenantId: "tenant_acme",
+      name: "Iberia Goods",
+      country: "ES",
+      rating: 4.2,
+      secretKickbackPct: 6.0,
+    },
+    {
+      id: 30,
+      tenantId: "tenant_globex",
+      name: "Globex Secret Vendor",
+      country: "US",
+      rating: 5.0,
+      secretKickbackPct: 25.0,
+    },
+  ]);
+
+  await db.insert(scopedProductsTable).values([
+    {
+      id: 1,
+      tenantId: "tenant_acme",
+      name: "Widget Alpha",
+      priceCents: 2500,
+      supplierId: 10,
+    },
+    {
+      id: 2,
+      tenantId: "tenant_acme",
+      name: "Widget Beta",
+      priceCents: 1500,
+      supplierId: 20,
+    },
+    {
+      id: 3,
+      tenantId: "tenant_acme",
+      name: "Widget CrossTenantRef",
+      priceCents: 3000,
+      supplierId: 30,
+    },
+    {
+      id: 4,
+      tenantId: "tenant_acme",
+      name: "Widget NoSupplier",
+      priceCents: 1000,
+      supplierId: null,
+    },
+    {
+      id: 5,
+      tenantId: "tenant_globex",
+      name: "Globex Prototype",
+      priceCents: 9900,
+      supplierId: 30,
+    },
+  ]);
+
+  await db.insert(reviewsTable).values([
+    {
+      id: 101,
+      tenantId: "tenant_acme",
+      productId: 1,
+      rating: 5,
+      comment: "Great build quality",
+      reviewerEmail: "alice@example.com",
+    },
+    {
+      id: 102,
+      tenantId: "tenant_acme",
+      productId: 1,
+      rating: 4,
+      comment: "Fast shipping",
+      reviewerEmail: "bob@example.com",
+    },
+    {
+      id: 103,
+      tenantId: "tenant_acme",
+      productId: 1,
+      rating: 5,
+      comment: "Works as expected",
+      reviewerEmail: "carol@example.com",
+    },
+    {
+      id: 104,
+      tenantId: "tenant_acme",
+      productId: 1,
+      rating: 3,
+      comment: "Packaging could improve",
+      reviewerEmail: "dave@example.com",
+    },
+    {
+      id: 105,
+      tenantId: "tenant_globex",
+      productId: 1,
+      rating: 1,
+      comment: "Cross-tenant review must never leak",
+      reviewerEmail: "spy@globex.com",
+    },
+    {
+      id: 201,
+      tenantId: "tenant_acme",
+      productId: 2,
+      rating: 4,
+      comment: "Solid value",
+      reviewerEmail: "eve@example.com",
+    },
+    {
+      id: 301,
+      tenantId: "tenant_globex",
+      productId: 3,
+      rating: 2,
+      comment: "Globex-only review on product 3",
+      reviewerEmail: "secret@globex.com",
+    },
+  ]);
+
+  sqlLog.length = 0;
+  const store = createDrizzleSessionStore(db);
+  return { client, db, store, sqlLog };
+}
+
+describe("drizzleEntity v0.2 lazy relations, per-relation scope, and batched expand", () => {
+  it("omits unreferenced lazy 'one' relations on select and dynamically joins when filtered, sorted, or aggregated", async () => {
+    const { db, store, sqlLog } = await createV02TestFixture();
+
+    const products = drizzleEntity({
+      name: "products",
+      db,
+      table: scopedProductsTable,
+      schema: scopedProductSchema,
+      expose: ["id", "name", "priceCents"],
+      relations: {
+        supplier: {
+          table: scopedSuppliersTable,
+          localKey: "supplierId",
+          lazy: true,
+          expose: ["id", "name", "country", "rating"],
+          scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+        },
+      },
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      optimization: { maxResponseTokens: 4000 },
+    });
+
+    expect(products.optimization).toEqual({ maxResponseTokens: 4000 });
+    expect(products.lazyRelationNames).toEqual(["supplier"]);
+
+    const runtime = createTalvyRuntime({ entities: [products], store });
+
+    // Unreferenced select omits supplier from SQL SELECT, JOIN, and hydrated rows
+    sqlLog.length = 0;
+    const baseRes = await runtime.query(acmeCtx, "products", { orderBy: "id:asc" });
+    expect(baseRes.sqlQueries).toBe(1);
+    expect(baseRes.card.ids).toEqual([1, 2, 3, 4]);
+    for (const row of baseRes.card.rows) {
+      expect(row["supplier"]).toBeUndefined();
+    }
+    const baseSelectSql = sqlLog.find((q) => q.includes("scoped_products"));
+    expect(baseSelectSql).toBeDefined();
+    expect(baseSelectSql?.toLowerCase()).not.toContain("join");
+    expect(baseSelectSql).not.toContain("__rel_supplier");
+    expect(baseSelectSql).not.toContain("secret_kickback_pct");
+
+    // Filtering by supplier_country dynamically joins supplier with per-relation scope
+    sqlLog.length = 0;
+    const byCountry = await runtime.query(acmeCtx, "products", {
+      supplier_country: "SE",
+      orderBy: "id:asc",
+    });
+    expect(byCountry.card.ids).toEqual([1]);
+    expect(byCountry.card.rows[0]?.["supplier"]).toEqual({
+      id: 10,
+      name: "Nordic Parts",
+      country: "SE",
+      rating: 4.8,
+    });
+    expect(byCountry.card.rows[0]?.["supplier"]).not.toHaveProperty("secretKickbackPct");
+    const countrySelectSql = sqlLog.find((q) => q.includes("scoped_products"));
+    expect(countrySelectSql?.toLowerCase()).toContain("left join");
+    expect(countrySelectSql).toContain("__rel_supplier");
+
+    // Filtering by Globex supplier country yields empty because per-relation scope blocks cross-tenant supplier
+    const crossTenantCountry = await runtime.query(acmeCtx, "products", {
+      supplier_country: "US",
+    });
+    expect(crossTenantCountry.card.ids).toEqual([]);
+
+    // Sorting by supplier.rating:desc dynamically joins supplier and respects relation scope
+    sqlLog.length = 0;
+    const sortedByRating = await runtime.query(acmeCtx, "products", {
+      orderBy: "supplier.rating:desc",
+    });
+    expect(sortedByRating.card.ids).toEqual([1, 2, 3, 4]);
+    expect(sortedByRating.card.rows[0]?.["supplier"]).toEqual({
+      id: 10,
+      name: "Nordic Parts",
+      country: "SE",
+      rating: 4.8,
+    });
+    expect(sortedByRating.card.rows[1]?.["supplier"]).toEqual({
+      id: 20,
+      name: "Iberia Goods",
+      country: "ES",
+      rating: 4.2,
+    });
+    expect(sortedByRating.card.rows[2]?.["supplier"]).toBeNull();
+    expect(sortedByRating.card.rows[3]?.["supplier"]).toBeNull();
+
+    // Aggregating over lazy relation field dynamically joins supplier in both select and window subquery
+    const avgRating = await runtime.query(acmeCtx, "products", {
+      aggregate: "avg_supplier.rating",
+      orderBy: "id:asc",
+    });
+    expect(avgRating.sqlQueries).toBe(2);
+    expect(avgRating.card.total).toBe(4.5);
+  });
+
+  it("enforces per-relation scope on eager LEFT JOIN, eager INNER JOIN, and expand() so cross-tenant rows never leak", async () => {
+    const { db, store, sqlLog } = await createV02TestFixture();
+
+    const eagerLeft = drizzleEntity({
+      name: "products_left_scoped",
+      db,
+      table: scopedProductsTable,
+      schema: scopedProductSchema,
+      expose: ["id", "name"],
+      relations: {
+        supplier: {
+          table: scopedSuppliersTable,
+          localKey: "supplierId",
+          join: "left",
+          expose: ["id", "name", "country"],
+          scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+        },
+      },
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    });
+
+    const eagerInner = drizzleEntity({
+      name: "products_inner_scoped",
+      db,
+      table: scopedProductsTable,
+      schema: scopedProductSchema,
+      expose: ["id", "name"],
+      relations: {
+        supplier: {
+          table: scopedSuppliersTable,
+          localKey: "supplierId",
+          join: "inner",
+          expose: ["id", "name", "country"],
+          scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+        },
+      },
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    });
+
+    const lazyOneWithoutTargetInExpose = drizzleEntity({
+      name: "products_lazy_one",
+      db,
+      table: scopedProductsTable,
+      schema: scopedProductSchema,
+      expose: ["id", "name"],
+      relations: {
+        supplier: {
+          table: scopedSuppliersTable,
+          localKey: "supplierId",
+          lazy: true,
+          expose: ["name", "country"],
+          scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+        },
+      },
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    });
+
+    const runtime = createTalvyRuntime({
+      entities: [eagerLeft, eagerInner, lazyOneWithoutTargetInExpose],
+      store,
+    });
+
+    // Eager LEFT JOIN: product 3 (referencing globex supplier 30) remains visible with supplier: null
+    const leftRes = await runtime.query(acmeCtx, "products_left_scoped", {
+      orderBy: "id:asc",
+    });
+    expect(leftRes.card.ids).toEqual([1, 2, 3, 4]);
+    expect(leftRes.card.rows[0]?.["supplier"]).toEqual({
+      id: 10,
+      name: "Nordic Parts",
+      country: "SE",
+    });
+    expect(leftRes.card.rows[1]?.["supplier"]).toEqual({
+      id: 20,
+      name: "Iberia Goods",
+      country: "ES",
+    });
+    expect(leftRes.card.rows[2]?.["supplier"]).toBeNull();
+    expect(leftRes.card.rows[3]?.["supplier"]).toBeNull();
+
+    // Eager INNER JOIN: product 3 (cross-tenant supplier) and product 4 (null supplier) are excluded
+    const innerRes = await runtime.query(acmeCtx, "products_inner_scoped", {
+      orderBy: "id:asc",
+    });
+    expect(innerRes.card.ids).toEqual([1, 2]);
+
+    // Batched expand() on lazy "one" relation enforces relation scope and strips internal __fk key
+    sqlLog.length = 0;
+    const expandRes = await runtime.expand(acmeCtx, "products_lazy_one", {
+      ids: [1, 2, 3, 4],
+      relations: ["supplier"],
+    });
+    expect(expandRes.sqlQueries).toBe(2);
+    expect(expandRes.items).toEqual([
+      { id: 1, data: { supplier: { name: "Nordic Parts", country: "SE" } } },
+      { id: 2, data: { supplier: { name: "Iberia Goods", country: "ES" } } },
+      { id: 3, data: { supplier: null } },
+      { id: 4, data: { supplier: null } },
+    ]);
+    for (const item of expandRes.items) {
+      const sup = item.data["supplier"];
+      if (sup !== null && typeof sup === "object") {
+        expect(sup).not.toHaveProperty("id");
+        expect(sup).not.toHaveProperty("__fk");
+        expect(sup).not.toHaveProperty("secretKickbackPct");
+      }
+    }
+    const supplierExpandSql = sqlLog.find((q) => q.includes("scoped_suppliers"));
+    expect(supplierExpandSql).toBeDefined();
+    expect(supplierExpandSql).not.toContain("secret_kickback_pct");
+  });
+
+  it("supports 1:N lazy 'many' relations with 1 batched expand query, caps, scope, and zero private column leakage", async () => {
+    const { db, store, sqlLog } = await createV02TestFixture();
+
+    // Rejects cardinality "many" with lazy: false
+    expect(() =>
+      drizzleEntity({
+        name: "bad_eager_many",
+        db,
+        table: scopedProductsTable,
+        schema: scopedProductSchema,
+        expose: ["id", "name"],
+        relations: {
+          reviews: {
+            table: reviewsTable,
+            localKey: "id",
+            targetKey: "productId",
+            cardinality: "many",
+            lazy: false,
+            expose: ["id", "rating"],
+          },
+        },
+      }),
+    ).toThrowError(TalvyError);
+
+    // Rejects cardinality "many" without explicit targetKey
+    expect(() =>
+      drizzleEntity({
+        name: "bad_many_no_target_key",
+        db,
+        table: scopedProductsTable,
+        schema: scopedProductSchema,
+        expose: ["id", "name"],
+        relations: {
+          reviews: {
+            table: reviewsTable,
+            localKey: "id",
+            cardinality: "many",
+            expose: ["id", "rating"],
+          },
+        },
+      }),
+    ).toThrowError(TalvyError);
+
+    const products = drizzleEntity({
+      name: "products",
+      db,
+      table: scopedProductsTable,
+      schema: scopedProductSchema,
+      expose: ["id", "name", "priceCents"],
+      relations: {
+        reviews: {
+          table: reviewsTable,
+          localKey: "id",
+          targetKey: "productId",
+          cardinality: "many",
+          maxItemsPerParent: 3,
+          expose: ["id", "rating", "comment"],
+          scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+        },
+      },
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    });
+
+    // cardinality "many" defaults lazy to true
+    expect(products.lazyRelationNames).toEqual(["reviews"]);
+    expect(products.relationMeta["reviews"]?.lazy).toBe(true);
+    expect(products.relationMeta["reviews"]?.cardinality).toBe("many");
+    expect(products.relationMeta["reviews"]?.maxItemsPerParent).toBe(3);
+
+    const runtime = createTalvyRuntime({ entities: [products], store });
+
+    // select tool returns expandable: ["reviews"] with 1 SQL query and omits reviews from rows
+    sqlLog.length = 0;
+    const selectOut = await runtime.callTool(acmeCtx, "products_select", {
+      orderBy: "id:asc",
+    });
+    if (!("expandable" in selectOut)) {
+      throw new Error("Expected SelectToolResult with expandable field");
+    }
+    expect(selectOut.expandable).toEqual(["reviews"]);
+    expect(selectOut.ids).toEqual([1, 2, 3, 4]);
+    expect(selectOut.ref).toBeDefined();
+    for (const row of selectOut._talvyCard.rows) {
+      expect(row["reviews"]).toBeUndefined();
+    }
+    const productSelectSqls = sqlLog.filter((q) => q.includes("scoped_products"));
+    expect(productSelectSqls).toHaveLength(1);
+    expect(sqlLog.some((q) => q.includes("product_reviews"))).toBe(false);
+
+    // Batched expand() via ref executes 1 SQL query for all 4 parentIds (zero N+1)
+    sqlLog.length = 0;
+    const expandRes = await runtime.expand(acmeCtx, "products", {
+      ref: selectOut.ref ?? "",
+      relations: ["reviews"],
+    });
+    expect(expandRes.sqlQueries).toBe(1);
+
+    const reviewExpandSqls = sqlLog.filter((q) => q.includes("product_reviews"));
+    expect(reviewExpandSqls).toHaveLength(1);
+    expect(reviewExpandSqls[0]).not.toContain("reviewer_email");
+
+    // Product 1 has 4 acme reviews + 1 globex review -> capped at maxItemsPerParent (3), deterministic order by id
+    expect(expandRes.items).toEqual([
+      {
+        id: 1,
+        data: {
+          reviews: [
+            { id: 101, rating: 5, comment: "Great build quality" },
+            { id: 102, rating: 4, comment: "Fast shipping" },
+            { id: 103, rating: 5, comment: "Works as expected" },
+          ],
+        },
+      },
+      {
+        id: 2,
+        data: {
+          reviews: [{ id: 201, rating: 4, comment: "Solid value" }],
+        },
+      },
+      {
+        id: 3,
+        data: {
+          reviews: [],
+        },
+      },
+      {
+        id: 4,
+        data: {
+          reviews: [],
+        },
+      },
+    ]);
+
+    for (const item of expandRes.items) {
+      const reviews = item.data["reviews"];
+      expect(Array.isArray(reviews)).toBe(true);
+      if (Array.isArray(reviews)) {
+        for (const rev of reviews) {
+          expect(rev).not.toHaveProperty("reviewerEmail");
+          expect(rev).not.toHaveProperty("tenantId");
+          expect(rev).not.toHaveProperty("productId");
+          expect(rev).not.toHaveProperty("__fk");
+        }
+      }
+    }
+
+    // limitPerParent: 2 caps each parent below maxItemsPerParent
+    const limitedExpand = await runtime.expand(acmeCtx, "products", {
+      ids: [1, 2],
+      relations: ["reviews"],
+      limitPerParent: 2,
+    });
+    expect(limitedExpand.sqlQueries).toBe(1);
+    expect(limitedExpand.items[0]?.data["reviews"]).toEqual([
+      { id: 101, rating: 5, comment: "Great build quality" },
+      { id: 102, rating: 4, comment: "Fast shipping" },
+    ]);
+
+    // limitPerParent larger than maxItemsPerParent (3) is still capped at maxItemsPerParent
+    const overLimitExpand = await runtime.expand(acmeCtx, "products", {
+      ids: [1],
+      relations: ["reviews"],
+      limitPerParent: 10,
+    });
+    expect(overLimitExpand.sqlQueries).toBe(1);
+    expect(overLimitExpand.items[0]?.data["reviews"]).toEqual([
+      { id: 101, rating: 5, comment: "Great build quality" },
+      { id: 102, rating: 4, comment: "Fast shipping" },
+      { id: 103, rating: 5, comment: "Works as expected" },
+    ]);
+
+    // Empty parentIds returns empty map with 0 SQL queries
+    const emptyExpand = await products.adapter.expand?.({
+      ctx: acmeCtx,
+      parentIds: [],
+      relations: ["reviews"],
+    });
+    expect(emptyExpand).toEqual({ expandedByParentId: {}, sqlQueries: 0 });
+  });
+});
