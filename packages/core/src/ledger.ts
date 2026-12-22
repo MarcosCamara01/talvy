@@ -59,6 +59,7 @@ export interface BuildPromptInput {
 export interface BuiltPrompt {
   readonly system: string;
   readonly messages: readonly PromptMessage[];
+  readonly renderedUserMessage: string;
   readonly epoch: number;
   readonly nextTurn: number;
   readonly compacted: boolean;
@@ -77,6 +78,7 @@ export interface LedgerToolCallInput {
 export interface RecordTurnInput {
   readonly key: SessionKey;
   readonly userMessage: string;
+  readonly renderedUserMessage?: string;
   readonly assistantText: string;
   readonly toolCalls?: readonly LedgerToolCallInput[];
   readonly estimatedTokens?: number;
@@ -212,6 +214,13 @@ function formatUiEventForPrompt(
   };
 }
 
+function safeJsonForXmlTag(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026");
+}
+
 function formatUserMessageWithUiEvents(
   events: readonly UiEventRecord[],
   userMessage: string,
@@ -221,11 +230,11 @@ function formatUserMessageWithUiEvents(
     return userMessage;
   }
   const compactEvents = events.map((event) => formatUiEventForPrompt(event, maxChars));
-  return `${UI_EVENTS_OPEN_TAG}\n${JSON.stringify(compactEvents)}\n${UI_EVENTS_CLOSE_TAG}\n\n${userMessage}`;
+  return `${UI_EVENTS_OPEN_TAG}\n${safeJsonForXmlTag(compactEvents)}\n${UI_EVENTS_CLOSE_TAG}\n\n${userMessage}`;
 }
 
 function formatMilestoneBlock(milestone: LedgerSnapshot): string {
-  return `${SESSION_LEDGER_OPEN_TAG}\n${JSON.stringify(milestone)}\n${SESSION_LEDGER_CLOSE_TAG}`;
+  return `${SESSION_LEDGER_OPEN_TAG}\n${safeJsonForXmlTag(milestone)}\n${SESSION_LEDGER_CLOSE_TAG}`;
 }
 
 function formatToolSummary(toolCall: LedgerToolCallInput, maxChars: number): string {
@@ -377,6 +386,7 @@ export function createLedger(store: SessionStore, config?: LedgerConfig): Sessio
     return {
       system: input.systemPrompt,
       messages,
+      renderedUserMessage: newestUserContent,
       epoch: session.currentEpoch,
       nextTurn,
       compacted,
@@ -388,21 +398,24 @@ export function createLedger(store: SessionStore, config?: LedgerConfig): Sessio
     const session = await store.getOrCreateSession(input.key);
     const turn = session.currentTurn + 1;
 
-    // Replay any UI events consumed during buildPrompt for this turn so stored history matches the sent prefix byte-for-byte.
-    let storedUserContent = input.userMessage;
-    if (!storedUserContent.startsWith(UI_EVENTS_OPEN_TAG)) {
+    // Prefer the exact renderedUserMessage returned by buildPrompt so stored history matches the sent KV prefix byte-for-byte without sniffing user text.
+    let storedUserContent: string;
+    if (input.renderedUserMessage !== undefined) {
+      storedUserContent = input.renderedUserMessage;
+    } else {
       const recentEvents = await store.listRecentUiEvents(
         input.key,
-        Math.max(resolved.maxUiEvents, 100),
+        Math.max(resolved.maxUiEvents, 1000),
       );
       const turnEvents = recentEvents.filter((event) => event.consumedAtTurn === turn);
-      if (turnEvents.length > 0) {
-        storedUserContent = formatUserMessageWithUiEvents(
-          turnEvents,
-          storedUserContent,
-          resolved.maxPreviewChars,
-        );
-      }
+      storedUserContent =
+        turnEvents.length > 0
+          ? formatUserMessageWithUiEvents(
+              turnEvents,
+              input.userMessage,
+              resolved.maxPreviewChars,
+            )
+          : input.userMessage;
     }
 
     let totalChars = storedUserContent.length + input.assistantText.length;

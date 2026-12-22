@@ -245,6 +245,29 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
       expect(tagResult.ids).toEqual([101, 102]);
     }
 
+    // Because markTagged changed order 102 after cancelOrders was staged, confirming the old confirmation fails integrity check.
+    await expect(
+      runtime2.confirmAction(sessionACtx, confirmationId),
+    ).rejects.toSatisfy(
+      (err: unknown) => isTalvyError(err) && err.code === "CONFIRMATION_INVALID",
+    );
+
+    // Stage a fresh confirmation on runtime1 against the current row state, then confirm it on runtime2.
+    const freshStaged = await runtime1.executeAction(
+      sessionACtx,
+      "orders",
+      "cancelOrders",
+      {
+        ids: [102],
+        params: { reason: "Customer requested cancellation after review" },
+      },
+      { actor: "agent" },
+    );
+    if (freshStaged.status !== "awaiting_human_confirmation") {
+      throw new Error("Expected fresh awaiting_human_confirmation");
+    }
+    const freshConfirmationId = freshStaged.confirmation.confirmationId;
+
     // Because markTagged invalidated refs for "orders", reusing savedRef fails with STALE_REF
     await expect(
       runtime2.executeAction(
@@ -258,11 +281,11 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
 
     for (const foreignCtx of [sessionBCtx, otherUserCtx, otherTenantCtx]) {
       await expect(
-        runtime2.confirmAction(foreignCtx, confirmationId),
+        runtime2.confirmAction(foreignCtx, freshConfirmationId),
       ).rejects.toSatisfy((err: unknown) => isTalvyError(err) && err.code === "NOT_FOUND");
     }
 
-    const confirmed = await runtime2.confirmAction(sessionACtx, confirmationId);
+    const confirmed = await runtime2.confirmAction(sessionACtx, freshConfirmationId);
     expect(confirmed.status).toBe("executed");
     if (confirmed.status === "executed") {
       expect(confirmed.ids).toEqual([102]);
@@ -276,7 +299,7 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
     expect(row102[0]?.status).toBe("cancelled");
 
     await expect(
-      runtime2.confirmAction(sessionACtx, confirmationId),
+      runtime2.confirmAction(sessionACtx, freshConfirmationId),
     ).rejects.toSatisfy(
       (err: unknown) => isTalvyError(err) && err.code === "CONFIRMATION_CONSUMED",
     );
@@ -383,5 +406,43 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
     expect(nextPrompt.messages[1]?.content).toContain(
       '<talvy_session_ledger untrusted="true">',
     );
+  });
+
+  it("allows only one winner when two concurrent confirmAction calls race", async () => {
+    const { db } = await createSharedDb();
+    const runtime = buildRuntimeInstance(db, () => Date.now());
+
+    const staged = await runtime.executeAction(
+      sessionACtx,
+      "orders",
+      "cancelOrders",
+      { ids: [101], params: { reason: "Concurrent race check" } },
+      { actor: "agent" },
+    );
+    if (staged.status !== "awaiting_human_confirmation") {
+      throw new Error("Expected staged confirmation");
+    }
+
+    const confirmationId = staged.confirmation.confirmationId;
+    const outcomes = await Promise.allSettled([
+      runtime.confirmAction(sessionACtx, confirmationId),
+      runtime.confirmAction(sessionACtx, confirmationId),
+    ]);
+
+    const fulfilled = outcomes.filter((o) => o.status === "fulfilled");
+    const rejected = outcomes.filter((o) => o.status === "rejected");
+
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    if (rejected[0]?.status === "rejected") {
+      const reason = rejected[0].reason;
+      const code = isTalvyError(reason) ? reason.code : String(reason);
+      expect(["CONFIRMATION_CONSUMED", "CONFIRMATION_INVALID"]).toContain(code);
+    }
+
+    const mutations = await runtime.store.listLedgerEntries(sessionACtx, {
+      kind: "mutation",
+    });
+    expect(mutations).toHaveLength(1);
   });
 });

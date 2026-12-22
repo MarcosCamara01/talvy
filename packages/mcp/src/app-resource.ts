@@ -621,6 +621,9 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       }
 
       window.addEventListener("message", function (event) {
+        if (window.parent && window.parent !== window && event.source !== window.parent) {
+          return;
+        }
         var msg = event.data;
         if (!isRecord(msg) || msg.jsonrpc !== "2.0") {
           return;

@@ -3,6 +3,7 @@ import {
   commitAssistantTurn,
   extractToolCallsFromSteps,
   talvyToAiTools,
+  verifyAiSdkResult,
 } from "@talvy/ai-sdk";
 import type { LedgerToolCallInput } from "@talvy/core";
 import { stepCountIs, streamText } from "ai";
@@ -146,7 +147,8 @@ export async function POST(req: Request): Promise<Response> {
   });
   const tools = talvyToAiTools({ runtime: talvyRuntime, ctx });
 
-  // Use the deterministic mock model when TALVY_MOCK_LLM=1 or no external provider key is configured.
+  // This example uses the deterministic mock LanguageModel by default so local runs and Playwright E2E require no API keys.
+  // Replace createStoreMockModel() with any Vercel AI SDK provider model (such as openai("gpt-4o-mini")) for live LLM inference.
   const model = createStoreMockModel();
 
   const result = streamText({
@@ -157,6 +159,10 @@ export async function POST(req: Request): Promise<Response> {
     stopWhen: stepCountIs(4),
     onFinish: async (event) => {
       const extracted = extractToolCallsFromSteps(event.steps);
+      verifyAiSdkResult({
+        steps: event.steps,
+        expectedWriteTools: ["cartItems_commit", "cartItems_apply_selection"],
+      });
       const toolCalls: readonly LedgerToolCallInput[] = extracted.map((call) => ({
         toolName: call.toolName,
         args: call.args,
@@ -168,6 +174,7 @@ export async function POST(req: Request): Promise<Response> {
         runtime: talvyRuntime,
         ctx,
         userMessage,
+        renderedUserMessage: prompt.renderedUserMessage,
         assistantText: event.text,
         toolCalls,
       });

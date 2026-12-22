@@ -48,7 +48,6 @@ export interface TalvyActionInput {
   readonly ids?: readonly EntityId[];
   readonly ref?: string;
   readonly params?: Readonly<Record<string, unknown>>;
-  readonly confirmed?: boolean;
 }
 
 export interface RecordLlmTurnInput {
@@ -251,7 +250,6 @@ function normalizeActionRequest(input: TalvyActionInput): TalvyActionRequest {
     ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
     ...(input.ref !== undefined ? { ref: input.ref } : {}),
     ...(input.params !== undefined ? { params: { ...input.params } } : {}),
-    ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
   };
 }
 

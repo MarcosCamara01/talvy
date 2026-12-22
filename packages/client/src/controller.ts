@@ -15,7 +15,6 @@ export interface CardActionInput {
   readonly ids?: readonly EntityId[];
   readonly ref?: string;
   readonly params?: Readonly<Record<string, unknown>>;
-  readonly confirmed?: boolean;
 }
 
 export interface CardControllerOptions<TRow> {
@@ -209,7 +208,6 @@ function createCardControllerInternal<TRow>(
       ...(input.ids !== undefined ? { ids: input.ids } : {}),
       ...(input.ref !== undefined ? { ref: input.ref } : {}),
       ...(input.params !== undefined ? { params: input.params } : {}),
-      ...(input.confirmed !== undefined ? { confirmed: input.confirmed } : {}),
     };
 
     startRequest();

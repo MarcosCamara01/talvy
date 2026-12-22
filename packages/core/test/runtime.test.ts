@@ -498,6 +498,34 @@ describe("createTalvyRuntime two-tier irreversible confirmation and security", (
 
     expect(checkoutExecuteSpy).not.toHaveBeenCalled();
   });
+
+  it("rejects confirmation when approved row state changes after staging and stages even for human actor", async () => {
+    const { runtime, rows, checkoutExecuteSpy } = createFixture();
+
+    const stagedByHuman = await runtime.executeAction(
+      buyerCtx,
+      "products",
+      "checkout",
+      { ids: [1] },
+      { actor: "human" },
+    );
+    expect(stagedByHuman.status).toBe("awaiting_human_confirmation");
+    if (stagedByHuman.status !== "awaiting_human_confirmation") {
+      throw new Error("Expected staged confirmation");
+    }
+    expect(stagedByHuman.card?.query).toEqual({});
+
+    const row1 = rows[0];
+    if (row1 !== undefined) {
+      row1.price = 999;
+    }
+
+    await expectTalvyErrorCode(
+      runtime.confirmAction(buyerCtx, stagedByHuman.confirmation.confirmationId),
+      "CONFIRMATION_INVALID",
+    );
+    expect(checkoutExecuteSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("createTalvyRuntime tool dispatch and deterministic descriptors", () => {

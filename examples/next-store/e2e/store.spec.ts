@@ -5,7 +5,9 @@ const FORBIDDEN_PRIVATE_TOKENS = [
   "internalCostMargin",
   "contactEmail",
   "wholesale@nordic-acoustics.internal",
-  "orders@alpine-keyboards.internal",
+  "procurement@alpine-keyboards.internal",
+  "supply@craftdesk-studio.internal",
+  "partner@signalworks-labs.internal",
 ];
 
 function assertNoPrivateLeak(payload: string, source: string): void {
@@ -25,16 +27,21 @@ test.describe("Talvy Store E2E", () => {
   }) => {
     const networkPayloads: Array<{ readonly url: string; readonly body: string }> =
       [];
+    const pendingPayloadReads: Promise<void>[] = [];
 
-    page.on("response", async (response) => {
+    page.on("response", (response) => {
       const url = response.url();
       if (url.includes("/api/talvy") || url.includes("/api/chat") || url.includes("/api/mcp")) {
-        try {
-          const text = await response.text();
-          networkPayloads.push({ url, body: text });
-        } catch {
-          // Ignore unreadable body streams on aborted responses.
-        }
+        pendingPayloadReads.push(
+          response
+            .text()
+            .then((text) => {
+              networkPayloads.push({ url, body: text });
+            })
+            .catch(() => {
+              // Ignore unreadable body streams on aborted responses.
+            }),
+        );
       }
     });
 
@@ -110,6 +117,29 @@ test.describe("Talvy Store E2E", () => {
     });
     expect(unauthMcpRes.status()).toBe(401);
 
+    const sessionBadgeText = (await page.getByTestId("session-status").textContent()) ?? "";
+    const currentUserId = sessionBadgeText.replace("Signed in as", "").trim();
+    expect(currentUserId.length).toBeGreaterThan(0);
+
+    const sameUserOtherSessionRes = await request.post(`${baseURL}/api/session`, {
+      data: { userId: currentUserId },
+    });
+    expect(sameUserOtherSessionRes.status()).toBe(200);
+    const sameUserOtherCookie = sameUserOtherSessionRes.headers()["set-cookie"] ?? "";
+    expect(sameUserOtherCookie).toContain("talvy_session=");
+
+    const sameUserCrossSessionConfirmRes = await request.post(
+      `${baseURL}/api/talvy/confirm`,
+      {
+        headers: {
+          cookie: sameUserOtherCookie.split(";")[0] ?? "",
+          "content-type": "application/json",
+        },
+        data: { confirmationId },
+      },
+    );
+    expect([403, 404]).toContain(sameUserCrossSessionConfirmRes.status());
+
     const bobSessionRes = await request.post(`${baseURL}/api/session`, {
       data: { userId: "buyer_bob" },
     });
@@ -184,6 +214,8 @@ test.describe("Talvy Store E2E", () => {
     expect(mcpBody).toContain("ui://talvy/entity/products");
     assertNoPrivateLeak(mcpBody, "/api/mcp");
 
+    await Promise.all(pendingPayloadReads);
+    expect(networkPayloads.length).toBeGreaterThan(0);
     const domText = (await page.locator("body").textContent()) ?? "";
     assertNoPrivateLeak(domText, "DOM");
     for (const captured of networkPayloads) {

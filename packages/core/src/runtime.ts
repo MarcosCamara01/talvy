@@ -100,7 +100,6 @@ export interface ExecuteActionInput {
 export interface ExecuteActionOptions {
   readonly actor?: ExecutionActor;
   readonly recordUiEvent?: boolean;
-  readonly confirmed?: boolean;
 }
 
 export interface SelectToolResult {
@@ -508,9 +507,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const actor: ExecutionActor = options?.actor ?? "agent";
-    const mustStageConfirmation =
-      compiledAction.risk === "irreversible" &&
-      (actor === "agent" || options?.confirmed !== true);
+    const mustStageConfirmation = compiledAction.risk === "irreversible";
 
     if (mustStageConfirmation) {
       const payloadHash = await computePayloadHash({
@@ -518,6 +515,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         action: compiledAction.name,
         ids,
         params,
+        rows,
       });
       const summary =
         compiledAction.summarize !== undefined
@@ -547,7 +545,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       const card: CardDescriptor = {
         kind: "talvy_card",
         entity: entity.name,
-        query: { action: compiledAction.name, ids },
+        query: {},
         rows,
         ids,
         total: null,
@@ -657,8 +655,103 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     confirmationId: string,
   ): Promise<ActionExecutionResult> => {
     const key = toSessionKey(ctx);
-    const consumed = await store.consumeConfirmation(key, confirmationId, now());
+    const currentMs = now();
+    const existing = await store.getConfirmation(key, confirmationId);
+    if (existing === null) {
+      throw new TalvyError(
+        "NOT_FOUND",
+        `Confirmation "${confirmationId}" was not found`,
+      );
+    }
+    if (existing.status === "consumed") {
+      throw new TalvyError(
+        "CONFIRMATION_CONSUMED",
+        `Confirmation "${confirmationId}" has already been consumed`,
+      );
+    }
+    if (existing.status === "cancelled") {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Confirmation "${confirmationId}" was cancelled`,
+      );
+    }
+    if (existing.status === "expired" || existing.expiresAt <= currentMs) {
+      await store.consumeConfirmation(key, confirmationId, currentMs);
+      throw new TalvyError(
+        "CONFIRMATION_EXPIRED",
+        `Confirmation "${confirmationId}" has expired`,
+      );
+    }
+    if (
+      existing.tenantId !== ctx.tenantId ||
+      existing.userId !== ctx.userId ||
+      existing.sessionId !== ctx.sessionId
+    ) {
+      throw new TalvyError(
+        "FORBIDDEN",
+        `Confirmation "${confirmationId}" does not belong to this session`,
+      );
+    }
 
+    const entity = requireEntity(existing.entity);
+    const compiledAction = getOwnAction(entity, existing.action);
+    const ids = parseValidatedIds(entity, existing.ids);
+
+    const parsedParams = compiledAction.paramSchema.safeParse(existing.params);
+    if (!parsedParams.success) {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Stored parameters for confirmation "${confirmationId}" are invalid`,
+        { details: parsedParams.error.issues },
+      );
+    }
+    const params = parsedParams.data;
+
+    // Pre-check row integrity, authorization, and guards before consuming so transient failures do not burn the confirmation.
+    const preRows = await loadAndValidateRows(entity, ctx, ids);
+    const preRowHash = await computePayloadHash({
+      entity: existing.entity,
+      action: existing.action,
+      ids,
+      params,
+      rows: preRows,
+    });
+    if (preRowHash !== existing.payloadHash) {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Confirmation "${confirmationId}" failed payload or approved-row integrity verification`,
+      );
+    }
+
+    const preAuthorized = await compiledAction.authorize({
+      ctx,
+      rows: preRows,
+      params,
+    });
+    if (!preAuthorized) {
+      throw new TalvyError(
+        "FORBIDDEN",
+        `Not authorized to execute "${compiledAction.name}" on entity "${entity.name}"`,
+      );
+    }
+
+    if (compiledAction.guard !== undefined) {
+      const preGuard = await compiledAction.guard({
+        ctx,
+        rows: preRows,
+        params,
+      });
+      if (!preGuard.ok) {
+        return {
+          status: "guard_rejected",
+          done: false,
+          reason: preGuard.reason,
+          total: null,
+        };
+      }
+    }
+
+    const consumed = await store.consumeConfirmation(key, confirmationId, currentMs);
     if (!consumed.ok) {
       switch (consumed.reason) {
         case "not_found":
@@ -689,46 +782,23 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const record = consumed.record;
-    if (
-      record.tenantId !== ctx.tenantId ||
-      record.userId !== ctx.userId ||
-      record.sessionId !== ctx.sessionId
-    ) {
-      throw new TalvyError(
-        "FORBIDDEN",
-        `Confirmation "${confirmationId}" does not belong to this session`,
-      );
-    }
-
-    const expectedHash = await computePayloadHash({
-      entity: record.entity,
-      action: record.action,
-      ids: record.ids,
-      params: record.params,
-    });
-    if (expectedHash !== record.payloadHash) {
-      throw new TalvyError(
-        "CONFIRMATION_INVALID",
-        `Confirmation "${confirmationId}" failed payload integrity verification`,
-      );
-    }
-
-    const entity = requireEntity(record.entity);
-    const compiledAction = getOwnAction(entity, record.action);
-    const ids = parseValidatedIds(entity, record.ids);
-
-    const parsedParams = compiledAction.paramSchema.safeParse(record.params);
-    if (!parsedParams.success) {
-      throw new TalvyError(
-        "CONFIRMATION_INVALID",
-        `Stored parameters for confirmation "${confirmationId}" are invalid`,
-        { details: parsedParams.error.issues },
-      );
-    }
-    const params = parsedParams.data;
 
     const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(async (tx) => {
       const freshRows = await loadAndValidateRows(entity, ctx, ids, tx);
+
+      const freshHash = await computePayloadHash({
+        entity: record.entity,
+        action: record.action,
+        ids,
+        params,
+        rows: freshRows,
+      });
+      if (freshHash !== record.payloadHash) {
+        throw new TalvyError(
+          "CONFIRMATION_INVALID",
+          `Approved records changed before confirmation "${confirmationId}" committed`,
+        );
+      }
 
       const authorized = await compiledAction.authorize({
         ctx,

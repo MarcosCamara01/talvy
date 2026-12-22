@@ -21,6 +21,7 @@ export interface BuildPromptMessagesInput<
 export interface BuiltPromptMessages {
   readonly system: string;
   readonly messages: ModelMessage[];
+  readonly renderedUserMessage: string;
   readonly epoch: number;
   readonly nextTurn: number;
   readonly compacted: boolean;
@@ -33,6 +34,7 @@ export interface CommitAssistantTurnInput<
   readonly runtime: TalvyRuntime<TCtx>;
   readonly ctx: TCtx;
   readonly userMessage: string;
+  readonly renderedUserMessage?: string;
   readonly assistantText: string;
   readonly toolCalls?: readonly LedgerToolCallInput[];
   readonly estimatedTokens?: number;
@@ -128,6 +130,7 @@ export async function buildPromptMessages<
   return {
     system: built.system,
     messages: mapPromptMessagesToModelMessages(built.messages),
+    renderedUserMessage: built.renderedUserMessage,
     epoch: built.epoch,
     nextTurn: built.nextTurn,
     compacted: built.compacted,
@@ -145,6 +148,9 @@ export async function commitAssistantTurn<
       sessionId: input.ctx.sessionId,
     },
     userMessage: input.userMessage,
+    ...(input.renderedUserMessage !== undefined
+      ? { renderedUserMessage: input.renderedUserMessage }
+      : {}),
     assistantText: input.assistantText,
     ...(input.toolCalls !== undefined ? { toolCalls: input.toolCalls } : {}),
     ...(input.estimatedTokens !== undefined

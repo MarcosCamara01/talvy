@@ -85,6 +85,32 @@ const confirmationStatusSchema = z.enum([
   "cancelled",
 ]);
 
+function isSqliteBusyError(error: unknown): boolean {
+  const causeText =
+    error instanceof Error && error.cause instanceof Error
+      ? error.cause.message
+      : String(error instanceof Error ? (error.cause ?? "") : "");
+  const text = error instanceof Error ? `${error.message} ${causeText}` : String(error);
+  return /SQLITE_BUSY|TRANSACTION_ACTIVE|database is locked|cannot start a transaction/i.test(
+    text,
+  );
+}
+
+async function withBusyRetry<T>(fn: () => Promise<T>, maxAttempts = 5): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (error) {
+      attempt += 1;
+      if (attempt >= maxAttempts || !isSqliteBusyError(error)) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+    }
+  }
+}
+
 function nextId(prefix: string): string {
   return `${prefix}_${globalThis.crypto.randomUUID()}`;
 }
@@ -613,23 +639,25 @@ export function createDrizzleSessionStore(
     ): Promise<ConsumeConfirmationResult> {
       const currentTime = nowMs ?? now();
 
-      const consumedRows = await db
-        .update(talvyConfirmations)
-        .set({
-          status: "consumed",
-          consumedAt: currentTime,
-        })
-        .where(
-          and(
-            eq(talvyConfirmations.confirmationId, confirmationId),
-            eq(talvyConfirmations.tenantId, key.tenantId),
-            eq(talvyConfirmations.userId, key.userId),
-            eq(talvyConfirmations.sessionId, key.sessionId),
-            eq(talvyConfirmations.status, "pending"),
-            gt(talvyConfirmations.expiresAt, currentTime),
-          ),
-        )
-        .returning();
+      const consumedRows = await withBusyRetry(() =>
+        db
+          .update(talvyConfirmations)
+          .set({
+            status: "consumed",
+            consumedAt: currentTime,
+          })
+          .where(
+            and(
+              eq(talvyConfirmations.confirmationId, confirmationId),
+              eq(talvyConfirmations.tenantId, key.tenantId),
+              eq(talvyConfirmations.userId, key.userId),
+              eq(talvyConfirmations.sessionId, key.sessionId),
+              eq(talvyConfirmations.status, "pending"),
+              gt(talvyConfirmations.expiresAt, currentTime),
+            ),
+          )
+          .returning(),
+      );
 
       const consumedRow = consumedRows[0];
       if (consumedRow !== undefined) {

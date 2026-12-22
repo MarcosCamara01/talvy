@@ -78,6 +78,7 @@ if (hasPackages) {
 }
 
 if (process.argv.includes("--e2e")) {
+  run("pnpm --filter @talvy/next-store build");
   run("pnpm test:e2e");
 }
 

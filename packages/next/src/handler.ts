@@ -234,7 +234,6 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
           };
           const actionOptions: ExecuteActionOptions = {
             actor: "human",
-            ...(body.confirmed !== undefined ? { confirmed: body.confirmed } : {}),
           };
 
           const result = await config.runtime.executeAction(

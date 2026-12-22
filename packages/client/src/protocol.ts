@@ -26,7 +26,6 @@ export const talvyActionRequestSchema = z.strictObject({
   ids: z.array(entityIdSchema).min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),
   params: z.record(z.string(), z.unknown()).exactOptional(),
-  confirmed: z.boolean().exactOptional(),
 });
 
 export const talvyConfirmRequestSchema = z.strictObject({

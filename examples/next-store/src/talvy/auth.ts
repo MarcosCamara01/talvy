@@ -3,7 +3,8 @@ import { z } from "zod";
 
 export const SESSION_COOKIE_NAME = "talvy_session";
 
-const DEFAULT_SESSION_SECRET = "talvy-dev-session-secret-v01";
+// Demo-only cookie signer for examples/next-store. Production apps must replace this with a real server-side auth session provider and a secret from env.
+const DEFAULT_DEMO_SESSION_SECRET = "talvy-demo-only-session-secret-v01";
 const DEFAULT_TENANT_ID = "demo-store";
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24;
 
@@ -32,7 +33,7 @@ function getSessionSecret(): string {
   const configured = process.env["TALVY_SESSION_SECRET"];
   return configured !== undefined && configured.trim().length > 0
     ? configured
-    : DEFAULT_SESSION_SECRET;
+    : DEFAULT_DEMO_SESSION_SECRET;
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
