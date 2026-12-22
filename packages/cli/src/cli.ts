@@ -4,8 +4,12 @@ import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import { runInitCommand } from "./commands/init.js";
+import {
+  runSkillInstallCommand,
+  runSkillPrintCommand,
+} from "./commands/skill.js";
 
-const CLI_VERSION = "0.2.0";
+const CLI_VERSION = "0.3.0";
 
 const DEFAULT_BENCHMARK_CONFIG_CANDIDATES = [
   "talvy.benchmark.ts",
@@ -28,6 +32,16 @@ export type ParsedCliCommand =
       readonly repetitions?: number;
       readonly outDir?: string;
       readonly failOnRegression: boolean;
+    }
+  | {
+      readonly kind: "skill_print";
+    }
+  | {
+      readonly kind: "skill_install";
+      readonly target?: string;
+      readonly dir: string;
+      readonly dryRun: boolean;
+      readonly yes: boolean;
     };
 
 export function formatHelpText(): string {
@@ -37,12 +51,15 @@ export function formatHelpText(): string {
     "Usage:",
     "  talvy init [--dir <path>] [--dry-run] [--yes]",
     "  talvy benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
+    "  talvy skill print",
+    "  talvy skill install [--target claude|codex|cursor|agents|<path>] [--dir <path>] [--dry-run] [--yes]",
     "  talvy --help",
     "  talvy --version",
     "",
     "Commands:",
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
     "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
+    "  skill      Print or install the official Talvy coding-agent skill (SKILL.md and references).",
   ].join("\n");
 }
 
@@ -161,6 +178,68 @@ export function parseCliArgs(
     };
   }
 
+  if (first === "skill") {
+    const subcommand = rest[0];
+    if (subcommand === undefined || subcommand === "--help" || subcommand === "-h") {
+      return { kind: "help" };
+    }
+    const subRest = rest.slice(1);
+    if (subcommand === "print") {
+      for (const token of subRest) {
+        if (token === "--help" || token === "-h") {
+          return { kind: "help" };
+        }
+        throw new Error(`Unknown option for "talvy skill print": ${token}`);
+      }
+      return { kind: "skill_print" };
+    }
+    if (subcommand === "install") {
+      let target: string | undefined;
+      let dir = cwd;
+      let dryRun = false;
+      let yes = false;
+
+      for (let i = 0; i < subRest.length; i += 1) {
+        const token = subRest[i];
+        if (token === undefined) {
+          continue;
+        }
+        if (token === "--help" || token === "-h") {
+          return { kind: "help" };
+        }
+        if (token === "--dry-run") {
+          dryRun = true;
+        } else if (token === "--yes" || token === "-y") {
+          yes = true;
+        } else if (token === "--target") {
+          target = readFlagValue(subRest, i, "--target");
+          i += 1;
+        } else if (token.startsWith("--target=")) {
+          target = token.slice("--target=".length);
+        } else if (token === "--dir") {
+          dir = readFlagValue(subRest, i, "--dir");
+          i += 1;
+        } else if (token.startsWith("--dir=")) {
+          dir = token.slice("--dir=".length);
+        } else {
+          throw new Error(`Unknown option for "talvy skill install": ${token}`);
+        }
+      }
+
+      return {
+        kind: "skill_install",
+        ...(target !== undefined ? { target } : {}),
+        dir,
+        dryRun,
+        yes,
+      };
+    }
+
+    throw new Error(
+      `Unknown skill subcommand "${subcommand}". Expected "print" or "install".`,
+    );
+  }
+
   throw new Error(`Unknown command "${first}". Run "talvy --help" for usage.`);
 }
 
@@ -274,6 +353,57 @@ export async function runCli(
           stderr(error.message);
           return 1;
         }
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "skill_print": {
+      try {
+        const content = await runSkillPrintCommand();
+        stdout(content);
+        return 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "skill_install": {
+      try {
+        const result = await runSkillInstallCommand({
+          ...(command.target !== undefined ? { target: command.target } : {}),
+          dir: command.dir,
+          dryRun: command.dryRun,
+          yes: command.yes,
+        });
+
+        if (!result.written) {
+          stdout(
+            `Dry run: would install Talvy skill to ${result.targetLabel} (${result.plannedFiles.length} file(s)):`,
+          );
+          for (const filePath of result.plannedFiles) {
+            stdout(`  - ${filePath}`);
+          }
+          return 0;
+        }
+
+        stdout(
+          `Installed Talvy skill to ${result.targetLabel} (${result.writtenFiles.length} file(s) written):`,
+        );
+        for (const filePath of result.writtenFiles) {
+          stdout(`  - ${filePath}`);
+        }
+        if (result.skippedExisting.length > 0) {
+          stdout(
+            `Skipped ${result.skippedExisting.length} existing file(s) (pass --yes to overwrite):`,
+          );
+          for (const filePath of result.skippedExisting) {
+            stdout(`  - ${filePath}`);
+          }
+        }
+        return 0;
+      } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
         return 1;
       }

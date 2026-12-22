@@ -109,7 +109,9 @@ async function requireContext<TCtx extends TalvyContext>(
 ): Promise<TCtx> {
   const ctx = await config.getContext(req);
   if (ctx === null) {
-    throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+      hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+    });
   }
   return ctx;
 }
@@ -205,7 +207,9 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const ctx = await requireContext(config, req);
 
       if (!validateOrigin(req, config.allowedOrigins, originOptions)) {
-        throw new TalvyError("FORBIDDEN", "Cross-origin request rejected");
+        throw new TalvyError("FORBIDDEN", "Cross-origin request rejected", {
+          hint: "Send requests from a same-origin page or add the origin to allowedOrigins in createTalvyHandler.",
+        });
       }
 
       const route = await resolveRoute(routeCtx);

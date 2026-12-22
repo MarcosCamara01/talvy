@@ -32,6 +32,7 @@ export const DEFAULT_HTTP_STATUS_BY_CODE: Readonly<Record<TalvyErrorCode, number
 export interface TalvyErrorOptions {
   readonly httpStatus?: number;
   readonly details?: unknown;
+  readonly hint?: string;
   readonly cause?: unknown;
 }
 
@@ -39,19 +40,33 @@ export interface TalvyPublicErrorJson {
   readonly error: {
     readonly code: TalvyErrorCode;
     readonly message: string;
+    readonly hint?: string;
   };
+}
+
+export interface TalvyErrorJson {
+  readonly name: "TalvyError";
+  readonly code: TalvyErrorCode;
+  readonly message: string;
+  readonly httpStatus: number;
+  readonly hint?: string;
+  readonly details?: unknown;
 }
 
 export class TalvyError extends Error {
   override readonly name = "TalvyError";
   readonly code: TalvyErrorCode;
   readonly httpStatus: number;
+  readonly hint?: string;
   readonly details?: unknown;
 
   constructor(code: TalvyErrorCode, message: string, options?: TalvyErrorOptions) {
     super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.code = code;
     this.httpStatus = options?.httpStatus ?? DEFAULT_HTTP_STATUS_BY_CODE[code];
+    if (options?.hint !== undefined) {
+      this.hint = options.hint;
+    }
     if (options?.details !== undefined) {
       this.details = options.details;
     }
@@ -63,7 +78,19 @@ export class TalvyError extends Error {
       error: {
         code: this.code,
         message: this.message,
+        ...(this.hint !== undefined ? { hint: this.hint } : {}),
       },
+    };
+  }
+
+  toJSON(): TalvyErrorJson {
+    return {
+      name: this.name,
+      code: this.code,
+      message: this.message,
+      httpStatus: this.httpStatus,
+      ...(this.hint !== undefined ? { hint: this.hint } : {}),
+      ...(this.details !== undefined ? { details: this.details } : {}),
     };
   }
 }

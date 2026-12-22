@@ -160,9 +160,11 @@ async function parseErrorResponse(response: Response): Promise<TalvyError> {
   const parsed = talvyErrorEnvelopeSchema.safeParse(body);
   if (parsed.success) {
     const serverCode = parsed.data.error.code;
+    const hint = parsed.data.error.hint;
     if (isTalvyErrorCode(serverCode)) {
       return new TalvyError(serverCode, parsed.data.error.message, {
         httpStatus: response.status,
+        ...(hint !== undefined ? { hint } : {}),
       });
     }
     return new TalvyError(
@@ -170,6 +172,7 @@ async function parseErrorResponse(response: Response): Promise<TalvyError> {
       parsed.data.error.message,
       {
         httpStatus: response.status,
+        ...(hint !== undefined ? { hint } : {}),
         details: { serverCode },
       },
     );

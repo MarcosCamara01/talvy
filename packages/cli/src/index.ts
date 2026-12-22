@@ -1,5 +1,6 @@
 export * from "./commands/benchmark.js";
 export * from "./commands/init.js";
+export * from "./commands/skill.js";
 export * from "./detect.js";
 export * from "./generate.js";
 export * from "./introspect-drizzle.js";
