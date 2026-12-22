@@ -123,7 +123,8 @@ export function CartCard({
           <div>
             <strong>Confirmation required:</strong> {pending.summary}
             <span className="banner-meta">
-              Confirmation ID: {pending.confirmationId}
+              Confirmation ID:{" "}
+              <code data-testid="confirmation-id">{pending.confirmationId}</code>
             </span>
           </div>
           <button
