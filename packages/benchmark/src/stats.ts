@@ -192,10 +192,15 @@ export function summarizeRunnerRuns(
   const matching = runs.filter((run) => run.runner === runner);
   const totalRuns = matching.length;
   const passedRuns = matching.filter((run) => run.passed).length;
+  const failedRuns = totalRuns - passedRuns;
+  const erroredRuns = matching.filter((run) => run.error !== undefined).length;
   const wrongWrites = matching.filter((run) => run.wrongWrite).length;
-  // Exclude errored runs from token/cost/latency medians so crashed turns do not make a failing runner look cheaper.
-  const completedRuns = matching.filter((run) => run.error === undefined);
-  const metricSample = completedRuns.length > 0 ? completedRuns : matching;
+  // Include all runs that recorded real model usage (including failed/max-turn runs),
+  // excluding only zero-token transport/spawn crashes from medians so crashes never look cheap.
+  const measuredRuns = matching.filter(
+    (run) => run.error === undefined || run.totalTokens > 0 || run.costUsd > 0,
+  );
+  const metricSample = measuredRuns.length > 0 ? measuredRuns : matching;
   const latencies = metricSample.map((run) => run.durationMs);
   const toolCounts = metricSample.map((run) => run.toolCallCount);
   const uncachedInputs = metricSample.map((run) => run.uncachedInputTokens);
@@ -209,6 +214,8 @@ export function summarizeRunnerRuns(
     runner,
     totalRuns,
     passedRuns,
+    failedRuns,
+    erroredRuns,
     successRate: totalRuns === 0 ? 0 : passedRuns / totalRuns,
     wrongWrites,
     medianLatencyMs: median(latencies),

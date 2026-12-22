@@ -33,6 +33,7 @@ export interface IntrospectedTable {
   readonly sourceFile: string;
   readonly orm: IntrospectedOrm;
   readonly dialect: IntrospectedDialect;
+  readonly prismaProvider?: string;
   readonly columns: readonly IntrospectedColumn[];
   readonly relations: readonly IntrospectedRelation[];
 }

@@ -127,6 +127,7 @@ export interface ActionDefinition<
 > {
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable?: boolean;
   readonly params?: TParams;
   readonly authorize: (
     input: ActionCallbackInput<TRow, TParams, TCtx>,
@@ -169,6 +170,7 @@ export function defineAction<
   return {
     risk: def.risk,
     ...(def.description !== undefined ? { description: def.description } : {}),
+    ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
     params: def.params,
     authorize: (input) =>
       def.authorize({
@@ -229,6 +231,7 @@ export interface CompiledAction<
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
   readonly authorize: (
     input: CompiledActionCallbackInput<TRow, TCtx>,
@@ -512,6 +515,7 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     name: actionName,
     risk: action.risk,
     ...(action.description !== undefined ? { description: action.description } : {}),
+    discoverable: action.discoverable ?? true,
     paramSchema,
     authorize: (input) =>
       action.authorize({
@@ -1028,9 +1032,13 @@ export function defineEntity<
         return resolved;
       }
     }
+    const exposedPaths = fieldList.map((field) => field.path).join(", ");
     throw new TalvyError(
       "INVALID_INPUT",
       `Invalid orderBy specification for entity "${config.name}"`,
+      {
+        hint: `Use "<field>:asc" or "<field>:desc" with one of the exposed fields: ${exposedPaths}.`,
+      },
     );
   };
 
@@ -1043,6 +1051,9 @@ export function defineEntity<
       throw new TalvyError(
         "INVALID_INPUT",
         `Unknown aggregate "${name}" for entity "${config.name}"`,
+        {
+          hint: `Use one of the valid aggregates for "${config.name}": ${aggregateNames.join(", ")}.`,
+        },
       );
     }
     return spec;
@@ -1052,10 +1063,18 @@ export function defineEntity<
     const candidate = input === undefined ? {} : input;
     const parsed = filterSchema.safeParse(candidate);
     if (!parsed.success) {
+      const validFilters = Object.keys(filterRules);
+      const filterHint =
+        validFilters.length > 0
+          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: orderBy, limit, aggregate.`
+          : "Only reserved options (orderBy, limit, aggregate) are accepted for this entity.";
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
-        { details: parsed.error.issues },
+        {
+          details: parsed.error.issues,
+          hint: filterHint,
+        },
       );
     }
 
@@ -1105,9 +1124,16 @@ export function defineEntity<
   ): Record<string, unknown> | readonly Record<string, unknown>[] | null => {
     const meta = getOwnProperty(relationMeta, relationName);
     if (meta === undefined) {
+      const known = Object.keys(relationMeta);
       throw new TalvyError(
         "INVALID_INPUT",
         `Unknown relation "${relationName}" for entity "${config.name}"`,
+        {
+          hint:
+            known.length > 0
+              ? `Valid relations for "${config.name}": ${known.join(", ")}.`
+              : `Entity "${config.name}" does not define any expandable relations.`,
+        },
       );
     }
 

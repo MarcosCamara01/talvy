@@ -1,6 +1,6 @@
 {
   "name": "@talvy/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "bin": {
     "talvy": "./dist/cli.js"
@@ -28,6 +28,7 @@
     "@talvy/drizzle": "workspace:*",
     "@talvy/mcp": "workspace:*",
     "@talvy/next": "workspace:*",
+    "@talvy/prisma": "workspace:*",
     "@talvy/react": "workspace:*",
     "drizzle-orm": "^0.45.4"
   }

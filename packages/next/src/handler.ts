@@ -1,7 +1,10 @@
 import {
   TALVY_ROUTES,
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
   talvyActionRequestSchema,
   talvyConfirmRequestSchema,
+  talvyExpandRequestSchema,
   talvyQueryRequestSchema,
   type TalvyRoutePath,
 } from "@talvy/client/protocol";
@@ -11,9 +14,12 @@ import {
   type CardDescriptor,
   type ExecuteActionInput,
   type ExecuteActionOptions,
+  type ExecutionActor,
+  type ExpandItem,
   type LedgerSnapshot,
   type TalvyContext,
   type TalvyRuntime,
+  type TruncationInfo,
 } from "@talvy/core";
 import { NextResponse, type NextRequest } from "next/server";
 import type { z } from "zod";
@@ -60,6 +66,22 @@ interface QueryResponsePayload {
   readonly state?: Readonly<Record<string, unknown>>;
 }
 
+interface ExpandResponsePayload {
+  readonly entity: string;
+  readonly relations: readonly string[];
+  readonly items: readonly ExpandItem[];
+  readonly sqlQueries: number;
+  readonly truncated?: TruncationInfo;
+  readonly card?: CardDescriptor;
+  readonly state?: Readonly<Record<string, unknown>>;
+}
+
+function resolveRequestActor(req: NextRequest): ExecutionActor {
+  const source = req.headers.get(TALVY_SOURCE_HEADER)?.trim().toLowerCase();
+  // WebMCP calls are initiated by browser-hosted agents; downgrade to "agent", never elevate.
+  return source === TALVY_WEBMCP_SOURCE ? "agent" : "human";
+}
+
 interface ActionResponsePayload {
   readonly result: ActionExecutionResult;
   readonly card?: CardDescriptor;
@@ -82,6 +104,7 @@ async function resolveRoute(
   const segment = talvy[0];
   switch (segment) {
     case TALVY_ROUTES.query:
+    case TALVY_ROUTES.expand:
     case TALVY_ROUTES.action:
     case TALVY_ROUTES.confirm:
     case TALVY_ROUTES.state:
@@ -97,7 +120,9 @@ async function requireContext<TCtx extends TalvyContext>(
 ): Promise<TCtx> {
   const ctx = await config.getContext(req);
   if (ctx === null) {
-    throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+      hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+    });
   }
   return ctx;
 }
@@ -193,13 +218,17 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const ctx = await requireContext(config, req);
 
       if (!validateOrigin(req, config.allowedOrigins, originOptions)) {
-        throw new TalvyError("FORBIDDEN", "Cross-origin request rejected");
+        throw new TalvyError("FORBIDDEN", "Cross-origin request rejected", {
+          hint: "Send requests from a same-origin page or add the origin to allowedOrigins in createTalvyHandler.",
+        });
       }
 
       const route = await resolveRoute(routeCtx);
       if (route === null) {
         throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
       }
+
+      const actor = resolveRequestActor(req);
 
       switch (route) {
         case TALVY_ROUTES.query: {
@@ -209,7 +238,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
             ctx,
             body.entity,
             body.params,
-            { actor: "human" },
+            { actor },
           );
           const liveState =
             config.getLiveState !== undefined
@@ -224,6 +253,59 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
           return NextResponse.json(payload);
         }
 
+        case TALVY_ROUTES.expand: {
+          const rawBody = await readJsonBody(req);
+          const body = parseBody(talvyExpandRequestSchema, rawBody, "expand");
+          const expandResult = await config.runtime.expand(ctx, body.entity, {
+            ...(body.ids !== undefined ? { ids: body.ids } : {}),
+            ...(body.ref !== undefined ? { ref: body.ref } : {}),
+            relations: body.relations,
+            ...(body.limitPerParent !== undefined
+              ? { limitPerParent: body.limitPerParent }
+              : {}),
+          });
+
+          if (actor === "human") {
+            await config.runtime.store.appendUiEvent(
+              {
+                tenantId: ctx.tenantId,
+                userId: ctx.userId,
+                sessionId: ctx.sessionId,
+              },
+              {
+                entity: body.entity,
+                eventType: "expand",
+                summary: {
+                  relations: [...body.relations],
+                  ...(body.ids !== undefined ? { ids: [...body.ids] } : {}),
+                  ...(body.ref !== undefined ? { ref: body.ref } : {}),
+                  itemCount: expandResult.items.length,
+                },
+              },
+            );
+          }
+
+          const liveState =
+            config.getLiveState !== undefined
+              ? await config.getLiveState(ctx)
+              : undefined;
+
+          const payload: ExpandResponsePayload = {
+            entity: expandResult.entity,
+            relations: expandResult.relations,
+            items: expandResult.items,
+            sqlQueries: expandResult.sqlQueries,
+            ...(expandResult.truncated !== undefined
+              ? { truncated: expandResult.truncated }
+              : {}),
+            ...(expandResult._talvyCard !== undefined
+              ? { card: expandResult._talvyCard }
+              : {}),
+            ...(liveState !== undefined ? { state: { ...liveState } } : {}),
+          };
+          return NextResponse.json(payload);
+        }
+
         case TALVY_ROUTES.action: {
           const rawBody = await readJsonBody(req);
           const body = parseBody(talvyActionRequestSchema, rawBody, "action");
@@ -233,7 +315,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
             ...(body.params !== undefined ? { params: body.params } : {}),
           };
           const actionOptions: ExecuteActionOptions = {
-            actor: "human",
+            actor,
           };
 
           const result = await config.runtime.executeAction(

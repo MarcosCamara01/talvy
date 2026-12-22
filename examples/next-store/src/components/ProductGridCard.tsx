@@ -8,6 +8,15 @@ import {
 import { useState, type ChangeEvent, type ReactElement } from "react";
 import { z } from "zod";
 
+const reviewRowSchema = z.object({
+  id: z.number().int(),
+  authorName: z.string(),
+  rating: z.number().int(),
+  comment: z.string(),
+});
+
+type ReviewRow = z.infer<typeof reviewRowSchema>;
+
 const productRowSchema = z.object({
   id: z.number().int(),
   sku: z.string(),
@@ -68,9 +77,13 @@ export function ProductGridCard({
   error,
   patchQuery,
 }: EntityViewProps): ReactElement {
-  const { actOnEntity, liveState } = useTalvy();
+  const { client, actOnEntity, liveState } = useTalvy();
   const [actionBusyId, setActionBusyId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [expandedReviews, setExpandedReviews] = useState<
+    Readonly<Record<number, readonly ReviewRow[]>>
+  >({});
+  const [reviewsLoadingId, setReviewsLoadingId] = useState<number | null>(null);
 
   const currentCategory =
     typeof card.query["category"] === "string" ? card.query["category"] : "";
@@ -145,6 +158,47 @@ export function ProductGridCard({
       );
     } finally {
       setActionBusyId(null);
+    }
+  };
+
+  const handleToggleReviews = async (productId: number): Promise<void> => {
+    if (Object.prototype.hasOwnProperty.call(expandedReviews, productId)) {
+      const next = { ...expandedReviews };
+      delete next[productId];
+      setExpandedReviews(next);
+      return;
+    }
+
+    setReviewsLoadingId(productId);
+    setActionError(null);
+    try {
+      const expanded = await client.expand({
+        entity: "products",
+        ids: [productId],
+        relations: ["reviews"],
+        limitPerParent: 5,
+      });
+      const item = expanded.items.find((entry) => entry.id === productId);
+      const rawReviews = item?.data["reviews"];
+      const parsedReviews: ReviewRow[] = [];
+      if (Array.isArray(rawReviews)) {
+        for (const candidate of rawReviews) {
+          const parsed = reviewRowSchema.safeParse(candidate);
+          if (parsed.success) {
+            parsedReviews.push(parsed.data);
+          }
+        }
+      }
+      setExpandedReviews((prev) => ({
+        ...prev,
+        [productId]: parsedReviews,
+      }));
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to load product reviews",
+      );
+    } finally {
+      setReviewsLoadingId(null);
     }
   };
 
@@ -230,12 +284,19 @@ export function ProductGridCard({
           {rows.map((row) => {
             const isFavorited = favoriteIds.has(row.id);
             const rowBusy = busy || actionBusyId === row.id;
+            const reviewsOpen = Object.prototype.hasOwnProperty.call(
+              expandedReviews,
+              row.id,
+            );
+            const rowReviews = expandedReviews[row.id];
+            const reviewsLoading = reviewsLoadingId === row.id;
 
             return (
               <div
                 key={row.id}
                 className="product-row"
                 data-testid={`product-row-${row.id}`}
+                style={{ flexWrap: "wrap" }}
               >
                 <div className="product-main">
                   <div className="product-name-line">
@@ -256,8 +317,26 @@ export function ProductGridCard({
                 <div className="product-actions">
                   <button
                     type="button"
+                    className="btn btn-sm"
+                    data-testid={`reviews-btn-${row.id}`}
+                    aria-label={`Reviews for ${row.name}`}
+                    aria-expanded={reviewsOpen}
+                    disabled={busy || reviewsLoading}
+                    onClick={() => {
+                      void handleToggleReviews(row.id);
+                    }}
+                  >
+                    {reviewsLoading
+                      ? "Loading..."
+                      : reviewsOpen
+                        ? "Hide reviews"
+                        : "Reviews"}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-sm btn-favorite"
                     data-testid={`favorite-btn-${row.id}`}
+                    aria-label={`Favorite ${row.name}`}
                     data-favorited={isFavorited ? "true" : "false"}
                     disabled={rowBusy}
                     onClick={() => {
@@ -270,6 +349,7 @@ export function ProductGridCard({
                     type="button"
                     className="btn btn-sm btn-primary"
                     data-testid={`add-to-cart-btn-${row.id}`}
+                    aria-label={`Add ${row.name} to cart`}
                     disabled={rowBusy}
                     onClick={() => {
                       void handleAddToCart(row.id);
@@ -278,6 +358,33 @@ export function ProductGridCard({
                     Add to cart
                   </button>
                 </div>
+
+                {reviewsOpen && rowReviews !== undefined ? (
+                  <div
+                    data-testid={`reviews-panel-${row.id}`}
+                    style={{
+                      width: "100%",
+                      marginTop: 8,
+                      paddingTop: 8,
+                      borderTop: "1px solid rgba(148, 163, 184, 0.25)",
+                      fontSize: "0.85rem",
+                    }}
+                  >
+                    <strong>Customer Reviews ({rowReviews.length})</strong>
+                    {rowReviews.length === 0 ? (
+                      <p style={{ margin: "4px 0 0" }}>No reviews yet.</p>
+                    ) : (
+                      <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+                        {rowReviews.map((review) => (
+                          <li key={review.id} style={{ marginBottom: 4 }}>
+                            <strong>{review.authorName}</strong> ({review.rating}/5 stars):{" "}
+                            {review.comment}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ) : null}
               </div>
             );
           })}

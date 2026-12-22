@@ -10,22 +10,30 @@ import {
   TALVY_ROUTES,
   talvyActionResponseSchema,
   talvyErrorEnvelopeSchema,
+  talvyExpandResponseSchema,
   talvyQueryResponseSchema,
   talvyStateResponseSchema,
   type TalvyActionRequest,
   type TalvyActionResponse,
   type TalvyConfirmRequest,
+  type TalvyExpandRequest,
+  type TalvyExpandResponse,
   type TalvyQueryRequest,
   type TalvyQueryResponse,
   type TalvyRoutePath,
   type TalvyStateResponse,
 } from "./protocol.js";
 
+export interface TalvyRequestOptions {
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
 export interface TalvyClientTransport {
-  query(req: TalvyQueryRequest): Promise<TalvyQueryResponse>;
-  act(req: TalvyActionRequest): Promise<TalvyActionResponse>;
-  confirm(req: TalvyConfirmRequest): Promise<TalvyActionResponse>;
-  getState(): Promise<TalvyStateResponse>;
+  query(req: TalvyQueryRequest, options?: TalvyRequestOptions): Promise<TalvyQueryResponse>;
+  expand?(req: TalvyExpandRequest, options?: TalvyRequestOptions): Promise<TalvyExpandResponse>;
+  act(req: TalvyActionRequest, options?: TalvyRequestOptions): Promise<TalvyActionResponse>;
+  confirm(req: TalvyConfirmRequest, options?: TalvyRequestOptions): Promise<TalvyActionResponse>;
+  getState(options?: TalvyRequestOptions): Promise<TalvyStateResponse>;
 }
 
 export interface TalvyClientSnapshot {
@@ -50,6 +58,14 @@ export interface TalvyActionInput {
   readonly params?: Readonly<Record<string, unknown>>;
 }
 
+export interface TalvyExpandInput {
+  readonly entity: string;
+  readonly ids?: readonly EntityId[];
+  readonly ref?: string;
+  readonly relations: readonly string[];
+  readonly limitPerParent?: number;
+}
+
 export interface RecordLlmTurnInput {
   readonly inferences?: number;
   readonly tokens?: number;
@@ -58,12 +74,32 @@ export interface RecordLlmTurnInput {
 
 export interface TalvyClient {
   readonly endpoint: string;
-  query(entity: string, params?: Readonly<Record<string, unknown>>): Promise<TalvyQueryResponse>;
-  query(request: TalvyQueryRequest): Promise<TalvyQueryResponse>;
-  act(request: TalvyActionInput): Promise<TalvyActionResponse>;
-  confirm(confirmationId: string): Promise<TalvyActionResponse>;
-  confirm(request: TalvyConfirmRequest): Promise<TalvyActionResponse>;
-  getState(): Promise<TalvyStateResponse>;
+  query(
+    entity: string,
+    params?: Readonly<Record<string, unknown>>,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyQueryResponse>;
+  query(
+    request: TalvyQueryRequest,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyQueryResponse>;
+  expand(
+    request: TalvyExpandInput,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyExpandResponse>;
+  act(
+    request: TalvyActionInput,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyActionResponse>;
+  confirm(
+    confirmationId: string,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyActionResponse>;
+  confirm(
+    request: TalvyConfirmRequest,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyActionResponse>;
+  getState(requestOptions?: TalvyRequestOptions): Promise<TalvyStateResponse>;
   recordLlmTurn(input?: RecordLlmTurnInput): void;
   setLiveState(nextState: Readonly<Record<string, unknown>> | null): void;
   subscribe(listener: () => void): () => void;
@@ -147,9 +183,11 @@ async function parseErrorResponse(response: Response): Promise<TalvyError> {
   const parsed = talvyErrorEnvelopeSchema.safeParse(body);
   if (parsed.success) {
     const serverCode = parsed.data.error.code;
+    const hint = parsed.data.error.hint;
     if (isTalvyErrorCode(serverCode)) {
       return new TalvyError(serverCode, parsed.data.error.message, {
         httpStatus: response.status,
+        ...(hint !== undefined ? { hint } : {}),
       });
     }
     return new TalvyError(
@@ -157,6 +195,7 @@ async function parseErrorResponse(response: Response): Promise<TalvyError> {
       parsed.data.error.message,
       {
         httpStatus: response.status,
+        ...(hint !== undefined ? { hint } : {}),
         details: { serverCode },
       },
     );
@@ -179,10 +218,12 @@ function createHttpTransport(
     method: "GET" | "POST",
     schema: z.ZodType<T>,
     body?: unknown,
+    requestOptions?: TalvyRequestOptions,
   ): Promise<T> {
     const requestHeaders: Record<string, string> = {
       Accept: "application/json",
       ...headers,
+      ...requestOptions?.headers,
     };
 
     const init: RequestInit = {
@@ -214,18 +255,63 @@ function createHttpTransport(
   }
 
   return {
-    query(req) {
-      return sendJson(TALVY_ROUTES.query, "POST", talvyQueryResponseSchema, req);
+    query(req, reqOptions) {
+      return sendJson(
+        TALVY_ROUTES.query,
+        "POST",
+        talvyQueryResponseSchema,
+        req,
+        reqOptions,
+      );
     },
-    act(req) {
-      return sendJson(TALVY_ROUTES.action, "POST", talvyActionResponseSchema, req);
+    expand(req, reqOptions) {
+      return sendJson(
+        TALVY_ROUTES.expand,
+        "POST",
+        talvyExpandResponseSchema,
+        req,
+        reqOptions,
+      );
     },
-    confirm(req) {
-      return sendJson(TALVY_ROUTES.confirm, "POST", talvyActionResponseSchema, req);
+    act(req, reqOptions) {
+      return sendJson(
+        TALVY_ROUTES.action,
+        "POST",
+        talvyActionResponseSchema,
+        req,
+        reqOptions,
+      );
     },
-    getState() {
-      return sendJson(TALVY_ROUTES.state, "GET", talvyStateResponseSchema);
+    confirm(req, reqOptions) {
+      return sendJson(
+        TALVY_ROUTES.confirm,
+        "POST",
+        talvyActionResponseSchema,
+        req,
+        reqOptions,
+      );
     },
+    getState(reqOptions) {
+      return sendJson(
+        TALVY_ROUTES.state,
+        "GET",
+        talvyStateResponseSchema,
+        undefined,
+        reqOptions,
+      );
+    },
+  };
+}
+
+function normalizeExpandRequest(input: TalvyExpandInput): TalvyExpandRequest {
+  return {
+    entity: input.entity,
+    ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
+    ...(input.ref !== undefined ? { ref: input.ref } : {}),
+    relations: [...input.relations],
+    ...(input.limitPerParent !== undefined
+      ? { limitPerParent: input.limitPerParent }
+      : {}),
   };
 }
 
@@ -337,18 +423,57 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
 
   async function query(
     entityOrRequest: string | TalvyQueryRequest,
-    params?: Readonly<Record<string, unknown>>,
+    paramsOrOptions?: Readonly<Record<string, unknown>> | TalvyRequestOptions,
+    maybeOptions?: TalvyRequestOptions,
   ): Promise<TalvyQueryResponse> {
-    const request = normalizeQueryRequest(entityOrRequest, params);
-    const raw = await transport.query(request);
+    const isStringCall = typeof entityOrRequest === "string";
+    const request = isStringCall
+      ? normalizeQueryRequest(
+          entityOrRequest,
+          paramsOrOptions as Readonly<Record<string, unknown>> | undefined,
+        )
+      : normalizeQueryRequest(entityOrRequest);
+    const reqOptions = isStringCall
+      ? maybeOptions
+      : (paramsOrOptions as TalvyRequestOptions | undefined);
+    const raw =
+      reqOptions !== undefined
+        ? await transport.query(request, reqOptions)
+        : await transport.query(request);
     const validated = parseBoundary(talvyQueryResponseSchema, raw, TALVY_ROUTES.query);
     recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
     return validated;
   }
 
-  async function act(input: TalvyActionInput): Promise<TalvyActionResponse> {
+  async function expand(
+    input: TalvyExpandInput,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyExpandResponse> {
+    if (typeof transport.expand !== "function") {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        "Configured Talvy client transport does not implement expand()",
+      );
+    }
+    const request = normalizeExpandRequest(input);
+    const raw =
+      requestOptions !== undefined
+        ? await transport.expand(request, requestOptions)
+        : await transport.expand(request);
+    const validated = parseBoundary(talvyExpandResponseSchema, raw, TALVY_ROUTES.expand);
+    recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
+    return validated;
+  }
+
+  async function act(
+    input: TalvyActionInput,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyActionResponse> {
     const request = normalizeActionRequest(input);
-    const raw = await transport.act(request);
+    const raw =
+      requestOptions !== undefined
+        ? await transport.act(request, requestOptions)
+        : await transport.act(request);
     const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.action);
     recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
     return validated;
@@ -356,16 +481,25 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
 
   async function confirm(
     idOrRequest: string | TalvyConfirmRequest,
+    requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
     const request = normalizeConfirmRequest(idOrRequest);
-    const raw = await transport.confirm(request);
+    const raw =
+      requestOptions !== undefined
+        ? await transport.confirm(request, requestOptions)
+        : await transport.confirm(request);
     const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.confirm);
     recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
     return validated;
   }
 
-  async function getState(): Promise<TalvyStateResponse> {
-    const raw = await transport.getState();
+  async function getState(
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyStateResponse> {
+    const raw =
+      requestOptions !== undefined
+        ? await transport.getState(requestOptions)
+        : await transport.getState();
     const validated = parseBoundary(talvyStateResponseSchema, raw, TALVY_ROUTES.state);
     commit(snapshot.telemetry, validated.state, false);
     return validated;
@@ -405,6 +539,7 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
   return {
     endpoint,
     query,
+    expand,
     act,
     confirm,
     getState,

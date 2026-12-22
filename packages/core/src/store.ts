@@ -108,7 +108,7 @@ export type LedgerEntryInput =
 export interface UiEventRecord {
   readonly id: string;
   readonly entity: string;
-  readonly eventType: "query" | "action" | "confirm";
+  readonly eventType: "query" | "expand" | "action" | "confirm";
   readonly summary: Readonly<Record<string, unknown>>;
   readonly consumedAtTurn: number | null;
   readonly createdAt: number;

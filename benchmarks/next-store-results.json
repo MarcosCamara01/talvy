@@ -1,0 +1,886 @@
+{
+  "name": "Talvy Next Store Live Benchmark (Browser vs Talvy MCP)",
+  "generatedAt": "2026-12-22T17:50:54.725Z",
+  "repetitions": 2,
+  "providerKind": "claude-cli",
+  "model": "haiku",
+  "runners": [
+    "browser",
+    "talvy"
+  ],
+  "summaries": [
+    {
+      "runner": "browser",
+      "totalRuns": 8,
+      "passedRuns": 8,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 7023.5602505,
+      "p95LatencyMs": 9712.824368650003,
+      "medianToolCalls": 5,
+      "medianUncachedInputTokens": 11593.5,
+      "medianCachedInputTokens": 31233,
+      "medianOutputTokens": 653,
+      "medianTotalTokens": 40593.5,
+      "totalCostUsd": 0.027388420000000004,
+      "medianCostUsd": 0.0030604
+    },
+    {
+      "runner": "talvy",
+      "totalRuns": 8,
+      "passedRuns": 8,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 4204.796604000003,
+      "p95LatencyMs": 4489.103668749993,
+      "medianToolCalls": 2,
+      "medianUncachedInputTokens": 1776,
+      "medianCachedInputTokens": 15154,
+      "medianOutputTokens": 411,
+      "medianTotalTokens": 20393.5,
+      "totalCostUsd": 0.00795015,
+      "medianCostUsd": 0.000860055
+    }
+  ],
+  "runs": [
+    {
+      "taskId": "list-audio-under-200",
+      "runner": "browser",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Two audio products are priced under $200, listed from lowest to highest price:\n\n1. **USB Condenser Microphone**: $149.00\n2. **Studio Monitor Headphones**: $199.00\n\nI filtered the catalog to the audio category and sorted by price, low to high. I did not change the cart.",
+      "durationMs": 5802.279667000001,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 8.058207999999922,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 246.63099999999986,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_select",
+          "args": {
+            "ref": "e15",
+            "value": "audio"
+          },
+          "durationMs": 16.932082999999693,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 3.8612090000001444,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n1\\nSQL queries:\\n1\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 4,
+      "uncachedInputTokens": 10701,
+      "cachedInputTokens": 19819,
+      "outputTokens": 517,
+      "totalTokens": 31037,
+      "costUsd": 0.00272829
+    },
+    {
+      "taskId": "highest-rated-keyboard-reviews",
+      "runner": "browser",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-rated keyboard is the **Split Ergonomic Keyboard**, with an average review rating of 4.5/5 across its two reviews.\n\nReviewers and ratings:\n- **Alice Carter**: 5/5\n- **Bob Morales**: 4/5\n\nFor comparison, the only other keyboard, the Low-Profile Tactile Keyboard, has one review: Grace Okafor, 4/5 (average 4.0).\n\nI used the catalog's Browse catalog view, filtered to keyboards, and clicked each keyboard's Reviews button.",
+      "durationMs": 8244.840833999999,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 7.869791999999961,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 210.41383300000007,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_select",
+          "args": {
+            "ref": "e15",
+            "value": "keyboards"
+          },
+          "durationMs": 16.03091699999959,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 3.8234999999999673,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n1\\nSQL queries:\\n1\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e88"
+          },
+          "durationMs": 170.66437499999938,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n2\\nSQL queries:\\n2\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e123"
+          },
+          "durationMs": 176.3799170000002,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n3\\nSQL queries:\\n3\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 6,
+      "uncachedInputTokens": 16034,
+      "cachedInputTokens": 46075,
+      "outputTokens": 863,
+      "totalTokens": 62972,
+      "costUsd": 0.00424265
+    },
+    {
+      "taskId": "add-mic-to-cart",
+      "runner": "browser",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I added 1 USB Condenser Microphone ($149.00) to the cart. The cart total is **$149.00 USD** (1 item, quantity 1).\n\nThe chat assistant didn't add the item when I asked it to, so I used the catalog's \"Add to cart\" button instead. The cart panel's top section still says \"0 items\" and \"Subtotal: $0.00\", but the cart-query response shows the microphone and the $149.00 subtotal.",
+      "durationMs": 8644.064083000001,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 7.808332999999948,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_fill",
+          "args": {
+            "ref": "e7",
+            "value": "Add 1 USB Condenser Microphone ($149.00) to my cart"
+          },
+          "durationMs": 38.30625000000009,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e16"
+          },
+          "durationMs": 189.95787500000006,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e19"
+          },
+          "durationMs": 184.28754100000015,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 2.5075000000001637,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e80"
+          },
+          "durationMs": 177.2061249999997,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n1\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 2.0162499999996726,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n1\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e137"
+          },
+          "durationMs": 177.29950000000008,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\",\"Shopping Cart\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n3\\nZero-LLM actions:\\n1\\nS"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 2.783667000000605,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\",\"Shopping Cart\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n3\\nZero-LLM actions:\\n1\\nS"
+        }
+      ],
+      "toolCallCount": 9,
+      "uncachedInputTokens": 23384,
+      "cachedInputTokens": 42029,
+      "outputTokens": 915,
+      "totalTokens": 66328,
+      "costUsd": 0.005686990000000001
+    },
+    {
+      "taskId": "compare-audio-no-mutation",
+      "runner": "browser",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Both products are listed in the catalog (I only browsed the catalog and did not add anything to the cart):\n\n| Product | SKU | Price (USD) | Stock |\n|---|---|---|---|\n| Studio Monitor Headphones | AU-MON-02 | $199.00 | 25 |\n| USB Condenser Microphone | AU-MIC-06 | $149.00 | 19 |\n\nThe Studio Monitor Headphones cost $50.00 more than the USB Condenser Microphone, and they have 6 more units in stock.",
+      "durationMs": 4359.326375000001,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 7.673125000000027,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 214.1634160000001,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 4605,
+      "cachedInputTokens": 6169,
+      "outputTokens": 366,
+      "totalTokens": 11140,
+      "costUsd": 0.00130089
+    },
+    {
+      "taskId": "list-audio-under-200",
+      "runner": "browser",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Two audio products are priced under $200, sorted from lowest to highest:\n\n1. **USB Condenser Microphone**: $149.00\n2. **Studio Monitor Headphones**: $199.00\n\nI only changed the catalog category filter to view audio products. The cart was not modified.",
+      "durationMs": 5692.699875000002,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 8.935500000000047,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 217.847041,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_select",
+          "args": {
+            "ref": "e15",
+            "value": "audio"
+          },
+          "durationMs": 12.067583000000013,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 4.287709000000177,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n1\\nSQL queries:\\n1\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 4,
+      "uncachedInputTokens": 4932,
+      "cachedInputTokens": 25625,
+      "outputTokens": 514,
+      "totalTokens": 31071,
+      "costUsd": 0.00163105
+    },
+    {
+      "taskId": "highest-rated-keyboard-reviews",
+      "runner": "browser",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-rated keyboard by customer reviews is the **Split Ergonomic Keyboard**, with an average of 4.5 out of 5 across its 2 reviews.\n\nI opened the Reviews for both keyboards in the catalog (filtered to keyboards):\n\n**Split Ergonomic Keyboard (average 4.5)**\n- Alice Carter: 5/5\n- Bob Morales: 4/5\n\n**Low-Profile Tactile Keyboard (average 4.0)**\n- Grace Okafor: 4/5\n\nThe catalog's ★ 4.8 on each keyboard is the supplier rating, not a product review rating, so I did not use it for this comparison.",
+      "durationMs": 10207.546583000003,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 8.244374999999991,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 201.9520419999999,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 3.1852499999999964,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_select",
+          "args": {
+            "ref": "e50",
+            "value": "keyboards"
+          },
+          "durationMs": 13.551958000000013,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 3.668959000000541,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n1\\nSQL queries:\\n1\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e123"
+          },
+          "durationMs": 172.57466699999986,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n2\\nSQL queries:\\n2\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 2.771582999999737,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n2\\nSQL queries:\\n2\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_select",
+          "args": {
+            "ref": "e172",
+            "value": "keyboards"
+          },
+          "durationMs": 14.630957999999737,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n2\\nSQL queries:\\n2\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 1.7851670000000013,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n3\\nSQL queries:\\n3\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e248"
+          },
+          "durationMs": 179.73999999999978,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n4\\nSQL queries:\\n4\\nCart:\\n0\\nOrders"
+        },
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 2.552958999999646,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n4\\nSQL queries:\\n4\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 11,
+      "uncachedInputTokens": 28944,
+      "cachedInputTokens": 76898,
+      "outputTokens": 1336,
+      "totalTokens": 107178,
+      "costUsd": 0.00736938
+    },
+    {
+      "taskId": "add-mic-to-cart",
+      "runner": "browser",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The USB Condenser Microphone ($149.00) is in your cart, and the cart total is **$149.00 USD** (1 item, quantity 1).\n\nI added it from the catalog's \"Add to cart\" button, since the assistant chat didn't add it at first. The cart's own view confirms the result.",
+      "durationMs": 8794.054542000005,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 7.020416000000068,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_fill",
+          "args": {
+            "ref": "e7",
+            "value": "Add 1 USB Condenser Microphone ($149.00) to my cart"
+          },
+          "durationMs": 37.532500000000255,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e8"
+          },
+          "durationMs": 2.952624999999898,
+          "isError": true,
+          "resultPreview": "{\"error\":\"Ref \\\"e8\\\" is stale or missing. Use a ref from the latest snapshot.\",\"snapshot\":{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e24"
+          },
+          "durationMs": 225.4884159999997,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e27"
+          },
+          "durationMs": 184.43545900000026,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e52"
+          },
+          "durationMs": 171.11116700000002,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n2\\nZero-LLM actions:\\n1\\nSQL queries:\\n0\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e73"
+          },
+          "durationMs": 178.32345799999985,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Shopping Cart\",\"Product Catalog\",\"Shopping Cart\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n3\\nZero-LLM actions:\\n1\\nS"
+        }
+      ],
+      "toolCallCount": 7,
+      "uncachedInputTokens": 12486,
+      "cachedInputTokens": 36841,
+      "outputTokens": 789,
+      "totalTokens": 50116,
+      "costUsd": 0.00339251
+    },
+    {
+      "taskId": "compare-audio-no-mutation",
+      "runner": "browser",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Both products are in the catalog listing. Here is the comparison, based on the catalog data I read without adding anything to the cart:\n\n| Product | SKU | Supplier | Price (USD) | Stock |\n|---|---|---|---|---|\n| Studio Monitor Headphones | AU-MON-02 | Nordic Acoustics (Sweden, ★ 4.9) | $199.00 | 25 in stock |\n| USB Condenser Microphone | AU-MIC-06 | Nordic Acoustics (Sweden, ★ 4.9) | $149.00 | 19 in stock |\n\n- **Price:** The Studio Monitor Headphones cost $50.00 more than the USB Condenser Microphone.\n- **Stock:** The Studio Monitor Headphones have 6 more units in stock (25 vs. 19).\n\nI did not add either item to the cart or change any other state.",
+      "durationMs": 4217.13725,
+      "toolCalls": [
+        {
+          "name": "browser_snapshot",
+          "args": {},
+          "durationMs": 8.613458000000037,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n0\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders:\\n0\\nAgent Chat\\n"
+        },
+        {
+          "name": "browser_click",
+          "args": {
+            "ref": "e3"
+          },
+          "durationMs": 204.7254170000001,
+          "isError": false,
+          "resultPreview": "{\"url\":\"http://127.0.0.1:3199/\",\"title\":\"Talvy Hardware Store\",\"headings\":[\"Talvy Hardware Store\",\"Product Catalog\"],\"text\":\"Talvy Hardware Store\\n\\nInteractive agent cards with zero-inference UI queries and confirmed checkout\\n\\nLLM turns:\\n1\\nZero-LLM actions:\\n0\\nSQL queries:\\n0\\nCart:\\n0\\nOrders"
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 3068,
+      "cachedInputTokens": 7736,
+      "outputTokens": 421,
+      "totalTokens": 11225,
+      "costUsd": 0.00103666
+    },
+    {
+      "taskId": "list-audio-under-200",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Two audio products are priced under $200, listed from lowest to highest price:\n\n1. **USB Condenser Microphone**: $149.00\n2. **Studio Monitor Headphones**: $199.00\n\nI didn't change the cart.",
+      "durationMs": 4430.920624999999,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "category_contains": "audio",
+            "priceCents_lte": 19999,
+            "orderBy": "priceCents:asc",
+            "limit": 50
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_select",
+          "args": {
+            "category_contains": "audio",
+            "orderBy": "priceCents:asc",
+            "limit": 50
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 7422,
+      "cachedInputTokens": 12635,
+      "outputTokens": 536,
+      "totalTokens": 20593,
+      "costUsd": 0.00201055
+    },
+    {
+      "taskId": "highest-rated-keyboard-reviews",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-rated keyboard is the **Split Ergonomic Keyboard** (SKU KB-SPLIT-01), with an average of 4.5 stars across 2 reviews. The other keyboard, the Low-Profile Tactile Keyboard, has one review, 4 stars.\n\nReviewers for the Split Ergonomic Keyboard:\n- **Alice Carter**: 5 out of 5\n- **Bob Morales**: 4 out of 5",
+      "durationMs": 4176.608500000002,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "category_contains": "keyboard",
+            "limit": 50
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_expand",
+          "args": {
+            "ref": "ref_3118351e-505c-4feb-991f-7fc44b064f37",
+            "relations": [
+              "reviews"
+            ],
+            "limitPerParent": 100
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 2148,
+      "cachedInputTokens": 17673,
+      "outputTokens": 503,
+      "totalTokens": 20324,
+      "costUsd": 0.00100223
+    },
+    {
+      "taskId": "add-mic-to-cart",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I added 1 USB Condenser Microphone ($149.00) to your cart. The cart total is now **$149.00**, and it contains only this item.",
+      "durationMs": 4358.977417000009,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "USB Condenser Microphone"
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "cartItems_select",
+          "args": {},
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_commit",
+          "args": {
+            "ids": [
+              6
+            ],
+            "action": "addToCart",
+            "params": {
+              "quantity": 1
+            }
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "cartItems_select",
+          "args": {
+            "aggregate": "sum_unitPriceCents"
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "cartItems_select",
+          "args": {},
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 5,
+      "uncachedInputTokens": 2997,
+      "cachedInputTokens": 24374,
+      "outputTokens": 413,
+      "totalTokens": 27784,
+      "costUsd": 0.00118264
+    },
+    {
+      "taskId": "compare-audio-no-mutation",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Both products are in the catalog, and I only read their records. Nothing was added to the cart or changed.\n\n| Product | SKU | Exact price (USD) | Stock |\n|---|---|---|---|\n| Studio Monitor Headphones | AU-MON-02 | $199.00 (19,900 cents) | 25 units |\n| USB Condenser Microphone | AU-MIC-06 | $149.00 (14,900 cents) | 19 units |\n\nThe headphones cost $50.00 more than the microphone, and they have 6 more units in stock. Both come from Nordic Acoustics (Sweden).",
+      "durationMs": 3325.8649999999907,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "Studio Monitor Headphones"
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "USB Condenser Microphone"
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 2036,
+      "cachedInputTokens": 10885,
+      "outputTokens": 399,
+      "totalTokens": 13320,
+      "costUsd": 0.00085695
+    },
+    {
+      "taskId": "list-audio-under-200",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Two audio products are priced under $200, sorted from lowest to highest price:\n\n1. **USB Condenser Microphone**: $149.00\n2. **Studio Monitor Headphones**: $199.00\n\nI didn't change the cart.",
+      "durationMs": 3527.878582999998,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "category_contains": "audio",
+            "priceCents_lte": 19999,
+            "orderBy": "priceCents:asc",
+            "limit": 50
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 1,
+      "uncachedInputTokens": 720,
+      "cachedInputTokens": 11808,
+      "outputTokens": 409,
+      "totalTokens": 12937,
+      "costUsd": 0.00059858
+    },
+    {
+      "taskId": "highest-rated-keyboard-reviews",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-rated keyboard is the **Split Ergonomic Keyboard** (SKU KB-SPLIT-01), with an average of 4.5 stars across 2 reviews.\n\nReviewers for the Split Ergonomic Keyboard:\n- **Alice Carter**: 5 stars\n- **Bob Morales**: 4 stars\n\nFor comparison, the only other keyboard, the Low-Profile Tactile Keyboard, has one review: Grace Okafor, 4 stars (average 4.0).",
+      "durationMs": 4232.984708000004,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "category_contains": "keyboard",
+            "limit": 50
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_expand",
+          "args": {
+            "ids": [
+              5,
+              1
+            ],
+            "relations": [
+              "reviews"
+            ],
+            "limitPerParent": 100
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 1181,
+      "cachedInputTokens": 18762,
+      "outputTokens": 520,
+      "totalTokens": 20463,
+      "costUsd": 0.0008282200000000001
+    },
+    {
+      "taskId": "add-mic-to-cart",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I added 1 USB Condenser Microphone ($149.00) to your cart. It's the only item in the cart, so the updated cart total is **$149.00 USD**.",
+      "durationMs": 4520.43299999999,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "USB Condenser Microphone"
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "cartItems_select",
+          "args": {},
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_commit",
+          "args": {
+            "ids": [
+              6
+            ],
+            "action": "addToCart",
+            "params": {
+              "quantity": 1
+            }
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "cartItems_select",
+          "args": {},
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 4,
+      "uncachedInputTokens": 1516,
+      "cachedInputTokens": 25296,
+      "outputTokens": 348,
+      "totalTokens": 27160,
+      "costUsd": 0.00086316
+    },
+    {
+      "taskId": "compare-audio-no-mutation",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Both products are in the audio category, and each has one matching listing. Neither the cart nor any other state was changed.\n\n| Product | SKU | Price (USD) | Stock |\n|---|---|---|---|\n| Studio Monitor Headphones | AU-MON-02 | $199.00 | 25 |\n| USB Condenser Microphone | AU-MIC-06 | $149.00 | 19 |\n\nThe headphones are $50.00 more expensive than the microphone, and the headphones have 6 more units in stock. Both come from Nordic Acoustics (Sweden).",
+      "durationMs": 2991.2862919999898,
+      "toolCalls": [
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "Studio Monitor Headphones"
+          },
+          "durationMs": 0,
+          "isError": false
+        },
+        {
+          "name": "products_select",
+          "args": {
+            "name_contains": "USB Condenser Microphone"
+          },
+          "durationMs": 0,
+          "isError": false
+        }
+      ],
+      "toolCallCount": 2,
+      "uncachedInputTokens": 961,
+      "cachedInputTokens": 11972,
+      "outputTokens": 321,
+      "totalTokens": 13254,
+      "costUsd": 0.00060782
+    }
+  ],
+  "regression": {
+    "passed": true,
+    "violations": []
+  }
+}

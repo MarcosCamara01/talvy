@@ -58,6 +58,7 @@ export interface RuntimeAction<TCtx extends TalvyContext = TalvyContext> {
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
   authorize(
     input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,
@@ -215,10 +216,15 @@ function getOwnAction<TCtx extends TalvyContext>(
   entity: AnyCompiledEntity<TCtx>,
   actionName: string,
 ): RuntimeAction<TCtx> {
+  const hint =
+    entity.actionNames.length > 0
+      ? `Available actions for "${entity.name}": ${entity.actionNames.join(", ")}.`
+      : `Entity "${entity.name}" does not define any actions.`;
   if (!Object.prototype.hasOwnProperty.call(entity.actions, actionName)) {
     throw new TalvyError(
       "INVALID_INPUT",
       `Unknown action "${actionName}" for entity "${entity.name}"`,
+      { hint },
     );
   }
   const action = entity.actions[actionName];
@@ -226,6 +232,7 @@ function getOwnAction<TCtx extends TalvyContext>(
     throw new TalvyError(
       "INVALID_INPUT",
       `Unknown action "${actionName}" for entity "${entity.name}"`,
+      { hint },
     );
   }
   return action;
@@ -668,12 +675,18 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         throw new TalvyError(
           "UNKNOWN_REF",
           `Selection reference "${input.ref}" was not found for entity "${entity.name}"`,
+          {
+            hint: `Run "${entity.name}_select" to obtain a valid selection reference for this session.`,
+          },
         );
       }
       if (refRecord.stale || refRecord.expiresAt <= now()) {
         throw new TalvyError(
           "STALE_REF",
           `Selection reference "${input.ref}" is stale or expired; run a fresh query`,
+          {
+            hint: `Run "${entity.name}_select" again to obtain a fresh selection reference before retrying.`,
+          },
         );
       }
       ids = parseValidatedIds(entity, refRecord.ids);
@@ -789,12 +802,18 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         throw new TalvyError(
           "UNKNOWN_REF",
           `Selection reference "${input.ref}" was not found for entity "${entity.name}"`,
+          {
+            hint: `Run "${entity.name}_select" to obtain a valid selection reference for this session.`,
+          },
         );
       }
       if (refRecord.stale || refRecord.expiresAt <= now()) {
         throw new TalvyError(
           "STALE_REF",
           `Selection reference "${input.ref}" is stale or expired; run a fresh query`,
+          {
+            hint: `Run "${entity.name}_select" again to obtain a fresh selection reference before retrying.`,
+          },
         );
       }
       ids = parseValidatedIds(entity, refRecord.ids);
@@ -989,18 +1008,27 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "NOT_FOUND",
         `Confirmation "${confirmationId}" was not found`,
+        {
+          hint: "Stage a fresh confirmation by running the irreversible action again in this session.",
+        },
       );
     }
     if (existing.status === "consumed") {
       throw new TalvyError(
         "CONFIRMATION_CONSUMED",
         `Confirmation "${confirmationId}" has already been consumed`,
+        {
+          hint: "Each confirmation is single-use. Stage a new confirmation if you intend to run the action again.",
+        },
       );
     }
     if (existing.status === "cancelled") {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Confirmation "${confirmationId}" was cancelled`,
+        {
+          hint: "Stage a fresh confirmation by running the action again.",
+        },
       );
     }
     if (existing.status === "expired" || existing.expiresAt <= currentMs) {
@@ -1008,6 +1036,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "CONFIRMATION_EXPIRED",
         `Confirmation "${confirmationId}" has expired`,
+        {
+          hint: `Stage a fresh confirmation by invoking "${existing.entity}_${existing.action}" again.`,
+        },
       );
     }
     if (
@@ -1018,6 +1049,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "FORBIDDEN",
         `Confirmation "${confirmationId}" does not belong to this session`,
+        {
+          hint: "Approve the confirmation from the same signed-in user session that staged it.",
+        },
       );
     }
 
@@ -1048,6 +1082,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Confirmation "${confirmationId}" failed payload or approved-row integrity verification`,
+        {
+          hint: "The underlying records changed after confirmation was staged. Re-select and stage a fresh confirmation.",
+        },
       );
     }
 

@@ -487,9 +487,14 @@ describe("@talvy/cli", () => {
     expect(viewsSource).toContain('"post"');
 
     const entitiesSource = await readFile(join(dir, "src/talvy/entities.ts"), "utf8");
-    expect(entitiesSource).toContain("defineEntity");
+    expect(entitiesSource).toContain("createPrismaEntity");
+    expect(entitiesSource).toContain("@talvy/prisma");
     expect(entitiesSource).toContain('cardinality: "many"');
     expect(entitiesSource).toContain("lazy: true");
+
+    const runtimeSource = await readFile(join(dir, "src/talvy/runtime.ts"), "utf8");
+    expect(runtimeSource).toContain("createPrismaSessionStore");
+    expect(runtimeSource).toContain("@talvy/prisma");
 
     // Verify Prisma + Astro generated files also compile cleanly with tsc --noEmit
     await symlink(

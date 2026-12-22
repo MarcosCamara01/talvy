@@ -93,6 +93,7 @@ export type BenchmarkProviderConfig =
   | {
       readonly kind: "claude-cli";
       readonly model?: string;
+      readonly claudePath?: string;
       readonly timeoutMs?: number;
     }
   | {
@@ -144,6 +145,8 @@ export interface BenchmarkToolkit {
 export interface ProviderExecutionResult extends TokenUsage {
   readonly answer: string;
   readonly costUsd: number;
+  readonly error?: string;
+  readonly toolCalls?: readonly BenchmarkToolCallLog[];
 }
 
 export interface TaskRunRecord {
@@ -169,6 +172,8 @@ export interface RunnerSummary {
   readonly runner: BenchmarkRunnerKind;
   readonly totalRuns: number;
   readonly passedRuns: number;
+  readonly failedRuns: number;
+  readonly erroredRuns: number;
   readonly successRate: number;
   readonly wrongWrites: number;
   readonly medianLatencyMs: number;

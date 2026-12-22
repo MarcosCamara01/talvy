@@ -215,3 +215,6 @@ export async function ensureTalvySessionStoreSchema(
     await client.execute(statement);
   }
 }
+
+export * from "./schema-pg.js";
+export * from "./schema-mysql.js";

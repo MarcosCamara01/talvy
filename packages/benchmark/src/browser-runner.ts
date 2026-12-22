@@ -5,6 +5,7 @@ import type { BenchmarkToolCallLog, BenchmarkToolkit } from "./types.js";
 
 export interface BrowserToolkitOptions {
   readonly appUrl: string;
+  readonly cookieHeader?: string;
   readonly headless?: boolean;
   readonly viewport?: {
     readonly width: number;
@@ -41,8 +42,22 @@ export interface BrowserPageSnapshot {
   readonly controls: readonly BrowserControlDescriptor[];
 }
 
+export interface BrowserActionErrorResult {
+  readonly error: string;
+  readonly snapshot: BrowserPageSnapshot;
+}
+
+export type BrowserToolResult = BrowserPageSnapshot | BrowserActionErrorResult;
+
 const MAX_RESULT_PREVIEW_CHARS = 300;
 const MAX_SNAPSHOT_TEXT_CHARS = 8_000;
+const BROWSER_ACTION_TIMEOUT_MS = 3_000;
+
+function isBrowserActionErrorResult(
+  value: BrowserToolResult,
+): value is BrowserActionErrorResult {
+  return "error" in value && typeof value.error === "string";
+}
 
 const refPattern = /^e\d+$/;
 
@@ -348,6 +363,24 @@ export async function createBrowserToolkit(
     context = await browser.newContext({
       viewport: options.viewport ?? { width: 1280, height: 800 },
     });
+    if (options.cookieHeader !== undefined && options.cookieHeader.trim().length > 0) {
+      const origin = new URL(options.appUrl).origin;
+      const cookies = options.cookieHeader
+        .split(";")
+        .map((pair) => pair.trim())
+        .filter((pair) => pair.includes("="))
+        .map((pair) => {
+          const eqIdx = pair.indexOf("=");
+          return {
+            name: pair.slice(0, eqIdx).trim(),
+            value: pair.slice(eqIdx + 1).trim(),
+            url: origin,
+          };
+        });
+      if (cookies.length > 0) {
+        await context.addCookies(cookies);
+      }
+    }
     page = await context.newPage();
     await page.goto(options.appUrl, { waitUntil: "load" });
   } catch (error) {
@@ -371,30 +404,70 @@ export async function createBrowserToolkit(
 
   const locateByRef = (ref: string) => activePage.locator(`[data-agent-ref="${ref}"]`);
 
+  const resolveActiveRef = async (
+    ref: string,
+  ): Promise<
+    | { readonly ok: true; readonly locator: ReturnType<Page["locator"]> }
+    | { readonly ok: false; readonly result: BrowserActionErrorResult }
+  > => {
+    const locator = locateByRef(ref);
+    if ((await locator.count()) === 0) {
+      const snapshot = await takeSnapshot();
+      return {
+        ok: false,
+        result: {
+          error: `Ref "${ref}" is stale or missing. Use a ref from the latest snapshot.`,
+          snapshot,
+        },
+      };
+    }
+    return { ok: true, locator };
+  };
+
   const handlers: Readonly<
-    Record<string, (args: Record<string, unknown>) => Promise<BrowserPageSnapshot>>
+    Record<string, (args: Record<string, unknown>) => Promise<BrowserToolResult>>
   > = {
     browser_snapshot: async () => takeSnapshot(),
     browser_fill: async (args) => {
       const parsed = fillArgsSchema.parse(args);
-      await locateByRef(parsed.ref).fill(parsed.value);
+      const resolved = await resolveActiveRef(parsed.ref);
+      if (!resolved.ok) {
+        return resolved.result;
+      }
+      await resolved.locator.fill(parsed.value, { timeout: BROWSER_ACTION_TIMEOUT_MS });
       return takeSnapshot();
     },
     browser_select: async (args) => {
       const parsed = selectArgsSchema.parse(args);
-      await locateByRef(parsed.ref).selectOption(parsed.value);
+      const resolved = await resolveActiveRef(parsed.ref);
+      if (!resolved.ok) {
+        return resolved.result;
+      }
+      await resolved.locator.selectOption(parsed.value, {
+        timeout: BROWSER_ACTION_TIMEOUT_MS,
+      });
       return takeSnapshot();
     },
     browser_check: async (args) => {
       const parsed = checkArgsSchema.parse(args);
-      await locateByRef(parsed.ref).setChecked(parsed.checked ?? true);
+      const resolved = await resolveActiveRef(parsed.ref);
+      if (!resolved.ok) {
+        return resolved.result;
+      }
+      await resolved.locator.setChecked(parsed.checked ?? true, {
+        timeout: BROWSER_ACTION_TIMEOUT_MS,
+      });
       return takeSnapshot();
     },
     browser_click: async (args) => {
       const parsed = clickArgsSchema.parse(args);
-      await locateByRef(parsed.ref).click();
-      await activePage.waitForLoadState("domcontentloaded").catch(() => undefined);
-      await activePage.waitForTimeout(50);
+      const resolved = await resolveActiveRef(parsed.ref);
+      if (!resolved.ok) {
+        return resolved.result;
+      }
+      await resolved.locator.click({ timeout: BROWSER_ACTION_TIMEOUT_MS });
+      await activePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => undefined);
+      await activePage.waitForTimeout(150);
       return takeSnapshot();
     },
   };
@@ -411,12 +484,13 @@ export async function createBrowserToolkit(
     try {
       const result = await handler(args);
       const durationMs = performance.now() - startedAt;
+      const errored = isBrowserActionErrorResult(result);
       toolCalls.push({
         name,
         args: { ...args },
         durationMs,
-        isError: false,
-        resultPreview: formatPreview(result),
+        isError: errored,
+        resultPreview: formatPreview(errored ? result.error : result),
       });
       return result;
     } catch (error) {
