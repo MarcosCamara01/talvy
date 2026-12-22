@@ -1,0 +1,290 @@
+"use client";
+
+import {
+  defineEntityView,
+  useTalvy,
+  type EntityViewProps,
+} from "@talvy/react";
+import { useState, type ChangeEvent, type ReactElement } from "react";
+import { z } from "zod";
+
+const productRowSchema = z.object({
+  id: z.number().int(),
+  sku: z.string(),
+  name: z.string(),
+  category: z.string(),
+  priceCents: z.number().int(),
+  stock: z.number().int(),
+  supplier: z.object({
+    id: z.number().int(),
+    name: z.string(),
+    country: z.string(),
+    rating: z.number(),
+  }),
+});
+
+type ProductRow = z.infer<typeof productRowSchema>;
+
+const CATEGORIES = ["keyboards", "audio", "desks", "accessories"] as const;
+
+const SORT_OPTIONS = [
+  { value: "priceCents:asc", label: "Price: Low to High" },
+  { value: "priceCents:desc", label: "Price: High to Low" },
+  { value: "supplier.rating:desc", label: "Supplier Rating: High to Low" },
+] as const;
+
+function formatPrice(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+function readFavoriteIds(
+  liveState: Readonly<Record<string, unknown>> | null,
+): ReadonlySet<number> {
+  if (liveState === null) {
+    return new Set();
+  }
+  const raw = liveState["favoriteProductIds"];
+  if (!Array.isArray(raw)) {
+    return new Set();
+  }
+  const ids = raw.filter((item): item is number => typeof item === "number");
+  return new Set(ids);
+}
+
+function parseProducts(rows: readonly Record<string, unknown>[]): readonly ProductRow[] {
+  const parsed: ProductRow[] = [];
+  for (const row of rows) {
+    const result = productRowSchema.safeParse(row);
+    if (result.success) {
+      parsed.push(result.data);
+    }
+  }
+  return parsed;
+}
+
+export function ProductGridCard({
+  card,
+  busy,
+  error,
+  patchQuery,
+}: EntityViewProps): ReactElement {
+  const { actOnEntity, liveState } = useTalvy();
+  const [actionBusyId, setActionBusyId] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const currentCategory =
+    typeof card.query["category"] === "string" ? card.query["category"] : "";
+  const currentSort =
+    typeof card.query["orderBy"] === "string"
+      ? card.query["orderBy"]
+      : "priceCents:asc";
+  const currentSearch =
+    typeof card.query["name_contains"] === "string"
+      ? card.query["name_contains"]
+      : "";
+
+  const [searchDraft, setSearchDraft] = useState(currentSearch);
+
+  const favoriteIds = readFavoriteIds(liveState);
+  const rows = parseProducts(card.rows);
+
+  const handleCategoryChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    setActionError(null);
+    void patchQuery({ category: event.target.value }).catch(() => {
+      // Card controller surfaces query errors in `error`.
+    });
+  };
+
+  const handleSortChange = (event: ChangeEvent<HTMLSelectElement>): void => {
+    setActionError(null);
+    void patchQuery({ orderBy: event.target.value }).catch(() => {
+      // Card controller surfaces query errors in `error`.
+    });
+  };
+
+  const handleSearchChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const nextValue = event.target.value;
+    setSearchDraft(nextValue);
+    setActionError(null);
+    void patchQuery({ name_contains: nextValue }).catch(() => {
+      // Card controller surfaces query errors in `error`.
+    });
+  };
+
+  const handleToggleFavorite = async (productId: number): Promise<void> => {
+    setActionBusyId(productId);
+    setActionError(null);
+    try {
+      await actOnEntity({
+        entity: "products",
+        action: "toggleFavorite",
+        ids: [productId],
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to toggle favorite",
+      );
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleAddToCart = async (productId: number): Promise<void> => {
+    setActionBusyId(productId);
+    setActionError(null);
+    try {
+      await actOnEntity({
+        entity: "products",
+        action: "addToCart",
+        ids: [productId],
+        params: { quantity: 1 },
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to add item to cart",
+      );
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  return (
+    <section className="entity-card" data-testid="product-grid-card">
+      <header className="entity-card-header">
+        <h3 className="entity-card-title">Product Catalog</h3>
+        <div className="entity-card-meta">
+          <span data-testid="products-count">
+            {rows.length} {rows.length === 1 ? "product" : "products"}
+          </span>
+          {busy ? <span>Updating...</span> : null}
+        </div>
+      </header>
+
+      <div className="controls-bar">
+        <label className="control-group">
+          <span>Category</span>
+          <select
+            className="control-select"
+            data-testid="products-category-select"
+            value={currentCategory}
+            onChange={handleCategoryChange}
+            disabled={busy}
+          >
+            <option value="">All categories</option>
+            {CATEGORIES.map((category) => (
+              <option key={category} value={category}>
+                {category}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="control-group">
+          <span>Sort</span>
+          <select
+            className="control-select"
+            data-testid="products-sort-select"
+            value={currentSort}
+            onChange={handleSortChange}
+            disabled={busy}
+          >
+            {SORT_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="control-group">
+          <span>Search</span>
+          <input
+            type="search"
+            className="control-input"
+            data-testid="products-search-input"
+            placeholder="Filter by product name..."
+            value={searchDraft}
+            onChange={handleSearchChange}
+          />
+        </label>
+      </div>
+
+      {error !== null ? (
+        <div className="banner banner-danger" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      {actionError !== null ? (
+        <div className="banner banner-danger" role="alert">
+          {actionError}
+        </div>
+      ) : null}
+
+      {rows.length === 0 ? (
+        <p className="empty-state" data-testid="products-empty">
+          No products match the current filters.
+        </p>
+      ) : (
+        <div className="product-list">
+          {rows.map((row) => {
+            const isFavorited = favoriteIds.has(row.id);
+            const rowBusy = busy || actionBusyId === row.id;
+
+            return (
+              <div
+                key={row.id}
+                className="product-row"
+                data-testid={`product-row-${row.id}`}
+              >
+                <div className="product-main">
+                  <div className="product-name-line">
+                    <span className="product-name">{row.name}</span>
+                    <span className="badge">{row.category}</span>
+                  </div>
+                  <div className="product-sub">
+                    SKU {row.sku} · {row.supplier.name} ({row.supplier.country}, ★{" "}
+                    {row.supplier.rating.toFixed(1)})
+                  </div>
+                </div>
+
+                <div className="product-pricing">
+                  <span className="product-price">{formatPrice(row.priceCents)}</span>
+                  <span className="product-stock">{row.stock} in stock</span>
+                </div>
+
+                <div className="product-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-favorite"
+                    data-testid={`favorite-btn-${row.id}`}
+                    data-favorited={isFavorited ? "true" : "false"}
+                    disabled={rowBusy}
+                    onClick={() => {
+                      void handleToggleFavorite(row.id);
+                    }}
+                  >
+                    {isFavorited ? "Favorited" : "Favorite"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    data-testid={`add-to-cart-btn-${row.id}`}
+                    disabled={rowBusy}
+                    onClick={() => {
+                      void handleAddToCart(row.id);
+                    }}
+                  >
+                    Add to cart
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export const productView = defineEntityView("products", ProductGridCard);

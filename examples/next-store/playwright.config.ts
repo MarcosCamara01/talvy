@@ -1,0 +1,25 @@
+import { defineConfig, devices } from "@playwright/test";
+
+export default defineConfig({
+  testDir: "./e2e",
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  timeout: 45_000,
+  use: {
+    baseURL: "http://127.0.0.1:3100",
+    trace: "retain-on-failure",
+  },
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+    },
+  ],
+  webServer: {
+    command: "TALVY_MOCK_LLM=1 TALVY_DB_URL=file:./data/e2e.db pnpm start",
+    url: "http://127.0.0.1:3100",
+    reuseExistingServer: false,
+    timeout: 60_000,
+  },
+});
