@@ -1,12 +1,15 @@
+import { EventEmitter } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { createBrowserToolkit } from "../src/browser-runner.js";
 import {
   buildClaudeCliArgs,
   buildClaudeMcpConfig,
   parseClaudeCliStreamOutput,
   resolveBrowserMcpBridgePath,
+  spawnClaudeCli,
 } from "../src/providers.js";
 import { summarizeRunnerRuns } from "../src/stats.js";
 
@@ -264,8 +267,95 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
       });
       expect(JSON.stringify(snap)).toContain("Hello Bridge");
       expect(JSON.stringify(snap)).toContain("Click Me");
+
+      // Stale ref must fail fast (<500ms) with a helpful error and fresh snapshot
+      const staleStart = performance.now();
+      const staleResult = await client.callTool({
+        name: "browser_click",
+        arguments: { ref: "e999" },
+      });
+      const staleDurationMs = performance.now() - staleStart;
+      expect(staleDurationMs).toBeLessThan(500);
+      expect(staleResult.isError).toBe(true);
+      const staleText = JSON.stringify(staleResult);
+      expect(staleText).toContain("stale or missing");
+      expect(staleText).toContain("e999");
+      expect(staleText).toContain("Click Me");
     } finally {
       await client.close();
     }
+  });
+
+  it("fails fast on stale refs in createBrowserToolkit without waiting for Playwright 30s timeout", async () => {
+    const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        "<!doctype html><html><head><title>Stale Ref Test</title></head><body><button>Submit</button></body></html>",
+      );
+    });
+    await new Promise<void>((resolveListen) => {
+      server.listen(0, "127.0.0.1", () => resolveListen());
+    });
+    openServers.push(server);
+    const addr = server.address();
+    if (addr === null || typeof addr === "string") {
+      throw new Error("Expected numeric server port");
+    }
+
+    const toolkit = await createBrowserToolkit({
+      appUrl: `http://127.0.0.1:${addr.port}`,
+    });
+    try {
+      await toolkit.callTool("browser_snapshot", {});
+      const startedAt = performance.now();
+      const res = await toolkit.callTool("browser_click", { ref: "e999" });
+      const elapsedMs = performance.now() - startedAt;
+
+      expect(elapsedMs).toBeLessThan(500);
+      expect(res).toMatchObject({
+        error: 'Ref "e999" is stale or missing. Use a ref from the latest snapshot.',
+        snapshot: {
+          title: "Stale Ref Test",
+          controls: [expect.objectContaining({ tag: "button", text: "Submit" })],
+        },
+      });
+      const calls = toolkit.getToolCalls();
+      expect(calls[calls.length - 1]?.isError).toBe(true);
+    } finally {
+      await toolkit.close();
+    }
+  });
+
+  it("deregisters signal cleanup listeners on normal exit and terminates detached child on parent SIGTERM", async () => {
+    const emitter = new EventEmitter();
+    const ok = await spawnClaudeCli(
+      process.execPath,
+      ["-e", 'process.stdout.write("hello")'],
+      5_000,
+      { signalTarget: emitter },
+    );
+    expect(ok.stdout).toBe("hello");
+    expect(ok.exitCode).toBe(0);
+    expect(emitter.listenerCount("SIGINT")).toBe(0);
+    expect(emitter.listenerCount("SIGTERM")).toBe(0);
+    expect(emitter.listenerCount("exit")).toBe(0);
+
+    const sigEmitter = new EventEmitter();
+    const childPromise = spawnClaudeCli(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      10_000,
+      { signalTarget: sigEmitter, killGraceMs: 200 },
+    );
+
+    expect(sigEmitter.listenerCount("SIGINT")).toBe(1);
+    expect(sigEmitter.listenerCount("SIGTERM")).toBe(1);
+    expect(sigEmitter.listenerCount("exit")).toBe(1);
+
+    sigEmitter.emit("SIGTERM");
+    await expect(childPromise).rejects.toThrow("Claude CLI aborted due to parent SIGTERM");
+    expect(sigEmitter.listenerCount("SIGINT")).toBe(0);
+    expect(sigEmitter.listenerCount("SIGTERM")).toBe(0);
+    expect(sigEmitter.listenerCount("exit")).toBe(0);
   });
 });

@@ -43,10 +43,16 @@ function terminateProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Si
   }
 }
 
-function spawnClaudeCli(
+export interface SpawnManagedProcessOptions {
+  readonly signalTarget?: NodeJS.EventEmitter;
+  readonly killGraceMs?: number;
+}
+
+export function spawnClaudeCli(
   bin: string,
   args: readonly string[],
   timeoutMs: number,
+  options: SpawnManagedProcessOptions = {},
 ): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number | null }> {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(bin, [...args], {
@@ -55,17 +61,59 @@ function spawnClaudeCli(
     });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    const signalTarget = options.signalTarget ?? process;
+    const killGraceMs = options.killGraceMs ?? TIMEOUT_KILL_GRACE_MS;
     let settled = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const scheduleForceKill = (): void => {
+      if (killTimer !== undefined) {
+        return;
+      }
+      killTimer = setTimeout(() => {
+        terminateProcessTree(child, "SIGKILL");
+      }, killGraceMs);
+      killTimer.unref();
+    };
+
+    const detachSignalHandlers = (): void => {
+      signalTarget.off("SIGINT", onSigInt);
+      signalTarget.off("SIGTERM", onSigTerm);
+      signalTarget.off("exit", onParentExit);
+    };
+
+    const handleParentSignal = (signal: NodeJS.Signals): void => {
+      terminateProcessTree(child, "SIGTERM");
+      scheduleForceKill();
+      detachSignalHandlers();
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        rejectRun(new Error(`Claude CLI aborted due to parent ${signal}`));
+      }
+      if (signalTarget === process && process.listenerCount(signal) === 0) {
+        process.kill(process.pid, signal);
+      }
+    };
+
+    const onSigInt = (): void => handleParentSignal("SIGINT");
+    const onSigTerm = (): void => handleParentSignal("SIGTERM");
+    const onParentExit = (): void => {
+      terminateProcessTree(child, "SIGTERM");
+      terminateProcessTree(child, "SIGKILL");
+      detachSignalHandlers();
+    };
+
+    signalTarget.on("SIGINT", onSigInt);
+    signalTarget.on("SIGTERM", onSigTerm);
+    signalTarget.on("exit", onParentExit);
 
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        detachSignalHandlers();
         terminateProcessTree(child, "SIGTERM");
-        killTimer = setTimeout(() => {
-          terminateProcessTree(child, "SIGKILL");
-        }, TIMEOUT_KILL_GRACE_MS);
-        killTimer.unref();
+        scheduleForceKill();
         rejectRun(new Error(`Claude CLI timed out after ${timeoutMs}ms`));
       }
     }, timeoutMs);
@@ -77,6 +125,7 @@ function spawnClaudeCli(
       stderrChunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
     });
     child.on("error", (error) => {
+      detachSignalHandlers();
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -85,6 +134,7 @@ function spawnClaudeCli(
       }
     });
     child.on("close", (exitCode) => {
+      detachSignalHandlers();
       if (killTimer !== undefined) clearTimeout(killTimer);
       if (!settled) {
         settled = true;

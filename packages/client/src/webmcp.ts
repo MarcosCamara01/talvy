@@ -459,6 +459,7 @@ export async function registerTalvyWebMcp(
   }
 
   if (typeof modelContext.provideContext === "function") {
+    const usedProvideContext = true;
     modelContext.provideContext({ tools });
 
     let disposed = false;
@@ -470,11 +471,14 @@ export async function registerTalvyWebMcp(
           return;
         }
         disposed = true;
-        // Only unregister tools we registered; never call clearContext() which wipes unrelated tools.
+        // Prefer per-tool unregisterTool when available; otherwise clear our provided context
+        // via provideContext({ tools: [] }) without calling clearContext().
         if (typeof modelContext.unregisterTool === "function") {
           for (const name of registeredNames) {
             modelContext.unregisterTool(name);
           }
+        } else if (usedProvideContext && typeof modelContext.provideContext === "function") {
+          modelContext.provideContext({ tools: [] });
         }
       },
     };

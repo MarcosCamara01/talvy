@@ -37,6 +37,11 @@ async function runTrackedTool(
   try {
     const result = await toolkit.callTool(name, args);
     const durationMs = performance.now() - startedAt;
+    const isToolError =
+      typeof result === "object" &&
+      result !== null &&
+      "error" in result &&
+      typeof result.error === "string";
     const text = JSON.stringify(result);
     if (toolLogPath !== undefined && toolLogPath.length > 0) {
       await appendFile(
@@ -45,7 +50,7 @@ async function runTrackedTool(
           name,
           args,
           durationMs,
-          isError: false,
+          isError: isToolError,
           resultPreview: text.slice(0, 300),
         })}\n`,
         "utf8",
@@ -53,6 +58,7 @@ async function runTrackedTool(
     }
     return {
       content: [{ type: "text", text }],
+      ...(isToolError ? { isError: true } : {}),
     };
   } catch (error) {
     const durationMs = performance.now() - startedAt;

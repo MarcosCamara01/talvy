@@ -337,16 +337,15 @@ describe("@talvy/client/webmcp", () => {
   });
 
   it("supports provideContext fallback and fetches/validates manifestUrl strictly", async () => {
-    let provided: readonly WebMcpToolDefinition[] = [];
+    const provideCalls: Array<readonly WebMcpToolDefinition[]> = [];
     let cleared = false;
 
     const provideOnlyContext: BrowserModelContext = {
       provideContext({ tools }) {
-        provided = tools;
+        provideCalls.push(tools);
       },
       clearContext() {
         cleared = true;
-        provided = [];
       },
     };
 
@@ -368,7 +367,8 @@ describe("@talvy/client/webmcp", () => {
     });
 
     expect(reg.supported).toBe(true);
-    expect(provided.map((t) => t.name)).toEqual([
+    expect(provideCalls).toHaveLength(1);
+    expect(provideCalls[0]?.map((t) => t.name)).toEqual([
       "products_select",
       "products_expand",
       "products_addToCart",
@@ -376,7 +376,9 @@ describe("@talvy/client/webmcp", () => {
     ]);
 
     reg.dispose();
-    // Never calls clearContext() because that would wipe unrelated tools registered by the host page.
+    // Clears provided tools via provideContext({ tools: [] }) and never calls clearContext().
+    expect(provideCalls).toHaveLength(2);
+    expect(provideCalls[1]).toEqual([]);
     expect(cleared).toBe(false);
 
     // Reject invalid manifest payloads at boundary

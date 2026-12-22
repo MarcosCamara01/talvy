@@ -115,7 +115,7 @@ export function buildPrismaRuntime(prisma: PrismaSessionStoreClient) {
     model: "order",
     schema: orderSchema,
     expose: ["id", "status", "totalCents"],
-    containsMode: "insensitive",
+    // Set containsMode: "insensitive" for PostgreSQL only; SQLite and MySQL use the default ("default").
     scope: (ctx) => ({ tenantId: ctx.tenantId }),
   });
 

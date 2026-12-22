@@ -36,23 +36,23 @@ node packages/cli/dist/cli.js skill install --target agents
 
 ## Live benchmark results (`examples/next-store`)
 
-Measured against live `examples/next-store` on `2026-12-22` (`benchmarks/next-store-results.json`, `benchmarks/next-store-results.html`) using `claude-cli` (`haiku`), 4 tasks, 2 repetitions per runner (8 runs each for `browser` vs `talvy`). Both arms read live database data on equal footing (browser clicks the storefront `Reviews` expand toggle directly without touching mock chat). All medians and total USD costs include all 8 runs per runner, including failed runs.
+Measured against live `examples/next-store` on `2026-12-22` (`benchmarks/next-store-results.json`, `benchmarks/next-store-results.html`) using `claude-cli` (`haiku`), 4 tasks, 2 repetitions per runner (8 runs each for `browser` vs `talvy`). In the demo storefront, the browser arm opens the interactive catalog card via the page's "Browse catalog" button (backed by the demo `/api/chat` endpoint), then filters products, expands customer reviews directly via each card's zero-inference `Reviews` panel (`POST /api/talvy/expand`), and adds items via the card's "Add to cart" button. All medians and total USD costs include all 8 runs per runner.
 
 | Metric | Browser (Playwright accessibility bridge) | Talvy MCP | Delta |
 | --- | ---: | ---: | ---: |
-| Success rate | 87.5% (7/8) | 100.0% (8/8) | +12.5 pp |
-| Failed / errored runs | 1 (0 err) | 0 (0 err) | -1 |
+| Success rate | 100.0% (8/8) | 100.0% (8/8) | 0.0 pp |
+| Failed / errored runs | 0 (0 err) | 0 (0 err) | 0 |
 | Wrong writes | 0 | 0 | 0 |
-| Uncached input tokens (median) | 7,896 | 1,652.5 | -79.1% |
-| Cached input tokens (median) | 23,003 | 14,810 | -35.6% |
-| Output tokens (median) | 730.5 | 378.5 | -48.2% |
-| Total tokens (median) | 31,238.5 | 16,756.5 | -46.4% |
+| Uncached input tokens (median) | 11,593.5 | 1,776 | -84.7% |
+| Cached input tokens (median) | 31,233 | 15,154 | -51.5% |
+| Output tokens (median) | 653 | 411 | -37.1% |
+| Total tokens (median) | 40,593.5 | 20,393.5 | -49.8% |
 | Tool calls (median) | 5.0 | 2.0 | -60.0% |
-| Median latency | 7,405.8 ms | 4,075.1 ms | -45.0% |
-| p95 latency | 39,913.3 ms | 4,680.9 ms | -88.3% |
-| Total USD cost (8 runs) | $0.020678 | $0.007373 | -64.3% |
+| Median latency | 7,023.6 ms | 4,204.8 ms | -40.1% |
+| p95 latency | 9,712.8 ms | 4,489.1 ms | -53.8% |
+| Total USD cost (8 runs) | $0.027388 | $0.007950 | -71.0% |
 
-Failure note: the single browser failure occurred on `highest-rated-keyboard-reviews` (rep 2), where the browser agent navigated away from the product catalog card to the Web Component tab and exited without opening the keyboard `Reviews` toggles (24,972 tokens and $0.001642 USD recorded and included in the totals above).
+All 8 runs on both runners passed with zero errors and zero wrong writes. On `add-mic-to-cart` rep 2, the browser runner hit one stale ref (`e8`), failed fast in 3.0 ms with an updated snapshot, and recovered immediately.
 
 Reproduce with `examples/next-store` running on port `3199` and a signed session cookie from `POST /api/session`:
 
