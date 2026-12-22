@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const SKILL_TARGET_PRESETS = {
@@ -38,6 +38,66 @@ function isSkillTargetPreset(value: string): value is SkillTargetPreset {
   return Object.prototype.hasOwnProperty.call(SKILL_TARGET_PRESETS, value);
 }
 
+function isNodeErrnoException(error: unknown): error is NodeJS.ErrnoException {
+  return typeof error === "object" && error !== null && "code" in error;
+}
+
+function isContainedIn(childRealPath: string, rootRealPath: string): boolean {
+  if (childRealPath === rootRealPath) {
+    return true;
+  }
+  const prefix = rootRealPath.endsWith(sep) ? rootRealPath : `${rootRealPath}${sep}`;
+  return childRealPath.startsWith(prefix);
+}
+
+async function assertNoSymlinkAlongRelativePath(
+  rootDir: string,
+  targetPath: string,
+): Promise<void> {
+  const rel = relative(rootDir, targetPath);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    return;
+  }
+  const parts = rel.split(/[\\/]+/).filter((part) => part.length > 0 && part !== ".");
+  let current = rootDir;
+  for (const part of parts) {
+    current = join(current, part);
+    try {
+      const stat = await lstat(current);
+      if (stat.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to install skill through symlink directory "${current}".`,
+        );
+      }
+      if (!stat.isDirectory()) {
+        throw new Error(
+          `Expected directory at "${current}" while installing skill.`,
+        );
+      }
+    } catch (error) {
+      if (isNodeErrnoException(error) && error.code === "ENOENT") {
+        // Remaining segments do not exist yet and will be created safely.
+        return;
+      }
+      throw error;
+    }
+  }
+}
+
+async function ensureSafeParentDirectory(
+  targetRootRealPath: string,
+  parentDirAbs: string,
+): Promise<void> {
+  await assertNoSymlinkAlongRelativePath(targetRootRealPath, parentDirAbs);
+  await mkdir(parentDirAbs, { recursive: true });
+  const realParent = await realpath(parentDirAbs);
+  if (!isContainedIn(realParent, targetRootRealPath)) {
+    throw new Error(
+      `Refusing to install skill outside target directory: "${parentDirAbs}" resolves to "${realParent}".`,
+    );
+  }
+}
+
 export function resolveSkillSourceDir(): string {
   const moduleDir = dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -65,7 +125,7 @@ export function resolveSkillTargetDir(
 ): { readonly targetDir: string; readonly targetLabel: string } {
   const targetInput = (rawTarget ?? "agents").trim();
   if (targetInput.length === 0) {
-    throw new Error('Invalid --target value: path cannot be empty.');
+    throw new Error("Invalid --target value: path cannot be empty.");
   }
   if (/[\0\r\n\t]/.test(targetInput)) {
     throw new Error(
@@ -131,18 +191,60 @@ export async function runSkillInstallCommand(
     };
   }
 
+  // Reject symlink segments inside baseDir leading to targetDir before creating targetDir.
+  if (existsSync(baseDir)) {
+    await assertNoSymlinkAlongRelativePath(baseDir, targetDir);
+  }
+  await mkdir(targetDir, { recursive: true });
+  const targetRootRealPath = await realpath(targetDir);
+
   const writtenFiles: string[] = [];
   const skippedExisting: string[] = [];
 
   for (const entry of entries) {
-    const destAbs = join(targetDir, entry.relPath);
-    if (!overwrite && existsSync(destAbs)) {
-      skippedExisting.push(destAbs);
+    const destAbs = join(targetRootRealPath, entry.relPath);
+    const parentDirAbs = dirname(destAbs);
+    await ensureSafeParentDirectory(targetRootRealPath, parentDirAbs);
+
+    let existingStat: Awaited<ReturnType<typeof lstat>> | null = null;
+    try {
+      existingStat = await lstat(destAbs);
+    } catch (error) {
+      if (!isNodeErrnoException(error) || error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+
+    if (existingStat !== null) {
+      if (existingStat.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to write skill file through symlink "${destAbs}".`,
+        );
+      }
+      if (!existingStat.isFile()) {
+        throw new Error(
+          `Refusing to overwrite non-file destination "${destAbs}".`,
+        );
+      }
+      if (!overwrite) {
+        skippedExisting.push(join(targetDir, entry.relPath));
+        continue;
+      }
+      await writeFile(destAbs, entry.content, "utf8");
+      writtenFiles.push(join(targetDir, entry.relPath));
       continue;
     }
-    await mkdir(dirname(destAbs), { recursive: true });
-    await writeFile(destAbs, entry.content, "utf8");
-    writtenFiles.push(destAbs);
+
+    try {
+      await writeFile(destAbs, entry.content, { encoding: "utf8", flag: "wx" });
+      writtenFiles.push(join(targetDir, entry.relPath));
+    } catch (error) {
+      if (isNodeErrnoException(error) && error.code === "EEXIST" && !overwrite) {
+        skippedExisting.push(join(targetDir, entry.relPath));
+        continue;
+      }
+      throw error;
+    }
   }
 
   return {

@@ -23,6 +23,14 @@ import {
   type SessionUpdatePatch,
   type UiEventRecord,
 } from "@talvy/core";
+import {
+  invokeCreate,
+  invokeFindFirst,
+  invokeFindMany,
+  invokeUpdate,
+  invokeUpdateMany,
+  invokeUpsert,
+} from "./invoke.js";
 import type { PrismaSessionStoreClient } from "./types.js";
 
 export interface PrismaSessionStoreOptions {
@@ -132,7 +140,7 @@ const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
   recentUiEvents: z.array(recordSchema),
 });
 
-const uiEventTypeSchema = z.enum(["query", "action", "confirm"]);
+const uiEventTypeSchema = z.enum(["query", "expand", "action", "confirm"]);
 const confirmationStatusSchema = z.enum([
   "pending",
   "consumed",
@@ -344,7 +352,7 @@ export function createPrismaSessionStore(
 
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
     const timestamp = now();
-    const row = await prisma.talvySession.upsert({
+    const row = await invokeUpsert(prisma.talvySession, {
       where: compositeSessionWhere(key),
       create: {
         tenantId: key.tenantId,
@@ -388,7 +396,7 @@ export function createPrismaSessionStore(
           patch.milestone === null ? null : JSON.stringify(patch.milestone);
       }
 
-      const updated = await prisma.talvySession.update({
+      const updated = await invokeUpdate(prisma.talvySession, {
         where: compositeSessionWhere(key),
         data,
       });
@@ -400,7 +408,7 @@ export function createPrismaSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
 
-      await prisma.talvyRef.create({
+      await invokeCreate(prisma.talvyRef, {
         data: {
           refId,
           tenantId: key.tenantId,
@@ -428,7 +436,7 @@ export function createPrismaSessionStore(
     },
 
     async getRef(key: SessionKey, refId: string) {
-      const row = await prisma.talvyRef.findFirst({
+      const row = await invokeFindFirst(prisma.talvyRef, {
         where: {
           refId,
           tenantId: key.tenantId,
@@ -448,7 +456,7 @@ export function createPrismaSessionStore(
       if (entity !== undefined) {
         where["entity"] = entity;
       }
-      await prisma.talvyRef.updateMany({
+      await invokeUpdateMany(prisma.talvyRef, {
         where,
         data: { stale: true },
       });
@@ -458,7 +466,7 @@ export function createPrismaSessionStore(
       const id = nextId("led");
       const createdAt = now();
 
-      await prisma.talvyLedgerEntry.create({
+      await invokeCreate(prisma.talvyLedgerEntry, {
         data: {
           id,
           tenantId: key.tenantId,
@@ -524,7 +532,7 @@ export function createPrismaSessionStore(
         if (options.limit <= 0) {
           return [];
         }
-        const rows = await prisma.talvyLedgerEntry.findMany({
+        const rows = await invokeFindMany(prisma.talvyLedgerEntry, {
           where,
           orderBy: { seq: "desc" },
           take: options.limit,
@@ -532,7 +540,7 @@ export function createPrismaSessionStore(
         return [...rows].reverse().map(toLedgerEntryRecord);
       }
 
-      const rows = await prisma.talvyLedgerEntry.findMany({
+      const rows = await invokeFindMany(prisma.talvyLedgerEntry, {
         where,
         orderBy: { seq: "asc" },
       });
@@ -543,7 +551,7 @@ export function createPrismaSessionStore(
       const id = nextId("ui");
       const createdAt = now();
 
-      await prisma.talvyUiEvent.create({
+      await invokeCreate(prisma.talvyUiEvent, {
         data: {
           id,
           tenantId: key.tenantId,
@@ -568,8 +576,10 @@ export function createPrismaSessionStore(
     },
 
     async consumePendingUiEvents(key: SessionKey, turn: number) {
-      return prisma.$transaction(async () => {
-        const pendingRows = await prisma.talvyUiEvent.findMany({
+      // Every query inside $transaction must run on tx (not outer prisma) to avoid SQLite
+      // write-lock deadlocks and guarantee atomic single-consumer event claiming.
+      return prisma.$transaction(async (tx) => {
+        const pendingRows = await invokeFindMany(tx.talvyUiEvent, {
           where: {
             tenantId: key.tenantId,
             userId: key.userId,
@@ -584,20 +594,24 @@ export function createPrismaSessionStore(
         }
 
         const parsedPending = pendingRows.map(toUiEventRecord);
-        const pendingIds = parsedPending.map((row) => row.id);
+        const claimed: UiEventRecord[] = [];
+        for (const row of parsedPending) {
+          const updated = await invokeUpdateMany(tx.talvyUiEvent, {
+            where: {
+              id: row.id,
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              consumedAtTurn: null,
+            },
+            data: { consumedAtTurn: turn },
+          });
+          if (updated.count === 1) {
+            claimed.push({ ...row, consumedAtTurn: turn });
+          }
+        }
 
-        await prisma.talvyUiEvent.updateMany({
-          where: {
-            id: { in: pendingIds },
-            consumedAtTurn: null,
-          },
-          data: { consumedAtTurn: turn },
-        });
-
-        return parsedPending.map((row) => ({
-          ...row,
-          consumedAtTurn: turn,
-        }));
+        return claimed;
       });
     },
 
@@ -605,7 +619,7 @@ export function createPrismaSessionStore(
       if (limit <= 0) {
         return [];
       }
-      const rows = await prisma.talvyUiEvent.findMany({
+      const rows = await invokeFindMany(prisma.talvyUiEvent, {
         where: {
           tenantId: key.tenantId,
           userId: key.userId,
@@ -622,7 +636,7 @@ export function createPrismaSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
 
-      await prisma.talvyConfirmation.create({
+      await invokeCreate(prisma.talvyConfirmation, {
         data: {
           confirmationId,
           tenantId: key.tenantId,
@@ -660,7 +674,7 @@ export function createPrismaSessionStore(
     },
 
     async getConfirmation(key: SessionKey, confirmationId: string) {
-      const row = await prisma.talvyConfirmation.findFirst({
+      const row = await invokeFindFirst(prisma.talvyConfirmation, {
         where: {
           confirmationId,
           tenantId: key.tenantId,
@@ -678,7 +692,7 @@ export function createPrismaSessionStore(
     ): Promise<ConsumeConfirmationResult> {
       const currentTime = nowMs ?? now();
 
-      const updated = await prisma.talvyConfirmation.updateMany({
+      const updated = await invokeUpdateMany(prisma.talvyConfirmation, {
         where: {
           confirmationId,
           tenantId: key.tenantId,
@@ -694,7 +708,7 @@ export function createPrismaSessionStore(
       });
 
       if (updated.count === 1) {
-        const consumedRow = await prisma.talvyConfirmation.findFirst({
+        const consumedRow = await invokeFindFirst(prisma.talvyConfirmation, {
           where: {
             confirmationId,
             tenantId: key.tenantId,
@@ -711,7 +725,7 @@ export function createPrismaSessionStore(
         return { ok: true, record: toConfirmationRecord(consumedRow) };
       }
 
-      const existingRaw = await prisma.talvyConfirmation.findFirst({
+      const existingRaw = await invokeFindFirst(prisma.talvyConfirmation, {
         where: {
           confirmationId,
           tenantId: key.tenantId,
@@ -733,7 +747,7 @@ export function createPrismaSessionStore(
           return { ok: false, reason: "expired" };
         case "pending":
           if (existing.expiresAt <= currentTime) {
-            await prisma.talvyConfirmation.updateMany({
+            await invokeUpdateMany(prisma.talvyConfirmation, {
               where: {
                 confirmationId,
                 tenantId: key.tenantId,

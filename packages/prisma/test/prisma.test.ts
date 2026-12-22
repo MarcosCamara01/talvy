@@ -7,18 +7,28 @@ import {
   type TalvyContext,
 } from "@talvy/core";
 import {
+  TALVY_PRISMA_MYSQL_SESSION_SCHEMA,
   TALVY_PRISMA_SESSION_SCHEMA,
   createPrismaEntity,
   createPrismaSessionStore,
   type PrismaAggregateArgs,
   type PrismaAggregateResult,
+  type PrismaBatchPayload,
+  type PrismaCreateArgs,
   type PrismaFindFirstArgs,
   type PrismaFindManyArgs,
-  type PrismaModelDelegate,
   type PrismaSessionStoreClient,
   type PrismaUpdateManyArgs,
   type PrismaWhereInput,
 } from "../src/index.js";
+
+interface MockModelDelegate {
+  findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
+  findFirst(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
+  aggregate(args: PrismaAggregateArgs): Promise<PrismaAggregateResult>;
+  create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
+  updateMany(args: PrismaUpdateManyArgs): Promise<PrismaBatchPayload>;
+}
 
 interface RecordedCall {
   readonly model: string;
@@ -215,7 +225,7 @@ function createInMemoryPrismaMock() {
     talvyConfirmation: [],
   };
 
-  const makeModelDelegate = (modelName: string): PrismaModelDelegate => ({
+  const makeModelDelegate = (modelName: string): MockModelDelegate => ({
     async findMany(args?: PrismaFindManyArgs) {
       calls.push({ model: modelName, op: "findMany", args });
       const rows = tables[modelName] ?? [];
@@ -305,9 +315,9 @@ function createInMemoryPrismaMock() {
   };
 
   interface MockPrismaClient extends PrismaSessionStoreClient<MockPrismaClient> {
-    readonly product: PrismaModelDelegate;
-    readonly supplier: PrismaModelDelegate;
-    readonly review: PrismaModelDelegate;
+    readonly product: MockModelDelegate;
+    readonly supplier: MockModelDelegate;
+    readonly review: MockModelDelegate;
   }
 
   const prisma: MockPrismaClient = {
@@ -682,7 +692,7 @@ describe("@talvy/prisma", () => {
     const updatedProduct = (tables["product"] ?? []).find((p) => p["id"] === 1);
     expect(updatedProduct?.["stock"]).toBe(0);
 
-    // Verify TALVY_PRISMA_SESSION_SCHEMA defines all 5 models cleanly
+    // Verify TALVY_PRISMA_SESSION_SCHEMA and TALVY_PRISMA_MYSQL_SESSION_SCHEMA define all 5 models cleanly
     for (const model of [
       "model TalvySession",
       "model TalvyRef",
@@ -691,6 +701,8 @@ describe("@talvy/prisma", () => {
       "model TalvyConfirmation",
     ]) {
       expect(TALVY_PRISMA_SESSION_SCHEMA).toContain(model);
+      expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain(model);
     }
+    expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.Text");
   });
 });

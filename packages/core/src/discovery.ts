@@ -7,20 +7,27 @@ import {
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
 } from "./discovery-schema.js";
-import type { TalvyRuntime } from "./runtime.js";
+import type { RuntimeAction, TalvyRuntime } from "./runtime.js";
 import type { TalvyContext } from "./types.js";
 
-export interface CreateDiscoveryManifestOptions {
+export interface CreateDiscoveryManifestOptions<
+  TCtx extends TalvyContext = TalvyContext,
+> {
   readonly name: string;
   readonly description?: string;
   readonly endpoints?: Partial<TalvyDiscoveryEndpoints>;
   readonly capabilities?: Partial<TalvyDiscoveryCapabilities>;
   readonly viewsByEntity?: Readonly<Record<string, readonly string[]>>;
+  readonly includeAction?: (
+    entityName: string,
+    actionName: string,
+    action: RuntimeAction<TCtx>,
+  ) => boolean;
 }
 
 export function createDiscoveryManifest<TCtx extends TalvyContext>(
   runtime: TalvyRuntime<TCtx>,
-  options: CreateDiscoveryManifestOptions,
+  options: CreateDiscoveryManifestOptions<TCtx>,
 ): TalvyDiscoveryManifest {
   const entities: TalvyDiscoveryEntity[] = [];
   let hasLazyRelations = false;
@@ -44,6 +51,15 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
     for (const actionName of entity.actionNames) {
       const action = entity.actions[actionName];
       if (action === undefined) {
+        continue;
+      }
+      if (!action.discoverable) {
+        continue;
+      }
+      if (
+        options.includeAction !== undefined &&
+        !options.includeAction(entity.name, actionName, action)
+      ) {
         continue;
       }
       if (action.risk === "irreversible") {

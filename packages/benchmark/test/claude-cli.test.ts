@@ -8,6 +8,7 @@ import {
   parseClaudeCliStreamOutput,
   resolveBrowserMcpBridgePath,
 } from "../src/providers.js";
+import { summarizeRunnerRuns } from "../src/stats.js";
 
 const openServers: Server[] = [];
 
@@ -133,6 +134,90 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     expect(fallback.answer).toBe("Done.");
     expect(fallback.uncachedInputTokens).toBe(100);
     expect(fallback.outputTokens).toBe(20);
+  });
+
+  it("preserves real token usage, USD cost, and tool calls on error_max_turns and is_error results", () => {
+    const maxTurnsStdout = [
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "tu_1",
+              name: "mcp__benchmark__browser_snapshot",
+              input: {},
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "result",
+        subtype: "error_max_turns",
+        is_error: false,
+        result: "",
+        total_cost_usd: 0.0185,
+        usage: {
+          input_tokens: 1200,
+          cache_creation_input_tokens: 4800,
+          cache_read_input_tokens: 9000,
+          output_tokens: 420,
+        },
+      }),
+    ].join("\n");
+
+    const parsed = parseClaudeCliStreamOutput(maxTurnsStdout, {
+      kind: "claude-cli",
+      model: "haiku",
+    });
+
+    expect(parsed.error).toContain("error_max_turns");
+    expect(parsed.uncachedInputTokens).toBe(6000);
+    expect(parsed.cachedInputTokens).toBe(9000);
+    expect(parsed.outputTokens).toBe(420);
+    expect(parsed.costUsd).toBe(0.0185);
+    expect(parsed.toolCalls).toHaveLength(1);
+
+    const summary = summarizeRunnerRuns("browser", [
+      {
+        taskId: "t1",
+        runner: "browser",
+        repetition: 1,
+        passed: true,
+        wrongWrite: false,
+        answer: "ok",
+        durationMs: 1000,
+        toolCalls: [],
+        toolCallCount: 2,
+        uncachedInputTokens: 2000,
+        cachedInputTokens: 1000,
+        outputTokens: 100,
+        totalTokens: 3100,
+        costUsd: 0.005,
+      },
+      {
+        taskId: "t2",
+        runner: "browser",
+        repetition: 1,
+        passed: false,
+        wrongWrite: false,
+        answer: "",
+        ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+        durationMs: 5000,
+        toolCalls: parsed.toolCalls ?? [],
+        toolCallCount: 1,
+        uncachedInputTokens: parsed.uncachedInputTokens,
+        cachedInputTokens: parsed.cachedInputTokens,
+        outputTokens: parsed.outputTokens,
+        totalTokens: 15420,
+        costUsd: parsed.costUsd ?? 0,
+      },
+    ]);
+
+    expect(summary.failedRuns).toBe(1);
+    expect(summary.erroredRuns).toBe(1);
+    expect(summary.totalCostUsd).toBeCloseTo(0.0235, 6);
+    expect(summary.medianTotalTokens).toBe((3100 + 15420) / 2);
   });
 
   it("spawns the stdio browser MCP bridge, exposes all 5 browser tools, executes snapshot, and cleans up cleanly", async () => {

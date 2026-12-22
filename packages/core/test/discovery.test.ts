@@ -130,4 +130,58 @@ describe("createDiscoveryManifest", () => {
     expect(serialized).not.toContain("contactEmail");
     expect(serialized).not.toContain("reviewerEmail");
   });
+
+  it("excludes actions marked discoverable: false or filtered out by includeAction", () => {
+    const productSchema = z.object({
+      id: z.number().int(),
+      name: z.string(),
+    });
+
+    const products = defineEntity({
+      name: "products",
+      schema: productSchema,
+      expose: ["id", "name"],
+      adapter: createStubAdapter(),
+      actions: {
+        addToCart: defineAction({
+          risk: "reversible",
+          params: {},
+          authorize: () => true,
+          execute: async () => ({ ok: true }),
+        }),
+        adminWipe: defineAction({
+          risk: "irreversible",
+          discoverable: false,
+          params: {},
+          authorize: () => false,
+          execute: async () => ({ ok: true }),
+        }),
+        archive: defineAction({
+          risk: "irreversible",
+          params: {},
+          authorize: () => true,
+          execute: async () => ({ ok: true }),
+        }),
+      },
+    });
+
+    const runtime = createTalvyRuntime<TalvyContext>({
+      entities: [products],
+      store: createInMemoryTestStore(),
+    });
+
+    const defaultManifest = createDiscoveryManifest(runtime, { name: "Store" });
+    expect(defaultManifest.entities[0]?.actions.map((a) => a.name)).toEqual([
+      "addToCart",
+      "archive",
+    ]);
+
+    const filteredManifest = createDiscoveryManifest(runtime, {
+      name: "Store",
+      includeAction: (_entity, actionName) => actionName !== "archive",
+    });
+    expect(filteredManifest.entities[0]?.actions.map((a) => a.name)).toEqual([
+      "addToCart",
+    ]);
+  });
 });

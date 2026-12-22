@@ -124,6 +124,17 @@ test.describe("Talvy Store E2E", () => {
     await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
     await expect(page.getByTestId("telemetry-zero")).toHaveText("3");
 
+    // Zero-inference Reviews panel on ProductGridCard calls /api/talvy/expand with zero extra LLM calls
+    await productCard.getByTestId("reviews-btn-1").click();
+    const reviewsPanel = productCard.getByTestId("reviews-panel-1");
+    await expect(reviewsPanel).toBeVisible();
+    await expect(reviewsPanel).toContainText("Alice Carter");
+    await expect(reviewsPanel).toContainText("5/5 stars");
+    await expect(reviewsPanel).toContainText("Bob Morales");
+    await expect(reviewsPanel).toContainText("4/5 stars");
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
+    await expect(page.getByTestId("telemetry-zero")).toHaveText("4");
+
     await productCard.getByTestId("add-to-cart-btn-1").click();
     await expect(page.getByTestId("live-cart-count")).toHaveText("1");
     await productCard.getByTestId("add-to-cart-btn-5").click();

@@ -58,6 +58,7 @@ export interface RuntimeAction<TCtx extends TalvyContext = TalvyContext> {
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
   authorize(
     input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,

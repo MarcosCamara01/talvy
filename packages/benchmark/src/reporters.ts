@@ -136,6 +136,10 @@ export function formatTerminalTable(report: BenchmarkReport): string {
         (s) => `${formatPct(s.successRate)} (${s.passedRuns}/${s.totalRuns})`,
       ),
     ],
+    [
+      "Failed / errored runs",
+      ...report.summaries.map((s) => `${s.failedRuns} (${s.erroredRuns} err)`),
+    ],
     ["Wrong writes", ...report.summaries.map((s) => String(s.wrongWrites))],
   ];
 
@@ -162,6 +166,18 @@ export function formatTerminalTable(report: BenchmarkReport): string {
     lines.push(
       `  Estimated USD cost:    ${formatDeltaPct(talvy.totalCostUsd, browser.totalCostUsd)}`,
     );
+  }
+
+  const failedRuns = report.runs.filter((run) => !run.passed);
+  if (failedRuns.length > 0) {
+    lines.push("");
+    lines.push("Failed Runs:");
+    for (const run of failedRuns) {
+      const detail = run.error ?? run.reason ?? "verification failed";
+      lines.push(
+        `  - [${run.runner}] ${run.taskId} (rep ${run.repetition}): ${detail}`,
+      );
+    }
   }
 
   lines.push("");
@@ -247,6 +263,7 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
         <td class="num">${escapeHtml(formatNumber(summary.p95LatencyMs, 1))} ms</td>
         <td class="num">${escapeHtml(formatUsd(summary.totalCostUsd))}</td>
         <td class="num">${escapeHtml(formatPct(summary.successRate))} (${summary.passedRuns}/${summary.totalRuns})</td>
+        <td class="num">${summary.failedRuns} (${summary.erroredRuns} err)</td>
         <td class="num">${summary.wrongWrites}</td>
       </tr>`,
     )
@@ -443,6 +460,7 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
               <th class="num">p95 Latency</th>
               <th class="num">Est. Cost</th>
               <th class="num">Success Rate</th>
+              <th class="num">Failed (Err)</th>
               <th class="num">Wrong Writes</th>
             </tr>
           </thead>

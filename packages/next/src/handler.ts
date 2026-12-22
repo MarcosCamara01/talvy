@@ -1,5 +1,7 @@
 import {
   TALVY_ROUTES,
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
   talvyActionRequestSchema,
   talvyConfirmRequestSchema,
   talvyExpandRequestSchema,
@@ -12,10 +14,12 @@ import {
   type CardDescriptor,
   type ExecuteActionInput,
   type ExecuteActionOptions,
+  type ExecutionActor,
   type ExpandItem,
   type LedgerSnapshot,
   type TalvyContext,
   type TalvyRuntime,
+  type TruncationInfo,
 } from "@talvy/core";
 import { NextResponse, type NextRequest } from "next/server";
 import type { z } from "zod";
@@ -67,8 +71,15 @@ interface ExpandResponsePayload {
   readonly relations: readonly string[];
   readonly items: readonly ExpandItem[];
   readonly sqlQueries: number;
+  readonly truncated?: TruncationInfo;
   readonly card?: CardDescriptor;
   readonly state?: Readonly<Record<string, unknown>>;
+}
+
+function resolveRequestActor(req: NextRequest): ExecutionActor {
+  const source = req.headers.get(TALVY_SOURCE_HEADER)?.trim().toLowerCase();
+  // WebMCP calls are initiated by browser-hosted agents; downgrade to "agent", never elevate.
+  return source === TALVY_WEBMCP_SOURCE ? "agent" : "human";
 }
 
 interface ActionResponsePayload {
@@ -217,6 +228,8 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
         throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
       }
 
+      const actor = resolveRequestActor(req);
+
       switch (route) {
         case TALVY_ROUTES.query: {
           const rawBody = await readJsonBody(req);
@@ -225,7 +238,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
             ctx,
             body.entity,
             body.params,
-            { actor: "human" },
+            { actor },
           );
           const liveState =
             config.getLiveState !== undefined
@@ -251,6 +264,27 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
               ? { limitPerParent: body.limitPerParent }
               : {}),
           });
+
+          if (actor === "human") {
+            await config.runtime.store.appendUiEvent(
+              {
+                tenantId: ctx.tenantId,
+                userId: ctx.userId,
+                sessionId: ctx.sessionId,
+              },
+              {
+                entity: body.entity,
+                eventType: "expand",
+                summary: {
+                  relations: [...body.relations],
+                  ...(body.ids !== undefined ? { ids: [...body.ids] } : {}),
+                  ...(body.ref !== undefined ? { ref: body.ref } : {}),
+                  itemCount: expandResult.items.length,
+                },
+              },
+            );
+          }
+
           const liveState =
             config.getLiveState !== undefined
               ? await config.getLiveState(ctx)
@@ -261,6 +295,9 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
             relations: expandResult.relations,
             items: expandResult.items,
             sqlQueries: expandResult.sqlQueries,
+            ...(expandResult.truncated !== undefined
+              ? { truncated: expandResult.truncated }
+              : {}),
             ...(expandResult._talvyCard !== undefined
               ? { card: expandResult._talvyCard }
               : {}),
@@ -278,7 +315,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
             ...(body.params !== undefined ? { params: body.params } : {}),
           };
           const actionOptions: ExecuteActionOptions = {
-            actor: "human",
+            actor,
           };
 
           const result = await config.runtime.executeAction(

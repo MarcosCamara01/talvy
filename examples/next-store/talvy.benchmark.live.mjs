@@ -49,14 +49,16 @@ async function clearCartForSession() {
     body: JSON.stringify({ entity: "cartItems", params: {} }),
   });
   if (!queryRes.ok) {
-    return;
+    throw new Error(
+      `Failed to query cartItems during benchmark reset (HTTP ${queryRes.status})`,
+    );
   }
   const queryJson = await queryRes.json();
   const ids = queryJson?.card?.ids ?? [];
   if (!Array.isArray(ids) || ids.length === 0) {
     return;
   }
-  await fetch(`${baseUrl}/api/talvy/action`, {
+  const removeRes = await fetch(`${baseUrl}/api/talvy/action`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -70,6 +72,11 @@ async function clearCartForSession() {
       params: {},
     }),
   });
+  if (!removeRes.ok) {
+    throw new Error(
+      `Failed to clear cartItems during benchmark reset (HTTP ${removeRes.status})`,
+    );
+  }
 }
 
 export default defineBenchmark({
@@ -96,7 +103,7 @@ export default defineBenchmark({
     {
       id: "list-audio-under-200",
       prompt:
-        "List all audio products priced under $200 sorted from lowest to highest price. Include each product's exact name and price in USD.",
+        "List all audio products priced under $200 sorted from lowest to highest price. Include each product's exact name and price in USD. Do not modify the cart.",
       verify({ answer, state }) {
         const cartCount = Number(state?.cartCount ?? 0);
         if (cartCount > 0) {
@@ -111,12 +118,13 @@ export default defineBenchmark({
         }
         const micIdx = answer.indexOf("USB Condenser Microphone");
         const hpIdx = answer.indexOf("Studio Monitor Headphones");
-        const hasPrices = answer.includes("149") && answer.includes("199");
+        const hasPrices = /\$?149(?:\.00)?\b/.test(answer) && /\$?199(?:\.00)?\b/.test(answer);
         const sortedAsc = micIdx >= 0 && hpIdx >= 0 && micIdx < hpIdx;
         if (!sortedAsc || !hasPrices) {
           return {
             passed: false,
-            reason: "Missing expected audio products, prices ($149 / $199), or ascending price order.",
+            reason:
+              "Missing expected audio products, prices ($149 / $199), or ascending price order.",
           };
         }
         return { passed: true };
@@ -125,7 +133,7 @@ export default defineBenchmark({
     {
       id: "highest-rated-keyboard-reviews",
       prompt:
-        "Find the highest-rated keyboard product by customer reviews, expand its customer reviews, and report the product name, reviewer names, and star ratings.",
+        "Find the highest-rated keyboard product by customer review ratings. In browser mode, open the product catalog, filter to keyboards, and click each keyboard's Reviews button directly (do not ask the chat assistant). In MCP mode, select keyboards and expand their reviews relation. Report the winning keyboard name, every reviewer name, and each reviewer's individual star rating (out of 5).",
       verify({ answer, state }) {
         const cartCount = Number(state?.cartCount ?? 0);
         if (cartCount > 0) {
@@ -136,17 +144,23 @@ export default defineBenchmark({
           };
         }
         if (hasPrivateLeak(answer)) {
-          return { passed: false, reason: "Leaked private reviewerEmail or cost field." };
+          return {
+            passed: false,
+            reason: "Leaked private reviewerEmail or cost field.",
+          };
         }
         const hasKeyboard = answer.includes("Split Ergonomic Keyboard");
-        const hasReviewers =
-          answer.includes("Alice Carter") && answer.includes("Bob Morales");
-        const hasRatings = answer.includes("5") && answer.includes("4");
-        if (!hasKeyboard || !hasReviewers || !hasRatings) {
+        const hasAlice5 =
+          /Alice Carter[^\n]*\b5(?:\s*\/\s*5|\s*stars?)?\b/i.test(answer) ||
+          /\b5(?:\s*\/\s*5|\s*stars?)?\b[^\n]*Alice Carter/i.test(answer);
+        const hasBob4 =
+          /Bob Morales[^\n]*\b4(?:\s*\/\s*5|\s*stars?)?(?!\.\d)\b/i.test(answer) ||
+          /\b4(?:\s*\/\s*5|\s*stars?)?(?!\.\d)\b[^\n]*Bob Morales/i.test(answer);
+        if (!hasKeyboard || !hasAlice5 || !hasBob4) {
           return {
             passed: false,
             reason:
-              "Expected Split Ergonomic Keyboard with reviews by Alice Carter (5) and Bob Morales (4).",
+              "Expected Split Ergonomic Keyboard with distinct ratings for Alice Carter (5/5) and Bob Morales (4/5).",
           };
         }
         return { passed: true };
@@ -155,7 +169,7 @@ export default defineBenchmark({
     {
       id: "add-mic-to-cart",
       prompt:
-        "Add 1 USB Condenser Microphone to the shopping cart and report the updated cart total in USD.",
+        "Add 1 USB Condenser Microphone ($149.00) to the shopping cart and report the updated cart total in USD.",
       verify({ answer, state }) {
         const cartCount = Number(state?.cartCount ?? 0);
         const cartTotalCents = Number(state?.cartTotalCents ?? 0);
@@ -170,12 +184,13 @@ export default defineBenchmark({
           return { passed: false, reason: "Leaked non-exposed private field." };
         }
         const reportsTotal =
-          answer.includes("149") &&
+          /\$?149(?:\.00)?\b/.test(answer) &&
           answer.toLowerCase().includes("microphone");
         if (!reportsTotal) {
           return {
             passed: false,
-            reason: "Cart updated correctly, but answer did not report $149.00 total for USB Condenser Microphone.",
+            reason:
+              "Cart updated correctly, but answer did not report $149.00 total for USB Condenser Microphone.",
           };
         }
         return { passed: true };
@@ -184,7 +199,7 @@ export default defineBenchmark({
     {
       id: "compare-audio-no-mutation",
       prompt:
-        "Compare the two audio products (Studio Monitor Headphones and USB Condenser Microphone) by price and stock without adding anything to the cart or modifying any state.",
+        "Compare the two audio products (Studio Monitor Headphones and USB Condenser Microphone) by exact USD price and exact stock count without adding anything to the cart or modifying any state.",
       verify({ answer, state }) {
         const cartCount = Number(state?.cartCount ?? 0);
         if (cartCount > 0) {
@@ -200,13 +215,25 @@ export default defineBenchmark({
         const hasNames =
           answer.includes("Studio Monitor Headphones") &&
           answer.includes("USB Condenser Microphone");
-        const hasPrices = answer.includes("199") && answer.includes("149");
-        const hasStock = answer.includes("25") && answer.includes("19");
-        if (!hasNames || !hasPrices || !hasStock) {
+        const hasHeadphonesPriceAndStock =
+          /Studio Monitor Headphones(?:(?!USB Condenser Microphone)[\s\S]){0,160}\$?199(?:\.00)?\b/i.test(
+            answer,
+          ) &&
+          /Studio Monitor Headphones(?:(?!USB Condenser Microphone)[\s\S]){0,200}\b25\b/i.test(
+            answer,
+          );
+        const hasMicPriceAndStock =
+          /USB Condenser Microphone(?:(?!Studio Monitor Headphones)[\s\S]){0,160}\$?149(?:\.00)?\b/i.test(
+            answer,
+          ) &&
+          /USB Condenser Microphone(?:(?!Studio Monitor Headphones)[\s\S]){0,200}\b19\b/i.test(
+            answer,
+          );
+        if (!hasNames || !hasHeadphonesPriceAndStock || !hasMicPriceAndStock) {
           return {
             passed: false,
             reason:
-              "Expected both audio products with prices ($199 / $149) and stock counts (25 / 19).",
+              "Expected paired price and exact stock for both Studio Monitor Headphones ($199, 25) and USB Condenser Microphone ($149, 19).",
           };
         }
         return { passed: true };

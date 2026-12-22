@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +48,15 @@ describe("@talvy/cli skill commands", () => {
       { cwd: externalDir },
     );
     expect(stdout.trimEnd()).toBe(canonical.trimEnd());
+
+    // Verify bundled skill names exact real exports and uses scoped npx @talvy/cli
+    expect(stdout).toContain("talvyToAiTools");
+    expect(stdout).toContain("buildPromptMessages");
+    expect(stdout).toContain("@talvy/ai-sdk/client");
+    expect(stdout).toContain("npx @talvy/cli");
+    expect(stdout).not.toContain("createTalvyAiSdkTools");
+    expect(stdout).not.toContain("buildTalvyPrompt");
+    expect(stdout).not.toMatch(/\bnpx talvy\b/);
   });
 
   it("installs skill files to all named presets and custom paths, respects --dry-run, skips existing without --yes, and overwrites with --yes", async () => {
@@ -121,5 +130,31 @@ describe("@talvy/cli skill commands", () => {
     await expect(
       runSkillInstallCommand({ dir: workspace, target: "../escape/skills" }),
     ).rejects.toThrow(/traversal/i);
+  });
+
+  it("rejects dangling symlinks and symlinked parent directories even when --yes is passed", async () => {
+    const workspace = await makeTempDir();
+    const outsideDir = await makeTempDir();
+
+    // Case 1: dangling symlink at destination SKILL.md
+    const targetA = join(workspace, "target-a");
+    await mkdir(targetA, { recursive: true });
+    const outsideFile = join(outsideDir, "pwned-skill.md");
+    await symlink(outsideFile, join(targetA, "SKILL.md"));
+
+    await expect(
+      runSkillInstallCommand({ dir: workspace, target: "target-a", yes: true }),
+    ).rejects.toThrow(/symlink/i);
+    expect(existsSync(outsideFile)).toBe(false);
+
+    // Case 2: symlinked parent directory references -> outsideDir
+    const targetB = join(workspace, "target-b");
+    await mkdir(targetB, { recursive: true });
+    await symlink(outsideDir, join(targetB, "references"));
+
+    await expect(
+      runSkillInstallCommand({ dir: workspace, target: "target-b", yes: true }),
+    ).rejects.toThrow(/symlink/i);
+    expect(existsSync(join(outsideDir, "patterns.md"))).toBe(false);
   });
 });

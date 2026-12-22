@@ -18,6 +18,9 @@ export {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 
+export const TALVY_SOURCE_HEADER = "x-talvy-source" as const;
+export const TALVY_WEBMCP_SOURCE = "webmcp" as const;
+
 export const TALVY_ROUTES = {
   query: "query",
   expand: "expand",
@@ -65,11 +68,18 @@ export const talvyExpandItemSchema = z.strictObject({
   data: z.record(z.string(), z.unknown()),
 });
 
+export const talvyTruncationInfoSchema = z.strictObject({
+  shownIds: z.number().int().nonnegative(),
+  totalIds: z.number().int().nonnegative(),
+  hint: z.string(),
+});
+
 export const talvyExpandResponseSchema = z.strictObject({
   entity: z.string().min(1),
   relations: z.array(z.string().min(1)),
   items: z.array(talvyExpandItemSchema),
   sqlQueries: z.number().int().nonnegative(),
+  truncated: talvyTruncationInfoSchema.exactOptional(),
   card: cardDescriptorSchema.exactOptional(),
   state: z.record(z.string(), z.unknown()).exactOptional(),
 });

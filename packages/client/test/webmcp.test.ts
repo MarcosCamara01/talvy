@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { createTalvyClient, type TalvyClientTransport } from "../src/rpc.js";
-import type { TalvyDiscoveryManifest } from "../src/protocol.js";
 import {
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
+  type TalvyDiscoveryManifest,
+} from "../src/protocol.js";
+import {
+  TALVY_CONFIRMATION_REQUIRED_EVENT,
   registerTalvyWebMcp,
   type BrowserModelContext,
   type WebMcpToolDefinition,
@@ -59,14 +64,14 @@ const sampleManifest: TalvyDiscoveryManifest = {
 };
 
 function createStubTransport() {
-  const queryCalls: unknown[] = [];
-  const expandCalls: unknown[] = [];
-  const actCalls: unknown[] = [];
+  const queryCalls: Array<{ readonly req: unknown; readonly options: unknown }> = [];
+  const expandCalls: Array<{ readonly req: unknown; readonly options: unknown }> = [];
+  const actCalls: Array<{ readonly req: unknown; readonly options: unknown }> = [];
   const confirmCalls: unknown[] = [];
 
   const transport: TalvyClientTransport = {
-    async query(req) {
-      queryCalls.push(req);
+    async query(req, options) {
+      queryCalls.push({ req, options });
       return {
         card: {
           kind: "talvy_card",
@@ -82,8 +87,8 @@ function createStubTransport() {
         sqlQueries: 1,
       };
     },
-    async expand(req) {
-      expandCalls.push(req);
+    async expand(req, options) {
+      expandCalls.push({ req, options });
       return {
         entity: req.entity,
         relations: req.relations,
@@ -91,8 +96,8 @@ function createStubTransport() {
         sqlQueries: 1,
       };
     },
-    async act(req) {
-      actCalls.push(req);
+    async act(req, options) {
+      actCalls.push({ req, options });
       if (req.action === "deleteProduct") {
         return {
           result: {
@@ -165,83 +170,170 @@ describe("@talvy/client/webmcp", () => {
       createStubTransport();
     const client = createTalvyClient({ transport });
 
+    const confirmationCallbacks: unknown[] = [];
+    const confirmationEvents: unknown[] = [];
+    const eventTarget = new EventTarget();
+    const originalDispatchDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "dispatchEvent",
+    );
+    Object.defineProperty(globalThis, "dispatchEvent", {
+      configurable: true,
+      writable: true,
+      value: (event: Event) => eventTarget.dispatchEvent(event),
+    });
+    const onWindowEvent = (event: Event) => {
+      if (event instanceof CustomEvent) {
+        confirmationEvents.push(event.detail);
+      }
+    };
+    eventTarget.addEventListener(TALVY_CONFIRMATION_REQUIRED_EVENT, onWindowEvent);
+
     const reg = await registerTalvyWebMcp({
       manifest: sampleManifest,
       client,
       modelContext: mockModelContext,
+      onConfirmationRequired: (conf) => confirmationCallbacks.push(conf),
     });
 
-    expect(reg.supported).toBe(true);
-    expect(reg.registeredTools).toEqual([
-      "products_select",
-      "products_expand",
-      "products_addToCart",
-      "products_deleteProduct",
-    ]);
+    try {
+      expect(reg.supported).toBe(true);
+      expect(reg.registeredTools).toEqual([
+        "products_select",
+        "products_expand",
+        "products_addToCart",
+        "products_deleteProduct",
+      ]);
 
-    const selectTool = toolsByName.get("products_select");
-    const expandTool = toolsByName.get("products_expand");
-    const addTool = toolsByName.get("products_addToCart");
-    const deleteTool = toolsByName.get("products_deleteProduct");
+      const selectTool = toolsByName.get("products_select");
+      const expandTool = toolsByName.get("products_expand");
+      const addTool = toolsByName.get("products_addToCart");
+      const deleteTool = toolsByName.get("products_deleteProduct");
 
-    expect(selectTool?.annotations).toEqual({
-      readOnlyHint: true,
-      destructiveHint: false,
-    });
-    expect(expandTool?.annotations).toEqual({
-      readOnlyHint: true,
-      destructiveHint: false,
-    });
-    expect(addTool?.annotations).toEqual({
-      readOnlyHint: false,
-      destructiveHint: false,
-    });
-    expect(deleteTool?.annotations).toEqual({
-      readOnlyHint: false,
-      destructiveHint: true,
-    });
+      expect(selectTool?.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
+      expect(expandTool?.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
+      expect(addTool?.annotations).toEqual({
+        readOnlyHint: false,
+        destructiveHint: false,
+      });
+      expect(deleteTool?.annotations).toEqual({
+        readOnlyHint: false,
+        destructiveHint: true,
+      });
 
-    const selectOut = await selectTool?.execute({ category: "audio" });
-    expect(queryCalls).toEqual([{ entity: "products", params: { category: "audio" } }]);
-    expect(selectOut).toMatchObject({ sqlQueries: 1 });
+      const expectedWebMcpOpts = {
+        headers: { [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE },
+      };
 
-    const expandOut = await expandTool?.execute({
-      ref: "ref_1",
-      relations: ["reviews"],
-      limitPerParent: 3,
-    });
-    expect(expandCalls).toEqual([
-      { entity: "products", ref: "ref_1", relations: ["reviews"], limitPerParent: 3 },
-    ]);
-    expect(expandOut).toMatchObject({ entity: "products", sqlQueries: 1 });
+      const selectOut = await selectTool?.execute({ category: "audio" });
+      expect(queryCalls).toEqual([
+        {
+          req: { entity: "products", params: { category: "audio" } },
+          options: expectedWebMcpOpts,
+        },
+      ]);
+      expect(selectOut).toMatchObject({ sqlQueries: 1 });
 
-    const addOut = await addTool?.execute({ ids: [1], params: { quantity: 2 } });
-    expect(actCalls[0]).toEqual({
-      entity: "products",
-      action: "addToCart",
-      ids: [1],
-      params: { quantity: 2 },
-    });
-    expect(addOut).toMatchObject({ result: { status: "executed" } });
+      const expandOut = await expandTool?.execute({
+        ref: "ref_1",
+        relations: ["reviews"],
+        limitPerParent: 3,
+      });
+      expect(expandCalls).toEqual([
+        {
+          req: {
+            entity: "products",
+            ref: "ref_1",
+            relations: ["reviews"],
+            limitPerParent: 3,
+          },
+          options: expectedWebMcpOpts,
+        },
+      ]);
+      expect(expandOut).toMatchObject({ entity: "products", sqlQueries: 1 });
 
-    // Irreversible action MUST remain server-staged and NEVER invoke client.confirm()
-    const deleteOut = await deleteTool?.execute({
-      ids: [1],
-      params: { reason: "obsolete" },
-    });
-    expect(deleteOut).toMatchObject({
-      result: { status: "awaiting_human_confirmation", done: false },
-    });
-    expect(confirmCalls).toEqual([]);
+      const addOut = await addTool?.execute({ ids: [1], params: { quantity: 2 } });
+      expect(actCalls[0]).toEqual({
+        req: {
+          entity: "products",
+          action: "addToCart",
+          ids: [1],
+          params: { quantity: 2 },
+        },
+        options: expectedWebMcpOpts,
+      });
+      expect(addOut).toMatchObject({ result: { status: "executed" } });
 
-    reg.dispose();
-    expect(unregistered).toEqual([
-      "products_select",
-      "products_expand",
-      "products_addToCart",
-      "products_deleteProduct",
-    ]);
-    expect(toolsByName.size).toBe(0);
+      // Irreversible action MUST remain server-staged, notify host UI, and NEVER auto-confirm
+      const deleteOut = await deleteTool?.execute({
+        ids: [1],
+        params: { reason: "obsolete" },
+      });
+      expect(deleteOut).toMatchObject({
+        result: { status: "awaiting_human_confirmation", done: false },
+      });
+      expect(confirmCalls).toEqual([]);
+      expect(confirmationCallbacks).toHaveLength(1);
+      expect(confirmationCallbacks[0]).toMatchObject({
+        confirmationId: "conf_webmcp_1",
+      });
+      expect(confirmationEvents).toHaveLength(1);
+      expect(confirmationEvents[0]).toMatchObject({
+        confirmationId: "conf_webmcp_1",
+      });
+
+      reg.dispose();
+      expect(unregistered).toEqual([
+        "products_select",
+        "products_expand",
+        "products_addToCart",
+        "products_deleteProduct",
+      ]);
+      expect(toolsByName.size).toBe(0);
+    } finally {
+      eventTarget.removeEventListener(TALVY_CONFIRMATION_REQUIRED_EVENT, onWindowEvent);
+      if (originalDispatchDescriptor !== undefined) {
+        Object.defineProperty(globalThis, "dispatchEvent", originalDispatchDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, "dispatchEvent");
+      }
+    }
+  });
+
+  it("rolls back already-registered tools if registerTool throws partway and never calls clearContext() on dispose", async () => {
+    const registered: string[] = [];
+    const unregistered: string[] = [];
+    const failingContext: BrowserModelContext = {
+      registerTool(tool) {
+        if (registered.length === 2) {
+          throw new Error("Simulated registration failure");
+        }
+        registered.push(tool.name);
+      },
+      unregisterTool(name) {
+        unregistered.push(name);
+      },
+    };
+
+    const { transport } = createStubTransport();
+    const client = createTalvyClient({ transport });
+
+    await expect(
+      registerTalvyWebMcp({
+        manifest: sampleManifest,
+        client,
+        modelContext: failingContext,
+      }),
+    ).rejects.toThrow("Simulated registration failure");
+
+    // Rolled back in reverse order
+    expect(unregistered).toEqual(["products_expand", "products_select"]);
   });
 
   it("supports provideContext fallback and fetches/validates manifestUrl strictly", async () => {
@@ -284,7 +376,8 @@ describe("@talvy/client/webmcp", () => {
     ]);
 
     reg.dispose();
-    expect(cleared).toBe(true);
+    // Never calls clearContext() because that would wipe unrelated tools registered by the host page.
+    expect(cleared).toBe(false);
 
     // Reject invalid manifest payloads at boundary
     const badFetch = vi.fn(async () => {

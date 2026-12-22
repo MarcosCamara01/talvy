@@ -12,7 +12,7 @@ Use Talvy when an application exposes database records and mutations to both hum
 Run the dry-run scaffolder to detect the framework, ORM, schema files, sensitive columns, and tenant or user scope columns before writing code.
 
 ```bash
-npx talvy init --dry-run
+npx @talvy/cli init --dry-run
 ```
 
 Review the security report carefully. Confirm every sensitive column (emails, passwords, tokens, wholesale costs, internal margins, secrets) stays excluded from `expose`. Confirm every multi-tenant or user-owned table has a fail-closed `scope`.
@@ -65,7 +65,7 @@ Every zero-inference UI interaction records a UI event in the session store so t
 Expose the same `TalvyRuntime` across all channels:
 
 - App Router RPC: `createTalvyHandler` from `@talvy/next` at `src/app/api/talvy/[...talvy]/route.ts` (serves `/query`, `/expand`, `/action`, `/confirm`, `/state`).
-- AI SDK chat route: `createTalvyAiSdkTools`, `buildTalvyPrompt`, and `TalvyMessageCards` from `@talvy/ai-sdk`.
+- AI SDK chat route: `talvyToAiTools` and `buildPromptMessages` from `@talvy/ai-sdk`, plus `TalvyMessageCards` from `@talvy/ai-sdk/client`.
 - MCP server: `createTalvyMcpHttpHandler` from `@talvy/mcp` at `src/app/api/mcp/route.ts`.
 - Public capability manifest: `createTalvyWellKnownHandler` from `@talvy/next` at `src/app/.well-known/talvy.json/route.ts`.
 - Browser WebMCP bridge: call `registerTalvyWebMcp` from `@talvy/client/webmcp` on the client. It feature-detects `navigator.modelContext`, reads `/.well-known/talvy.json`, and routes every tool call through `TalvyClient` RPC so server auth and two-tier confirmation remain enforced.
@@ -76,7 +76,7 @@ Run full verification before shipping:
 
 1. Unit and integration tests covering `expose` allowlists, cross-tenant isolation, lazy `expand()`, and concurrent single-use confirmation consumption.
 2. Playwright E2E tests asserting zero private field leakage in DOM, `/api/talvy`, `/api/chat`, `/api/mcp`, and `/.well-known/talvy.json`, zero LLM calls on card clicks, and `409` on confirmation replay.
-3. Run `npx talvy benchmark --config talvy.benchmark.mjs --fail-on-regression` to compare browser automation against Talvy MCP on task pass rate, token usage, latency, and wrong writes.
+3. Run `npx @talvy/cli benchmark --config talvy.benchmark.mjs --fail-on-regression` to compare browser automation against Talvy MCP on task pass rate, token usage, latency, and wrong writes.
 
 ## References
 

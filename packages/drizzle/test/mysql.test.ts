@@ -468,4 +468,97 @@ describe("@talvy/drizzle MySQL dialect compilation and execution", () => {
     });
     expect(executedRawCount).toBe(TALVY_MYSQL_SESSION_STORE_DDL.length);
   });
+
+  it("atomically claims pending MySQL UI events via conditional UPDATE so concurrent consumers never duplicate", async () => {
+    const uiEvents = new Map<
+      string,
+      {
+        id: string;
+        seq: number;
+        tenantId: string;
+        userId: string;
+        sessionId: string;
+        entity: string;
+        eventType: string;
+        summaryJson: string;
+        consumedAtTurn: number | null;
+        createdAt: number;
+      }
+    >();
+    let nextSeq = 1;
+
+    const { db, recorded } = createMockMysqlDb((query) => {
+      const lower = query.sql.toLowerCase();
+      if (lower.startsWith("insert into `talvy_ui_events`")) {
+        const seq = nextSeq++;
+        const id = String(query.params[0]);
+        uiEvents.set(id, {
+          id,
+          seq,
+          tenantId: String(query.params[1]),
+          userId: String(query.params[2]),
+          sessionId: String(query.params[3]),
+          entity: String(query.params[4]),
+          eventType: String(query.params[5]),
+          summaryJson: String(query.params[6]),
+          consumedAtTurn: null,
+          createdAt: Number(query.params[7]),
+        });
+        return [{ affectedRows: 1 }, []];
+      }
+
+      if (lower.startsWith("select ") && lower.includes("from `talvy_ui_events`")) {
+        return [...uiEvents.values()]
+          .filter(
+            (row) =>
+              row.tenantId === String(query.params[0]) &&
+              row.userId === String(query.params[1]) &&
+              row.sessionId === String(query.params[2]) &&
+              row.consumedAtTurn === null,
+          )
+          .sort((a, b) => a.seq - b.seq);
+      }
+
+      if (lower.startsWith("update `talvy_ui_events`")) {
+        const turn = Number(query.params[0]);
+        const id = String(query.params[1]);
+        const row = uiEvents.get(id);
+        if (
+          row !== undefined &&
+          row.tenantId === String(query.params[2]) &&
+          row.userId === String(query.params[3]) &&
+          row.sessionId === String(query.params[4]) &&
+          row.consumedAtTurn === null
+        ) {
+          row.consumedAtTurn = turn;
+          return [{ affectedRows: 1 }, []];
+        }
+        return [{ affectedRows: 0 }, []];
+      }
+
+      return [{ affectedRows: 0 }, []];
+    });
+
+    const store = createDrizzleMysqlSessionStore(db, {
+      now: () => 1_700_000_000_000,
+    });
+
+    await store.appendUiEvent(ctxAcme, {
+      eventType: "expand",
+      entity: "products",
+      summary: { relations: ["reviews"], parentCount: 1 },
+    });
+
+    const [first, second] = await Promise.all([
+      store.consumePendingUiEvents(ctxAcme, 1),
+      store.consumePendingUiEvents(ctxAcme, 2),
+    ]);
+
+    expect([...first, ...second]).toHaveLength(1);
+    expect([...first, ...second][0]?.eventType).toBe("expand");
+    const updateSql = recorded.find((entry) =>
+      entry.sql.toLowerCase().startsWith("update `talvy_ui_events`"),
+    )?.sql;
+    expect(updateSql?.toLowerCase()).toContain("`consumed_at_turn` is null");
+  });
 });

@@ -16,7 +16,7 @@ export type TalvyWellKnownHandlerOptions<TCtx extends TalvyContext = TalvyContex
   | ({
       readonly runtime: TalvyRuntime<TCtx>;
       readonly cacheControl?: string;
-    } & CreateDiscoveryManifestOptions)
+    } & CreateDiscoveryManifestOptions<TCtx>)
   | {
       readonly manifest: TalvyDiscoveryManifest;
       readonly cacheControl?: string;

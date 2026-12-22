@@ -22,7 +22,7 @@ export async function GET() {
     },
     viewsByEntity: {
       products: ["ProductGridCard", "talvy-card"],
-      cart: ["CartCard"],
+      cartItems: ["CartCard"],
     },
   });
   return handler();

@@ -555,6 +555,9 @@ function generatePrismaEntitiesFile(
     if (pkCol !== undefined && pkCol.name !== "id") {
       lines.push(`    key: ${quoteString(pkCol.name)},`);
     }
+    if (table.prismaProvider === "postgresql") {
+      lines.push('    containsMode: "insensitive",');
+    }
     lines.push(`    expose: ${formatStringArray(exposed)},`);
 
     if (validRelations.length > 0) {

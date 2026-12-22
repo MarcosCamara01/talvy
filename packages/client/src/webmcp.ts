@@ -1,12 +1,26 @@
-import { TalvyError, entityIdSchema, type EntityId } from "@talvy/core/client";
+import {
+  TalvyError,
+  entityIdSchema,
+  type EntityId,
+  type PendingConfirmationView,
+} from "@talvy/core/client";
 import { z } from "zod";
 import {
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
   talvyDiscoveryManifestSchema,
   type TalvyDiscoveryAction,
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
 } from "./protocol.js";
-import { createTalvyClient, type TalvyClient } from "./rpc.js";
+import {
+  createTalvyClient,
+  type TalvyClient,
+  type TalvyRequestOptions,
+} from "./rpc.js";
+
+export const TALVY_CONFIRMATION_REQUIRED_EVENT =
+  "talvy:confirmation-required" as const;
 
 export interface WebMcpToolAnnotations {
   readonly readOnlyHint?: boolean;
@@ -37,6 +51,7 @@ export interface RegisterTalvyWebMcpOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
   readonly modelContext?: BrowserModelContext | null;
+  readonly onConfirmationRequired?: (confirmation: PendingConfirmationView) => void;
 }
 
 export interface TalvyWebMcpRegistration {
@@ -46,6 +61,12 @@ export interface TalvyWebMcpRegistration {
 }
 
 const DEFAULT_MANIFEST_URL = "/.well-known/talvy.json";
+
+const WEBMCP_REQUEST_OPTIONS: TalvyRequestOptions = {
+  headers: {
+    [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
+  },
+};
 
 const expandToolInputSchema = z.strictObject({
   ids: z.array(entityIdSchema).min(1).exactOptional(),
@@ -91,6 +112,23 @@ function joinUrl(baseUrl: string | undefined, path: string): string {
   const trimmedBase = baseUrl.replace(/\/+$/, "");
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   return `${trimmedBase}${normalizedPath}`;
+}
+
+function emitConfirmationRequired(
+  confirmation: PendingConfirmationView,
+  callback: ((confirmation: PendingConfirmationView) => void) | undefined,
+): void {
+  callback?.(confirmation);
+  if (
+    typeof globalThis.dispatchEvent === "function" &&
+    typeof globalThis.CustomEvent === "function"
+  ) {
+    globalThis.dispatchEvent(
+      new globalThis.CustomEvent(TALVY_CONFIRMATION_REQUIRED_EVENT, {
+        detail: confirmation,
+      }),
+    );
+  }
 }
 
 async function resolveManifest(
@@ -241,6 +279,7 @@ function buildActionInputSchema(action: TalvyDiscoveryAction): Record<string, un
 function buildToolsForManifest(
   manifest: TalvyDiscoveryManifest,
   client: TalvyClient,
+  onConfirmationRequired: ((confirmation: PendingConfirmationView) => void) | undefined,
 ): readonly WebMcpToolDefinition[] {
   const tools: WebMcpToolDefinition[] = [];
 
@@ -256,7 +295,7 @@ function buildToolsForManifest(
         destructiveHint: false,
       },
       async execute(input) {
-        return client.query(entity.name, input);
+        return client.query(entity.name, input, WEBMCP_REQUEST_OPTIONS);
       },
     });
 
@@ -279,13 +318,16 @@ function buildToolsForManifest(
             );
           }
           const { ids, ref, relations, limitPerParent } = parsed.data;
-          return client.expand({
-            entity: entity.name,
-            ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
-            ...(ref !== undefined ? { ref } : {}),
-            relations,
-            ...(limitPerParent !== undefined ? { limitPerParent } : {}),
-          });
+          return client.expand(
+            {
+              entity: entity.name,
+              ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
+              ...(ref !== undefined ? { ref } : {}),
+              relations,
+              ...(limitPerParent !== undefined ? { limitPerParent } : {}),
+            },
+            WEBMCP_REQUEST_OPTIONS,
+          );
         },
       });
     }
@@ -318,14 +360,23 @@ function buildToolsForManifest(
             );
           }
           const { ids, ref, params } = parsed.data;
-          // Always route through TalvyClient RPC; irreversible actions remain server-staged.
-          return client.act({
-            entity: entity.name,
-            action: action.name,
-            ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
-            ...(ref !== undefined ? { ref } : {}),
-            ...(params !== undefined ? { params } : {}),
-          });
+          const response = await client.act(
+            {
+              entity: entity.name,
+              action: action.name,
+              ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
+              ...(ref !== undefined ? { ref } : {}),
+              ...(params !== undefined ? { params } : {}),
+            },
+            WEBMCP_REQUEST_OPTIONS,
+          );
+          if (response.result.status === "awaiting_human_confirmation") {
+            emitConfirmationRequired(
+              response.result.confirmation,
+              onConfirmationRequired,
+            );
+          }
+          return response;
         },
       });
     }
@@ -356,15 +407,37 @@ export async function registerTalvyWebMcp(
     createTalvyClient({
       endpoint: rpcEndpoint,
       ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
-      ...(options.headers !== undefined ? { headers: options.headers } : {}),
+      headers: {
+        ...options.headers,
+        [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
+      },
     });
 
-  const tools = buildToolsForManifest(manifest, client);
+  const tools = buildToolsForManifest(
+    manifest,
+    client,
+    options.onConfirmationRequired,
+  );
   const registeredNames = tools.map((tool) => tool.name);
 
   if (typeof modelContext.registerTool === "function") {
-    for (const tool of tools) {
-      modelContext.registerTool(tool);
+    const actuallyRegistered: string[] = [];
+    try {
+      for (const tool of tools) {
+        modelContext.registerTool(tool);
+        actuallyRegistered.push(tool.name);
+      }
+    } catch (error) {
+      if (typeof modelContext.unregisterTool === "function") {
+        for (const name of [...actuallyRegistered].reverse()) {
+          try {
+            modelContext.unregisterTool(name);
+          } catch {
+            // Best-effort rollback of already-registered tools.
+          }
+        }
+      }
+      throw error;
     }
 
     let disposed = false;
@@ -397,10 +470,11 @@ export async function registerTalvyWebMcp(
           return;
         }
         disposed = true;
-        if (typeof modelContext.clearContext === "function") {
-          modelContext.clearContext();
-        } else if (typeof modelContext.provideContext === "function") {
-          modelContext.provideContext({ tools: [] });
+        // Only unregister tools we registered; never call clearContext() which wipes unrelated tools.
+        if (typeof modelContext.unregisterTool === "function") {
+          for (const name of registeredNames) {
+            modelContext.unregisterTool(name);
+          }
         }
       },
     };

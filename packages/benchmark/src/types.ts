@@ -145,6 +145,7 @@ export interface BenchmarkToolkit {
 export interface ProviderExecutionResult extends TokenUsage {
   readonly answer: string;
   readonly costUsd: number;
+  readonly error?: string;
   readonly toolCalls?: readonly BenchmarkToolCallLog[];
 }
 
@@ -171,6 +172,8 @@ export interface RunnerSummary {
   readonly runner: BenchmarkRunnerKind;
   readonly totalRuns: number;
   readonly passedRuns: number;
+  readonly failedRuns: number;
+  readonly erroredRuns: number;
   readonly successRate: number;
   readonly wrongWrites: number;
   readonly medianLatencyMs: number;

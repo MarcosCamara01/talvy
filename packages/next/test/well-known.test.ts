@@ -176,5 +176,31 @@ describe("@talvy/next well-known handler and expand route", () => {
     expect(body.relations).toEqual(["reviews"]);
     expect(body.sqlQueries).toBe(1);
     expect(body.items[0]?.data.reviews[0]?.authorName).toBe("Alice");
+
+    // Human expand records a compact "expand" UI event
+    const eventsAfterHuman = await runtime.store.listRecentUiEvents(ctx, 10);
+    expect(eventsAfterHuman.some((e) => e.eventType === "expand")).toBe(true);
+
+    // WebMCP-tagged expand downgrades actor to "agent" so it does NOT record a human UI event
+    const webMcpReq = new NextRequest("http://localhost:3000/api/talvy/expand", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost:3000",
+        "x-test-auth": "ok",
+        "x-talvy-source": "webmcp",
+      },
+      body: JSON.stringify({
+        entity: "products",
+        ids: [1],
+        relations: ["reviews"],
+      }),
+    });
+    const webMcpRes = await handler.POST(webMcpReq, {
+      params: Promise.resolve({ talvy: ["expand"] }),
+    });
+    expect(webMcpRes.status).toBe(200);
+    const eventsAfterWebMcp = await runtime.store.listRecentUiEvents(ctx, 10);
+    expect(eventsAfterWebMcp).toHaveLength(eventsAfterHuman.length);
   });
 });

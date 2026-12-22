@@ -101,6 +101,15 @@ function stripPrismaComments(source: string): string {
   return out;
 }
 
+function extractPrismaDatasourceProvider(source: string): string | undefined {
+  const dsMatch = /\bdatasource\s+[A-Za-z_][A-Za-z0-9_]*\s*\{([^}]*)\}/m.exec(source);
+  if (dsMatch?.[1] === undefined) {
+    return undefined;
+  }
+  const providerMatch = /\bprovider\s*=\s*"([^"]+)"/.exec(dsMatch[1]);
+  return providerMatch?.[1];
+}
+
 function extractBraceBlocks(
   source: string,
   keyword: "model" | "enum",
@@ -293,6 +302,9 @@ export function introspectPrismaSource(
   sourceFilePath: string,
   sourceText: string,
 ): readonly IntrospectedTable[] {
+  const prismaProvider = extractPrismaDatasourceProvider(
+    stripPrismaComments(sourceText),
+  );
   const { models, enumNames } = parsePrismaModels(sourceText);
   const modelByName = new Map<string, ParsedPrismaModel>();
   for (const model of models) {
@@ -401,6 +413,7 @@ export function introspectPrismaSource(
       sourceFile: sourceFilePath,
       orm: "prisma",
       dialect: "prisma",
+      ...(prismaProvider !== undefined ? { prismaProvider } : {}),
       columns,
       relations,
     });

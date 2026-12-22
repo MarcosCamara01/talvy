@@ -127,6 +127,7 @@ export interface ActionDefinition<
 > {
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable?: boolean;
   readonly params?: TParams;
   readonly authorize: (
     input: ActionCallbackInput<TRow, TParams, TCtx>,
@@ -169,6 +170,7 @@ export function defineAction<
   return {
     risk: def.risk,
     ...(def.description !== undefined ? { description: def.description } : {}),
+    ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
     params: def.params,
     authorize: (input) =>
       def.authorize({
@@ -229,6 +231,7 @@ export interface CompiledAction<
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
+  readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
   readonly authorize: (
     input: CompiledActionCallbackInput<TRow, TCtx>,
@@ -512,6 +515,7 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     name: actionName,
     risk: action.risk,
     ...(action.description !== undefined ? { description: action.description } : {}),
+    discoverable: action.discoverable ?? true,
     paramSchema,
     authorize: (input) =>
       action.authorize({

@@ -276,6 +276,9 @@ export async function runBenchmark(
             outputTokens = turn.outputTokens;
             costUsd = turn.costUsd;
             providerToolCalls = turn.toolCalls;
+            if (turn.error !== undefined) {
+              executionError = turn.error;
+            }
           } catch (error) {
             executionError = error instanceof Error ? error.message : String(error);
           }

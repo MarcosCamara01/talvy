@@ -61,70 +61,67 @@ export interface PrismaBatchPayload {
   readonly count: number;
 }
 
+// Contravariant `never` argument types allow real generated Prisma 6/7 generic delegates
+// (whose methods use `SelectSubset<T, ...>`) to assign structurally under strict TypeScript
+// without `any` or casts. All return values are validated at runtime boundaries.
 export interface PrismaModelDelegate {
-  findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
-  findFirst?(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
-  findUnique?(args: {
-    readonly where: PrismaWhereInput;
-    readonly select?: PrismaSelectInput;
-  }): Promise<Record<string, unknown> | null>;
-  aggregate?(args: PrismaAggregateArgs): Promise<PrismaAggregateResult>;
-  create?(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
-  upsert?(args: PrismaUpsertArgs): Promise<Record<string, unknown>>;
-  update?(args: PrismaUpdateArgs): Promise<Record<string, unknown>>;
-  updateMany?(args: PrismaUpdateManyArgs): Promise<PrismaBatchPayload>;
-  delete?(args: { readonly where: PrismaWhereInput }): Promise<Record<string, unknown>>;
-  deleteMany?(args?: { readonly where?: PrismaWhereInput }): Promise<PrismaBatchPayload>;
+  findMany(args?: never): PromiseLike<unknown>;
+  findFirst?(args?: never): PromiseLike<unknown>;
+  findUnique?(args: never): PromiseLike<unknown>;
+  aggregate?(args: never): PromiseLike<unknown>;
+  create?(args: never): PromiseLike<unknown>;
+  upsert?(args: never): PromiseLike<unknown>;
+  update?(args: never): PromiseLike<unknown>;
+  updateMany?(args: never): PromiseLike<unknown>;
+  delete?(args: never): PromiseLike<unknown>;
+  deleteMany?(args?: never): PromiseLike<unknown>;
 }
 
 export interface PrismaSessionModelDelegate {
-  findUnique(args: {
-    readonly where: PrismaWhereInput;
-  }): Promise<Record<string, unknown> | null>;
-  upsert(args: PrismaUpsertArgs): Promise<Record<string, unknown>>;
-  update(args: PrismaUpdateArgs): Promise<Record<string, unknown>>;
+  findUnique(args: never): PromiseLike<unknown>;
+  upsert(args: never): PromiseLike<unknown>;
+  update(args: never): PromiseLike<unknown>;
 }
 
 export interface PrismaRefModelDelegate {
-  create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
-  findFirst(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
-  updateMany(args: PrismaUpdateManyArgs): Promise<PrismaBatchPayload>;
+  create(args: never): PromiseLike<unknown>;
+  findFirst(args?: never): PromiseLike<unknown>;
+  updateMany(args: never): PromiseLike<unknown>;
 }
 
 export interface PrismaLedgerEntryModelDelegate {
-  create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
-  findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
+  create(args: never): PromiseLike<unknown>;
+  findMany(args?: never): PromiseLike<unknown>;
 }
 
 export interface PrismaUiEventModelDelegate {
-  create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
-  findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
-  updateMany(args: PrismaUpdateManyArgs): Promise<PrismaBatchPayload>;
+  create(args: never): PromiseLike<unknown>;
+  findMany(args?: never): PromiseLike<unknown>;
+  updateMany(args: never): PromiseLike<unknown>;
 }
 
 export interface PrismaConfirmationModelDelegate {
-  create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
-  findFirst(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
-  updateMany(args: PrismaUpdateManyArgs): Promise<PrismaBatchPayload>;
+  create(args: never): PromiseLike<unknown>;
+  findFirst(args?: never): PromiseLike<unknown>;
+  updateMany(args: never): PromiseLike<unknown>;
 }
 
-export interface PrismaTransactionClientLike {
-  readonly [modelName: string]: unknown;
-}
+export type PrismaTransactionClientLike = object;
 
 export interface PrismaClientLike<
   TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
 > {
   $transaction<TResult>(fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
-  readonly [modelName: string]: unknown;
 }
 
-export interface PrismaSessionStoreClient<
-  TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
-> extends PrismaClientLike<TTx> {
+export interface PrismaSessionStoreTx {
   readonly talvySession: PrismaSessionModelDelegate;
   readonly talvyRef: PrismaRefModelDelegate;
   readonly talvyLedgerEntry: PrismaLedgerEntryModelDelegate;
   readonly talvyUiEvent: PrismaUiEventModelDelegate;
   readonly talvyConfirmation: PrismaConfirmationModelDelegate;
 }
+
+export interface PrismaSessionStoreClient<
+  TTx extends PrismaSessionStoreTx = PrismaSessionStoreTx,
+> extends PrismaClientLike<TTx>, PrismaSessionStoreTx {}

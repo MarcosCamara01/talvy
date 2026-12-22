@@ -21,6 +21,28 @@ import type {
 const DEFAULT_CLAUDE_CLI_TIMEOUT_MS = 120_000;
 const CLAUDE_MCP_SERVER_NAME = "benchmark";
 
+const TIMEOUT_KILL_GRACE_MS = 1_500;
+
+function terminateProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid === undefined) {
+    return;
+  }
+  if (process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child signal if process group is already gone.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
 function spawnClaudeCli(
   bin: string,
   args: readonly string[],
@@ -29,15 +51,21 @@ function spawnClaudeCli(
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(bin, [...args], {
       stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
 
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        child.kill("SIGTERM");
+        terminateProcessTree(child, "SIGTERM");
+        killTimer = setTimeout(() => {
+          terminateProcessTree(child, "SIGKILL");
+        }, TIMEOUT_KILL_GRACE_MS);
+        killTimer.unref();
         rejectRun(new Error(`Claude CLI timed out after ${timeoutMs}ms`));
       }
     }, timeoutMs);
@@ -52,10 +80,12 @@ function spawnClaudeCli(
       if (!settled) {
         settled = true;
         clearTimeout(timer);
+        if (killTimer !== undefined) clearTimeout(killTimer);
         rejectRun(error);
       }
     });
     child.on("close", (exitCode) => {
+      if (killTimer !== undefined) clearTimeout(killTimer);
       if (!settled) {
         settled = true;
         clearTimeout(timer);
@@ -89,6 +119,7 @@ const claudeUsageSchema = z.object({
 
 const claudeCliResultSchema = z.object({
   type: z.literal("result").optional(),
+  subtype: z.string().optional(),
   result: z.string().optional(),
   is_error: z.boolean().optional(),
   total_cost_usd: z.number().optional(),
@@ -382,10 +413,6 @@ export function parseClaudeCliStreamOutput(
     throw new Error("Claude CLI output did not contain a valid JSON result payload.");
   }
 
-  if (finalResult.is_error === true) {
-    throw new Error(finalResult.result ?? "Claude CLI returned an error result");
-  }
-
   const cachedInputTokens = finalResult.usage?.cache_read_input_tokens ?? 0;
   const uncachedInputTokens =
     (finalResult.usage?.input_tokens ?? 0) +
@@ -401,12 +428,23 @@ export function parseClaudeCliStreamOutput(
   const costUsd =
     finalResult.total_cost_usd ?? estimateCostUsd(tokens, defaultModelPricing(provider));
 
+  const isErrorResult =
+    finalResult.is_error === true ||
+    (finalResult.subtype !== undefined && finalResult.subtype.startsWith("error"));
+
+  const errorMessage = isErrorResult
+    ? finalResult.result && finalResult.result.trim().length > 0
+      ? finalResult.result
+      : `Claude CLI returned ${finalResult.subtype ?? "error"} result`
+    : undefined;
+
   return {
     answer: finalResult.result ?? "",
     uncachedInputTokens,
     cachedInputTokens,
     outputTokens,
     costUsd,
+    ...(errorMessage !== undefined ? { error: errorMessage } : {}),
     toolCalls: orderedToolCalls,
   };
 }

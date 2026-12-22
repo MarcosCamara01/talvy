@@ -99,7 +99,7 @@ const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
   recentUiEvents: z.array(recordSchema),
 });
 
-const uiEventTypeSchema = z.enum(["query", "action", "confirm"]);
+const uiEventTypeSchema = z.enum(["query", "expand", "action", "confirm"]);
 const confirmationStatusSchema = z.enum([
   "pending",
   "consumed",
@@ -1469,20 +1469,27 @@ export function createDrizzleMysqlSessionStore(
           return [];
         }
 
-        const pendingIds = pendingRows.map((row) => row.id);
-        await tx
-          .update(talvyMysqlUiEvents)
-          .set({ consumedAtTurn: turn })
-          .where(
-            and(
-              inArray(talvyMysqlUiEvents.id, pendingIds),
-              isNull(talvyMysqlUiEvents.consumedAtTurn),
-            ),
-          );
+        // Claim each pending row conditionally so concurrent consumers cannot receive duplicates.
+        const claimed: UiEventRecord[] = [];
+        for (const row of pendingRows) {
+          const updateResult: unknown = await tx
+            .update(talvyMysqlUiEvents)
+            .set({ consumedAtTurn: turn })
+            .where(
+              and(
+                eq(talvyMysqlUiEvents.id, row.id),
+                eq(talvyMysqlUiEvents.tenantId, key.tenantId),
+                eq(talvyMysqlUiEvents.userId, key.userId),
+                eq(talvyMysqlUiEvents.sessionId, key.sessionId),
+                isNull(talvyMysqlUiEvents.consumedAtTurn),
+              ),
+            );
+          if (extractAffectedRows(updateResult) === 1) {
+            claimed.push(toUiEventRecord({ ...row, consumedAtTurn: turn }));
+          }
+        }
 
-        return pendingRows.map((row) =>
-          toUiEventRecord({ ...row, consumedAtTurn: turn }),
-        );
+        return claimed;
       });
     },
 
