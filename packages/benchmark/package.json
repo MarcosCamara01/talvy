@@ -1,0 +1,44 @@
+{
+  "name": "@talvy/benchmark",
+  "version": "0.2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "ai": "^7.1.17",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@ai-sdk/anthropic": ">=3.0.0",
+    "@ai-sdk/openai": ">=3.0.0",
+    "@ai-sdk/openai-compatible": ">=2.0.0",
+    "playwright": ">=1.40.0"
+  },
+  "peerDependenciesMeta": {
+    "@ai-sdk/anthropic": { "optional": true },
+    "@ai-sdk/openai": { "optional": true },
+    "@ai-sdk/openai-compatible": { "optional": true },
+    "playwright": { "optional": true }
+  },
+  "devDependencies": {
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/openai": "^4.0.143",
+    "@ai-sdk/openai-compatible": "^3.0.111",
+    "@libsql/client": "^0.18.0",
+    "@talvy/core": "workspace:*",
+    "@talvy/drizzle": "workspace:*",
+    "@talvy/mcp": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "playwright": "^1.66.1"
+  }
+}
