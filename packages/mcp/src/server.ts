@@ -21,6 +21,18 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly appEndpoint?: string;
 }
 
+function toCompactModelJson(output: ToolCallOutput): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(output)) {
+    // Strip UI-only card payloads from model text so maxResponseTokens bounds MCP model context.
+    if (key === "_talvyCard" || key === "card") {
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
 function toStructuredContent(output: ToolCallOutput): Record<string, unknown> {
   return Object.fromEntries(Object.entries(output));
 }
@@ -108,7 +120,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(result),
+                text: JSON.stringify(toCompactModelJson(result)),
               },
             ],
             structuredContent: toStructuredContent(result),

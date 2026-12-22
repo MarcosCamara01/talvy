@@ -193,14 +193,17 @@ export function summarizeRunnerRuns(
   const totalRuns = matching.length;
   const passedRuns = matching.filter((run) => run.passed).length;
   const wrongWrites = matching.filter((run) => run.wrongWrite).length;
-  const latencies = matching.map((run) => run.durationMs);
-  const toolCounts = matching.map((run) => run.toolCallCount);
-  const uncachedInputs = matching.map((run) => run.uncachedInputTokens);
-  const cachedInputs = matching.map((run) => run.cachedInputTokens);
-  const outputs = matching.map((run) => run.outputTokens);
-  const totals = matching.map((run) => run.totalTokens);
-  const costs = matching.map((run) => run.costUsd);
-  const totalCostUsd = costs.reduce((sum, value) => sum + value, 0);
+  // Exclude errored runs from token/cost/latency medians so crashed turns do not make a failing runner look cheaper.
+  const completedRuns = matching.filter((run) => run.error === undefined);
+  const metricSample = completedRuns.length > 0 ? completedRuns : matching;
+  const latencies = metricSample.map((run) => run.durationMs);
+  const toolCounts = metricSample.map((run) => run.toolCallCount);
+  const uncachedInputs = metricSample.map((run) => run.uncachedInputTokens);
+  const cachedInputs = metricSample.map((run) => run.cachedInputTokens);
+  const outputs = metricSample.map((run) => run.outputTokens);
+  const totals = metricSample.map((run) => run.totalTokens);
+  const costs = metricSample.map((run) => run.costUsd);
+  const totalCostUsd = matching.reduce((sum, run) => sum + run.costUsd, 0);
 
   return {
     runner,

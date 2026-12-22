@@ -26,6 +26,7 @@ export interface BrowserControlDescriptor {
   readonly label?: string;
   readonly text?: string;
   readonly value?: string;
+  readonly redacted?: boolean;
   readonly checked?: boolean;
   readonly disabled?: boolean;
   readonly href?: string;
@@ -78,166 +79,183 @@ function formatPreview(value: unknown): string {
   }
 }
 
-async function capturePageSnapshot(page: Page): Promise<BrowserPageSnapshot> {
-  return page.evaluate((maxTextChars: number): BrowserPageSnapshot => {
-    const existing = document.querySelectorAll("[data-agent-ref]");
-    for (const element of existing) {
-      element.removeAttribute("data-agent-ref");
-    }
+async function capturePageSnapshot(
+  page: Page,
+  refStartCounter: number,
+): Promise<{ readonly snapshot: BrowserPageSnapshot; readonly nextCounter: number }> {
+  return page.evaluate(
+    ({
+      maxTextChars,
+      startCounter,
+    }: {
+      readonly maxTextChars: number;
+      readonly startCounter: number;
+    }): { readonly snapshot: BrowserPageSnapshot; readonly nextCounter: number } => {
+      const existing = document.querySelectorAll("[data-agent-ref]");
+      for (const element of existing) {
+        element.removeAttribute("data-agent-ref");
+      }
 
-    const isVisible = (element: Element): boolean => {
-      if (!element.isConnected) {
-        return false;
-      }
-      if (element instanceof HTMLInputElement && element.type.toLowerCase() === "hidden") {
-        return false;
-      }
-      const style = window.getComputedStyle(element);
-      if (
-        style.display === "none" ||
-        style.visibility === "hidden" ||
-        style.opacity === "0"
-      ) {
-        return false;
-      }
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
+      const isVisible = (element: Element): boolean => {
+        if (!element.isConnected) {
+          return false;
+        }
+        if (element instanceof HTMLInputElement && element.type.toLowerCase() === "hidden") {
+          return false;
+        }
+        const style = window.getComputedStyle(element);
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.opacity === "0"
+        ) {
+          return false;
+        }
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
 
-    const resolveLabel = (element: Element): string | undefined => {
-      const ariaLabel = element.getAttribute("aria-label")?.trim();
-      if (ariaLabel !== undefined && ariaLabel.length > 0) {
-        return ariaLabel;
-      }
-      if (element.id.length > 0) {
-        const linked = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
-        const linkedText = linked?.textContent?.trim();
-        if (linkedText !== undefined && linkedText.length > 0) {
-          return linkedText;
+      const resolveLabel = (element: Element): string | undefined => {
+        const ariaLabel = element.getAttribute("aria-label")?.trim();
+        if (ariaLabel !== undefined && ariaLabel.length > 0) {
+          return ariaLabel;
+        }
+        if (element.id.length > 0) {
+          const linked = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
+          const linkedText = linked?.textContent?.trim();
+          if (linkedText !== undefined && linkedText.length > 0) {
+            return linkedText;
+          }
+        }
+        const wrappingLabel = element.closest("label");
+        const wrapText = wrappingLabel?.textContent?.trim();
+        if (wrapText !== undefined && wrapText.length > 0) {
+          return wrapText.replace(/\s+/g, " ");
+        }
+        if (
+          (element instanceof HTMLInputElement ||
+            element instanceof HTMLTextAreaElement) &&
+          element.placeholder.trim().length > 0
+        ) {
+          return element.placeholder.trim();
+        }
+        return undefined;
+      };
+
+      const candidates = document.querySelectorAll(
+        "button, input, select, textarea, a[href]",
+      );
+      const controls: BrowserControlDescriptor[] = [];
+      let counter = startCounter;
+
+      for (const element of candidates) {
+        if (!isVisible(element)) {
+          continue;
+        }
+        counter += 1;
+        const ref = `e${counter}`;
+        element.setAttribute("data-agent-ref", ref);
+
+        const tag = element.tagName.toLowerCase();
+        const label = resolveLabel(element);
+
+        if (element instanceof HTMLInputElement) {
+          const inputType = element.type.toLowerCase();
+          const isCheckable = inputType === "checkbox" || inputType === "radio";
+          const isPassword = inputType === "password";
+          controls.push({
+            ref,
+            tag,
+            type: inputType,
+            ...(element.name.length > 0 ? { name: element.name } : {}),
+            ...(label !== undefined ? { label } : {}),
+            ...(!isCheckable && !isPassword ? { value: element.value } : {}),
+            ...(isPassword ? { redacted: true } : {}),
+            ...(isCheckable ? { checked: element.checked } : {}),
+            ...(element.disabled ? { disabled: true } : {}),
+          });
+        } else if (element instanceof HTMLSelectElement) {
+          const options: BrowserControlOption[] = Array.from(element.options).map(
+            (option) => ({
+              value: option.value,
+              label: (option.textContent ?? option.label).trim(),
+              selected: option.selected,
+            }),
+          );
+          controls.push({
+            ref,
+            tag,
+            ...(element.name.length > 0 ? { name: element.name } : {}),
+            ...(label !== undefined ? { label } : {}),
+            value: element.value,
+            ...(element.disabled ? { disabled: true } : {}),
+            options,
+          });
+        } else if (element instanceof HTMLTextAreaElement) {
+          controls.push({
+            ref,
+            tag,
+            ...(element.name.length > 0 ? { name: element.name } : {}),
+            ...(label !== undefined ? { label } : {}),
+            value: element.value,
+            ...(element.disabled ? { disabled: true } : {}),
+          });
+        } else if (element instanceof HTMLButtonElement) {
+          const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+          controls.push({
+            ref,
+            tag,
+            type: element.type.toLowerCase(),
+            ...(element.name.length > 0 ? { name: element.name } : {}),
+            ...(label !== undefined ? { label } : {}),
+            ...(text.length > 0 ? { text } : {}),
+            ...(element.disabled ? { disabled: true } : {}),
+          });
+        } else if (element instanceof HTMLAnchorElement) {
+          const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+          const href = element.getAttribute("href") ?? element.href;
+          controls.push({
+            ref,
+            tag,
+            ...(label !== undefined ? { label } : {}),
+            ...(text.length > 0 ? { text } : {}),
+            href,
+          });
         }
       }
-      const wrappingLabel = element.closest("label");
-      const wrapText = wrappingLabel?.textContent?.trim();
-      if (wrapText !== undefined && wrapText.length > 0) {
-        return wrapText.replace(/\s+/g, " ");
+
+      const headings: string[] = [];
+      for (const heading of document.querySelectorAll("h1, h2, h3")) {
+        if (!isVisible(heading)) {
+          continue;
+        }
+        const text = (heading.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (text.length > 0) {
+          headings.push(text);
+        }
       }
-      if (
-        (element instanceof HTMLInputElement ||
-          element instanceof HTMLTextAreaElement) &&
-        element.placeholder.trim().length > 0
-      ) {
-        return element.placeholder.trim();
-      }
-      return undefined;
-    };
 
-    const candidates = document.querySelectorAll(
-      "button, input, select, textarea, a[href]",
-    );
-    const controls: BrowserControlDescriptor[] = [];
-    let counter = 0;
+      const rawText = (document.body?.innerText ?? "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+      const text =
+        rawText.length > maxTextChars
+          ? `${rawText.slice(0, maxTextChars)}...`
+          : rawText;
 
-    for (const element of candidates) {
-      if (!isVisible(element)) {
-        continue;
-      }
-      counter += 1;
-      const ref = `e${counter}`;
-      element.setAttribute("data-agent-ref", ref);
-
-      const tag = element.tagName.toLowerCase();
-      const label = resolveLabel(element);
-
-      if (element instanceof HTMLInputElement) {
-        const inputType = element.type.toLowerCase();
-        const isCheckable = inputType === "checkbox" || inputType === "radio";
-        controls.push({
-          ref,
-          tag,
-          type: inputType,
-          ...(element.name.length > 0 ? { name: element.name } : {}),
-          ...(label !== undefined ? { label } : {}),
-          ...(!isCheckable ? { value: element.value } : {}),
-          ...(isCheckable ? { checked: element.checked } : {}),
-          ...(element.disabled ? { disabled: true } : {}),
-        });
-      } else if (element instanceof HTMLSelectElement) {
-        const options: BrowserControlOption[] = Array.from(element.options).map(
-          (option) => ({
-            value: option.value,
-            label: (option.textContent ?? option.label).trim(),
-            selected: option.selected,
-          }),
-        );
-        controls.push({
-          ref,
-          tag,
-          ...(element.name.length > 0 ? { name: element.name } : {}),
-          ...(label !== undefined ? { label } : {}),
-          value: element.value,
-          ...(element.disabled ? { disabled: true } : {}),
-          options,
-        });
-      } else if (element instanceof HTMLTextAreaElement) {
-        controls.push({
-          ref,
-          tag,
-          ...(element.name.length > 0 ? { name: element.name } : {}),
-          ...(label !== undefined ? { label } : {}),
-          value: element.value,
-          ...(element.disabled ? { disabled: true } : {}),
-        });
-      } else if (element instanceof HTMLButtonElement) {
-        const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-        controls.push({
-          ref,
-          tag,
-          type: element.type.toLowerCase(),
-          ...(element.name.length > 0 ? { name: element.name } : {}),
-          ...(label !== undefined ? { label } : {}),
-          ...(text.length > 0 ? { text } : {}),
-          ...(element.disabled ? { disabled: true } : {}),
-        });
-      } else if (element instanceof HTMLAnchorElement) {
-        const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-        const href = element.getAttribute("href") ?? element.href;
-        controls.push({
-          ref,
-          tag,
-          ...(label !== undefined ? { label } : {}),
-          ...(text.length > 0 ? { text } : {}),
-          href,
-        });
-      }
-    }
-
-    const headings: string[] = [];
-    for (const heading of document.querySelectorAll("h1, h2, h3")) {
-      if (!isVisible(heading)) {
-        continue;
-      }
-      const text = (heading.textContent ?? "").replace(/\s+/g, " ").trim();
-      if (text.length > 0) {
-        headings.push(text);
-      }
-    }
-
-    const rawText = (document.body?.innerText ?? "")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
-    const text =
-      rawText.length > maxTextChars
-        ? `${rawText.slice(0, maxTextChars)}...`
-        : rawText;
-
-    return {
-      url: window.location.href,
-      title: document.title,
-      headings,
-      text,
-      controls,
-    };
-  }, MAX_SNAPSHOT_TEXT_CHARS);
+      return {
+        snapshot: {
+          url: window.location.href,
+          title: document.title,
+          headings,
+          text,
+          controls,
+        },
+        nextCounter: counter,
+      };
+    },
+    { maxTextChars: MAX_SNAPSHOT_TEXT_CHARS, startCounter: refStartCounter },
+  );
 }
 
 const emptyObjectSchema: JSONSchema7 = {
@@ -343,34 +361,41 @@ export async function createBrowserToolkit(
   const activeContext = context;
   const activeBrowser = browser;
   const toolCalls: BenchmarkToolCallLog[] = [];
+  let nextRefCounter = 0;
+
+  const takeSnapshot = async (): Promise<BrowserPageSnapshot> => {
+    const captured = await capturePageSnapshot(activePage, nextRefCounter);
+    nextRefCounter = captured.nextCounter;
+    return captured.snapshot;
+  };
 
   const locateByRef = (ref: string) => activePage.locator(`[data-agent-ref="${ref}"]`);
 
   const handlers: Readonly<
     Record<string, (args: Record<string, unknown>) => Promise<BrowserPageSnapshot>>
   > = {
-    browser_snapshot: async () => capturePageSnapshot(activePage),
+    browser_snapshot: async () => takeSnapshot(),
     browser_fill: async (args) => {
       const parsed = fillArgsSchema.parse(args);
       await locateByRef(parsed.ref).fill(parsed.value);
-      return capturePageSnapshot(activePage);
+      return takeSnapshot();
     },
     browser_select: async (args) => {
       const parsed = selectArgsSchema.parse(args);
       await locateByRef(parsed.ref).selectOption(parsed.value);
-      return capturePageSnapshot(activePage);
+      return takeSnapshot();
     },
     browser_check: async (args) => {
       const parsed = checkArgsSchema.parse(args);
       await locateByRef(parsed.ref).setChecked(parsed.checked ?? true);
-      return capturePageSnapshot(activePage);
+      return takeSnapshot();
     },
     browser_click: async (args) => {
       const parsed = clickArgsSchema.parse(args);
       await locateByRef(parsed.ref).click();
       await activePage.waitForLoadState("domcontentloaded").catch(() => undefined);
       await activePage.waitForTimeout(50);
-      return capturePageSnapshot(activePage);
+      return takeSnapshot();
     },
   };
 
@@ -449,6 +474,7 @@ export async function createBrowserToolkit(
       toolCalls.length = 0;
     },
     resetPage: async () => {
+      nextRefCounter = 0;
       await activePage.goto(options.appUrl, { waitUntil: "load" });
     },
     close: async () => {

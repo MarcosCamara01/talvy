@@ -402,7 +402,8 @@ describe("@talvy/mcp", () => {
     expect(selectEnvelope.structuredContent).toBeDefined();
 
     const firstSelectText = selectEnvelope.content[0]?.text ?? "";
-    const parsedSelect = selectOutputSchema.parse(JSON.parse(firstSelectText));
+    expect(firstSelectText).not.toContain("_talvyCard");
+    const parsedSelect = selectOutputSchema.parse(selectEnvelope.structuredContent);
     expect(parsedSelect.ids).toEqual([1, 2]);
     expect(parsedSelect.count).toBe(2);
     expect(parsedSelect.ref).toBeDefined();
@@ -631,12 +632,8 @@ describe("@talvy/mcp", () => {
     const acmeToolEnvelope = toolCallEnvelopeSchema.parse(acmeRpc.result);
     const globexToolEnvelope = toolCallEnvelopeSchema.parse(globexRpc.result);
 
-    const acmeData = selectOutputSchema.parse(
-      JSON.parse(acmeToolEnvelope.content[0]?.text ?? ""),
-    );
-    const globexData = selectOutputSchema.parse(
-      JSON.parse(globexToolEnvelope.content[0]?.text ?? ""),
-    );
+    const acmeData = selectOutputSchema.parse(acmeToolEnvelope.structuredContent);
+    const globexData = selectOutputSchema.parse(globexToolEnvelope.structuredContent);
 
     expect(acmeData.ids).toEqual([1, 2, 3]);
     expect(globexData.ids).toEqual([4]);

@@ -217,13 +217,24 @@ export async function runCli(
         stdout("");
         stdout(result.securityReport);
         stdout("");
-        stdout(
-          result.written
-            ? `Wrote ${result.files.length} file(s):`
-            : `Dry run (${result.files.length} file(s) planned, nothing written):`,
-        );
-        for (const file of result.files) {
-          stdout(`  - ${file.relativePath}`);
+        if (result.written) {
+          stdout(`Wrote ${result.writtenFiles.length} file(s):`);
+          for (const path of result.writtenFiles) {
+            stdout(`  - ${path}`);
+          }
+          if (result.skippedExisting.length > 0) {
+            stdout(
+              `Skipped ${result.skippedExisting.length} existing file(s) (pass --yes to overwrite):`,
+            );
+            for (const path of result.skippedExisting) {
+              stdout(`  - ${path}`);
+            }
+          }
+        } else {
+          stdout(`Dry run (${result.files.length} file(s) planned, nothing written):`);
+          for (const file of result.files) {
+            stdout(`  - ${file.relativePath}`);
+          }
         }
         return 0;
       } catch (error) {

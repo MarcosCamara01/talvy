@@ -309,14 +309,15 @@ export async function createMcpToolkit(
   );
   const transport = createTransport(target);
 
+  let listed: Awaited<ReturnType<Client["listTools"]>>;
   try {
     await client.connect(transport);
+    listed = await client.listTools();
   } catch (error) {
+    await client.close().catch(() => undefined);
     await transport.close().catch(() => undefined);
     throw error;
   }
-
-  const listed = await client.listTools();
   const toolCalls: BenchmarkToolCallLog[] = [];
   const knownTools = new Set<string>(listed.tools.map((item) => item.name));
 

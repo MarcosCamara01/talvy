@@ -716,4 +716,58 @@ describe("@talvy/cli", () => {
     expect(failedExitCode).toBe(1);
     expect(failedStderr).toContain("Benchmark regression check failed");
   });
+
+  it("handles sensitive-column edge cases, Prisma brace defaults, fail-closed generated scopes, and skips overwriting existing files without --yes", async () => {
+    const dir = await createTempDir("talvy-cli-hardening-");
+    await mkdir(join(dir, "prisma"), { recursive: true });
+
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "prisma-hardening-fixture",
+        dependencies: { astro: "^5.0.0", "@prisma/client": "^6.0.0" },
+      }),
+      "utf8",
+    );
+
+    await writeFile(
+      join(dir, "prisma", "schema.prisma"),
+      [
+        "model Account {",
+        "  id          Int     @id",
+        '  description String  @default("https://example.com/a")',
+        '  metadata    String  @default("{}")',
+        "  zip         String",
+        "  apiKey      String",
+        "  cvv         String",
+        "  iban        String",
+        "  passwd      String",
+        "  tenantId    String",
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const first = await runInitCommand({ dir, dryRun: false });
+    const cls = first.classifications.find((c) => c.table === "Account");
+    expect(cls?.exposed).toEqual(["id", "description", "metadata", "zip", "tenantId"]);
+    expect(cls?.excluded.map((e) => e.column)).toEqual([
+      "apiKey",
+      "cvv",
+      "iban",
+      "passwd",
+    ]);
+
+    const configPath = join(dir, "talvy.config.ts");
+    await writeFile(configPath, "// custom user config\n", "utf8");
+
+    const second = await runInitCommand({ dir, dryRun: false, yes: false });
+    expect(second.skippedExisting).toContain("talvy.config.ts");
+    expect(await readFile(configPath, "utf8")).toBe("// custom user config\n");
+
+    const third = await runInitCommand({ dir, dryRun: false, yes: true });
+    expect(third.skippedExisting).toEqual([]);
+    expect(third.writtenFiles).toContain("talvy.config.ts");
+    expect(await readFile(configPath, "utf8")).not.toBe("// custom user config\n");
+  });
 });

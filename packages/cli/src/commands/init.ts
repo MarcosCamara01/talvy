@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { detectProjectStack } from "../detect.js";
@@ -23,6 +24,8 @@ export interface InitCommandResult {
   readonly tables: readonly IntrospectedTable[];
   readonly classifications: readonly SecurityClassification[];
   readonly files: readonly GeneratedFile[];
+  readonly writtenFiles: readonly string[];
+  readonly skippedExisting: readonly string[];
   readonly securityReport: string;
   readonly written: boolean;
 }
@@ -76,11 +79,20 @@ export async function runInitCommand(
   });
 
   const written = options.dryRun !== true;
+  const writtenFiles: string[] = [];
+  const skippedExisting: string[] = [];
+
   if (written) {
     for (const file of files) {
       const targetPath = resolve(rootDir, file.relativePath);
+      // Avoid overwriting customized user files unless --yes is passed explicitly.
+      if (existsSync(targetPath) && options.yes !== true) {
+        skippedExisting.push(file.relativePath);
+        continue;
+      }
       await mkdir(dirname(targetPath), { recursive: true });
       await writeFile(targetPath, file.content, "utf8");
+      writtenFiles.push(file.relativePath);
     }
   }
 
@@ -89,6 +101,8 @@ export async function runInitCommand(
     tables,
     classifications,
     files,
+    writtenFiles,
+    skippedExisting,
     securityReport,
     written,
   };

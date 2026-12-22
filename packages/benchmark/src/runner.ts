@@ -276,16 +276,23 @@ export async function runBenchmark(
           if (executionError !== undefined) {
             verifyResult = { passed: false, reason: executionError };
           } else {
-            const state =
-              config.getState !== undefined ? await config.getState() : undefined;
-            const rawVerify = await task.verify({
-              taskId: task.id,
-              runner,
-              answer,
-              toolCalls,
-              ...(state !== undefined ? { state } : {}),
-            });
-            verifyResult = normalizeVerifyResult(rawVerify);
+            try {
+              const state =
+                config.getState !== undefined ? await config.getState() : undefined;
+              const rawVerify = await task.verify({
+                taskId: task.id,
+                runner,
+                answer,
+                toolCalls,
+                ...(state !== undefined ? { state } : {}),
+              });
+              verifyResult = normalizeVerifyResult(rawVerify);
+            } catch (verifyError) {
+              const verifyMessage =
+                verifyError instanceof Error ? verifyError.message : String(verifyError);
+              executionError = verifyMessage;
+              verifyResult = { passed: false, reason: verifyMessage };
+            }
           }
 
           runs.push({

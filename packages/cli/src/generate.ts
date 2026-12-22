@@ -174,6 +174,34 @@ function buildScopeCommentLines(
   ];
 }
 
+function buildDrizzleScopeExpression(
+  classification: SecurityClassification | undefined,
+  tableVar: string,
+): { readonly expr: string; readonly usesAnd: boolean; readonly usesEq: boolean } {
+  const cols = classification?.scopeColumns ?? [];
+  const predicates: string[] = [];
+  for (const col of cols) {
+    const normalized = col.toLowerCase();
+    if (normalized === "tenantid" || normalized === "tenant_id") {
+      predicates.push(`eq(${tableVar}.${col}, ctx.tenantId)`);
+    } else if (
+      normalized === "userid" ||
+      normalized === "user_id" ||
+      normalized === "ownerid" ||
+      normalized === "owner_id"
+    ) {
+      predicates.push(`eq(${tableVar}.${col}, ctx.userId)`);
+    }
+  }
+  if (predicates.length === 0) {
+    return { expr: "undefined", usesAnd: false, usesEq: false };
+  }
+  if (predicates.length === 1 && predicates[0] !== undefined) {
+    return { expr: predicates[0], usesAnd: false, usesEq: true };
+  }
+  return { expr: `and(${predicates.join(", ")})`, usesAnd: true, usesEq: true };
+}
+
 function generateDrizzleSqliteEntitiesFile(
   rootDir: string,
   tables: readonly IntrospectedTable[],
@@ -198,8 +226,25 @@ function generateDrizzleSqliteEntitiesFile(
     tableByExportName.set(table.exportName, table);
   }
 
+  let needsAnd = false;
+  let needsEq = false;
+  for (const table of tables) {
+    const scopeInfo = buildDrizzleScopeExpression(
+      classificationMap.get(table.exportName),
+      "table",
+    );
+    if (scopeInfo.usesAnd) needsAnd = true;
+    if (scopeInfo.usesEq) needsEq = true;
+  }
+
   const lines: string[] = [];
   lines.push('import { drizzleEntity, type DrizzleSqliteDb } from "@talvy/drizzle";');
+  const drizzleOrmImports: string[] = [];
+  if (needsAnd) drizzleOrmImports.push("and");
+  if (needsEq) drizzleOrmImports.push("eq");
+  if (drizzleOrmImports.length > 0) {
+    lines.push(`import { ${drizzleOrmImports.join(", ")} } from "drizzle-orm";`);
+  }
   lines.push('import { z } from "zod";');
 
   for (const [specifier, names] of importsByFile.entries()) {
@@ -256,6 +301,14 @@ function generateDrizzleSqliteEntitiesFile(
     if (validRelations.length > 0) {
       lines.push("    relations: {");
       for (const { relation, targetTable, targetExposed } of validRelations) {
+        const targetClass = classificationMap.get(targetTable.exportName);
+        const relScope = buildDrizzleScopeExpression(targetClass, "relTable");
+        const scopeSet = new Set(targetClass?.scopeColumns ?? []);
+        const safeRelExposed = targetExposed.filter(
+          (col) => !scopeSet.has(col) || col === relation.targetKey,
+        );
+        const finalRelExposed =
+          safeRelExposed.length > 0 ? safeRelExposed : targetExposed;
         lines.push(`      ${relation.name}: {`);
         lines.push(`        table: ${targetTable.exportName},`);
         lines.push(`        localKey: ${quoteString(relation.localKey)},`);
@@ -265,16 +318,24 @@ function generateDrizzleSqliteEntitiesFile(
         if (relation.cardinality === "many") {
           lines.push("        maxItemsPerParent: 10,");
         }
-        lines.push(`        expose: ${formatStringArray(targetExposed)},`);
+        if (relScope.expr !== "undefined") {
+          lines.push(`        scope: (ctx, relTable) => ${relScope.expr},`);
+        }
+        lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
         lines.push("      },");
       }
       lines.push("    },");
     }
 
-    for (const commentLine of buildScopeCommentLines(classification, "    ")) {
-      lines.push(commentLine);
+    const baseScope = buildDrizzleScopeExpression(classification, "table");
+    if (baseScope.expr !== "undefined") {
+      lines.push(`    scope: (ctx, table) => ${baseScope.expr},`);
+    } else {
+      for (const commentLine of buildScopeCommentLines(classification, "    ")) {
+        lines.push(commentLine);
+      }
+      lines.push("    scope: (_ctx, _table) => undefined,");
     }
-    lines.push("    scope: (_ctx, _table) => undefined,");
     lines.push("  });");
     lines.push("");
   }

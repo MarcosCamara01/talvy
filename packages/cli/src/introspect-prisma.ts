@@ -39,14 +39,124 @@ interface ParsedPrismaModel {
 }
 
 function stripPrismaComments(source: string): string {
-  const withoutBlockComments = source.replace(/\/\*[\s\S]*?\*\//g, "");
-  return withoutBlockComments
-    .split(/\r?\n/)
-    .map((line) => {
-      const commentIndex = line.indexOf("//");
-      return commentIndex >= 0 ? line.slice(0, commentIndex) : line;
-    })
-    .join("\n");
+  let out = "";
+  let inString = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i] ?? "";
+    const next = source[i + 1] ?? "";
+
+    if (inLineComment) {
+      if (ch === "\n") {
+        inLineComment = false;
+        out += "\n";
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i += 1;
+      } else if (ch === "\n") {
+        out += "\n";
+      }
+      continue;
+    }
+
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < source.length) {
+        out += next;
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function extractBraceBlocks(
+  source: string,
+  keyword: "model" | "enum",
+): ReadonlyArray<{ readonly name: string; readonly body: string }> {
+  const blocks: Array<{ readonly name: string; readonly body: string }> = [];
+  const headerPattern = new RegExp(`\\b${keyword}\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\{`, "g");
+
+  for (
+    let match = headerPattern.exec(source);
+    match !== null;
+    match = headerPattern.exec(source)
+  ) {
+    const name = match[1];
+    if (name === undefined) {
+      continue;
+    }
+    const openBraceIndex = match.index + match[0].length - 1;
+    let depth = 1;
+    let inString = false;
+    let endIndex = -1;
+
+    for (let i = openBraceIndex + 1; i < source.length; i += 1) {
+      const ch = source[i] ?? "";
+      if (inString) {
+        if (ch === "\\") {
+          i += 1;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          endIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (endIndex > openBraceIndex) {
+      blocks.push({
+        name,
+        body: source.slice(openBraceIndex + 1, endIndex),
+      });
+      headerPattern.lastIndex = endIndex + 1;
+    }
+  }
+
+  return blocks;
 }
 
 function extractMapAttribute(attributes: string): string | null {
@@ -104,23 +214,15 @@ function parsePrismaModels(source: string): {
   readonly enumNames: ReadonlySet<string>;
 } {
   const cleaned = stripPrismaComments(source);
-  const enumNames = new Set<string>();
-  const enumPattern = /\benum\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{[^}]*\}/g;
-  for (let match = enumPattern.exec(cleaned); match !== null; match = enumPattern.exec(cleaned)) {
-    if (match[1] !== undefined) {
-      enumNames.add(match[1]);
-    }
-  }
+  const enumNames = new Set<string>(
+    extractBraceBlocks(cleaned, "enum").map((block) => block.name),
+  );
 
   const models: ParsedPrismaModel[] = [];
-  const modelPattern = /\bmodel\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([^}]*)\}/g;
 
-  for (let match = modelPattern.exec(cleaned); match !== null; match = modelPattern.exec(cleaned)) {
-    const modelName = match[1];
-    const body = match[2];
-    if (modelName === undefined || body === undefined) {
-      continue;
-    }
+  for (const block of extractBraceBlocks(cleaned, "model")) {
+    const modelName = block.name;
+    const body = block.body;
 
     const sqlName = extractModelMapAttribute(body) ?? modelName;
     const fields: ParsedPrismaField[] = [];

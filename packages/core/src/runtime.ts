@@ -434,9 +434,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     rawParams?: unknown,
     options?: QueryOptions,
     collectSeenFingerprints = false,
+    skipLedgerAppend = false,
   ): Promise<{
     readonly result: QueryResult;
     readonly seenRowFingerprints?: ReadonlyMap<string, string>;
+    readonly epoch: number;
+    readonly turn: number;
+    readonly parsedFilters: Readonly<Record<string, unknown>>;
+    readonly aggregateName: string;
   }> => {
     const entity = requireEntity(entityName);
 
@@ -513,24 +518,29 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ...(refId !== undefined ? { ref: refId } : {}),
     };
 
-    await store.appendLedgerEntry(key, {
-      epoch: session.currentEpoch,
-      turn: session.currentTurn,
-      kind: "selection",
-      payload: {
-        turn: session.currentTurn,
-        entity: entity.name,
-        ...(refId !== undefined ? { refId } : {}),
-        filters: parsedQuery.filters,
-        ids,
-        count: safeRows.length,
-        total: selectResult.total,
-        aggregate: parsedQuery.aggregateName,
-        ...(previewRows.length > 0 ? { preview: previewRows } : {}),
-      },
-    });
+    const isHumanActor = options?.actor === "human";
 
-    if (options?.actor === "human" && options.recordUiEvent !== false) {
+    if (!skipLedgerAppend) {
+      await store.appendLedgerEntry(key, {
+        epoch: session.currentEpoch,
+        turn: session.currentTurn,
+        kind: "selection",
+        payload: {
+          turn: session.currentTurn,
+          entity: entity.name,
+          ...(refId !== undefined ? { refId } : {}),
+          filters: parsedQuery.filters,
+          ids,
+          count: safeRows.length,
+          total: selectResult.total,
+          aggregate: parsedQuery.aggregateName,
+          // Human UI clicks do not enter the LLM context, so omit preview to avoid false _seen dedup hits.
+          ...(!isHumanActor && previewRows.length > 0 ? { preview: previewRows } : {}),
+        },
+      });
+    }
+
+    if (isHumanActor && options?.recordUiEvent !== false) {
       await store.appendUiEvent(key, {
         entity: entity.name,
         eventType: "query",
@@ -554,6 +564,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         ...(previewRows.length > 0 ? { preview: previewRows } : {}),
       },
       ...(seenRowFingerprints !== undefined ? { seenRowFingerprints } : {}),
+      epoch: session.currentEpoch,
+      turn: session.currentTurn,
+      parsedFilters: parsedQuery.filters,
+      aggregateName: parsedQuery.aggregateName,
     };
   };
 
@@ -707,7 +721,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         const parsedValue = entity.parseExpandedRelation(relName, rawValue);
 
         if (meta.cardinality === "many" && Array.isArray(parsedValue)) {
-          const effectiveLimit = input.limitPerParent ?? meta.maxItemsPerParent;
+          const effectiveLimit = Math.min(
+            input.limitPerParent ?? meta.maxItemsPerParent,
+            meta.maxItemsPerParent,
+          );
           safeData[relName] =
             parsedValue.length > effectiveLimit
               ? parsedValue.slice(0, effectiveLimit)
@@ -1224,7 +1241,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         const estimateTokens =
           entity.optimization?.estimateTokens ?? runtimeOptimization?.estimateTokens;
 
-        const { result, seenRowFingerprints } = await runQueryInternal(
+        const {
+          result,
+          seenRowFingerprints,
+          epoch,
+          turn,
+          parsedFilters,
+          aggregateName,
+        } = await runQueryInternal(
           ctx,
           descriptor.entity,
           parsed.data,
@@ -1233,6 +1257,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
             recordUiEvent: false,
           },
           deduplicate,
+          true,
         );
 
         const selectOutput: SelectToolResult = {
@@ -1249,11 +1274,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           _talvyCard: result.card,
         };
 
+        let finalOutput: SelectToolResult = selectOutput;
         if (deduplicate || maxResponseTokens !== undefined) {
           const rowFingerprints = deduplicate
             ? buildPreviewRowFingerprints(result.preview, result.card.ids, entity.key)
             : undefined;
-          return budgetSelectOutput({
+          finalOutput = budgetSelectOutput({
             output: selectOutput,
             ...(maxResponseTokens !== undefined ? { maxResponseTokens } : {}),
             ...(estimateTokens !== undefined ? { estimateTokens } : {}),
@@ -1263,7 +1289,36 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           });
         }
 
-        return selectOutput;
+        // Persist only the rows actually delivered to the model so budgeted-out rows are never falsely marked _seen on subsequent turns.
+        const deliveredPreviewCount = finalOutput.preview?.length ?? 0;
+        const deliveredOriginalPreview =
+          result.preview !== undefined && deliveredPreviewCount > 0
+            ? result.preview.slice(0, deliveredPreviewCount).filter((_, idx) => {
+                const emitted = finalOutput.preview?.[idx];
+                return emitted !== undefined && emitted["_seen"] !== true;
+              })
+            : [];
+
+        await store.appendLedgerEntry(toSessionKey(ctx), {
+          epoch,
+          turn,
+          kind: "selection",
+          payload: {
+            turn,
+            entity: entity.name,
+            ...(result.ref !== undefined ? { refId: result.ref } : {}),
+            filters: parsedFilters,
+            ids: result.card.ids,
+            count: result.card.count,
+            total: result.card.total,
+            aggregate: aggregateName,
+            ...(deliveredOriginalPreview.length > 0
+              ? { preview: deliveredOriginalPreview }
+              : {}),
+          },
+        });
+
+        return finalOutput;
       }
       case "expand": {
         const args = expandArgsSchema.parse(parsed.data);

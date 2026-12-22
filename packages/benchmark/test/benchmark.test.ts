@@ -634,11 +634,13 @@ describe("end-to-end benchmark (real Playwright browser + real Talvy MCP HTTP)",
                   value: "102",
                 }),
               );
-              expect(afterOrder.controls[0]?.ref).toBe("e1");
+              // Monotonic refs guarantee stale refs from earlier snapshots cannot collide with new controls.
+              expect(afterOrder.controls[0]?.ref).not.toBe(orderSelect?.ref);
 
+              const nextStatusSelect = afterOrder.controls.find((c) => c.name === "status");
               const afterStatus = snapshotSchema.parse(
                 await callTool("browser_select", {
-                  ref: statusSelect?.ref ?? "e2",
+                  ref: nextStatusSelect?.ref ?? "",
                   value: "shipped",
                 }),
               );
@@ -646,17 +648,26 @@ describe("end-to-end benchmark (real Playwright browser + real Talvy MCP HTTP)",
                 afterStatus.controls.find((c) => c.name === "status")?.value,
               ).toBe("shipped");
 
-              await callTool("browser_fill", {
-                ref: noteInput?.ref ?? "e3",
-                value: "Express",
-              });
-              await callTool("browser_check", {
-                ref: priorityBox?.ref ?? "e4",
-                checked: true,
-              });
+              const nextNoteInput = afterStatus.controls.find((c) => c.name === "note");
+              const afterNote = snapshotSchema.parse(
+                await callTool("browser_fill", {
+                  ref: nextNoteInput?.ref ?? "",
+                  value: "Express",
+                }),
+              );
+              const nextPriorityBox = afterNote.controls.find((c) => c.name === "priority");
+              const afterPriority = snapshotSchema.parse(
+                await callTool("browser_check", {
+                  ref: nextPriorityBox?.ref ?? "",
+                  checked: true,
+                }),
+              );
+              const nextSubmitButton = afterPriority.controls.find(
+                (c) => c.tag === "button" && c.text === "Update Order",
+              );
               const afterClick = snapshotSchema.parse(
                 await callTool("browser_click", {
-                  ref: submitButton?.ref ?? "e5",
+                  ref: nextSubmitButton?.ref ?? "",
                 }),
               );
               expect(afterClick.text).toContain("Updated order #102 to shipped (Express)");
