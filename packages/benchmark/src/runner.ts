@@ -173,7 +173,7 @@ async function openToolkitForRunner(
   config: BenchmarkConfig,
   runner: BenchmarkRunnerKind,
 ): Promise<BenchmarkToolkit> {
-  if (config.provider.kind === "claude-cli" && runner !== "browser") {
+  if (config.provider.kind === "claude-cli") {
     return createNoopToolkit();
   }
 
@@ -182,7 +182,11 @@ async function openToolkitForRunner(
       if (config.appUrl === undefined) {
         throw new Error("Runner 'browser' requires 'appUrl' to be configured.");
       }
-      return createBrowserToolkit({ appUrl: config.appUrl });
+      const cookieHeader = config.mcpHeaders?.["cookie"] ?? config.mcpHeaders?.["Cookie"];
+      return createBrowserToolkit({
+        appUrl: config.appUrl,
+        ...(cookieHeader !== undefined ? { cookieHeader } : {}),
+      });
     }
     case "talvy": {
       const target = resolveTalvyMcpTarget(config);
@@ -250,6 +254,10 @@ export async function runBenchmark(
           let outputTokens = 0;
           let costUsd = 0;
           let executionError: string | undefined;
+          let providerToolCalls: readonly import("./types.js").BenchmarkToolCallLog[] | undefined;
+
+          const cookieHeader =
+            config.mcpHeaders?.["cookie"] ?? config.mcpHeaders?.["Cookie"];
 
           try {
             const turn = await executeProviderTurn({
@@ -258,6 +266,8 @@ export async function runBenchmark(
               task,
               toolkit,
               maxSteps,
+              ...(config.appUrl !== undefined ? { appUrl: config.appUrl } : {}),
+              ...(cookieHeader !== undefined ? { cookieHeader } : {}),
               ...(mcpTarget !== undefined ? { mcpTarget } : {}),
             });
             answer = turn.answer;
@@ -265,12 +275,13 @@ export async function runBenchmark(
             cachedInputTokens = turn.cachedInputTokens;
             outputTokens = turn.outputTokens;
             costUsd = turn.costUsd;
+            providerToolCalls = turn.toolCalls;
           } catch (error) {
             executionError = error instanceof Error ? error.message : String(error);
           }
 
           const durationMs = performance.now() - startedAt;
-          const toolCalls = toolkit.getToolCalls();
+          const toolCalls = providerToolCalls ?? toolkit.getToolCalls();
 
           let verifyResult: BenchmarkVerifyResult;
           if (executionError !== undefined) {

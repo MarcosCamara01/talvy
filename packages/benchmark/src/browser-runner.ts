@@ -5,6 +5,7 @@ import type { BenchmarkToolCallLog, BenchmarkToolkit } from "./types.js";
 
 export interface BrowserToolkitOptions {
   readonly appUrl: string;
+  readonly cookieHeader?: string;
   readonly headless?: boolean;
   readonly viewport?: {
     readonly width: number;
@@ -348,6 +349,24 @@ export async function createBrowserToolkit(
     context = await browser.newContext({
       viewport: options.viewport ?? { width: 1280, height: 800 },
     });
+    if (options.cookieHeader !== undefined && options.cookieHeader.trim().length > 0) {
+      const origin = new URL(options.appUrl).origin;
+      const cookies = options.cookieHeader
+        .split(";")
+        .map((pair) => pair.trim())
+        .filter((pair) => pair.includes("="))
+        .map((pair) => {
+          const eqIdx = pair.indexOf("=");
+          return {
+            name: pair.slice(0, eqIdx).trim(),
+            value: pair.slice(eqIdx + 1).trim(),
+            url: origin,
+          };
+        });
+      if (cookies.length > 0) {
+        await context.addCookies(cookies);
+      }
+    }
     page = await context.newPage();
     await page.goto(options.appUrl, { waitUntil: "load" });
   } catch (error) {
@@ -393,8 +412,8 @@ export async function createBrowserToolkit(
     browser_click: async (args) => {
       const parsed = clickArgsSchema.parse(args);
       await locateByRef(parsed.ref).click();
-      await activePage.waitForLoadState("domcontentloaded").catch(() => undefined);
-      await activePage.waitForTimeout(50);
+      await activePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => undefined);
+      await activePage.waitForTimeout(150);
       return takeSnapshot();
     },
   };

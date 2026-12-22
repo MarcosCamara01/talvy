@@ -33,7 +33,11 @@ function walk(dir, out = []) {
 }
 
 function checkHygiene() {
-  const files = [...walk(join(ROOT, "packages")), ...walk(join(ROOT, "examples"))];
+  const files = [
+    ...walk(join(ROOT, "packages")),
+    ...walk(join(ROOT, "examples")),
+    ...walk(join(ROOT, "skills")),
+  ];
   const violations = [];
   for (const file of files) {
     const rel = relative(ROOT, file);
@@ -76,6 +80,7 @@ if (hasPackages) {
   if (existsSync(join(ROOT, "packages", "cli", "dist", "cli.js"))) {
     run("node packages/cli/dist/cli.js --version");
     run("node packages/cli/dist/cli.js init --dir examples/next-store --dry-run");
+    run("node packages/cli/dist/cli.js skill print >/dev/null");
   }
 } else {
   console.log("No packages yet; scaffold check passed.");
