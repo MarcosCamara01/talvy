@@ -11,11 +11,23 @@ import {
   type SQL,
 } from "drizzle-orm";
 import {
-  alias,
+  alias as sqliteAlias,
   type SQLiteColumn,
   type SQLiteTable,
-  type SubqueryWithSelection,
+  type SubqueryWithSelection as SqliteSubqueryWithSelection,
 } from "drizzle-orm/sqlite-core";
+import {
+  alias as pgAlias,
+  type PgColumn,
+  type PgTable,
+  type SubqueryWithSelection as PgSubqueryWithSelection,
+} from "drizzle-orm/pg-core";
+import {
+  alias as mysqlAlias,
+  type MySqlColumn,
+  type MySqlTable,
+  type SubqueryWithSelection as MysqlSubqueryWithSelection,
+} from "drizzle-orm/mysql-core";
 import { z } from "zod";
 import {
   TalvyError,
@@ -35,9 +47,25 @@ import {
 } from "@talvy/core";
 import {
   buildContainsCondition,
+  buildMysqlContainsCondition,
+  buildPgContainsCondition,
+  detectTableDialect,
+  isMysqlTable,
+  isPgTable,
+  isSqliteTable,
+  type DrizzleDb,
+  type DrizzleMysqlDb,
+  type DrizzleMysqlExecutor,
+  type DrizzleMysqlTx,
+  type DrizzlePgDb,
+  type DrizzlePgExecutor,
+  type DrizzlePgTx,
   type DrizzleSqliteDb,
   type DrizzleSqliteExecutor,
   type DrizzleSqliteTx,
+  type DrizzleTable,
+  type DrizzleTx,
+  type TalvySqlDialect,
 } from "./dialect.js";
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
@@ -74,6 +102,7 @@ export interface DrizzleEntityConfig<
   >,
 > {
   readonly name: string;
+  readonly dialect?: "sqlite";
   readonly db: DrizzleSqliteDb;
   readonly table: TTable;
   readonly schema: z.ZodObject<TShape>;
@@ -99,7 +128,161 @@ export interface DrizzleEntityConfig<
   >;
 }
 
-interface CompiledDrizzleRelation {
+export interface DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable> {
+  readonly table: TRelTable;
+  readonly localKey: string;
+  readonly targetKey?: string;
+  readonly join?: DrizzleJoinType;
+  readonly expose: readonly string[];
+  readonly lazy?: boolean;
+  readonly cardinality?: RelationCardinality;
+  readonly maxItemsPerParent?: number;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+}
+
+export type DrizzlePgRelationsConfig<
+  TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
+    Record<string, PgTable>
+  >,
+> = {
+  readonly [K in keyof TRelTables]: DrizzlePgRelationConfig<TRelTables[K]>;
+};
+
+export interface DrizzlePgEntityConfig<
+  TTable extends PgTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
+    Record<string, PgTable>
+  >,
+> {
+  readonly name: string;
+  readonly dialect?: "postgresql";
+  readonly db: DrizzlePgDb;
+  readonly table: TTable;
+  readonly schema: z.ZodObject<TShape>;
+  readonly expose: readonly (keyof TShape & string)[];
+  readonly key?: keyof TShape & string;
+  readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
+  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly maxRows?: number;
+  readonly defaultLimit?: number;
+  readonly defaultOrderBy?: OrderBySpec;
+  readonly filters?: Readonly<Record<string, readonly FilterOperator[]>>;
+  readonly description?: string;
+  readonly optimization?: OptimizationConfig;
+  readonly compactPreview?: (
+    row: Readonly<Record<string, unknown>>,
+  ) => Readonly<Record<string, unknown>>;
+  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly actions?: Readonly<
+    Record<
+      string,
+      ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, DrizzlePgTx>
+    >
+  >;
+}
+
+export interface DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySqlTable> {
+  readonly table: TRelTable;
+  readonly localKey: string;
+  readonly targetKey?: string;
+  readonly join?: DrizzleJoinType;
+  readonly expose: readonly string[];
+  readonly lazy?: boolean;
+  readonly cardinality?: RelationCardinality;
+  readonly maxItemsPerParent?: number;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+}
+
+export type DrizzleMysqlRelationsConfig<
+  TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
+    Record<string, MySqlTable>
+  >,
+> = {
+  readonly [K in keyof TRelTables]: DrizzleMysqlRelationConfig<TRelTables[K]>;
+};
+
+export interface DrizzleMysqlEntityConfig<
+  TTable extends MySqlTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
+    Record<string, MySqlTable>
+  >,
+> {
+  readonly name: string;
+  readonly dialect?: "mysql";
+  readonly db: DrizzleMysqlDb;
+  readonly table: TTable;
+  readonly schema: z.ZodObject<TShape>;
+  readonly expose: readonly (keyof TShape & string)[];
+  readonly key?: keyof TShape & string;
+  readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
+  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly maxRows?: number;
+  readonly defaultLimit?: number;
+  readonly defaultOrderBy?: OrderBySpec;
+  readonly filters?: Readonly<Record<string, readonly FilterOperator[]>>;
+  readonly description?: string;
+  readonly optimization?: OptimizationConfig;
+  readonly compactPreview?: (
+    row: Readonly<Record<string, unknown>>,
+  ) => Readonly<Record<string, unknown>>;
+  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly actions?: Readonly<
+    Record<
+      string,
+      ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, DrizzleMysqlTx>
+    >
+  >;
+}
+
+interface GenericRelationConfig<TRelTable extends DrizzleTable> {
+  readonly table: TRelTable;
+  readonly localKey: string;
+  readonly targetKey?: string;
+  readonly join?: DrizzleJoinType;
+  readonly expose: readonly string[];
+  readonly lazy?: boolean;
+  readonly cardinality?: RelationCardinality;
+  readonly maxItemsPerParent?: number;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+}
+
+interface GenericEntityConfig<
+  TTable extends DrizzleTable,
+  TDb extends DrizzleDb,
+  TTx extends DrizzleTx,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TRelTable extends DrizzleTable,
+> {
+  readonly name: string;
+  readonly dialect?: TalvySqlDialect;
+  readonly db: TDb;
+  readonly table: TTable;
+  readonly schema: z.ZodObject<TShape>;
+  readonly expose: readonly (keyof TShape & string)[];
+  readonly key?: keyof TShape & string;
+  readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
+  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly maxRows?: number;
+  readonly defaultLimit?: number;
+  readonly defaultOrderBy?: OrderBySpec;
+  readonly filters?: Readonly<Record<string, readonly FilterOperator[]>>;
+  readonly description?: string;
+  readonly optimization?: OptimizationConfig;
+  readonly compactPreview?: (
+    row: Readonly<Record<string, unknown>>,
+  ) => Readonly<Record<string, unknown>>;
+  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly actions?: Readonly<
+    Record<string, ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
+  >;
+}
+
+interface CompiledDrizzleRelation<TTable, TColumn> {
   readonly name: string;
   readonly cardinality: RelationCardinality;
   readonly lazy: boolean;
@@ -107,35 +290,108 @@ interface CompiledDrizzleRelation {
   readonly join: DrizzleJoinType;
   readonly localKey: string;
   readonly targetKey: string;
-  readonly localCol: SQLiteColumn;
-  readonly rawTable: SQLiteTable;
-  readonly rawColumns: Readonly<Record<string, SQLiteColumn>>;
-  readonly rawTargetCol: SQLiteColumn;
-  readonly rawIdCol: SQLiteColumn | undefined;
-  readonly aliasedTable: SQLiteTable;
-  readonly aliasedTargetCol: SQLiteColumn;
-  readonly aliasedColumns: Readonly<Record<string, SQLiteColumn>>;
+  readonly localCol: TColumn;
+  readonly rawTable: TTable;
+  readonly rawColumns: Readonly<Record<string, TColumn>>;
+  readonly rawTargetCol: TColumn;
+  readonly rawIdCol: TColumn | undefined;
+  readonly aliasedTable: TTable;
+  readonly aliasedTargetCol: TColumn;
+  readonly aliasedColumns: Readonly<Record<string, TColumn>>;
   readonly expose: readonly string[];
   readonly resolveJoinScope: ((ctx: TalvyContext) => SQL | undefined) | undefined;
   readonly resolveExpandScope: ((ctx: TalvyContext) => SQL | undefined) | undefined;
 }
 
-function getOwnColumn(
-  columns: Readonly<Record<string, SQLiteColumn>>,
+interface DynamicSelect<TTable, TColumn>
+  extends PromiseLike<Record<string, unknown>[]> {
+  leftJoin(table: TTable, on: SQL): DynamicSelect<TTable, TColumn>;
+  innerJoin(table: TTable, on: SQL): DynamicSelect<TTable, TColumn>;
+  where(where: SQL | undefined): DynamicSelect<TTable, TColumn>;
+  orderBy(...columns: (TColumn | SQL | SQL.Aliased)[]): DynamicSelect<TTable, TColumn>;
+  limit(limit: number): DynamicSelect<TTable, TColumn>;
+}
+
+interface DynamicSqliteWindowSelect {
+  leftJoin(table: SQLiteTable, on: SQL): DynamicSqliteWindowSelect;
+  innerJoin(table: SQLiteTable, on: SQL): DynamicSqliteWindowSelect;
+  where(where: SQL | undefined): DynamicSqliteWindowSelect;
+  orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): DynamicSqliteWindowSelect;
+  limit(limit: number): DynamicSqliteWindowSelect;
+  as<TAlias extends string>(
+    alias: TAlias,
+  ): SqliteSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
+}
+
+interface DynamicPgWindowSelect {
+  leftJoin(table: PgTable, on: SQL): DynamicPgWindowSelect;
+  innerJoin(table: PgTable, on: SQL): DynamicPgWindowSelect;
+  where(where: SQL | undefined): DynamicPgWindowSelect;
+  orderBy(...columns: (PgColumn | SQL | SQL.Aliased)[]): DynamicPgWindowSelect;
+  limit(limit: number): DynamicPgWindowSelect;
+  as<TAlias extends string>(
+    alias: TAlias,
+  ): PgSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
+}
+
+interface DynamicMysqlWindowSelect {
+  leftJoin(table: MySqlTable, on: SQL): DynamicMysqlWindowSelect;
+  innerJoin(table: MySqlTable, on: SQL): DynamicMysqlWindowSelect;
+  where(where: SQL | undefined): DynamicMysqlWindowSelect;
+  orderBy(...columns: (MySqlColumn | SQL | SQL.Aliased)[]): DynamicMysqlWindowSelect;
+  limit(limit: number): DynamicMysqlWindowSelect;
+  as<TAlias extends string>(
+    alias: TAlias,
+  ): MysqlSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
+}
+
+interface DialectDriver<
+  TTable extends DrizzleTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TDb extends DrizzleDb,
+  TExecutor,
+  TTx extends DrizzleTx,
+> {
+  readonly dialect: TalvySqlDialect;
+  getColumns(table: TTable): Readonly<Record<string, TColumn>>;
+  aliasTable(table: TTable, aliasName: string): TTable;
+  buildContains(column: TColumn, value: string): SQL;
+  selectDynamic(
+    executor: TExecutor,
+    projection: Record<string, TColumn>,
+    table: TTable,
+  ): DynamicSelect<TTable, TColumn>;
+  selectWindowAggregate(args: {
+    readonly db: TDb;
+    readonly table: TTable;
+    readonly aggColumn: TColumn;
+    readonly activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[];
+    readonly ctx: TalvyContext;
+    readonly whereClause: SQL | undefined;
+    readonly orderClauses: readonly SQL[];
+    readonly limit: number;
+    readonly kind: Exclude<AggregateSpec["kind"], "count">;
+  }): Promise<number | null>;
+  transaction<TResult>(db: TDb, fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
+}
+
+function getOwnColumn<TColumn>(
+  columns: Readonly<Record<string, TColumn>>,
   name: string,
-): SQLiteColumn | undefined {
+): TColumn | undefined {
   if (!Object.prototype.hasOwnProperty.call(columns, name)) {
     return undefined;
   }
   return columns[name];
 }
 
-function isRelationTableProxy<TRelTable extends SQLiteTable>(
-  candidate: SQLiteTable,
-  source: TRelTable,
-): candidate is TRelTable {
-  const sourceCols = getTableColumns(source);
-  const candidateCols = getTableColumns(candidate);
+function isRelationTableProxy<TTable extends DrizzleTable, TColumn, TSpecific extends TTable>(
+  candidate: TTable,
+  source: TSpecific,
+  getColumns: (table: TTable) => Readonly<Record<string, TColumn>>,
+): candidate is TSpecific {
+  const sourceCols = getColumns(source);
+  const candidateCols = getColumns(candidate);
   for (const colName of Object.keys(sourceCols)) {
     if (!Object.prototype.hasOwnProperty.call(candidateCols, colName)) {
       return false;
@@ -160,33 +416,16 @@ function localKeyProjectionKey(localKey: string): string {
   return `__lk_${localKey}`;
 }
 
-interface DynamicSqliteSelect extends PromiseLike<Record<string, unknown>[]> {
-  leftJoin(table: SQLiteTable, on: SQL): DynamicSqliteSelect;
-  innerJoin(table: SQLiteTable, on: SQL): DynamicSqliteSelect;
-  where(where: SQL | undefined): DynamicSqliteSelect;
-  orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): DynamicSqliteSelect;
-  limit(limit: number): DynamicSqliteSelect;
-}
-
-interface DynamicWindowSelect {
-  leftJoin(table: SQLiteTable, on: SQL): DynamicWindowSelect;
-  innerJoin(table: SQLiteTable, on: SQL): DynamicWindowSelect;
-  where(where: SQL | undefined): DynamicWindowSelect;
-  orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): DynamicWindowSelect;
-  limit(limit: number): DynamicWindowSelect;
-  as<TAlias extends string>(
-    alias: TAlias,
-  ): SubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
-}
-
 function applyJoins<
+  TTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
   TQuery extends {
-    leftJoin(table: SQLiteTable, on: SQL): TQuery;
-    innerJoin(table: SQLiteTable, on: SQL): TQuery;
+    leftJoin(table: TTable, on: SQL): TQuery;
+    innerJoin(table: TTable, on: SQL): TQuery;
   },
 >(
   initial: TQuery,
-  relations: readonly CompiledDrizzleRelation[],
+  relations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
   ctx: TalvyContext,
 ): TQuery {
   let query = initial;
@@ -213,12 +452,12 @@ function applyJoins<
   return query;
 }
 
-function buildSelectProjection(
+function buildSelectProjection<TTable, TColumn>(
   baseExpose: readonly string[],
-  baseColumns: Readonly<Record<string, SQLiteColumn>>,
-  activeRelations: readonly CompiledDrizzleRelation[],
-): Record<string, SQLiteColumn> {
-  const projection: Record<string, SQLiteColumn> = {};
+  baseColumns: Readonly<Record<string, TColumn>>,
+  activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+): Record<string, TColumn> {
+  const projection: Record<string, TColumn> = {};
   for (const colName of baseExpose) {
     const col = getOwnColumn(baseColumns, colName);
     if (col !== undefined) {
@@ -236,12 +475,239 @@ function buildSelectProjection(
   return projection;
 }
 
-function compileRelation<TRelTable extends SQLiteTable>(
+function roundAverage(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function parseNumericAggregate(
+  rawAgg: unknown,
+  kind: Exclude<AggregateSpec["kind"], "count">,
+): number | null {
+  if (typeof rawAgg === "number" && Number.isFinite(rawAgg)) {
+    return kind === "avg" ? roundAverage(rawAgg) : rawAgg;
+  }
+  if (typeof rawAgg === "string" && rawAgg.trim().length > 0) {
+    const parsed = Number(rawAgg);
+    if (Number.isFinite(parsed)) {
+      return kind === "avg" ? roundAverage(parsed) : parsed;
+    }
+  }
+  return null;
+}
+
+function buildAggregateSql(
+  kind: Exclude<AggregateSpec["kind"], "count">,
+  columnRef: SQL.Aliased<number | null>,
+): SQL<number | null> {
+  switch (kind) {
+    case "sum":
+      return sql<number | null>`sum(${columnRef})`;
+    case "avg":
+      return sql<number | null>`avg(${columnRef})`;
+    case "min":
+      return sql<number | null>`min(${columnRef})`;
+    case "max":
+      return sql<number | null>`max(${columnRef})`;
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
+const sqliteDriver: DialectDriver<
+  SQLiteTable,
+  SQLiteColumn,
+  DrizzleSqliteDb,
+  DrizzleSqliteExecutor,
+  DrizzleSqliteTx
+> = {
+  dialect: "sqlite",
+  getColumns(table) {
+    return getTableColumns(table);
+  },
+  aliasTable(table, aliasName) {
+    return sqliteAlias(table, aliasName);
+  },
+  buildContains(column, value) {
+    return buildContainsCondition(column, value, "sqlite");
+  },
+  selectDynamic(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  async selectWindowAggregate({
+    db,
+    table,
+    aggColumn,
+    activeRelations,
+    ctx,
+    whereClause,
+    orderClauses,
+    limit,
+    kind,
+  }) {
+    let windowQuery: DynamicSqliteWindowSelect = applyJoins(
+      db
+        .select({
+          __v: sql<number | null>`${aggColumn}`.as("__v"),
+        })
+        .from(table)
+        .$dynamic(),
+      activeRelations,
+      ctx,
+    );
+
+    if (whereClause !== undefined) {
+      windowQuery = windowQuery.where(whereClause);
+    }
+
+    const windowSubquery = windowQuery
+      .orderBy(...orderClauses)
+      .limit(limit)
+      .as("__talvy_window");
+
+    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
+    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+  },
+  transaction(db, fn) {
+    return db.transaction(async (tx) => fn(tx));
+  },
+};
+
+const pgDriver: DialectDriver<
+  PgTable,
+  PgColumn,
+  DrizzlePgDb,
+  DrizzlePgExecutor,
+  DrizzlePgTx
+> = {
+  dialect: "postgresql",
+  getColumns(table) {
+    return getTableColumns(table);
+  },
+  aliasTable(table, aliasName) {
+    return pgAlias(table, aliasName);
+  },
+  buildContains(column, value) {
+    return buildPgContainsCondition(column, value);
+  },
+  selectDynamic(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  async selectWindowAggregate({
+    db,
+    table,
+    aggColumn,
+    activeRelations,
+    ctx,
+    whereClause,
+    orderClauses,
+    limit,
+    kind,
+  }) {
+    let windowQuery: DynamicPgWindowSelect = applyJoins(
+      db
+        .select({
+          __v: sql<number | null>`${aggColumn}`.as("__v"),
+        })
+        .from(table)
+        .$dynamic(),
+      activeRelations,
+      ctx,
+    );
+
+    if (whereClause !== undefined) {
+      windowQuery = windowQuery.where(whereClause);
+    }
+
+    const windowSubquery = windowQuery
+      .orderBy(...orderClauses)
+      .limit(limit)
+      .as("__talvy_window");
+
+    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
+    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+  },
+  transaction(db, fn) {
+    return db.transaction(async (tx) => fn(tx));
+  },
+};
+
+const mysqlDriver: DialectDriver<
+  MySqlTable,
+  MySqlColumn,
+  DrizzleMysqlDb,
+  DrizzleMysqlExecutor,
+  DrizzleMysqlTx
+> = {
+  dialect: "mysql",
+  getColumns(table) {
+    return getTableColumns(table);
+  },
+  aliasTable(table, aliasName) {
+    return mysqlAlias(table, aliasName);
+  },
+  buildContains(column, value) {
+    return buildMysqlContainsCondition(column, value);
+  },
+  selectDynamic(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  async selectWindowAggregate({
+    db,
+    table,
+    aggColumn,
+    activeRelations,
+    ctx,
+    whereClause,
+    orderClauses,
+    limit,
+    kind,
+  }) {
+    let windowQuery: DynamicMysqlWindowSelect = applyJoins(
+      db
+        .select({
+          __v: sql<number | null>`${aggColumn}`.as("__v"),
+        })
+        .from(table)
+        .$dynamic(),
+      activeRelations,
+      ctx,
+    );
+
+    if (whereClause !== undefined) {
+      windowQuery = windowQuery.where(whereClause);
+    }
+
+    const windowSubquery = windowQuery
+      .orderBy(...orderClauses)
+      .limit(limit)
+      .as("__talvy_window");
+
+    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
+    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+  },
+  transaction(db, fn) {
+    return db.transaction(async (tx) => fn(tx));
+  },
+};
+
+function compileRelation<
+  TTable extends DrizzleTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TDb extends DrizzleDb,
+  TExecutor,
+  TTx extends DrizzleTx,
+>(
+  driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>,
   entityName: string,
   relName: string,
-  relConfig: DrizzleRelationConfig<TRelTable>,
-  baseColumns: Readonly<Record<string, SQLiteColumn>>,
-): CompiledDrizzleRelation {
+  relConfig: GenericRelationConfig<TTable>,
+  baseColumns: Readonly<Record<string, TColumn>>,
+): CompiledDrizzleRelation<TTable, TColumn> {
   const joinType: DrizzleJoinType = relConfig.join ?? "left";
   if (joinType !== "left" && joinType !== "inner") {
     throw new TalvyError(
@@ -312,9 +778,7 @@ function compileRelation<TRelTable extends SQLiteTable>(
   }
 
   const targetKey = relConfig.targetKey ?? "id";
-  const rawColumns: Readonly<Record<string, SQLiteColumn>> = getTableColumns(
-    relConfig.table,
-  );
+  const rawColumns = driver.getColumns(relConfig.table);
   const rawTargetCol = getOwnColumn(rawColumns, targetKey);
   if (rawTargetCol === undefined) {
     throw new TalvyError(
@@ -332,16 +796,15 @@ function compileRelation<TRelTable extends SQLiteTable>(
     }
   }
 
-  const aliasedTable: SQLiteTable = alias(relConfig.table, `__rel_${relName}`);
-  if (!isRelationTableProxy(aliasedTable, relConfig.table)) {
+  const aliasedTable = driver.aliasTable(relConfig.table, `__rel_${relName}`);
+  if (!isRelationTableProxy(aliasedTable, relConfig.table, driver.getColumns)) {
     throw new TalvyError(
       "INTERNAL_ERROR",
       `Failed to create aliased table proxy for relation "${relName}"`,
     );
   }
 
-  const aliasedColumns: Readonly<Record<string, SQLiteColumn>> =
-    getTableColumns(aliasedTable);
+  const aliasedColumns = driver.getColumns(aliasedTable);
   const aliasedTargetCol = getOwnColumn(aliasedColumns, targetKey);
   if (aliasedTargetCol === undefined) {
     throw new TalvyError(
@@ -384,32 +847,8 @@ function compileRelation<TRelTable extends SQLiteTable>(
   };
 }
 
-function roundAverage(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function buildAggregateSql(
-  kind: Exclude<AggregateSpec["kind"], "count">,
-  columnRef: SQL.Aliased<number | null>,
-): SQL<number | null> {
-  switch (kind) {
-    case "sum":
-      return sql<number | null>`sum(${columnRef})`;
-    case "avg":
-      return sql<number | null>`avg(${columnRef})`;
-    case "min":
-      return sql<number | null>`min(${columnRef})`;
-    case "max":
-      return sql<number | null>`max(${columnRef})`;
-    default: {
-      const _exhaustive: never = kind;
-      return _exhaustive;
-    }
-  }
-}
-
-function getParentLookupKey(
-  rel: CompiledDrizzleRelation,
+function getParentLookupKey<TTable, TColumn>(
+  rel: CompiledDrizzleRelation<TTable, TColumn>,
   keyName: string,
   parentId: EntityId,
   parentKeyLookup: ReadonlyMap<string, ReadonlyMap<string, EntityId | null>>,
@@ -420,16 +859,19 @@ function getParentLookupKey(
   return parentKeyLookup.get(rel.localKey)?.get(String(parentId)) ?? null;
 }
 
-export function drizzleEntity<
-  TTable extends SQLiteTable,
+function compileDrizzleEntityWithDriver<
+  TTable extends DrizzleTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TDb extends DrizzleDb,
+  TExecutor,
+  TTx extends DrizzleTx,
   TShape extends z.ZodRawShape,
-  TCtx extends TalvyContext = TalvyContext,
-  TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
-    Record<string, SQLiteTable>
-  >,
+  TCtx extends TalvyContext,
 >(
-  config: DrizzleEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx> {
+  driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>,
+  config: GenericEntityConfig<TTable, TDb, TTx, TShape, TCtx, TTable>,
+  asExecutor: (dbOrTx: TDb | TTx) => TExecutor,
+): CompiledEntity<Record<string, unknown>, TCtx, TTx> {
   if (!Array.isArray(config.expose) || config.expose.length === 0) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -437,10 +879,9 @@ export function drizzleEntity<
     );
   }
 
-  const baseColumns: Readonly<Record<string, SQLiteColumn>> = getTableColumns(config.table);
+  const baseColumns = driver.getColumns(config.table);
   const keyName: string = config.key ?? "id";
-
-  const columnByPath = new Map<string, SQLiteColumn>();
+  const columnByPath = new Map<string, TColumn>();
 
   for (const fieldName of config.expose) {
     const col = getOwnColumn(baseColumns, fieldName);
@@ -461,8 +902,8 @@ export function drizzleEntity<
     );
   }
 
-  const compiledRelations: CompiledDrizzleRelation[] = [];
-  const relationByName = new Map<string, CompiledDrizzleRelation>();
+  const compiledRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
+  const relationByName = new Map<string, CompiledDrizzleRelation<TTable, TColumn>>();
   const entityRelations: Record<string, RelationExposeConfig> = {};
 
   if (config.relations !== undefined) {
@@ -472,7 +913,11 @@ export function drizzleEntity<
         continue;
       }
       const relConfig = relations[relName];
+      if (relConfig === undefined) {
+        continue;
+      }
       const compiledRel = compileRelation(
+        driver,
         config.name,
         relName,
         relConfig,
@@ -508,15 +953,9 @@ export function drizzleEntity<
     eagerRelations,
   );
 
-  let compiled:
-    | CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>
-    | undefined;
+  let compiled: CompiledEntity<Record<string, unknown>, TCtx, TTx> | undefined;
 
-  const requireCompiled = (): CompiledEntity<
-    Record<string, unknown>,
-    TCtx,
-    DrizzleSqliteTx
-  > => {
+  const requireCompiled = (): CompiledEntity<Record<string, unknown>, TCtx, TTx> => {
     if (compiled === undefined) {
       throw new TalvyError(
         "INTERNAL_ERROR",
@@ -528,8 +967,8 @@ export function drizzleEntity<
 
   const hydrateRow = (
     rawRow: Readonly<Record<string, unknown>>,
-    entity: CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>,
-    activeRelations: readonly CompiledDrizzleRelation[],
+    entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>,
+    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
   ): Record<string, unknown> => {
     const hydrated: Record<string, unknown> = {};
     for (const colName of config.expose) {
@@ -559,7 +998,7 @@ export function drizzleEntity<
     return config.scope(ctx, config.table);
   };
 
-  const adapter: EntityAdapter<Record<string, unknown>, DrizzleSqliteTx> = {
+  const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
     async select({ ctx, filters, orderBy, limit, aggregate }) {
       const entity = requireCompiled();
       const conditions: SQL[] = [];
@@ -613,7 +1052,7 @@ export function drizzleEntity<
                 `Contains filter "${paramName}" expects a string value`,
               );
             }
-            conditions.push(buildContainsCondition(column, rawValue));
+            conditions.push(driver.buildContains(column, rawValue));
             break;
           default: {
             const _exhaustive: never = rule.operator;
@@ -666,8 +1105,8 @@ export function drizzleEntity<
       const orderClauses: readonly SQL[] =
         orderBy.field === keyName ? [primaryOrder] : [primaryOrder, asc(baseKeyCol)];
 
-      let selectQuery: DynamicSqliteSelect = applyJoins<DynamicSqliteSelect>(
-        config.db.select(selectProjection).from(config.table).$dynamic(),
+      let selectQuery = applyJoins(
+        driver.selectDynamic(asExecutor(config.db), selectProjection, config.table),
         activeRelations,
         ctx,
       );
@@ -697,34 +1136,17 @@ export function drizzleEntity<
         );
       }
 
-      let windowQuery: DynamicWindowSelect = applyJoins<DynamicWindowSelect>(
-        config.db
-          .select({
-            __v: sql<number | null>`${aggColumn}`.as("__v"),
-          })
-          .from(config.table)
-          .$dynamic(),
+      const total = await driver.selectWindowAggregate({
+        db: config.db,
+        table: config.table,
+        aggColumn,
         activeRelations,
         ctx,
-      );
-
-      if (whereClause !== undefined) {
-        windowQuery = windowQuery.where(whereClause);
-      }
-
-      const windowSubquery = windowQuery
-        .orderBy(...orderClauses)
-        .limit(limit)
-        .as("__talvy_window");
-
-      const aggExpr = buildAggregateSql(aggregate.kind, windowSubquery.__v);
-      const aggRows = await config.db.select({ agg: aggExpr }).from(windowSubquery);
-      const rawAgg = aggRows[0]?.agg ?? null;
-
-      let total: number | null = null;
-      if (typeof rawAgg === "number" && Number.isFinite(rawAgg)) {
-        total = aggregate.kind === "avg" ? roundAverage(rawAgg) : rawAgg;
-      }
+        whereClause,
+        orderClauses,
+        limit,
+        kind: aggregate.kind,
+      });
 
       return {
         rows,
@@ -740,7 +1162,7 @@ export function drizzleEntity<
       }
 
       const entity = requireCompiled();
-      const executor: DrizzleSqliteExecutor = tx ?? config.db;
+      const executor = asExecutor(tx ?? config.db);
       const conditions: SQL[] = [inArray(baseKeyCol, [...ids])];
 
       const scopeCondition = resolveScope(ctx);
@@ -748,8 +1170,8 @@ export function drizzleEntity<
         conditions.push(scopeCondition);
       }
 
-      const loadQuery = applyJoins<DynamicSqliteSelect>(
-        executor.select(eagerSelectProjection).from(config.table).$dynamic(),
+      const loadQuery = applyJoins(
+        driver.selectDynamic(executor, eagerSelectProjection, config.table),
         eagerRelations,
         ctx,
       );
@@ -763,7 +1185,7 @@ export function drizzleEntity<
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
-      const requestedRelations: CompiledDrizzleRelation[] = [];
+      const requestedRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
       for (const relName of relations) {
         const rel = relationByName.get(relName);
         if (rel === undefined) {
@@ -791,7 +1213,7 @@ export function drizzleEntity<
 
       const parentKeyLookup = new Map<string, Map<string, EntityId | null>>();
       if (neededLocalKeys.size > 0) {
-        const fkProjection: Record<string, SQLiteColumn> = {
+        const fkProjection: Record<string, TColumn> = {
           __pk: baseKeyCol,
         };
         for (const localKey of neededLocalKeys) {
@@ -808,12 +1230,9 @@ export function drizzleEntity<
           fkConditions.push(baseScope);
         }
 
-        const fkQuery: DynamicSqliteSelect = config.db
-          .select(fkProjection)
-          .from(config.table)
-          .$dynamic()
+        const fkRows = await driver
+          .selectDynamic(asExecutor(config.db), fkProjection, config.table)
           .where(and(...fkConditions));
-        const fkRows = await fkQuery;
         sqlQueries += 1;
 
         for (const row of fkRows) {
@@ -855,7 +1274,7 @@ export function drizzleEntity<
         const fkProjKey = targetInExpose
           ? expandProjectionKey(rel.targetKey)
           : "__fk";
-        const expandProjection: Record<string, SQLiteColumn> = {};
+        const expandProjection: Record<string, TColumn> = {};
         if (!targetInExpose) {
           expandProjection["__fk"] = rel.rawTargetCol;
         }
@@ -872,10 +1291,8 @@ export function drizzleEntity<
           whereConditions.push(relScope);
         }
 
-        let expandQuery: DynamicSqliteSelect = config.db
-          .select(expandProjection)
-          .from(rel.rawTable)
-          .$dynamic()
+        let expandQuery = driver
+          .selectDynamic(asExecutor(config.db), expandProjection, rel.rawTable)
           .where(and(...whereConditions));
         if (rel.cardinality === "many" && rel.rawIdCol !== undefined) {
           expandQuery = expandQuery.orderBy(asc(rel.rawIdCol));
@@ -978,12 +1395,12 @@ export function drizzleEntity<
       };
     },
 
-    async transaction<TResult>(fn: (tx: DrizzleSqliteTx) => Promise<TResult>) {
-      return config.db.transaction(async (tx) => fn(tx));
+    async transaction<TResult>(fn: (tx: TTx) => Promise<TResult>) {
+      return driver.transaction(config.db, fn);
     },
   };
 
-  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, DrizzleSqliteTx>({
+  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
     name: config.name,
     schema: config.schema,
     expose: config.expose,
@@ -1007,3 +1424,340 @@ export function drizzleEntity<
 
   return compiled;
 }
+
+function normalizeRelationConfigs<
+  TTable extends DrizzleTable,
+  TColumn,
+  TRelTables extends Readonly<Record<string, TTable>>,
+>(
+  relations:
+    | {
+        readonly [K in keyof TRelTables]: GenericRelationConfig<TRelTables[K]>;
+      }
+    | undefined,
+  getColumns: (table: TTable) => Readonly<Record<string, TColumn>>,
+): Readonly<Record<string, GenericRelationConfig<TTable>>> | undefined {
+  if (relations === undefined) {
+    return undefined;
+  }
+  const normalized: Record<string, GenericRelationConfig<TTable>> = {};
+  for (const relName in relations) {
+    if (!Object.prototype.hasOwnProperty.call(relations, relName)) {
+      continue;
+    }
+    const rel = relations[relName];
+    const relScope = rel.scope;
+    normalized[relName] = {
+      ...rel,
+      ...(relScope !== undefined
+        ? {
+            scope: (ctx: TalvyContext, candidateTable: TTable): SQL | undefined => {
+              if (!isRelationTableProxy(candidateTable, rel.table, getColumns)) {
+                throw new TalvyError(
+                  "INTERNAL_ERROR",
+                  `Relation "${relName}" scope received incompatible table proxy`,
+                );
+              }
+              return relScope(ctx, candidateTable);
+            },
+          }
+        : {}),
+    };
+  }
+  return normalized;
+}
+
+export function createDrizzlePgEntity<
+  TTable extends PgTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
+    Record<string, PgTable>
+  >,
+>(
+  config: DrizzlePgEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx> {
+  if (!isPgTable(config.table)) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" requires a PostgreSQL pgTable when using PostgreSQL dialect`,
+    );
+  }
+  const { scope: configScope, relations: configRelations, ...rest } = config;
+  const normalizedRelations = normalizeRelationConfigs(
+    configRelations,
+    pgDriver.getColumns,
+  );
+  const normalized: GenericEntityConfig<
+    PgTable,
+    DrizzlePgDb,
+    DrizzlePgTx,
+    TShape,
+    TCtx,
+    PgTable
+  > = {
+    ...rest,
+    ...(configScope !== undefined
+      ? {
+          scope: (ctx: TalvyContext, _table: PgTable) =>
+            configScope(ctx, config.table),
+        }
+      : {}),
+    ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
+  };
+  return compileDrizzleEntityWithDriver(pgDriver, normalized, (dbOrTx) => dbOrTx);
+}
+
+export function createDrizzleMysqlEntity<
+  TTable extends MySqlTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
+    Record<string, MySqlTable>
+  >,
+>(
+  config: DrizzleMysqlEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx> {
+  if (!isMysqlTable(config.table)) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" requires a MySQL mysqlTable when using MySQL dialect`,
+    );
+  }
+  const { scope: configScope, relations: configRelations, ...rest } = config;
+  const normalizedRelations = normalizeRelationConfigs(
+    configRelations,
+    mysqlDriver.getColumns,
+  );
+  const normalized: GenericEntityConfig<
+    MySqlTable,
+    DrizzleMysqlDb,
+    DrizzleMysqlTx,
+    TShape,
+    TCtx,
+    MySqlTable
+  > = {
+    ...rest,
+    ...(configScope !== undefined
+      ? {
+          scope: (ctx: TalvyContext, _table: MySqlTable) =>
+            configScope(ctx, config.table),
+        }
+      : {}),
+    ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
+  };
+  return compileDrizzleEntityWithDriver(mysqlDriver, normalized, (dbOrTx) => dbOrTx);
+}
+
+function createDrizzleSqliteEntity<
+  TTable extends SQLiteTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
+    Record<string, SQLiteTable>
+  >,
+>(
+  config: DrizzleEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx> {
+  if (!isSqliteTable(config.table)) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" requires a SQLite sqliteTable when using SQLite dialect`,
+    );
+  }
+  const { scope: configScope, relations: configRelations, ...rest } = config;
+  const normalizedRelations = normalizeRelationConfigs(
+    configRelations,
+    sqliteDriver.getColumns,
+  );
+  const normalized: GenericEntityConfig<
+    SQLiteTable,
+    DrizzleSqliteDb,
+    DrizzleSqliteTx,
+    TShape,
+    TCtx,
+    SQLiteTable
+  > = {
+    ...rest,
+    ...(configScope !== undefined
+      ? {
+          scope: (ctx: TalvyContext, _table: SQLiteTable) =>
+            configScope(ctx, config.table),
+        }
+      : {}),
+    ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
+  };
+  return compileDrizzleEntityWithDriver(sqliteDriver, normalized, (dbOrTx) => dbOrTx);
+}
+
+type AnyCompiledDrizzleEntity<TCtx extends TalvyContext> =
+  | CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>
+  | CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx>
+  | CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx>;
+
+type DispatchEntityConfig<
+  TTable extends DrizzleTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TRelTables extends Readonly<Record<string, DrizzleTable>>,
+> =
+  | DrizzleEntityConfig<
+      Extract<TTable, SQLiteTable>,
+      TShape,
+      TCtx,
+      Record<keyof TRelTables & string, SQLiteTable>
+    >
+  | DrizzlePgEntityConfig<
+      Extract<TTable, PgTable>,
+      TShape,
+      TCtx,
+      Record<keyof TRelTables & string, PgTable>
+    >
+  | DrizzleMysqlEntityConfig<
+      Extract<TTable, MySqlTable>,
+      TShape,
+      TCtx,
+      Record<keyof TRelTables & string, MySqlTable>
+    >;
+
+function isSqliteDispatchConfig<
+  TTable extends DrizzleTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TRelTables extends Readonly<Record<string, DrizzleTable>>,
+>(
+  config:
+    | DrizzleEntityConfig<SQLiteTable, TShape, TCtx, Readonly<Record<string, SQLiteTable>>>
+    | DrizzlePgEntityConfig<PgTable, TShape, TCtx, Readonly<Record<string, PgTable>>>
+    | DrizzleMysqlEntityConfig<
+        MySqlTable,
+        TShape,
+        TCtx,
+        Readonly<Record<string, MySqlTable>>
+      >
+    | DispatchEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): config is DrizzleEntityConfig<
+  SQLiteTable,
+  TShape,
+  TCtx,
+  Readonly<Record<string, SQLiteTable>>
+> {
+  return isSqliteTable(config.table);
+}
+
+function isPgDispatchConfig<
+  TTable extends DrizzleTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TRelTables extends Readonly<Record<string, DrizzleTable>>,
+>(
+  config:
+    | DrizzleEntityConfig<SQLiteTable, TShape, TCtx, Readonly<Record<string, SQLiteTable>>>
+    | DrizzlePgEntityConfig<PgTable, TShape, TCtx, Readonly<Record<string, PgTable>>>
+    | DrizzleMysqlEntityConfig<
+        MySqlTable,
+        TShape,
+        TCtx,
+        Readonly<Record<string, MySqlTable>>
+      >
+    | DispatchEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): config is DrizzlePgEntityConfig<
+  PgTable,
+  TShape,
+  TCtx,
+  Readonly<Record<string, PgTable>>
+> {
+  return isPgTable(config.table);
+}
+
+function isMysqlDispatchConfig<
+  TTable extends DrizzleTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TRelTables extends Readonly<Record<string, DrizzleTable>>,
+>(
+  config:
+    | DrizzleEntityConfig<SQLiteTable, TShape, TCtx, Readonly<Record<string, SQLiteTable>>>
+    | DrizzlePgEntityConfig<PgTable, TShape, TCtx, Readonly<Record<string, PgTable>>>
+    | DrizzleMysqlEntityConfig<
+        MySqlTable,
+        TShape,
+        TCtx,
+        Readonly<Record<string, MySqlTable>>
+      >
+    | DispatchEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): config is DrizzleMysqlEntityConfig<
+  MySqlTable,
+  TShape,
+  TCtx,
+  Readonly<Record<string, MySqlTable>>
+> {
+  return isMysqlTable(config.table);
+}
+
+export function drizzleEntity<
+  TTable extends SQLiteTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
+    Record<string, SQLiteTable>
+  >,
+>(
+  config: DrizzleEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>;
+export function drizzleEntity<
+  TTable extends PgTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
+    Record<string, PgTable>
+  >,
+>(
+  config: DrizzlePgEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx>;
+export function drizzleEntity<
+  TTable extends MySqlTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
+    Record<string, MySqlTable>
+  >,
+>(
+  config: DrizzleMysqlEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx>;
+export function drizzleEntity<
+  TTable extends DrizzleTable,
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TRelTables extends Readonly<Record<string, DrizzleTable>> = Readonly<
+    Record<string, DrizzleTable>
+  >,
+>(
+  config: DispatchEntityConfig<TTable, TShape, TCtx, TRelTables>,
+): AnyCompiledDrizzleEntity<TCtx> {
+  const entityName = config.name;
+  const detectedDialect = detectTableDialect(config.table);
+  if (config.dialect !== undefined && config.dialect !== detectedDialect) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" declared dialect "${config.dialect}" but table uses "${detectedDialect}"`,
+    );
+  }
+
+  if (isSqliteDispatchConfig(config)) {
+    return createDrizzleSqliteEntity(config);
+  }
+  if (isPgDispatchConfig(config)) {
+    return createDrizzlePgEntity(config);
+  }
+  if (isMysqlDispatchConfig(config)) {
+    return createDrizzleMysqlEntity(config);
+  }
+
+  throw new TalvyError(
+    "INVALID_ENTITY",
+    `Unsupported Drizzle table dialect for entity "${entityName}"`,
+  );
+}
+
+export const createDrizzleEntity = drizzleEntity;

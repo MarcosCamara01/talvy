@@ -1,0 +1,916 @@
+import { z } from "zod";
+import {
+  TalvyError,
+  defineEntity,
+  type ActionDefinition,
+  type AggregateSpec,
+  type CompiledEntity,
+  type EntityAdapter,
+  type EntityExpandResult,
+  type EntityId,
+  type FilterOperator,
+  type OptimizationConfig,
+  type OrderBySpec,
+  type RelationCardinality,
+  type RelationExposeConfig,
+  type TalvyContext,
+} from "@talvy/core";
+import type {
+  PrismaClientLike,
+  PrismaModelDelegate,
+  PrismaOrderByInput,
+  PrismaSelectInput,
+  PrismaTransactionClientLike,
+  PrismaWhereInput,
+} from "./types.js";
+
+const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
+const MAX_ITEMS_PER_PARENT_CAP = 100;
+
+export type PrismaContainsMode = "insensitive" | "default";
+
+export interface PrismaRelationConfig {
+  readonly model: string | PrismaModelDelegate;
+  readonly localKey: string;
+  readonly targetKey?: string;
+  readonly cardinality?: RelationCardinality;
+  readonly lazy?: boolean;
+  readonly maxItemsPerParent?: number;
+  readonly expose: readonly string[];
+  readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+}
+
+export interface PrismaEntityConfig<
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
+> {
+  readonly name: string;
+  readonly prisma: PrismaClientLike<TTx>;
+  readonly model: string | PrismaModelDelegate;
+  readonly schema: z.ZodObject<TShape>;
+  readonly expose: readonly (keyof TShape & string)[];
+  readonly key?: keyof TShape & string;
+  readonly containsMode?: PrismaContainsMode;
+  readonly relations?: Readonly<Record<string, PrismaRelationConfig>>;
+  readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+  readonly maxRows?: number;
+  readonly defaultLimit?: number;
+  readonly defaultOrderBy?: OrderBySpec;
+  readonly filters?: Readonly<Record<string, readonly FilterOperator[]>>;
+  readonly description?: string;
+  readonly optimization?: OptimizationConfig;
+  readonly compactPreview?: (
+    row: Readonly<Record<string, unknown>>,
+  ) => Readonly<Record<string, unknown>>;
+  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly actions?: Readonly<
+    Record<string, ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
+  >;
+}
+
+interface CompiledPrismaRelation {
+  readonly name: string;
+  readonly model: string | PrismaModelDelegate;
+  readonly localKey: string;
+  readonly targetKey: string;
+  readonly cardinality: RelationCardinality;
+  readonly lazy: boolean;
+  readonly maxItemsPerParent: number;
+  readonly expose: readonly string[];
+  readonly scope: ((ctx: TalvyContext) => PrismaWhereInput | undefined) | undefined;
+}
+
+function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDelegate {
+  return (
+    typeof candidate === "object" &&
+    candidate !== null &&
+    "findMany" in candidate &&
+    typeof candidate.findMany === "function"
+  );
+}
+
+function resolveModelDelegate(
+  client: Readonly<Record<string, unknown>>,
+  model: string | PrismaModelDelegate,
+  label: string,
+): PrismaModelDelegate {
+  if (typeof model !== "string") {
+    return model;
+  }
+  const candidate = Object.prototype.hasOwnProperty.call(client, model)
+    ? client[model]
+    : undefined;
+  if (!isPrismaModelDelegate(candidate)) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Prisma model delegate "${model}" for ${label} was not found on Prisma client`,
+    );
+  }
+  return candidate;
+}
+
+function mergeWhereConditions(
+  conditions: readonly PrismaWhereInput[],
+): PrismaWhereInput | undefined {
+  if (conditions.length === 0) {
+    return undefined;
+  }
+  if (conditions.length === 1 && conditions[0] !== undefined) {
+    return conditions[0];
+  }
+  return { AND: [...conditions] };
+}
+
+function buildFieldCondition(
+  field: string,
+  operator: FilterOperator,
+  value: unknown,
+  containsMode: PrismaContainsMode,
+): PrismaWhereInput {
+  switch (operator) {
+    case "eq":
+      return { [field]: value };
+    case "gte":
+      return { [field]: { gte: value } };
+    case "lte":
+      return { [field]: { lte: value } };
+    case "contains":
+      if (typeof value !== "string") {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Contains filter for "${field}" expects a string value`,
+        );
+      }
+      return containsMode === "insensitive"
+        ? { [field]: { contains: value, mode: "insensitive" } }
+        : { [field]: { contains: value } };
+    default: {
+      const _exhaustive: never = operator;
+      return _exhaustive;
+    }
+  }
+}
+
+function buildBaseSelect(
+  expose: readonly string[],
+  activeInlineRelations: readonly CompiledPrismaRelation[],
+): Record<string, unknown> {
+  const select: Record<string, unknown> = {};
+  for (const field of expose) {
+    select[field] = true;
+  }
+  for (const rel of activeInlineRelations) {
+    const relSelect: Record<string, true> = {};
+    for (const relField of rel.expose) {
+      relSelect[relField] = true;
+    }
+    select[rel.name] = { select: relSelect };
+  }
+  return select;
+}
+
+function roundAverage(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function parseNumericValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "bigint") {
+    return Number(value);
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function compileRelation(
+  entityName: string,
+  relName: string,
+  relConfig: PrismaRelationConfig,
+): CompiledPrismaRelation {
+  const cardinality: RelationCardinality = relConfig.cardinality ?? "one";
+  if (cardinality !== "one" && cardinality !== "many") {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" relation "${relName}" cardinality must be "one" or "many"`,
+    );
+  }
+
+  if (cardinality === "many" && relConfig.lazy === false) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" relation "${relName}" with cardinality "many" cannot set lazy: false`,
+    );
+  }
+
+  const lazy: boolean = relConfig.lazy ?? cardinality === "many";
+  const maxItemsPerParent =
+    relConfig.maxItemsPerParent ?? DEFAULT_MAX_ITEMS_PER_PARENT;
+  if (
+    !Number.isInteger(maxItemsPerParent) ||
+    maxItemsPerParent < 1 ||
+    maxItemsPerParent > MAX_ITEMS_PER_PARENT_CAP
+  ) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" relation "${relName}" maxItemsPerParent must be an integer between 1 and ${MAX_ITEMS_PER_PARENT_CAP}`,
+    );
+  }
+
+  if (!Array.isArray(relConfig.expose) || relConfig.expose.length === 0) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" relation "${relName}" must expose at least one field`,
+    );
+  }
+
+  if (
+    cardinality === "many" &&
+    (relConfig.targetKey === undefined || relConfig.targetKey.length === 0)
+  ) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${entityName}" relation "${relName}" with cardinality "many" must specify an explicit "targetKey"`,
+    );
+  }
+
+  return {
+    name: relName,
+    model: relConfig.model,
+    localKey: relConfig.localKey,
+    targetKey: relConfig.targetKey ?? "id",
+    cardinality,
+    lazy,
+    maxItemsPerParent,
+    expose: [...relConfig.expose],
+    scope: relConfig.scope,
+  };
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function extractExposedFields(
+  rawRow: Readonly<Record<string, unknown>>,
+  fields: readonly string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    out[field] = rawRow[field];
+  }
+  return out;
+}
+
+export function createPrismaEntity<
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
+>(
+  config: PrismaEntityConfig<TShape, TCtx, TTx>,
+): CompiledEntity<Record<string, unknown>, TCtx, TTx> {
+  if (!Array.isArray(config.expose) || config.expose.length === 0) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" must specify a non-empty "expose" field list`,
+    );
+  }
+
+  const keyName: string = config.key ?? "id";
+  const containsMode: PrismaContainsMode = config.containsMode ?? "insensitive";
+
+  // Fail fast if a named model is missing from the provided Prisma client.
+  resolveModelDelegate(config.prisma, config.model, `entity "${config.name}"`);
+
+  const compiledRelations: CompiledPrismaRelation[] = [];
+  const relationByName = new Map<string, CompiledPrismaRelation>();
+  const entityRelations: Record<string, RelationExposeConfig> = {};
+
+  if (config.relations !== undefined) {
+    for (const [relName, relConfig] of Object.entries(config.relations)) {
+      resolveModelDelegate(
+        config.prisma,
+        relConfig.model,
+        `entity "${config.name}" relation "${relName}"`,
+      );
+      const compiledRel = compileRelation(config.name, relName, relConfig);
+      compiledRelations.push(compiledRel);
+      relationByName.set(relName, compiledRel);
+      entityRelations[relName] = {
+        expose: [...compiledRel.expose],
+        lazy: compiledRel.lazy,
+        cardinality: compiledRel.cardinality,
+        maxItemsPerParent: compiledRel.maxItemsPerParent,
+      };
+    }
+  }
+
+  const eagerRelations = compiledRelations.filter(
+    (rel) => rel.cardinality === "one" && !rel.lazy,
+  );
+
+  let compiled: CompiledEntity<Record<string, unknown>, TCtx, TTx> | undefined;
+
+  const requireCompiled = (): CompiledEntity<Record<string, unknown>, TCtx, TTx> => {
+    if (compiled === undefined) {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        `Prisma adapter for entity "${config.name}" invoked before initialization`,
+      );
+    }
+    return compiled;
+  };
+
+  const resolveScope = (ctx: TalvyContext): PrismaWhereInput | undefined => {
+    if (config.scope === undefined) {
+      return undefined;
+    }
+    return config.scope(ctx);
+  };
+
+  const hydrateRow = (
+    rawRow: Readonly<Record<string, unknown>>,
+    entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>,
+    activeRelations: readonly CompiledPrismaRelation[],
+  ): Record<string, unknown> => {
+    const hydrated = extractExposedFields(rawRow, config.expose);
+    for (const rel of activeRelations) {
+      const relRaw = rawRow[rel.name];
+      if (!isPlainRecord(relRaw)) {
+        hydrated[rel.name] = null;
+      } else {
+        hydrated[rel.name] = extractExposedFields(relRaw, rel.expose);
+      }
+    }
+    return entity.parseRow(hydrated);
+  };
+
+  const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
+    async select({ ctx, filters, orderBy, limit, aggregate }) {
+      const entity = requireCompiled();
+      const delegate = resolveModelDelegate(
+        config.prisma,
+        config.model,
+        `entity "${entity.name}"`,
+      );
+      const conditions: PrismaWhereInput[] = [];
+      const referencedRelations = new Set<string>();
+
+      const rootScope = resolveScope(ctx);
+      if (rootScope !== undefined) {
+        conditions.push(rootScope);
+      }
+
+      for (const [paramName, rawValue] of Object.entries(filters)) {
+        if (rawValue === undefined) {
+          continue;
+        }
+        const rule = Object.prototype.hasOwnProperty.call(entity.filterRules, paramName)
+          ? entity.filterRules[paramName]
+          : undefined;
+        if (rule === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Unknown filter "${paramName}" for entity "${entity.name}"`,
+          );
+        }
+
+        if (rule.relationName !== null) {
+          referencedRelations.add(rule.relationName);
+          const relFieldName = rule.path.slice(rule.relationName.length + 1);
+          const relCond = buildFieldCondition(
+            relFieldName,
+            rule.operator,
+            rawValue,
+            containsMode,
+          );
+          const relDef = relationByName.get(rule.relationName);
+          const relScope = relDef?.scope?.(ctx);
+          const mergedRelCond =
+            relScope !== undefined
+              ? mergeWhereConditions([relScope, relCond])
+              : relCond;
+          conditions.push({ [rule.relationName]: { is: mergedRelCond } });
+        } else {
+          conditions.push(
+            buildFieldCondition(rule.path, rule.operator, rawValue, containsMode),
+          );
+        }
+      }
+
+      const orderField = Object.prototype.hasOwnProperty.call(entity.fields, orderBy.field)
+        ? entity.fields[orderBy.field]
+        : undefined;
+      if (orderField !== undefined && orderField.relationName !== null) {
+        referencedRelations.add(orderField.relationName);
+      }
+
+      if (aggregate.kind !== "count") {
+        const aggField = Object.prototype.hasOwnProperty.call(
+          entity.fields,
+          aggregate.field,
+        )
+          ? entity.fields[aggregate.field]
+          : undefined;
+        if (aggField !== undefined && aggField.relationName !== null) {
+          referencedRelations.add(aggField.relationName);
+        }
+      }
+
+      const activeRelations = compiledRelations.filter(
+        (rel) =>
+          rel.cardinality === "one" && (!rel.lazy || referencedRelations.has(rel.name)),
+      );
+
+      // Eager relations with a custom tenant/user scope are hydrated via batched scoped query
+      // rather than inline Prisma to-one select so cross-tenant linked rows can never leak.
+      const inlineRelations = activeRelations.filter((rel) => rel.scope === undefined);
+      const scopedRelations = activeRelations.filter((rel) => rel.scope !== undefined);
+
+      const selectClause = buildBaseSelect(config.expose, inlineRelations);
+      const extraKeysToStrip: string[] = [];
+      for (const rel of scopedRelations) {
+        if (!config.expose.includes(rel.localKey)) {
+          selectClause[rel.localKey] = true;
+          extraKeysToStrip.push(rel.localKey);
+        }
+      }
+
+      const primaryOrder: Readonly<Record<string, unknown>> =
+        orderField !== undefined && orderField.relationName !== null
+          ? {
+              [orderField.relationName]: {
+                [orderBy.field.slice(orderField.relationName.length + 1)]:
+                  orderBy.direction,
+              },
+            }
+          : { [orderBy.field]: orderBy.direction };
+
+      const orderByClause: PrismaOrderByInput =
+        orderBy.field === keyName
+          ? [primaryOrder]
+          : [primaryOrder, { [keyName]: "asc" }];
+
+      const whereClause = mergeWhereConditions(conditions);
+      const rawRows = await delegate.findMany({
+        ...(whereClause !== undefined ? { where: whereClause } : {}),
+        select: selectClause,
+        orderBy: orderByClause,
+        take: limit,
+      });
+
+      let sqlQueries = 1;
+
+      const hydratedByIndex = rawRows.map((rawRow) =>
+        hydrateRow(rawRow, entity, inlineRelations),
+      );
+
+      if (scopedRelations.length > 0 && rawRows.length > 0) {
+        for (const rel of scopedRelations) {
+          const lookupKeySet = new Set<EntityId>();
+          for (const rawRow of rawRows) {
+            const lk = rawRow[rel.localKey];
+            if (typeof lk === "string" || typeof lk === "number") {
+              lookupKeySet.add(lk);
+            }
+          }
+          const lookupKeys = [...lookupKeySet];
+          const relRowByKey = new Map<string, Record<string, unknown>>();
+          if (lookupKeys.length > 0) {
+            const relDelegate = resolveModelDelegate(
+              config.prisma,
+              rel.model,
+              `entity "${entity.name}" relation "${rel.name}"`,
+            );
+            const relSelect: Record<string, true> = {};
+            for (const f of rel.expose) {
+              relSelect[f] = true;
+            }
+            relSelect[rel.targetKey] = true;
+
+            const relConditions: PrismaWhereInput[] = [
+              { [rel.targetKey]: { in: lookupKeys } },
+            ];
+            const relScope = rel.scope?.(ctx);
+            if (relScope !== undefined) {
+              relConditions.push(relScope);
+            }
+            const relRows = await relDelegate.findMany({
+              where: mergeWhereConditions(relConditions) ?? {},
+              select: relSelect,
+            });
+            sqlQueries += 1;
+            for (const relRow of relRows) {
+              const tk = relRow[rel.targetKey];
+              if (typeof tk === "string" || typeof tk === "number") {
+                const tkStr = String(tk);
+                if (!relRowByKey.has(tkStr)) {
+                  relRowByKey.set(tkStr, extractExposedFields(relRow, rel.expose));
+                }
+              }
+            }
+          }
+          for (let i = 0; i < rawRows.length; i += 1) {
+            const rawRow = rawRows[i];
+            const target = hydratedByIndex[i];
+            if (rawRow === undefined || target === undefined) {
+              continue;
+            }
+            const lk = rawRow[rel.localKey];
+            const matched =
+              typeof lk === "string" || typeof lk === "number"
+                ? (relRowByKey.get(String(lk)) ?? null)
+                : null;
+            target[rel.name] = matched;
+            hydratedByIndex[i] = entity.parseRow(target);
+          }
+        }
+      }
+
+      if (extraKeysToStrip.length > 0) {
+        for (const row of hydratedByIndex) {
+          for (const keyToStrip of extraKeysToStrip) {
+            delete row[keyToStrip];
+          }
+        }
+      }
+
+      const ids: EntityId[] = hydratedByIndex.map((row) => entity.getPrimaryId(row));
+
+      if (aggregate.kind === "count") {
+        return {
+          rows: hydratedByIndex,
+          ids,
+          total: hydratedByIndex.length,
+          sqlQueries,
+        };
+      }
+
+      if (ids.length === 0) {
+        return {
+          rows: hydratedByIndex,
+          ids,
+          total: null,
+          sqlQueries,
+        };
+      }
+
+      const aggFieldMeta = Object.prototype.hasOwnProperty.call(
+        entity.fields,
+        aggregate.field,
+      )
+        ? entity.fields[aggregate.field]
+        : undefined;
+
+      if (
+        aggFieldMeta !== undefined &&
+        aggFieldMeta.relationName === null &&
+        typeof delegate.aggregate === "function"
+      ) {
+        const aggConditions: PrismaWhereInput[] = [{ [keyName]: { in: [...ids] } }];
+        if (rootScope !== undefined) {
+          aggConditions.push(rootScope);
+        }
+        const aggWhere = mergeWhereConditions(aggConditions);
+        const aggOpKey = `_${aggregate.kind}` as const;
+        const aggResult = await delegate.aggregate({
+          ...(aggWhere !== undefined ? { where: aggWhere } : {}),
+          [aggOpKey]: { [aggregate.field]: true },
+        });
+        sqlQueries += 1;
+
+        const bucket = aggResult[aggOpKey];
+        const rawAgg =
+          bucket !== undefined && typeof bucket === "object"
+            ? bucket[aggregate.field]
+            : null;
+        const parsed = parseNumericValue(rawAgg);
+        const total =
+          parsed === null
+            ? null
+            : aggregate.kind === "avg"
+              ? roundAverage(parsed)
+              : parsed;
+
+        return {
+          rows: hydratedByIndex,
+          ids,
+          total,
+          sqlQueries,
+        };
+      }
+
+      // Compute relation-field or fallback window aggregates over the already-fetched window rows.
+      const values: number[] = [];
+      for (const row of hydratedByIndex) {
+        let candidate: unknown;
+        if (aggFieldMeta !== undefined && aggFieldMeta.relationName !== null) {
+          const relObj = row[aggFieldMeta.relationName];
+          const relField = aggregate.field.slice(aggFieldMeta.relationName.length + 1);
+          candidate = isPlainRecord(relObj) ? relObj[relField] : undefined;
+        } else {
+          candidate = row[aggregate.field];
+        }
+        const numeric = parseNumericValue(candidate);
+        if (numeric !== null) {
+          values.push(numeric);
+        }
+      }
+
+      if (values.length === 0) {
+        return { rows: hydratedByIndex, ids, total: null, sqlQueries };
+      }
+
+      let total: number;
+      switch (aggregate.kind) {
+        case "sum":
+          total = values.reduce((acc, v) => acc + v, 0);
+          break;
+        case "avg":
+          total = roundAverage(values.reduce((acc, v) => acc + v, 0) / values.length);
+          break;
+        case "min":
+          total = Math.min(...values);
+          break;
+        case "max":
+          total = Math.max(...values);
+          break;
+        default: {
+          const _exhaustive: never = aggregate;
+          return _exhaustive;
+        }
+      }
+
+      return {
+        rows: hydratedByIndex,
+        ids,
+        total,
+        sqlQueries,
+      };
+    },
+
+    async loadByIds({ ctx, ids, tx }) {
+      if (ids.length === 0) {
+        return [];
+      }
+
+      const entity = requireCompiled();
+      const client = tx ?? config.prisma;
+      const delegate = resolveModelDelegate(
+        client,
+        config.model,
+        `entity "${entity.name}"`,
+      );
+
+      const conditions: PrismaWhereInput[] = [{ [keyName]: { in: [...ids] } }];
+      const rootScope = resolveScope(ctx);
+      if (rootScope !== undefined) {
+        conditions.push(rootScope);
+      }
+
+      const inlineEager = eagerRelations.filter((rel) => rel.scope === undefined);
+      const selectClause = buildBaseSelect(config.expose, inlineEager);
+
+      const rawRows = await delegate.findMany({
+        where: mergeWhereConditions(conditions) ?? {},
+        select: selectClause,
+      });
+
+      return rawRows.map((rawRow) => hydrateRow(rawRow, entity, inlineEager));
+    },
+
+    async expand({ ctx, parentIds, relations, limitPerParent }): Promise<EntityExpandResult> {
+      if (parentIds.length === 0) {
+        return { expandedByParentId: {}, sqlQueries: 0 };
+      }
+
+      const requestedRelations: CompiledPrismaRelation[] = [];
+      for (const relName of relations) {
+        const rel = relationByName.get(relName);
+        if (rel === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Unknown relation "${relName}" for entity "${config.name}"`,
+          );
+        }
+        requestedRelations.push(rel);
+      }
+
+      const expandedByParentId: Record<string, Record<string, unknown>> = {};
+      for (const parentId of parentIds) {
+        expandedByParentId[String(parentId)] = {};
+      }
+
+      let sqlQueries = 0;
+
+      const neededLocalKeys = new Set<string>();
+      for (const rel of requestedRelations) {
+        if (rel.localKey !== keyName) {
+          neededLocalKeys.add(rel.localKey);
+        }
+      }
+
+      const parentKeyLookup = new Map<string, Map<string, EntityId | null>>();
+      if (neededLocalKeys.size > 0) {
+        const fkSelect: Record<string, true> = { [keyName]: true };
+        for (const localKey of neededLocalKeys) {
+          fkSelect[localKey] = true;
+          parentKeyLookup.set(localKey, new Map<string, EntityId | null>());
+        }
+
+        const fkConditions: PrismaWhereInput[] = [{ [keyName]: { in: [...parentIds] } }];
+        const rootScope = resolveScope(ctx);
+        if (rootScope !== undefined) {
+          fkConditions.push(rootScope);
+        }
+
+        const baseDelegate = resolveModelDelegate(
+          config.prisma,
+          config.model,
+          `entity "${config.name}"`,
+        );
+        const fkRows = await baseDelegate.findMany({
+          where: mergeWhereConditions(fkConditions) ?? {},
+          select: fkSelect,
+        });
+        sqlQueries += 1;
+
+        for (const row of fkRows) {
+          const pkVal = row[keyName];
+          if (typeof pkVal !== "string" && typeof pkVal !== "number") {
+            continue;
+          }
+          const pkKey = String(pkVal);
+          for (const localKey of neededLocalKeys) {
+            const lkVal = row[localKey];
+            const normalizedFk: EntityId | null =
+              typeof lkVal === "string" || typeof lkVal === "number" ? lkVal : null;
+            parentKeyLookup.get(localKey)?.set(pkKey, normalizedFk);
+          }
+        }
+      }
+
+      const getParentLookupKey = (
+        rel: CompiledPrismaRelation,
+        parentId: EntityId,
+      ): EntityId | null => {
+        if (rel.localKey === keyName) {
+          return parentId;
+        }
+        return parentKeyLookup.get(rel.localKey)?.get(String(parentId)) ?? null;
+      };
+
+      for (const rel of requestedRelations) {
+        const lookupKeySet = new Set<EntityId>();
+        for (const parentId of parentIds) {
+          const lookupKey = getParentLookupKey(rel, parentId);
+          if (lookupKey !== null) {
+            lookupKeySet.add(lookupKey);
+          }
+        }
+
+        const lookupKeys = [...lookupKeySet];
+        if (lookupKeys.length === 0) {
+          for (const parentId of parentIds) {
+            const bucket = expandedByParentId[String(parentId)];
+            if (bucket !== undefined) {
+              bucket[rel.name] = rel.cardinality === "many" ? [] : null;
+            }
+          }
+          continue;
+        }
+
+        const relSelect: Record<string, true> = {};
+        for (const colName of rel.expose) {
+          relSelect[colName] = true;
+        }
+        relSelect[rel.targetKey] = true;
+
+        const relConditions: PrismaWhereInput[] = [
+          { [rel.targetKey]: { in: lookupKeys } },
+        ];
+        const relScope = rel.scope?.(ctx);
+        if (relScope !== undefined) {
+          relConditions.push(relScope);
+        }
+
+        const relDelegate = resolveModelDelegate(
+          config.prisma,
+          rel.model,
+          `entity "${config.name}" relation "${rel.name}"`,
+        );
+
+        const rawRows = await relDelegate.findMany({
+          where: mergeWhereConditions(relConditions) ?? {},
+          select: relSelect,
+        });
+        sqlQueries += 1;
+
+        switch (rel.cardinality) {
+          case "one": {
+            const rowByTargetKey = new Map<string, Record<string, unknown>>();
+            for (const rawRow of rawRows) {
+              const fkVal = rawRow[rel.targetKey];
+              if (typeof fkVal !== "string" && typeof fkVal !== "number") {
+                continue;
+              }
+              const fkKey = String(fkVal);
+              if (!rowByTargetKey.has(fkKey)) {
+                rowByTargetKey.set(fkKey, extractExposedFields(rawRow, rel.expose));
+              }
+            }
+            for (const parentId of parentIds) {
+              const lookupKey = getParentLookupKey(rel, parentId);
+              const bucket = expandedByParentId[String(parentId)];
+              if (bucket !== undefined) {
+                bucket[rel.name] =
+                  lookupKey !== null
+                    ? (rowByTargetKey.get(String(lookupKey)) ?? null)
+                    : null;
+              }
+            }
+            break;
+          }
+          case "many": {
+            const effectiveLimit = Math.min(
+              limitPerParent ?? rel.maxItemsPerParent,
+              rel.maxItemsPerParent,
+            );
+            const rowsByTargetKey = new Map<string, Record<string, unknown>[]>();
+            for (const rawRow of rawRows) {
+              const fkVal = rawRow[rel.targetKey];
+              if (typeof fkVal !== "string" && typeof fkVal !== "number") {
+                continue;
+              }
+              const fkKey = String(fkVal);
+              let list = rowsByTargetKey.get(fkKey);
+              if (list === undefined) {
+                list = [];
+                rowsByTargetKey.set(fkKey, list);
+              }
+              if (list.length >= effectiveLimit) {
+                continue;
+              }
+              list.push(extractExposedFields(rawRow, rel.expose));
+            }
+            for (const parentId of parentIds) {
+              const lookupKey = getParentLookupKey(rel, parentId);
+              const bucket = expandedByParentId[String(parentId)];
+              if (bucket !== undefined) {
+                bucket[rel.name] =
+                  lookupKey !== null
+                    ? (rowsByTargetKey.get(String(lookupKey)) ?? [])
+                    : [];
+              }
+            }
+            break;
+          }
+          default: {
+            const _exhaustive: never = rel.cardinality;
+            return _exhaustive;
+          }
+        }
+      }
+
+      return {
+        expandedByParentId,
+        sqlQueries,
+      };
+    },
+
+    async transaction<TResult>(fn: (tx: TTx) => Promise<TResult>) {
+      return config.prisma.$transaction(async (tx) => fn(tx));
+    },
+  };
+
+  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+    name: config.name,
+    schema: config.schema,
+    expose: config.expose,
+    ...(config.key !== undefined ? { key: config.key } : {}),
+    ...(Object.keys(entityRelations).length > 0 ? { relations: entityRelations } : {}),
+    adapter,
+    ...(config.actions !== undefined ? { actions: config.actions } : {}),
+    ...(config.maxRows !== undefined ? { maxRows: config.maxRows } : {}),
+    ...(config.defaultLimit !== undefined ? { defaultLimit: config.defaultLimit } : {}),
+    ...(config.defaultOrderBy !== undefined
+      ? { defaultOrderBy: config.defaultOrderBy }
+      : {}),
+    ...(config.filters !== undefined ? { filters: config.filters } : {}),
+    ...(config.description !== undefined ? { description: config.description } : {}),
+    ...(config.optimization !== undefined ? { optimization: config.optimization } : {}),
+    ...(config.compactPreview !== undefined
+      ? { compactPreview: config.compactPreview }
+      : {}),
+    ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
+  });
+
+  return compiled;
+}

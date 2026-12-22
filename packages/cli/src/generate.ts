@@ -472,8 +472,142 @@ function generateStubEntitiesFile(
   return lines.join("\n");
 }
 
-function generateRuntimeFile(useDrizzleSqlite: boolean): string {
-  if (useDrizzleSqlite) {
+function buildPrismaScopeExpression(
+  classification: SecurityClassification | undefined,
+): string {
+  const cols = classification?.scopeColumns ?? [];
+  const entries: string[] = [];
+  for (const col of cols) {
+    const normalized = col.toLowerCase();
+    if (normalized === "tenantid" || normalized === "tenant_id") {
+      entries.push(`${col}: ctx.tenantId`);
+    } else if (
+      normalized === "userid" ||
+      normalized === "user_id" ||
+      normalized === "ownerid" ||
+      normalized === "owner_id"
+    ) {
+      entries.push(`${col}: ctx.userId`);
+    }
+  }
+  if (entries.length === 0) {
+    return "undefined";
+  }
+  return `{ ${entries.join(", ")} }`;
+}
+
+function generatePrismaEntitiesFile(
+  tables: readonly IntrospectedTable[],
+  classificationMap: ReadonlyMap<string, SecurityClassification>,
+): string {
+  const tableByExportName = new Map<string, IntrospectedTable>();
+  for (const table of tables) {
+    tableByExportName.set(table.exportName, table);
+  }
+
+  const lines: string[] = [];
+  lines.push(
+    'import { createPrismaEntity, type PrismaClientLike } from "@talvy/prisma";',
+  );
+  lines.push('import { z } from "zod";');
+  lines.push("");
+
+  for (const table of tables) {
+    const varPrefix = toIdentifierBase(table.exportName);
+    lines.push(buildBaseSchemaBlock(varPrefix, table.columns));
+    lines.push("");
+  }
+
+  for (const table of tables) {
+    const varPrefix = toIdentifierBase(table.exportName);
+    const validRelations = resolveValidRelations(
+      table,
+      tableByExportName,
+      classificationMap,
+    );
+    lines.push(buildExtendedSchemaBlock(varPrefix, validRelations));
+    lines.push("");
+  }
+
+  lines.push("export function createTalvyEntities(prisma: PrismaClientLike) {");
+
+  const entityVars: string[] = [];
+  for (const table of tables) {
+    const varPrefix = toIdentifierBase(table.exportName);
+    const entityVar = `${varPrefix}Entity`;
+    entityVars.push(entityVar);
+
+    const entityName = toEntityName(table);
+    const classification = classificationMap.get(table.exportName);
+    const exposed = classification?.exposed ?? table.columns.map((c) => c.name);
+    const pkCol = table.columns.find((c) => c.isPrimaryKey);
+    const validRelations = resolveValidRelations(
+      table,
+      tableByExportName,
+      classificationMap,
+    );
+
+    lines.push(`  const ${entityVar} = createPrismaEntity({`);
+    lines.push(`    name: ${quoteString(entityName)},`);
+    lines.push("    prisma,");
+    lines.push(`    model: ${quoteString(varPrefix)},`);
+    lines.push(`    schema: ${varPrefix}Schema,`);
+    if (pkCol !== undefined && pkCol.name !== "id") {
+      lines.push(`    key: ${quoteString(pkCol.name)},`);
+    }
+    lines.push(`    expose: ${formatStringArray(exposed)},`);
+
+    if (validRelations.length > 0) {
+      lines.push("    relations: {");
+      for (const { relation, targetTable, targetExposed } of validRelations) {
+        const targetClass = classificationMap.get(targetTable.exportName);
+        const relScopeExpr = buildPrismaScopeExpression(targetClass);
+        const scopeSet = new Set(targetClass?.scopeColumns ?? []);
+        const safeRelExposed = targetExposed.filter(
+          (col) => !scopeSet.has(col) || col === relation.targetKey,
+        );
+        const finalRelExposed =
+          safeRelExposed.length > 0 ? safeRelExposed : targetExposed;
+        lines.push(`      ${relation.name}: {`);
+        lines.push(`        model: ${quoteString(toIdentifierBase(targetTable.exportName))},`);
+        lines.push(`        localKey: ${quoteString(relation.localKey)},`);
+        lines.push(`        targetKey: ${quoteString(relation.targetKey)},`);
+        lines.push(`        cardinality: ${quoteString(relation.cardinality)},`);
+        lines.push(`        lazy: ${relation.lazy ? "true" : "false"},`);
+        if (relation.cardinality === "many") {
+          lines.push("        maxItemsPerParent: 10,");
+        }
+        if (relScopeExpr !== "undefined") {
+          lines.push(`        scope: (ctx) => (${relScopeExpr}),`);
+        }
+        lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
+        lines.push("      },");
+      }
+      lines.push("    },");
+    }
+
+    const baseScopeExpr = buildPrismaScopeExpression(classification);
+    if (baseScopeExpr !== "undefined") {
+      lines.push(`    scope: (ctx) => (${baseScopeExpr}),`);
+    } else {
+      for (const commentLine of buildScopeCommentLines(classification, "    ")) {
+        lines.push(commentLine);
+      }
+      lines.push("    scope: (_ctx) => undefined,");
+    }
+    lines.push("  });");
+    lines.push("");
+  }
+
+  lines.push(`  return [${entityVars.join(", ")}];`);
+  lines.push("}");
+  lines.push("");
+
+  return lines.join("\n");
+}
+
+function generateRuntimeFile(mode: "drizzle-sqlite" | "prisma" | "stub"): string {
+  if (mode === "drizzle-sqlite") {
     return [
       'import { createTalvyRuntime, type TalvyContext, type TalvyRuntime } from "@talvy/core";',
       'import { createDrizzleSessionStore, type DrizzleSqliteDb } from "@talvy/drizzle";',
@@ -485,6 +619,28 @@ function generateRuntimeFile(useDrizzleSqlite: boolean): string {
       "  return createTalvyRuntime({",
       "    entities: createTalvyEntities(db),",
       "    store: createDrizzleSessionStore(db),",
+      "    optimization: {",
+      "      maxResponseTokens: 1200,",
+      "      deduplicate: true,",
+      "    },",
+      "  });",
+      "}",
+      "",
+    ].join("\n");
+  }
+
+  if (mode === "prisma") {
+    return [
+      'import { createTalvyRuntime, type TalvyContext, type TalvyRuntime } from "@talvy/core";',
+      'import { createPrismaSessionStore, type PrismaSessionStoreClient } from "@talvy/prisma";',
+      'import { createTalvyEntities } from "./entities.js";',
+      "",
+      "export function createAppTalvyRuntime(",
+      "  prisma: PrismaSessionStoreClient,",
+      "): TalvyRuntime<TalvyContext> {",
+      "  return createTalvyRuntime({",
+      "    entities: createTalvyEntities(prisma),",
+      "    store: createPrismaSessionStore(prisma),",
       "    optimization: {",
       "      maxResponseTokens: 1200,",
       "      deduplicate: true,",
@@ -760,6 +916,14 @@ export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile
   const useDrizzleSqlite =
     tables.length > 0 &&
     tables.every((table) => table.orm === "drizzle" && table.dialect === "sqlite");
+  const usePrisma =
+    tables.length > 0 && tables.every((table) => table.orm === "prisma");
+
+  const runtimeMode: "drizzle-sqlite" | "prisma" | "stub" = useDrizzleSqlite
+    ? "drizzle-sqlite"
+    : usePrisma
+      ? "prisma"
+      : "stub";
 
   const entityNames = tables.map((table) => toEntityName(table));
   const primaryEntityName = entityNames[0] ?? "items";
@@ -773,11 +937,13 @@ export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile
       relativePath: "src/talvy/entities.ts",
       content: useDrizzleSqlite
         ? generateDrizzleSqliteEntitiesFile(rootDir, tables, classificationMap)
-        : generateStubEntitiesFile(tables, classificationMap),
+        : usePrisma
+          ? generatePrismaEntitiesFile(tables, classificationMap)
+          : generateStubEntitiesFile(tables, classificationMap),
     },
     {
       relativePath: "src/talvy/runtime.ts",
-      content: generateRuntimeFile(useDrizzleSqlite),
+      content: generateRuntimeFile(runtimeMode),
     },
   ];
 

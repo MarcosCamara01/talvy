@@ -58,7 +58,7 @@ importers:
         version: 7.1.17(zod@4.6.7)
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
       next:
         specifier: ^16.5.3
         version: 16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -120,7 +120,7 @@ importers:
         version: 7.1.17(zod@4.6.7)
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
       react:
         specifier: ^19.3.1
         version: 19.3.1
@@ -163,7 +163,7 @@ importers:
         version: link:../mcp
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
       playwright:
         specifier: ^1.66.1
         version: 1.66.1
@@ -198,12 +198,15 @@ importers:
       '@talvy/next':
         specifier: workspace:*
         version: link:../next
+      '@talvy/prisma':
+        specifier: workspace:*
+        version: link:../prisma
       '@talvy/react':
         specifier: workspace:*
         version: link:../react
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
 
   packages/client:
     dependencies:
@@ -229,12 +232,15 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.6.4
+        version: 0.6.4
       '@libsql/client':
         specifier: ^0.18.0
         version: 0.18.0
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
 
   packages/mcp:
     dependencies:
@@ -259,7 +265,7 @@ importers:
         version: link:../drizzle
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
 
   packages/next:
     dependencies:
@@ -281,10 +287,19 @@ importers:
         version: link:../drizzle
       drizzle-orm:
         specifier: ^0.45.4
-        version: 0.45.4(@libsql/client@0.18.0)
+        version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)
       next:
         specifier: ^16.5.3
         version: 16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+
+  packages/prisma:
+    dependencies:
+      '@talvy/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/react:
     dependencies:
@@ -401,6 +416,9 @@ packages:
   '@csstools/css-tokenizer@3.0.4':
     resolution: {integrity: sha512-Vd/9EVDiu6PPJt9yAh6roZP6El1xHrdvIVGjyBsHR0RYwNHgL7FJPyIIW4fANJNG6FtyZfvlRPpFI4ZM/lubvw==}
     engines: {node: '>=18'}
+
+  '@electric-sql/pglite@0.6.4':
+    resolution: {integrity: sha512-iRuBmkwJ0/vjJ9YQDJC1kk5s1eZI+hiNE9bvLXF7FaO0nvLyYc31l4sek+oDmBkBYz8rJp/XK6gg3SnTdNs0vQ==}
 
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
@@ -2557,6 +2575,8 @@ snapshots:
 
   '@csstools/css-tokenizer@3.0.4': {}
 
+  '@electric-sql/pglite@0.6.4': {}
+
   '@emnapi/runtime@1.11.3':
     dependencies:
       tslib: 2.9.1
@@ -3274,8 +3294,9 @@ snapshots:
 
   dom-accessibility-api@0.5.16: {}
 
-  drizzle-orm@0.45.4(@libsql/client@0.18.0):
+  drizzle-orm@0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0):
     optionalDependencies:
+      '@electric-sql/pglite': 0.6.4
       '@libsql/client': 0.18.0
 
   dunder-proto@1.0.1:
