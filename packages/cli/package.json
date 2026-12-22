@@ -1,0 +1,34 @@
+{
+  "name": "@talvy/cli",
+  "version": "0.2.0",
+  "type": "module",
+  "bin": {
+    "talvy": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@talvy/benchmark": "workspace:*",
+    "typescript": "^5.8.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.18.0",
+    "@talvy/client": "workspace:*",
+    "@talvy/core": "workspace:*",
+    "@talvy/drizzle": "workspace:*",
+    "@talvy/mcp": "workspace:*",
+    "@talvy/next": "workspace:*",
+    "@talvy/react": "workspace:*",
+    "drizzle-orm": "^0.45.4"
+  }
+}

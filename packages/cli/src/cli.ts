@@ -1,0 +1,294 @@
+import { existsSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
+import { runBenchmarkCommand } from "./commands/benchmark.js";
+import { runInitCommand } from "./commands/init.js";
+
+const CLI_VERSION = "0.2.0";
+
+const DEFAULT_BENCHMARK_CONFIG_CANDIDATES = [
+  "talvy.benchmark.ts",
+  "talvy.benchmark.mjs",
+  "talvy.benchmark.js",
+] as const;
+
+export type ParsedCliCommand =
+  | { readonly kind: "help" }
+  | { readonly kind: "version" }
+  | {
+      readonly kind: "init";
+      readonly dir: string;
+      readonly dryRun: boolean;
+      readonly yes: boolean;
+    }
+  | {
+      readonly kind: "benchmark";
+      readonly configPath?: string;
+      readonly repetitions?: number;
+      readonly outDir?: string;
+      readonly failOnRegression: boolean;
+    };
+
+export function formatHelpText(): string {
+  return [
+    `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
+    "",
+    "Usage:",
+    "  talvy init [--dir <path>] [--dry-run] [--yes]",
+    "  talvy benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
+    "  talvy --help",
+    "  talvy --version",
+    "",
+    "Commands:",
+    "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
+    "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
+  ].join("\n");
+}
+
+function readFlagValue(
+  args: readonly string[],
+  index: number,
+  flagName: string,
+): string {
+  const nextValue = args[index + 1];
+  if (nextValue === undefined || nextValue.startsWith("--")) {
+    throw new Error(`Missing value for flag ${flagName}.`);
+  }
+  return nextValue;
+}
+
+export function parseCliArgs(
+  argv: readonly string[],
+  cwd = process.cwd(),
+): ParsedCliCommand {
+  const first = argv[0];
+  if (first === undefined || first === "--help" || first === "-h") {
+    return { kind: "help" };
+  }
+  if (first === "--version" || first === "-v") {
+    return { kind: "version" };
+  }
+
+  const rest = argv.slice(1);
+
+  if (first === "init") {
+    let dir = cwd;
+    let dryRun = false;
+    let yes = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--help" || token === "-h") {
+        return { kind: "help" };
+      }
+      if (token === "--dry-run") {
+        dryRun = true;
+      } else if (token === "--yes" || token === "-y") {
+        yes = true;
+      } else if (token === "--dir") {
+        dir = readFlagValue(rest, i, "--dir");
+        i += 1;
+      } else if (token.startsWith("--dir=")) {
+        dir = token.slice("--dir=".length);
+      } else {
+        throw new Error(`Unknown option for "talvy init": ${token}`);
+      }
+    }
+
+    return { kind: "init", dir, dryRun, yes };
+  }
+
+  if (first === "benchmark") {
+    let configPath: string | undefined;
+    let repetitions: number | undefined;
+    let outDir: string | undefined;
+    let failOnRegression = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--help" || token === "-h") {
+        return { kind: "help" };
+      }
+      if (token === "--fail-on-regression") {
+        failOnRegression = true;
+      } else if (token === "--config") {
+        configPath = readFlagValue(rest, i, "--config");
+        i += 1;
+      } else if (token.startsWith("--config=")) {
+        configPath = token.slice("--config=".length);
+      } else if (token === "--out") {
+        outDir = readFlagValue(rest, i, "--out");
+        i += 1;
+      } else if (token.startsWith("--out=")) {
+        outDir = token.slice("--out=".length);
+      } else if (token === "--repetitions") {
+        const raw = readFlagValue(rest, i, "--repetitions");
+        const parsed = Number(raw);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw new Error(
+            `Invalid --repetitions value "${raw}": expected a positive integer.`,
+          );
+        }
+        repetitions = parsed;
+        i += 1;
+      } else if (token.startsWith("--repetitions=")) {
+        const raw = token.slice("--repetitions=".length);
+        const parsed = Number(raw);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw new Error(
+            `Invalid --repetitions value "${raw}": expected a positive integer.`,
+          );
+        }
+        repetitions = parsed;
+      } else {
+        throw new Error(`Unknown option for "talvy benchmark": ${token}`);
+      }
+    }
+
+    return {
+      kind: "benchmark",
+      ...(configPath !== undefined ? { configPath } : {}),
+      ...(repetitions !== undefined ? { repetitions } : {}),
+      ...(outDir !== undefined ? { outDir } : {}),
+      failOnRegression,
+    };
+  }
+
+  throw new Error(`Unknown command "${first}". Run "talvy --help" for usage.`);
+}
+
+function resolveDefaultBenchmarkConfig(cwd: string): string {
+  for (const candidate of DEFAULT_BENCHMARK_CONFIG_CANDIDATES) {
+    const abs = resolve(cwd, candidate);
+    if (existsSync(abs)) {
+      return abs;
+    }
+  }
+  return resolve(cwd, DEFAULT_BENCHMARK_CONFIG_CANDIDATES[0]);
+}
+
+export async function runCli(
+  argv: readonly string[],
+  io: {
+    readonly stdout?: (line: string) => void;
+    readonly stderr?: (line: string) => void;
+    readonly cwd?: string;
+  } = {},
+): Promise<number> {
+  const stdout = io.stdout ?? ((line: string) => console.log(line));
+  const stderr = io.stderr ?? ((line: string) => console.error(line));
+  const cwd = io.cwd ?? process.cwd();
+
+  let command: ParsedCliCommand;
+  try {
+    command = parseCliArgs(argv, cwd);
+  } catch (error) {
+    stderr(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+
+  switch (command.kind) {
+    case "help":
+      stdout(formatHelpText());
+      return 0;
+
+    case "version":
+      stdout(CLI_VERSION);
+      return 0;
+
+    case "init": {
+      try {
+        const result = await runInitCommand({
+          dir: command.dir,
+          dryRun: command.dryRun,
+          yes: command.yes,
+        });
+
+        stdout(
+          `Detected stack: framework=${result.stack.framework}, orm=${result.stack.orm}, schemas=${result.stack.schemaFiles.length}`,
+        );
+        stdout("");
+        stdout(result.securityReport);
+        stdout("");
+        stdout(
+          result.written
+            ? `Wrote ${result.files.length} file(s):`
+            : `Dry run (${result.files.length} file(s) planned, nothing written):`,
+        );
+        for (const file of result.files) {
+          stdout(`  - ${file.relativePath}`);
+        }
+        return 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "benchmark": {
+      try {
+        const configPath =
+          command.configPath !== undefined
+            ? resolve(cwd, command.configPath)
+            : resolveDefaultBenchmarkConfig(cwd);
+
+        const result = await runBenchmarkCommand({
+          configPath,
+          ...(command.repetitions !== undefined
+            ? { repetitions: command.repetitions }
+            : {}),
+          ...(command.outDir !== undefined
+            ? { outDir: resolve(cwd, command.outDir) }
+            : {}),
+          failOnRegression: command.failOnRegression,
+        });
+
+        stdout(result.table);
+        if (result.artifacts !== undefined) {
+          stdout("");
+          stdout(`JSON report: ${result.artifacts.jsonPath}`);
+          stdout(`HTML report: ${result.artifacts.htmlPath}`);
+        }
+        return 0;
+      } catch (error) {
+        if (error instanceof BenchmarkRegressionError) {
+          stdout(formatTerminalTable(error.report));
+          stderr(error.message);
+          return 1;
+        }
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    default: {
+      const _exhaustive: never = command;
+      return _exhaustive;
+    }
+  }
+}
+
+function isDirectExecution(): boolean {
+  const entryPath = process.argv[1];
+  if (entryPath === undefined) {
+    return false;
+  }
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(entryPath)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(resolve(entryPath)).href;
+  }
+}
+
+if (isDirectExecution()) {
+  void runCli(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}
