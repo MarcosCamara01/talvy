@@ -24,6 +24,82 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.8)(jsdom@26.1.0)(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2))
 
+  apps/web:
+    dependencies:
+      '@libsql/client':
+        specifier: ^0.18.0
+        version: 0.18.0
+      '@talvy/client':
+        specifier: workspace:*
+        version: link:../../packages/client
+      '@talvy/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@talvy/drizzle':
+        specifier: workspace:*
+        version: link:../../packages/drizzle
+      '@talvy/next':
+        specifier: workspace:*
+        version: link:../../packages/next
+      '@talvy/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@libsql/client@0.18.0)
+      geist:
+        specifier: ^1.10.0
+        version: 1.10.0(next@16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
+      next:
+        specifier: ^16.5.3
+        version: 16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+      sugar-high:
+        specifier: ^2.8.1
+        version: 2.8.1
+      vgpu:
+        specifier: ^0.7.0
+        version: 0.7.0
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.66.1
+        version: 1.66.1
+      '@talvy/ai-sdk':
+        specifier: workspace:*
+        version: link:../../packages/ai-sdk
+      '@talvy/benchmark':
+        specifier: workspace:*
+        version: link:../../packages/benchmark
+      '@talvy/mcp':
+        specifier: workspace:*
+        version: link:../../packages/mcp
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.4
+      '@types/react-dom':
+        specifier: ^19.1.0
+        version: 19.3.0(@types/react@19.3.4)
+      '@vgpu/wgsl':
+        specifier: ^0.7.0
+        version: 0.7.0(@vgpu/adapter-node@0.7.0)
+      '@webgpu/types':
+        specifier: ^0.1.60
+        version: 0.1.74
+      ai:
+        specifier: ^7.1.17
+        version: 7.1.17(zod@4.6.7)
+      sharp:
+        specifier: ^0.35.6
+        version: 0.35.6(@types/node@22.20.8)
+
   examples/next-store:
     dependencies:
       '@ai-sdk/react':
@@ -799,6 +875,10 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@modelcontextprotocol/core@2.0.0':
+    resolution: {integrity: sha512-pJCEwGG7Lfr/+PQp9ZTwKXNeO5wzbfKL7H3MYpCorM4oFBoQrdjnBgEoqG+RjhsvS1FKrDbKux+M1HhlnGWqcA==}
+    engines: {node: '>=20'}
+
   '@modelcontextprotocol/sdk@1.32.3':
     resolution: {integrity: sha512-S6tReHTa9RR8WYYnofFPnLG4nqKWAQV6Oso4565HRMaPf0UwwMnfjM1SM+7wwVWhnleXTxuf0C1C6CAqUjE90w==}
     engines: {node: '>=18'}
@@ -808,6 +888,10 @@ packages:
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
+
+  '@modelcontextprotocol/server@2.0.0':
+    resolution: {integrity: sha512-YhHWdHfpFMQfd0prsEnxKeS3Qz3ytIGmsS0sth4KDjnacIT7hxk6hXHkJ9KysxlkvTM+WZAtQbbcUhdoP4Hvtw==}
+    engines: {node: '>=20'}
 
   '@neon-rs/load@0.0.4':
     resolution: {integrity: sha512-kTPhdZyTQxB+2wpiRcFWrDcejc4JI6tkPuS7UZCG4l6Zvc5kU/gGQ/ozvHTh1XR5tS+UlfAfGuPajjzQjCiHCw==}
@@ -1251,6 +1335,26 @@ packages:
     resolution: {integrity: sha512-hB5/ECra9GkJ4hVlw4aAglLe5B6HTMBcRAJqGUmWD3SoEuSksrKwjajAmnWguNPxMMioMuXN2H6rFlahV4AcaQ==}
     engines: {node: '>= 22'}
 
+  '@vgpu/adapter-mock@0.7.0':
+    resolution: {integrity: sha512-7EF20BrECSlJ1HZUPIGba48eS9XSyyWXc0kBZZqlyWEPHz62v61E1fmnX+ceBTqQTNXlCsWQA/+0eIWB1VQekg==}
+
+  '@vgpu/adapter-node@0.7.0':
+    resolution: {integrity: sha512-Vkvd30e4NitTigoLZaAniK+X8CyuerzvsGpN4ueadgSNmWy6FJm+mZ/nOMulik1n6N6ahRvjVyeSdwDNsB0/Qg==}
+
+  '@vgpu/core@0.7.0':
+    resolution: {integrity: sha512-YQ68gry4MNeHFbla1SoYxIhxr68/dcMCkG0Hq9WNNPtq19O8iW0Uz2Kx26kut9q+f4MeVb32gLXGE80Y0hSXFw==}
+
+  '@vgpu/wgsl-std@0.7.0':
+    resolution: {integrity: sha512-hgGlp+GEc1gUJvaVBU5baTK76upvKZrbBX0pdVTfo58W2bXojNxr9QmBiVvRLGiDA8GQZxvQfndhG8mKS94iLg==}
+
+  '@vgpu/wgsl@0.7.0':
+    resolution: {integrity: sha512-wlfaiiOlff/aT3FjygTD/RCB1NxtgXF0sNd9NmfmaFSe0ix6pRuNHLB2LD1Ws3fsCFiVyg1lmxdIjmABgSofQA==}
+    peerDependencies:
+      '@vgpu/adapter-node': '>=0.1.6 <1.0.0 || ^0.5.0-rc.0 || ^0.6.0-rc.0 || ^0.7.0-rc.0'
+    peerDependenciesMeta:
+      '@vgpu/adapter-node':
+        optional: true
+
   '@vitest/mocker@5.1.2':
     resolution: {integrity: sha512-UGc97wUIy0Ji2+9GxzHEJiOhiwkaukgE7VYcUNnjpX3sWnwQ8XogmNXX4WyOukxYgKb8Nh2XFa7KId0ZjpmVhQ==}
     peerDependencies:
@@ -1264,6 +1368,9 @@ packages:
 
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
+
+  '@webgpu/types@0.1.74':
+    resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -1646,6 +1753,14 @@ packages:
   function-bind@1.1.2:
     resolution: {integrity: sha512-7XHNxH7qX9xG5mIwxkhumTox/MIRNcOgDrxWsMt2pAr23WHp6MrRlN7FBSFpCpr+oVO0F744iUgR82nJMfG2SA==}
 
+  geist@1.10.0:
+    resolution: {integrity: sha512-se//HRh8eqvCv5jtWppNgmtAegg9tDHEfLJJcd7uJTDD0PLNwD3HcLQISGXzksmKGEEqSOK2mAxU3foHLI1fjQ==}
+    peerDependencies:
+      next: '>=13.2.0'
+    peerDependenciesMeta:
+      next:
+        optional: true
+
   get-intrinsic@1.3.0:
     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
     engines: {node: '>= 0.4'}
@@ -1994,6 +2109,10 @@ packages:
     resolution: {integrity: sha512-TfySrs/5nm8fQJDcBDuUng3VOUKsd7S+zqvbOTiGXHfxX4wK31ard+hoNuvkicM/2YFzlpDgABOevKSsB4G/FA==}
     engines: {node: '>= 6'}
 
+  pixelmatch@7.2.0:
+    resolution: {integrity: sha512-xhcb4yHu9sM/G7foGzoLtXYcC0zHEaOXXjRKhGup0fw78Nf2Tkiapv4EQyMzrbcmQPsllAI7DbFY2UT7PlI9Pg==}
+    hasBin: true
+
   pkce-challenge@5.0.2:
     resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
     engines: {node: '>=16.20.0'}
@@ -2010,6 +2129,10 @@ packages:
     resolution: {integrity: sha512-dc9JMi1mUPTn0lNKkxLZQBFbFV3pU2xJjjCKx6mNi20ipII36WjWGsf+Yh/J7HrL5dxl4QtR3G892K/FLabMPw==}
     engines: {node: '>=20'}
     hasBin: true
+
+  pngjs@7.0.0:
+    resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
+    engines: {node: '>=14.19.0'}
 
   postcss-load-config@6.0.1:
     resolution: {integrity: sha512-oPtTM4oerL+UXmx+93ytZVN82RrlY/wPUV8IeDxFrzIjXOLF1pN+EmKPLbubvKHT2HC20xXsCAH2Z+CKV6Oz/g==}
@@ -2200,6 +2323,9 @@ packages:
     engines: {node: '>=16 || 14 >=14.17'}
     hasBin: true
 
+  sugar-high@2.8.1:
+    resolution: {integrity: sha512-ZIO0nGQHOUbyKaoAXpy8ephPTpurlA3gUxwvHPLjw0I9XXiorT6vOxi5sN0x9pLzTQouoS1+Y960WlRLzB8V+A==}
+
   swr@2.5.1:
     resolution: {integrity: sha512-BRw55e8r0B7SpDN20CAzoQAHl7y1yP7/Zt7oqUjMv0vSt2u2Xnkm88Ws+VypbV9BXHQVuSuyVq7zMjO16wSExw==}
     peerDependencies:
@@ -2307,6 +2433,15 @@ packages:
     resolution: {integrity: sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==}
     engines: {node: '>= 0.8'}
 
+  vgpu@0.7.0:
+    resolution: {integrity: sha512-S3kedMKBznJ+RSje3sIwptRE1Xq2If4rPEMxLykClC7eYiLFWoXCkX6Mh49CegMS0SYpKnlIKF/qfGbLnjCxSg==}
+    hasBin: true
+    peerDependencies:
+      three: '>=0.180.0 <0.200.0'
+    peerDependenciesMeta:
+      three:
+        optional: true
+
   vite@8.4.5:
     resolution: {integrity: sha512-D1pBGmAqvuYEVw9z3VK+O6fJfBwr5/C8DFo7oTls79y0gf3lLyXI1zGn8T1mQMenZtdcSPtsB6ag0VsX3sLAhA==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2395,9 +2530,15 @@ packages:
     resolution: {integrity: sha512-o8qghlI8NZHU1lLPrpi2+Uq7abh4GGPpYANlalzWxyWteJOCsr/P+oPBA49TOLu5FTZO4d3F9MnWJfiMo4BkmA==}
     engines: {node: '>=18'}
 
+  webgpu@0.4.0:
+    resolution: {integrity: sha512-F5pimn3Aoi0zWjuRdiVs5TnrUwSzD2lESBohsIUsqyitWkGRQlXU2fhV6ycXlQTa1bvAf3sjqiUpBEpmSQ5ptA==}
+
   webidl-conversions@7.0.0:
     resolution: {integrity: sha512-VwddBukDzu71offAQR975unBIGqfKZpM+8ZX6ySk8nYhVoo5CYaZyzt3YBvYtRtO+aoGlqxPg/B87NGVZ/fu6g==}
     engines: {node: '>=12'}
+
+  wgpu-matrix@3.4.3:
+    resolution: {integrity: sha512-h45OtvMV/vE7FpOP/CixGmQewstuhS+DIdOswVUaal7wHHF3jUQ+vh6x+owSkSW14RLpKbwJh52gcMSEY7AYUQ==}
 
   whatwg-encoding@3.1.1:
     resolution: {integrity: sha512-6qN4hJdMwfYBtE3YBTTHhoeuUrDBPZmbQaxWAqSALV/MeEnR5z1xd8UKud2RAkFoPkmB+hli1TZSnyi84xz1vQ==}
@@ -2644,8 +2785,7 @@ snapshots:
     dependencies:
       hono: 4.13.27
 
-  '@img/colour@1.1.0':
-    optional: true
+  '@img/colour@1.1.0': {}
 
   '@img/sharp-darwin-arm64@0.35.6':
     optionalDependencies:
@@ -2823,6 +2963,10 @@ snapshots:
   '@libsql/win32-x64-msvc@0.5.29':
     optional: true
 
+  '@modelcontextprotocol/core@2.0.0':
+    dependencies:
+      zod: 4.6.7
+
   '@modelcontextprotocol/sdk@1.32.3(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 2.1.13(hono@4.13.27)
@@ -2844,6 +2988,11 @@ snapshots:
       zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - supports-color
+
+  '@modelcontextprotocol/server@2.0.0':
+    dependencies:
+      '@modelcontextprotocol/core': 2.0.0
+      zod: 4.6.7
 
   '@neon-rs/load@0.0.4': {}
 
@@ -3122,6 +3271,33 @@ snapshots:
       '@vercel/cli-config': 0.6.1
       '@vercel/cli-exec': 2.0.2
 
+  '@vgpu/adapter-mock@0.7.0(@vgpu/adapter-node@0.7.0)':
+    dependencies:
+      '@vgpu/core': 0.7.0(@vgpu/adapter-node@0.7.0)
+    transitivePeerDependencies:
+      - '@vgpu/adapter-node'
+
+  '@vgpu/adapter-node@0.7.0':
+    dependencies:
+      '@vgpu/core': 0.7.0(@vgpu/adapter-node@0.7.0)
+      webgpu: 0.4.0
+    transitivePeerDependencies:
+      - supports-color
+
+  '@vgpu/core@0.7.0(@vgpu/adapter-node@0.7.0)':
+    dependencies:
+      '@vgpu/wgsl': 0.7.0(@vgpu/adapter-node@0.7.0)
+    transitivePeerDependencies:
+      - '@vgpu/adapter-node'
+
+  '@vgpu/wgsl-std@0.7.0': {}
+
+  '@vgpu/wgsl@0.7.0(@vgpu/adapter-node@0.7.0)':
+    dependencies:
+      '@vgpu/wgsl-std': 0.7.0
+    optionalDependencies:
+      '@vgpu/adapter-node': 0.7.0
+
   '@vitest/mocker@5.1.2(vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
@@ -3132,6 +3308,8 @@ snapshots:
       vite: 8.4.5(@types/node@22.20.8)(esbuild@0.28.2)
 
   '@vitest/spy@5.1.2': {}
+
+  '@webgpu/types@0.1.74': {}
 
   '@workflow/serde@4.1.0': {}
 
@@ -3431,6 +3609,10 @@ snapshots:
     optional: true
 
   function-bind@1.1.2: {}
+
+  geist@1.10.0(next@16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)):
+    optionalDependencies:
+      next: 16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
 
   get-intrinsic@1.3.0:
     dependencies:
@@ -3747,6 +3929,10 @@ snapshots:
 
   pirates@4.0.7: {}
 
+  pixelmatch@7.2.0:
+    dependencies:
+      pngjs: 7.0.0
+
   pkce-challenge@5.0.2: {}
 
   pkg-types@1.3.1:
@@ -3760,6 +3946,8 @@ snapshots:
   playwright@1.66.1:
     dependencies:
       playwright-core: 1.66.1
+
+  pngjs@7.0.0: {}
 
   postcss-load-config@6.0.1(postcss@8.5.35):
     dependencies:
@@ -3897,8 +4085,7 @@ snapshots:
 
   scheduler@0.28.0: {}
 
-  semver@7.8.6:
-    optional: true
+  semver@7.8.6: {}
 
   send@1.2.1:
     dependencies:
@@ -3959,7 +4146,6 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.6
       '@img/sharp-win32-x64': 0.35.6
       '@types/node': 22.20.8
-    optional: true
 
   shebang-command@2.0.0:
     dependencies:
@@ -4019,6 +4205,8 @@ snapshots:
       pirates: 4.0.7
       tinyglobby: 0.2.17
       ts-interface-checker: 0.1.13
+
+  sugar-high@2.8.1: {}
 
   swr@2.5.1(react@19.3.1):
     dependencies:
@@ -4117,6 +4305,22 @@ snapshots:
 
   vary@1.1.2: {}
 
+  vgpu@0.7.0:
+    dependencies:
+      '@modelcontextprotocol/server': 2.0.0
+      '@vgpu/adapter-mock': 0.7.0(@vgpu/adapter-node@0.7.0)
+      '@vgpu/adapter-node': 0.7.0
+      '@vgpu/core': 0.7.0(@vgpu/adapter-node@0.7.0)
+      '@vgpu/wgsl': 0.7.0(@vgpu/adapter-node@0.7.0)
+      '@vgpu/wgsl-std': 0.7.0
+      '@webgpu/types': 0.1.74
+      pixelmatch: 7.2.0
+      pngjs: 7.0.0
+      wgpu-matrix: 3.4.3
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - supports-color
+
   vite@8.4.5(@types/node@22.20.8)(esbuild@0.28.2):
     dependencies:
       lightningcss: 1.33.0
@@ -4156,7 +4360,16 @@ snapshots:
     dependencies:
       xml-name-validator: 5.0.0
 
+  webgpu@0.4.0:
+    dependencies:
+      '@webgpu/types': 0.1.74
+      debug: 4.4.3
+    transitivePeerDependencies:
+      - supports-color
+
   webidl-conversions@7.0.0: {}
+
+  wgpu-matrix@3.4.3: {}
 
   whatwg-encoding@3.1.1:
     dependencies:

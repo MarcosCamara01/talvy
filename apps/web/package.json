@@ -1,0 +1,43 @@
+{
+  "name": "@talvy/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3200",
+    "build": "next build",
+    "start": "next start -p 3200",
+    "typecheck": "tsc --noEmit",
+    "measure": "node scripts/measure-race.mjs",
+    "posters": "node scripts/render-posters.mjs",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "@talvy/client": "workspace:*",
+    "@talvy/core": "workspace:*",
+    "@talvy/drizzle": "workspace:*",
+    "@talvy/next": "workspace:*",
+    "@talvy/react": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "geist": "^1.10.0",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sugar-high": "^2.8.1",
+    "vgpu": "^0.7.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@talvy/ai-sdk": "workspace:*",
+    "@talvy/benchmark": "workspace:*",
+    "@talvy/mcp": "workspace:*",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vgpu/wgsl": "^0.7.0",
+    "@webgpu/types": "^0.1.60",
+    "ai": "^7.1.17",
+    "sharp": "^0.35.6"
+  }
+}

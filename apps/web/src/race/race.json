@@ -1,0 +1,156 @@
+{
+  "measuredOn": "2026-12-22",
+  "definitions": {
+    "browser": 1827,
+    "talvy": 9049
+  },
+  "tasks": [
+    {
+      "id": "find",
+      "label": "Find the audio gear",
+      "browser": [
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 1185
+        },
+        {
+          "tool": "browser_click",
+          "target": "Browse catalog",
+          "chars": 4433
+        },
+        {
+          "tool": "browser_select",
+          "target": "audio",
+          "chars": 4735
+        },
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 2887
+        }
+      ],
+      "talvy": [
+        {
+          "tool": "products_select",
+          "target": "",
+          "chars": 1183
+        }
+      ]
+    },
+    {
+      "id": "add",
+      "label": "Add the cheapest keyboard",
+      "browser": [
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 1185
+        },
+        {
+          "tool": "browser_click",
+          "target": "Browse catalog",
+          "chars": 4433
+        },
+        {
+          "tool": "browser_select",
+          "target": "keyboards",
+          "chars": 4735
+        },
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 2914
+        },
+        {
+          "tool": "browser_click",
+          "target": "Add to cart",
+          "chars": 4439
+        }
+      ],
+      "talvy": [
+        {
+          "tool": "products_select",
+          "target": "",
+          "chars": 830
+        },
+        {
+          "tool": "products_apply_selection",
+          "target": "",
+          "chars": 258
+        }
+      ]
+    },
+    {
+      "id": "checkout",
+      "label": "Buy the microphone",
+      "browser": [
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 1185
+        },
+        {
+          "tool": "browser_click",
+          "target": "Browse catalog",
+          "chars": 4433
+        },
+        {
+          "tool": "browser_select",
+          "target": "audio",
+          "chars": 4735
+        },
+        {
+          "tool": "browser_snapshot",
+          "target": "",
+          "chars": 2887
+        },
+        {
+          "tool": "browser_click",
+          "target": "Add to cart",
+          "chars": 4439
+        },
+        {
+          "tool": "browser_click",
+          "target": "What is in my cart?",
+          "chars": 5227
+        },
+        {
+          "tool": "browser_click",
+          "target": "Checkout",
+          "chars": 6679
+        }
+      ],
+      "talvy": [
+        {
+          "tool": "products_select",
+          "target": "",
+          "chars": 800
+        },
+        {
+          "tool": "products_apply_selection",
+          "target": "",
+          "chars": 258
+        },
+        {
+          "tool": "cartItems_select",
+          "target": "",
+          "chars": 752
+        },
+        {
+          "tool": "cartItems_apply_selection",
+          "target": "",
+          "chars": 1539
+        }
+      ]
+    }
+  ],
+  "gate": {
+    "tool": "cartItems_apply_selection",
+    "status": "awaiting_human_confirmation",
+    "summary": "Place order for 1 item(s) totaling $149.00",
+    "confirmed": "executed",
+    "replayStatus": 409,
+    "replayCode": "CONFIRMATION_CONSUMED"
+  }
+}

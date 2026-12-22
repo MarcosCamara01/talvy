@@ -33,7 +33,7 @@ function walk(dir, out = []) {
 }
 
 function checkHygiene() {
-  const files = [...walk(join(ROOT, "packages")), ...walk(join(ROOT, "examples"))];
+  const files = ["apps", "packages", "examples"].flatMap((dir) => walk(join(ROOT, dir)));
   const violations = [];
   for (const file of files) {
     const rel = relative(ROOT, file);
@@ -83,6 +83,7 @@ if (hasPackages) {
 
 if (process.argv.includes("--e2e")) {
   run("pnpm --filter @talvy/next-store build");
+  run("pnpm --filter @talvy/web build");
   run("pnpm test:e2e");
 }
 

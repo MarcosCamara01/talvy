@@ -19,6 +19,7 @@ Talvy is an agent-native TypeScript framework built on Drizzle, SQLite, Web Comp
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing fair Playwright browser snapshots (`browser`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and deterministic mock providers with terminal tables, `talvy-benchmark.json`, `talvy-benchmark.html`, and `--fail-on-regression` checks.
 - `@talvy/cli` (`packages/cli`): `talvy init` (zero-LLM Drizzle TS AST and Prisma schema introspection, automatic sensitive-column exclusion, framework detection, and starter scaffolding) and `talvy benchmark`.
 - `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront example backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews` expansion, `/api/mcp`, `talvy.benchmark.mjs`, and Playwright E2E tests.
+- `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
 Native `@talvy/vue` bindings remain planned after v0.2; Vue and Nuxt already work through `<talvy-card>` in `@talvy/client`.
 
@@ -31,3 +32,22 @@ pnpm verify --e2e
 node packages/cli/dist/cli.js init --dir examples/next-store --dry-run
 node packages/cli/dist/cli.js benchmark --config examples/next-store/talvy.benchmark.mjs --repetitions 2 --out .bench-out
 ```
+
+### Website
+
+```bash
+pnpm build                                 # packages first
+pnpm --filter @talvy/web build
+pnpm --filter @talvy/web start             # http://localhost:3200
+pnpm --filter @talvy/web test:e2e          # needs Google Chrome
+pnpm --filter @talvy/web posters           # after changing the shader, a board, a pose or a tone
+pnpm --filter @talvy/next-store build && pnpm --filter @talvy/web measure
+```
+
+`measure` replays the three tasks on the page against `examples/next-store` and rewrites `apps/web/src/race/race.json`, the source of every number in the race and the benchmark table. It follows a script and calls no model.
+
+The site follows the device's light or dark setting. `apps/web/src/app/globals.css` holds the page colours and `apps/web/src/board/tone.ts` holds the 3D boards' colours. `test/tone.test.ts` keeps the shared ones equal.
+
+Each 3D board times its own frames. On a slow GPU it casts fewer rays per pixel and then lowers its resolution, in the steps listed in `apps/web/src/board/effort.ts`. It draws nothing while nothing moves.
+
+`NEXT_PUBLIC_SITE_URL` sets the address used in social previews. `NEXT_PUBLIC_REPO_URL` adds the GitHub link to the nav.

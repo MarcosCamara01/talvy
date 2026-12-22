@@ -10,7 +10,7 @@
     "build": "pnpm -r --filter './packages/*' build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
-    "test:e2e": "pnpm --filter @talvy/next-store test:e2e",
+    "test:e2e": "pnpm --filter @talvy/next-store test:e2e && pnpm --filter @talvy/web test:e2e",
     "verify": "node scripts/verify-all.mjs"
   },
   "devDependencies": {
