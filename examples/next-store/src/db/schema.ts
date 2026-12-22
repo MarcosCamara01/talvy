@@ -45,6 +45,22 @@ export const products = sqliteTable(
   ],
 );
 
+export const reviews = sqliteTable(
+  "reviews",
+  {
+    id: integer("id").primaryKey(),
+    productId: integer("product_id")
+      .notNull()
+      .references(() => products.id),
+    authorName: text("author_name").notNull(),
+    rating: integer("rating").notNull(),
+    comment: text("comment").notNull(),
+    reviewerEmail: text("reviewer_email").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [index("idx_reviews_product").on(table.productId)],
+);
+
 export const favorites = sqliteTable(
   "favorites",
   {
@@ -129,6 +145,16 @@ export const STORE_DDL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_products_category ON products (category)`,
   `CREATE INDEX IF NOT EXISTS idx_products_supplier ON products (supplier_id)`,
+  `CREATE TABLE IF NOT EXISTS reviews (
+    id INTEGER PRIMARY KEY NOT NULL,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    author_name TEXT NOT NULL,
+    rating INTEGER NOT NULL,
+    comment TEXT NOT NULL,
+    reviewer_email TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews (product_id)`,
   `CREATE TABLE IF NOT EXISTS favorites (
     id TEXT PRIMARY KEY NOT NULL,
     tenant_id TEXT NOT NULL,

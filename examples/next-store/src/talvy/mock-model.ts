@@ -139,6 +139,14 @@ function extractIds(payload: unknown): readonly (string | number)[] {
   );
 }
 
+function extractRef(payload: unknown): string | undefined {
+  if (!isPlainRecord(payload)) {
+    return undefined;
+  }
+  const ref = payload["ref"];
+  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
+}
+
 function detectRequestedCategory(
   intent: string,
 ): "keyboards" | "audio" | "desks" | "accessories" | undefined {
@@ -277,6 +285,70 @@ function summarizeOrders(rows: readonly Readonly<Record<string, unknown>>[]): st
   return `You have ${rows.length} placed order(s): ${summaries.join("; ")}.`;
 }
 
+function summarizeProductReviews(
+  productRows: readonly Readonly<Record<string, unknown>>[],
+  expandPayload: unknown,
+): string {
+  const productNamesById = new Map<string, string>();
+  for (const row of productRows) {
+    const id = row["id"];
+    const name = row["name"];
+    if (
+      (typeof id === "number" || typeof id === "string") &&
+      typeof name === "string" &&
+      name.length > 0
+    ) {
+      productNamesById.set(String(id), name);
+    }
+  }
+
+  if (!isPlainRecord(expandPayload) || !Array.isArray(expandPayload["items"])) {
+    return "No customer reviews were found for the matching products.";
+  }
+
+  const sections: string[] = [];
+  for (const rawItem of expandPayload["items"]) {
+    if (!isPlainRecord(rawItem)) {
+      continue;
+    }
+    const id = rawItem["id"];
+    if (typeof id !== "number" && typeof id !== "string") {
+      continue;
+    }
+    const data = rawItem["data"];
+    if (!isPlainRecord(data) || !Array.isArray(data["reviews"])) {
+      continue;
+    }
+
+    const formattedReviews: string[] = [];
+    for (const rawReview of data["reviews"]) {
+      if (!isPlainRecord(rawReview)) {
+        continue;
+      }
+      const authorName =
+        typeof rawReview["authorName"] === "string"
+          ? rawReview["authorName"]
+          : "Customer";
+      const rating =
+        typeof rawReview["rating"] === "number" ? rawReview["rating"] : 0;
+      const comment =
+        typeof rawReview["comment"] === "string" ? rawReview["comment"] : "";
+      formattedReviews.push(`${authorName} (${rating}/5): "${comment}"`);
+    }
+
+    if (formattedReviews.length > 0) {
+      const label = productNamesById.get(String(id)) ?? `Product #${String(id)}`;
+      sections.push(`${label}: ${formattedReviews.join(" | ")}`);
+    }
+  }
+
+  if (sections.length === 0) {
+    return "No customer reviews were found for the matching products.";
+  }
+
+  return `Customer reviews for ${sections.length} product(s): ${sections.join(" — ")}.`;
+}
+
 export function createStoreMockModel(): LanguageModel {
   return new MockLanguageModelV3({
     provider: "talvy-mock",
@@ -289,6 +361,7 @@ export function createStoreMockModel(): LanguageModel {
       );
       const isCartIntent = /\bcart\b/iu.test(intent);
       const isOrderIntent = /\borders?\b/iu.test(intent);
+      const isReviewIntent = /\breviews?\b/iu.test(intent);
 
       if (isCheckoutIntent) {
         const cartSelectResult = toolResults.find(
@@ -357,6 +430,49 @@ export function createStoreMockModel(): LanguageModel {
         }
         const rows = extractCardRows(orderSelectResult.payload);
         return makeTextStream(summarizeOrders(rows));
+      }
+
+      if (isReviewIntent) {
+        const productSelectResult = toolResults.find(
+          (entry) => entry.toolName === "products_select",
+        );
+        if (productSelectResult === undefined) {
+          const category = detectRequestedCategory(intent);
+          return makeToolCallStream(
+            "products_select",
+            category !== undefined ? { category, limit: 8 } : { limit: 8 },
+          );
+        }
+
+        const productExpandResult = toolResults.find(
+          (entry) => entry.toolName === "products_expand",
+        );
+        if (productExpandResult === undefined) {
+          const ref = extractRef(productSelectResult.payload);
+          if (ref !== undefined) {
+            return makeToolCallStream("products_expand", {
+              ref,
+              relations: ["reviews"],
+              limitPerParent: 3,
+            });
+          }
+          const ids = extractIds(productSelectResult.payload);
+          if (ids.length === 0) {
+            return makeTextStream(
+              "No matching products were found to load reviews for.",
+            );
+          }
+          return makeToolCallStream("products_expand", {
+            ids,
+            relations: ["reviews"],
+            limitPerParent: 3,
+          });
+        }
+
+        const productRows = extractCardRows(productSelectResult.payload);
+        return makeTextStream(
+          summarizeProductReviews(productRows, productExpandResult.payload),
+        );
       }
 
       const productSelectResult = toolResults.find(

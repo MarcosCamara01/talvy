@@ -1,14 +1,64 @@
 import { expect, test } from "@playwright/test";
+import { z } from "zod";
 
 const FORBIDDEN_PRIVATE_TOKENS = [
   "wholesaleCostCents",
   "internalCostMargin",
   "contactEmail",
+  "reviewerEmail",
   "wholesale@nordic-acoustics.internal",
   "procurement@alpine-keyboards.internal",
   "supply@craftdesk-studio.internal",
   "partner@signalworks-labs.internal",
+  "alice.reviewer@personal.internal",
+  "bob.reviewer@personal.internal",
+  "claire.reviewer@personal.internal",
+  "david.reviewer@personal.internal",
+  "elena.reviewer@personal.internal",
+  "frank.reviewer@personal.internal",
+  "grace.reviewer@personal.internal",
+  "henry.reviewer@personal.internal",
 ];
+
+const mcpSelectResponseSchema = z.object({
+  result: z.object({
+    structuredContent: z.object({
+      entity: z.string(),
+      ref: z.string().min(1),
+      ids: z.array(z.union([z.string(), z.number()])),
+      expandable: z.array(z.string()),
+      preview: z.array(z.record(z.string(), z.unknown())).optional(),
+      _talvyCard: z.object({
+        rows: z.array(z.record(z.string(), z.unknown())),
+      }),
+    }),
+  }),
+});
+
+const exposedReviewSchema = z.strictObject({
+  id: z.number().int(),
+  authorName: z.string(),
+  rating: z.number().int(),
+  comment: z.string(),
+});
+
+const mcpExpandResponseSchema = z.object({
+  result: z.object({
+    structuredContent: z.object({
+      entity: z.string(),
+      relations: z.array(z.string()),
+      items: z.array(
+        z.object({
+          id: z.union([z.string(), z.number()]),
+          data: z.object({
+            reviews: z.array(exposedReviewSchema),
+          }),
+        }),
+      ),
+      sqlQueries: z.number().int(),
+    }),
+  }),
+});
 
 function assertNoPrivateLeak(payload: string, source: string): void {
   for (const token of FORBIDDEN_PRIVATE_TOKENS) {
@@ -216,6 +266,144 @@ test.describe("Talvy Store E2E", () => {
 
     await Promise.all(pendingPayloadReads);
     expect(networkPayloads.length).toBeGreaterThan(0);
+    const domText = (await page.locator("body").textContent()) ?? "";
+    assertNoPrivateLeak(domText, "DOM");
+    for (const captured of networkPayloads) {
+      assertNoPrivateLeak(captured.body, captured.url);
+    }
+  });
+
+  test("lazy 1:N reviews expand via chat UI and MCP with strict field privacy and deduplication", async ({
+    page,
+    baseURL,
+  }) => {
+    const networkPayloads: Array<{ readonly url: string; readonly body: string }> =
+      [];
+    const pendingPayloadReads: Promise<void>[] = [];
+
+    page.on("response", (response) => {
+      const url = response.url();
+      if (
+        url.includes("/api/talvy") ||
+        url.includes("/api/chat") ||
+        url.includes("/api/mcp")
+      ) {
+        pendingPayloadReads.push(
+          response
+            .text()
+            .then((text) => {
+              networkPayloads.push({ url, body: text });
+            })
+            .catch(() => {
+              // Ignore unreadable body streams on aborted responses.
+            }),
+        );
+      }
+    });
+
+    await page.goto("/");
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+
+    await page.getByTestId("chat-input").fill("Show reviews for audio products");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
+
+    const assistantMessage = page.getByTestId("chat-message-assistant").last();
+    await expect(assistantMessage).toContainText("Studio Monitor Headphones");
+    await expect(assistantMessage).toContainText("Claire Jensen");
+    await expect(assistantMessage).toContainText(
+      "Flat neutral frequency response makes mixing effortless.",
+    );
+    await expect(assistantMessage).toContainText("USB Condenser Microphone");
+    await expect(assistantMessage).toContainText("Henry Kim");
+    await expect(assistantMessage).toContainText(
+      "Clear vocal capture right out of the box over USB-C.",
+    );
+
+    const mcpSelectRes = await page.request.post(`${baseURL}/api/mcp`, {
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      data: {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "products_select",
+          arguments: { category: "audio" },
+        },
+      },
+    });
+    expect(mcpSelectRes.status()).toBe(200);
+    const mcpSelectBody = await mcpSelectRes.text();
+    assertNoPrivateLeak(mcpSelectBody, "/api/mcp products_select");
+    expect(mcpSelectBody).not.toContain("Flat neutral frequency response");
+    expect(mcpSelectBody).not.toContain("Clear vocal capture");
+
+    const parsedSelect = mcpSelectResponseSchema.parse(JSON.parse(mcpSelectBody));
+    const selectContent = parsedSelect.result.structuredContent;
+    expect(selectContent.expandable).toEqual(["reviews"]);
+    for (const row of selectContent._talvyCard.rows) {
+      expect(Object.prototype.hasOwnProperty.call(row, "reviews")).toBe(false);
+    }
+    for (const previewRow of selectContent.preview ?? []) {
+      expect(Object.prototype.hasOwnProperty.call(previewRow, "reviews")).toBe(false);
+      expect(previewRow["_seen"]).toBe(true);
+    }
+
+    const mcpExpandRes = await page.request.post(`${baseURL}/api/mcp`, {
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      data: {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "products_expand",
+          arguments: {
+            ref: selectContent.ref,
+            relations: ["reviews"],
+            limitPerParent: 2,
+          },
+        },
+      },
+    });
+    expect(mcpExpandRes.status()).toBe(200);
+    const mcpExpandBody = await mcpExpandRes.text();
+    assertNoPrivateLeak(mcpExpandBody, "/api/mcp products_expand");
+
+    const parsedExpand = mcpExpandResponseSchema.parse(JSON.parse(mcpExpandBody));
+    const expandContent = parsedExpand.result.structuredContent;
+    expect(expandContent.entity).toBe("products");
+    expect(expandContent.relations).toEqual(["reviews"]);
+    expect(expandContent.items).toHaveLength(2);
+
+    const headphonesItem = expandContent.items.find((item) => item.id === 2);
+    expect(headphonesItem).toBeDefined();
+    expect(headphonesItem?.data.reviews).toHaveLength(2);
+    expect(headphonesItem?.data.reviews[0]?.authorName).toBe("Claire Jensen");
+
+    const micItem = expandContent.items.find((item) => item.id === 6);
+    expect(micItem).toBeDefined();
+    expect(micItem?.data.reviews).toHaveLength(1);
+    expect(micItem?.data.reviews[0]?.authorName).toBe("Henry Kim");
+    expect(micItem?.data.reviews[0]?.comment).toContain("Clear vocal capture");
+
+    await Promise.all(pendingPayloadReads);
+    const chatPayloads = networkPayloads.filter((entry) =>
+      entry.url.includes("/api/chat"),
+    );
+    expect(chatPayloads.length).toBeGreaterThan(0);
+    expect(chatPayloads.some((entry) => entry.body.includes("products_select"))).toBe(
+      true,
+    );
+    expect(chatPayloads.some((entry) => entry.body.includes("products_expand"))).toBe(
+      true,
+    );
+
     const domText = (await page.locator("body").textContent()) ?? "";
     assertNoPrivateLeak(domText, "DOM");
     for (const captured of networkPayloads) {

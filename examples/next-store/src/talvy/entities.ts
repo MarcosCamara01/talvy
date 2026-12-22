@@ -6,13 +6,27 @@ import {
 } from "@talvy/drizzle";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { cartItems, favorites, orders, products, suppliers } from "../db/schema";
+import {
+  cartItems,
+  favorites,
+  orders,
+  products,
+  reviews,
+  suppliers,
+} from "../db/schema";
 
 const supplierRelationSchema = z.object({
   id: z.number().int(),
   name: z.string(),
   country: z.string(),
   rating: z.number(),
+});
+
+const reviewRelationSchema = z.object({
+  id: z.number().int(),
+  authorName: z.string(),
+  rating: z.number().int(),
+  comment: z.string(),
 });
 
 const productRowSchema = z.object({
@@ -23,6 +37,7 @@ const productRowSchema = z.object({
   priceCents: z.number().int(),
   stock: z.number().int(),
   supplier: supplierRelationSchema,
+  reviews: z.array(reviewRelationSchema).optional(),
 });
 
 const cartItemRowSchema = z.object({
@@ -61,6 +76,15 @@ export function createStoreEntities(
         targetKey: "id",
         join: "inner",
         expose: ["id", "name", "country", "rating"],
+      },
+      reviews: {
+        table: reviews,
+        localKey: "id",
+        targetKey: "productId",
+        cardinality: "many",
+        lazy: true,
+        maxItemsPerParent: 5,
+        expose: ["id", "authorName", "rating", "comment"],
       },
     },
     defaultOrderBy: { field: "priceCents", direction: "asc" },

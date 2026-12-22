@@ -92,6 +92,10 @@ async function initStoreRuntime(): Promise<StoreRuntimeHandle> {
   const runtime = createTalvyRuntime<TalvyContext>({
     entities,
     store,
+    optimization: {
+      maxResponseTokens: 1200,
+      deduplicate: true,
+    },
   });
 
   return {

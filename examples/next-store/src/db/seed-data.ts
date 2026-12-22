@@ -1,5 +1,5 @@
 import type { DrizzleSqliteDb } from "@talvy/drizzle";
-import { products, suppliers } from "./schema";
+import { products, reviews, suppliers } from "./schema";
 
 export interface SeedSupplier {
   readonly id: number;
@@ -19,6 +19,16 @@ export interface SeedProduct {
   readonly stock: number;
   readonly supplierId: number;
   readonly wholesaleCostCents: number;
+}
+
+export interface SeedReview {
+  readonly id: number;
+  readonly productId: number;
+  readonly authorName: string;
+  readonly rating: number;
+  readonly comment: string;
+  readonly reviewerEmail: string;
+  readonly createdAt: number;
 }
 
 export const SEED_SUPPLIERS: readonly SeedSupplier[] = [
@@ -139,23 +149,113 @@ export const SEED_PRODUCTS: readonly SeedProduct[] = [
   },
 ];
 
+export const SEED_REVIEWS: readonly SeedReview[] = [
+  {
+    id: 1,
+    productId: 1,
+    authorName: "Alice Carter",
+    rating: 5,
+    comment: "Split layout eliminated wrist strain within the first week.",
+    reviewerEmail: "alice.reviewer@personal.internal",
+    createdAt: 1735689600000,
+  },
+  {
+    id: 2,
+    productId: 1,
+    authorName: "Bob Morales",
+    rating: 4,
+    comment: "Tenting kit is rock solid and the keycaps feel crisp.",
+    reviewerEmail: "bob.reviewer@personal.internal",
+    createdAt: 1735776000000,
+  },
+  {
+    id: 3,
+    productId: 2,
+    authorName: "Claire Jensen",
+    rating: 5,
+    comment: "Flat neutral frequency response makes mixing effortless.",
+    reviewerEmail: "claire.reviewer@personal.internal",
+    createdAt: 1735862400000,
+  },
+  {
+    id: 4,
+    productId: 2,
+    authorName: "David Park",
+    rating: 5,
+    comment: "Plush ear pads stay comfortable through eight-hour editing sessions.",
+    reviewerEmail: "david.reviewer@personal.internal",
+    createdAt: 1735948800000,
+  },
+  {
+    id: 5,
+    productId: 2,
+    authorName: "Elena Vance",
+    rating: 4,
+    comment: "Detailed mids and clean isolation with zero clamp fatigue.",
+    reviewerEmail: "elena.reviewer@personal.internal",
+    createdAt: 1736035200000,
+  },
+  {
+    id: 6,
+    productId: 3,
+    authorName: "Frank Lindholm",
+    rating: 5,
+    comment: "Solid walnut top and whisper-quiet dual motors.",
+    reviewerEmail: "frank.reviewer@personal.internal",
+    createdAt: 1736121600000,
+  },
+  {
+    id: 7,
+    productId: 5,
+    authorName: "Grace Okafor",
+    rating: 4,
+    comment: "Snappy low-profile switches that travel easily in a backpack.",
+    reviewerEmail: "grace.reviewer@personal.internal",
+    createdAt: 1736208000000,
+  },
+  {
+    id: 8,
+    productId: 6,
+    authorName: "Henry Kim",
+    rating: 5,
+    comment: "Clear vocal capture right out of the box over USB-C.",
+    reviewerEmail: "henry.reviewer@personal.internal",
+    createdAt: 1736294400000,
+  },
+];
+
 export async function seedStoreIfEmpty(db: DrizzleSqliteDb): Promise<boolean> {
-  const existing = await db
+  let seeded = false;
+
+  const existingSuppliers = await db
     .select({ id: suppliers.id })
     .from(suppliers)
     .limit(1);
 
-  if (existing.length > 0) {
-    return false;
+  if (existingSuppliers.length === 0) {
+    for (const supplier of SEED_SUPPLIERS) {
+      await db.insert(suppliers).values(supplier).onConflictDoNothing();
+    }
+
+    for (const product of SEED_PRODUCTS) {
+      await db.insert(products).values(product).onConflictDoNothing();
+    }
+
+    seeded = true;
   }
 
-  for (const supplier of SEED_SUPPLIERS) {
-    await db.insert(suppliers).values(supplier).onConflictDoNothing();
+  const existingReviews = await db
+    .select({ id: reviews.id })
+    .from(reviews)
+    .limit(1);
+
+  if (existingReviews.length === 0) {
+    for (const review of SEED_REVIEWS) {
+      await db.insert(reviews).values(review).onConflictDoNothing();
+    }
+
+    seeded = true;
   }
 
-  for (const product of SEED_PRODUCTS) {
-    await db.insert(products).values(product).onConflictDoNothing();
-  }
-
-  return true;
+  return seeded;
 }
