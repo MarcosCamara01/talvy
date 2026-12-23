@@ -1,0 +1,382 @@
+import { PGlite } from "@electric-sql/pglite";
+import { createClient, type InValue } from "@libsql/client";
+import { eq, sql } from "drizzle-orm";
+import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
+import { int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
+import { integer as pgInteger, pgTable, text as pgText } from "drizzle-orm/pg-core";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { type AnyCompiledEntity, type TalvyContext } from "@talvy/core";
+import { drizzleEntity } from "../src/index.js";
+import { createDrizzleMysqlEntity } from "../src/mysql.js";
+import { createDrizzlePgEntity } from "../src/pg.js";
+import { createMockMysqlDb } from "./helpers/mock-mysql.js";
+
+const acme: TalvyContext = {
+  tenantId: "acme",
+  userId: "alice",
+  sessionId: "s1",
+  roles: ["buyer"],
+};
+
+const DDL = [
+  "CREATE TABLE suppliers (id INTEGER PRIMARY KEY, tenant_id VARCHAR(32) NOT NULL, name VARCHAR(64) NOT NULL, country VARCHAR(64) NOT NULL)",
+  "CREATE TABLE products (id INTEGER PRIMARY KEY, tenant_id VARCHAR(32) NOT NULL, name VARCHAR(64) NOT NULL, category VARCHAR(32) NOT NULL, price_cents INTEGER NOT NULL, stock INTEGER NOT NULL, supplier_id INTEGER NOT NULL)",
+  "CREATE TABLE reviews (id INTEGER PRIMARY KEY, tenant_id VARCHAR(32) NOT NULL, product_id INTEGER NOT NULL, author_name VARCHAR(64) NOT NULL, rating INTEGER NOT NULL, comment VARCHAR(128) NOT NULL)",
+];
+
+const SEED = [
+  "INSERT INTO suppliers (id, tenant_id, name, country) VALUES (1, 'acme', 'Nordlys', 'Norway'), (2, 'acme', 'Meridian', 'Switzerland')",
+  "INSERT INTO products (id, tenant_id, name, category, price_cents, stock, supplier_id) VALUES (1, 'acme', 'Aria Speaker', 'audio', 5895, 10, 1), (2, 'acme', 'Drift Speaker', 'audio', 4900, 0, 1), (3, 'acme', 'Ember Keyboard', 'keyboards', 10050, 5, 2), (4, 'globex', 'Secret Unit', 'audio', 1000, 99, 1)",
+  "INSERT INTO reviews (id, tenant_id, product_id, author_name, rating, comment) VALUES (1, 'acme', 3, 'Yusuf', 5, 'Solid'), (2, 'acme', 3, 'Amara', 4, 'Nice'), (3, 'globex', 3, 'Leak', 1, 'Hidden')",
+];
+
+const productSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  category: z.enum(["audio", "keyboards"]),
+  stock: z.number().int(),
+  supplier: z.object({ id: z.number().int(), name: z.string(), country: z.string() }),
+  reviews: z.array(
+    z.object({ id: z.number().int(), authorName: z.string(), rating: z.number().int(), comment: z.string() }),
+  ),
+});
+
+const computedConfig = {
+  priceUsd: {
+    schema: z.number(),
+    from: ["priceCents"],
+    compute: (row: Readonly<Record<string, unknown>>) => Number(row["priceCents"]) / 100,
+    mapFilter: {
+      column: "priceCents",
+      toSourceValue: (usd: unknown) => Math.round(Number(usd) * 100),
+      fromAggregate: (cents: number) => Math.round(cents) / 100,
+    },
+  },
+} as const;
+
+async function openSqliteFixture() {
+  const suppliers = sqliteTable("suppliers", {
+    id: integer("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    country: text("country").notNull(),
+  });
+  const products = sqliteTable("products", {
+    id: integer("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    name: text("name").notNull(),
+    category: text("category").notNull(),
+    priceCents: integer("price_cents").notNull(),
+    stock: integer("stock").notNull(),
+    supplierId: integer("supplier_id").notNull(),
+  });
+  const reviews = sqliteTable("reviews", {
+    id: integer("id").primaryKey(),
+    tenantId: text("tenant_id").notNull(),
+    productId: integer("product_id").notNull(),
+    authorName: text("author_name").notNull(),
+    rating: integer("rating").notNull(),
+    comment: text("comment").notNull(),
+  });
+
+  const client = createClient({ url: ":memory:" });
+  await client.executeMultiple([...DDL, ...SEED].join(";\n"));
+  const log: string[] = [];
+  const db = drizzleLibsql(client, { logger: { logQuery: (q) => void log.push(q) } });
+  const entity: AnyCompiledEntity<TalvyContext> = drizzleEntity({
+    name: "products",
+    db,
+    table: products,
+    schema: productSchema,
+    expose: ["id", "name", "category", "stock"],
+    computed: computedConfig,
+    scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    relations: {
+      supplier: {
+        table: suppliers,
+        localKey: "supplierId",
+        join: "inner",
+        expose: ["id", "name", "country"],
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      },
+      reviews: {
+        table: reviews,
+        localKey: "id",
+        targetKey: "productId",
+        cardinality: "many",
+        lazy: true,
+        expose: ["id", "authorName", "rating", "comment"],
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      },
+    },
+  });
+  return { entity, log, close: () => client.close() };
+}
+
+async function openPgFixture() {
+  const suppliers = pgTable("suppliers", {
+    id: pgInteger("id").primaryKey(),
+    tenantId: pgText("tenant_id").notNull(),
+    name: pgText("name").notNull(),
+    country: pgText("country").notNull(),
+  });
+  const products = pgTable("products", {
+    id: pgInteger("id").primaryKey(),
+    tenantId: pgText("tenant_id").notNull(),
+    name: pgText("name").notNull(),
+    category: pgText("category").notNull(),
+    priceCents: pgInteger("price_cents").notNull(),
+    stock: pgInteger("stock").notNull(),
+    supplierId: pgInteger("supplier_id").notNull(),
+  });
+  const reviews = pgTable("reviews", {
+    id: pgInteger("id").primaryKey(),
+    tenantId: pgText("tenant_id").notNull(),
+    productId: pgInteger("product_id").notNull(),
+    authorName: pgText("author_name").notNull(),
+    rating: pgInteger("rating").notNull(),
+    comment: pgText("comment").notNull(),
+  });
+
+  const client = new PGlite();
+  await client.exec([...DDL, ...SEED].join(";\n"));
+  const log: string[] = [];
+  const db = drizzlePglite(client, { logger: { logQuery: (q) => void log.push(q) } });
+  const entity: AnyCompiledEntity<TalvyContext> = createDrizzlePgEntity({
+    name: "products",
+    db,
+    table: products,
+    schema: productSchema,
+    expose: ["id", "name", "category", "stock"],
+    computed: computedConfig,
+    scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    relations: {
+      supplier: {
+        table: suppliers,
+        localKey: "supplierId",
+        join: "inner",
+        expose: ["id", "name", "country"],
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      },
+      reviews: {
+        table: reviews,
+        localKey: "id",
+        targetKey: "productId",
+        cardinality: "many",
+        lazy: true,
+        expose: ["id", "authorName", "rating", "comment"],
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      },
+    },
+  });
+  return { entity, log, close: () => client.close() };
+}
+
+async function openMysqlFixture() {
+  const suppliers = mysqlTable("suppliers", {
+    id: int("id").primaryKey(),
+    tenantId: varchar("tenant_id", { length: 32 }).notNull(),
+    name: varchar("name", { length: 64 }).notNull(),
+    country: varchar("country", { length: 64 }).notNull(),
+  });
+  const products = mysqlTable("products", {
+    id: int("id").primaryKey(),
+    tenantId: varchar("tenant_id", { length: 32 }).notNull(),
+    name: varchar("name", { length: 64 }).notNull(),
+    category: varchar("category", { length: 32 }).notNull(),
+    priceCents: int("price_cents").notNull(),
+    stock: int("stock").notNull(),
+    supplierId: int("supplier_id").notNull(),
+  });
+  const reviews = mysqlTable("reviews", {
+    id: int("id").primaryKey(),
+    tenantId: varchar("tenant_id", { length: 32 }).notNull(),
+    productId: int("product_id").notNull(),
+    authorName: varchar("author_name", { length: 64 }).notNull(),
+    rating: int("rating").notNull(),
+    comment: varchar("comment", { length: 128 }).notNull(),
+  });
+
+  const client = createClient({ url: ":memory:" });
+  await client.executeMultiple([...DDL, ...SEED].join(";\n"));
+  const log: string[] = [];
+  const { db } = createMockMysqlDb(async (query, fields) => {
+    log.push(query.sql);
+    const result = await client.execute({ sql: query.sql, args: query.params as InValue[] });
+    if (fields === undefined) {
+      return [{ affectedRows: result.rowsAffected }];
+    }
+    return result.rows.map((row) =>
+      Object.fromEntries(fields.map((field, index) => [field.path.join("."), row[index]])),
+    );
+  });
+
+  const entity: AnyCompiledEntity<TalvyContext> = createDrizzleMysqlEntity({
+    name: "products",
+    db,
+    table: products,
+    schema: productSchema,
+    expose: ["id", "name", "category", "stock"],
+    computed: computedConfig,
+    scope: (ctx, t) => sql`${t.tenantId} = ${ctx.tenantId}`,
+    relations: {
+      supplier: {
+        table: suppliers,
+        localKey: "supplierId",
+        join: "inner",
+        expose: ["id", "name", "country"],
+        scope: (ctx, t) => sql`${t.tenantId} = ${ctx.tenantId}`,
+      },
+      reviews: {
+        table: reviews,
+        localKey: "id",
+        targetKey: "productId",
+        cardinality: "many",
+        lazy: true,
+        expose: ["id", "authorName", "rating", "comment"],
+        scope: (ctx, t) => sql`${t.tenantId} = ${ctx.tenantId}`,
+      },
+    },
+  });
+  return { entity, log, close: () => client.close() };
+}
+
+describe.each([
+  { dialect: "sqlite", open: openSqliteFixture },
+  { dialect: "postgresql", open: openPgFixture },
+  { dialect: "mysql", open: openMysqlFixture },
+])("Drizzle $dialect projection, computed pushdown, and operators", ({ open }) => {
+  let fixture: Awaited<ReturnType<typeof openSqliteFixture>>;
+
+  beforeAll(async () => {
+    fixture = await open();
+  });
+  beforeEach(() => {
+    fixture.log.length = 0;
+  });
+  afterAll(async () => {
+    await fixture.close();
+  });
+
+  it("pushes column projection into SQL and skips unrequested eager JOINs", async () => {
+    const parsed = fixture.entity.parseFilter({
+      where: { category: "audio", stock: { gt: 0 }, priceUsd: { lt: 100 } },
+      fields: ["name", "priceUsd"],
+      orderBy: "priceUsd:asc",
+      limit: 5,
+    });
+    const result = await fixture.entity.adapter.select({
+      ctx: acme,
+      filters: parsed.filters,
+      ...(parsed.conditions !== undefined ? { conditions: parsed.conditions } : {}),
+      ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
+      orderBy: parsed.orderBy,
+      limit: parsed.limit,
+      offset: parsed.offset,
+      aggregate: parsed.aggregate,
+    });
+
+    expect(result.ids).toEqual([1]);
+    expect(result.rows).toEqual([{ name: "Aria Speaker", priceUsd: 58.95 }]);
+    expect(fixture.log).toHaveLength(1);
+    const selectSql = fixture.log[0] ?? "";
+    expect(selectSql).not.toMatch(/join/i);
+    expect(selectSql).not.toMatch(/__b_category|__b_stock/);
+    expect(selectSql).toMatch(/price_cents/);
+  });
+
+  it("joins and selects only requested relation columns when dot-paths are projected", async () => {
+    const parsed = fixture.entity.parseFilter({
+      where: { name: { in: ["Aria Speaker", "Ember Keyboard"] } },
+      fields: ["name", "supplier.name"],
+      orderBy: "priceUsd:desc",
+    });
+    const result = await fixture.entity.adapter.select({
+      ctx: acme,
+      filters: parsed.filters,
+      ...(parsed.conditions !== undefined ? { conditions: parsed.conditions } : {}),
+      ...(parsed.fields !== undefined ? { fields: parsed.fields } : {}),
+      orderBy: parsed.orderBy,
+      limit: parsed.limit,
+      offset: parsed.offset,
+      aggregate: parsed.aggregate,
+    });
+
+    expect(result.ids).toEqual([3, 1]);
+    expect(result.rows).toEqual([
+      { name: "Ember Keyboard", supplier: { name: "Meridian" } },
+      { name: "Aria Speaker", supplier: { name: "Nordlys" } },
+    ]);
+    const selectSql = fixture.log[0] ?? "";
+    expect(selectSql).toMatch(/join/i);
+    expect(selectSql).not.toMatch(/__r_supplier__country/);
+  });
+
+  it("handles empty in:[] safely and maps SQL aggregates for computed fields", async () => {
+    const emptyQuery = fixture.entity.parseFilter({
+      where: { id: { in: [] } },
+      fields: ["name"],
+    });
+    const emptyResult = await fixture.entity.adapter.select({
+      ctx: acme,
+      filters: emptyQuery.filters,
+      ...(emptyQuery.conditions !== undefined ? { conditions: emptyQuery.conditions } : {}),
+      ...(emptyQuery.fields !== undefined ? { fields: emptyQuery.fields } : {}),
+      orderBy: emptyQuery.orderBy,
+      limit: emptyQuery.limit,
+      offset: emptyQuery.offset,
+      aggregate: emptyQuery.aggregate,
+    });
+    expect(emptyResult.rows).toEqual([]);
+    expect(emptyResult.ids).toEqual([]);
+
+    const sumQuery = fixture.entity.parseFilter({
+      where: { stock: { gt: 0 } },
+      fields: ["name", "priceUsd"],
+      aggregate: "sum_priceUsd",
+    });
+    const sumResult = await fixture.entity.adapter.select({
+      ctx: acme,
+      filters: sumQuery.filters,
+      ...(sumQuery.conditions !== undefined ? { conditions: sumQuery.conditions } : {}),
+      ...(sumQuery.fields !== undefined ? { fields: sumQuery.fields } : {}),
+      orderBy: sumQuery.orderBy,
+      limit: sumQuery.limit,
+      offset: sumQuery.offset,
+      aggregate: sumQuery.aggregate,
+    });
+    expect(sumResult.total).toBe(159.45);
+  });
+
+  it("projects requested relationFields during expand and keeps loadByIds full with computed fields", async () => {
+    const expanded = await fixture.entity.adapter.expand?.({
+      ctx: acme,
+      parentIds: [3],
+      relations: ["reviews"],
+      relationFields: { reviews: ["authorName", "rating"] },
+    });
+    expect(expanded?.expandedByParentId["3"]).toEqual({
+      reviews: [
+        { authorName: "Yusuf", rating: 5 },
+        { authorName: "Amara", rating: 4 },
+      ],
+    });
+    const expandSql = fixture.log[0] ?? "";
+    expect(expandSql).not.toMatch(/comment/i);
+
+    const loaded = await fixture.entity.adapter.loadByIds({ ctx: acme, ids: [1] });
+    expect(loaded).toEqual([
+      {
+        id: 1,
+        name: "Aria Speaker",
+        category: "audio",
+        stock: 10,
+        priceUsd: 58.95,
+        supplier: { id: 1, name: "Nordlys", country: "Norway" },
+      },
+    ]);
+  });
+});

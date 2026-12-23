@@ -29,9 +29,17 @@ export type ExecutionActor = "agent" | "human";
 
 export const executionActorSchema = z.enum(["agent", "human"]);
 
-export type FilterOperator = "eq" | "gte" | "lte" | "contains";
+export type FilterOperator = "eq" | "gt" | "gte" | "lt" | "lte" | "contains" | "in";
 
-export const filterOperatorSchema = z.enum(["eq", "gte", "lte", "contains"]);
+export const filterOperatorSchema = z.enum([
+  "eq",
+  "gt",
+  "gte",
+  "lt",
+  "lte",
+  "contains",
+  "in",
+]);
 
 export type FieldKind = "string" | "number" | "integer" | "boolean";
 

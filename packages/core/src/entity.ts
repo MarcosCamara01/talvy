@@ -15,11 +15,22 @@ import {
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate"]);
+const QUERY_OPTION_KEYS = new Set([
+  "where",
+  "fields",
+  "include",
+  "limitPerParent",
+  "orderBy",
+  "limit",
+  "offset",
+  "aggregate",
+]);
 const RESERVED_OPTIONS = [...RESERVED_FILTER_KEYS].join(", ");
 const DEFAULT_MAX_ROWS = 100;
 const DEFAULT_LIMIT_CAP = 20;
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
+const MAX_IN_FILTER_VALUES = 200;
 
 export type OrderDirection = "asc" | "desc";
 
@@ -30,13 +41,52 @@ export interface OrderBySpec {
   readonly direction: OrderDirection;
 }
 
+export interface ComputedFieldFilterMapping {
+  /** Base table column used to push WHERE, ORDER BY, and SQL aggregates down to the database. */
+  readonly column: string;
+  /** Converts a filter value in derived units to the underlying column's units. */
+  readonly toSourceValue: (value: unknown, operator: FilterOperator) => unknown;
+  /** Optional reverse conversion for SQL aggregate outputs (sum/avg/min/max). */
+  readonly fromAggregate?: (
+    value: number,
+    kind: Exclude<AggregateSpec["kind"], "count">,
+  ) => number;
+  /** True (default) if the derived field increases monotonically with the source column; false if inverted. */
+  readonly ascending?: boolean;
+}
+
+export interface ComputedFieldConfig<
+  TRaw extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>,
+  TValue = unknown,
+> {
+  readonly schema: z.ZodType<TValue>;
+  /** Base table columns required to compute this derived field. */
+  readonly from: readonly string[];
+  readonly compute: (source: TRaw) => TValue;
+  /** Optional SQL pushdown mapping onto a single base column for filtering, sorting, and aggregates. */
+  readonly mapFilter?: ComputedFieldFilterMapping;
+}
+
+export interface CompiledComputedField {
+  readonly name: string;
+  readonly from: readonly string[];
+  readonly kind: FieldKind;
+  readonly schema: z.ZodType;
+  readonly enumValues?: readonly (string | number | boolean)[];
+  readonly compute: (source: Readonly<Record<string, unknown>>) => unknown;
+  readonly mapFilter?: ComputedFieldFilterMapping;
+}
+
 export interface FieldMetadata {
   readonly path: string;
   readonly column: string;
   readonly relationName: string | null;
   readonly kind: FieldKind;
   readonly allowedOps: readonly FilterOperator[];
+  readonly whereOps: readonly FilterOperator[];
   readonly schema: z.ZodType;
+  readonly enumValues?: readonly (string | number | boolean)[];
+  readonly computed?: boolean;
 }
 
 export interface FilterRule {
@@ -48,8 +98,25 @@ export interface FilterRule {
   readonly kind: FieldKind;
 }
 
+export interface ParsedFilterCondition {
+  readonly path: string;
+  readonly column: string;
+  readonly relationName: string | null;
+  readonly operator: FilterOperator;
+  readonly kind: FieldKind;
+  readonly value: unknown;
+  /** Present when a computed field pushes down to an underlying base column. */
+  readonly sourceColumn?: string;
+  readonly sourceValue?: unknown;
+}
+
 export interface ParsedFilterQuery {
   readonly filters: Readonly<Record<string, unknown>>;
+  readonly conditions?: readonly ParsedFilterCondition[];
+  readonly fields?: readonly string[];
+  readonly include?: readonly string[];
+  readonly relationFields?: Readonly<Record<string, readonly string[]>>;
+  readonly limitPerParent?: number;
   readonly orderBy: OrderBySpec;
   readonly limit: number;
   readonly offset: number;
@@ -57,14 +124,19 @@ export interface ParsedFilterQuery {
   readonly aggregateName: string;
 }
 
-export interface EntitySelectInput {
+export interface EntitySelectInput<TTx = unknown> {
   readonly ctx: TalvyContext;
   readonly filters: Readonly<Record<string, unknown>>;
+  readonly conditions?: readonly ParsedFilterCondition[];
+  /** Optional subset of exposed field paths (base, computed, or one-relation dot-paths) to project in SQL. */
+  readonly fields?: readonly string[];
   readonly orderBy: OrderBySpec;
   readonly limit: number;
   /** Matching rows to skip. The runtime always sends it, and a missing value means 0. */
   readonly offset?: number;
   readonly aggregate: AggregateSpec;
+  /** Optional transaction handle so compound operations can re-verify predicates atomically. */
+  readonly tx?: TTx;
 }
 
 export interface EntitySelectResult<TRow> {
@@ -92,6 +164,8 @@ export interface EntityExpandInput {
   readonly parentIds: readonly EntityId[];
   readonly relations: readonly string[];
   readonly limitPerParent?: number;
+  /** Optional per-relation projected column allowlist (subset of each relation's expose list). */
+  readonly relationFields?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface EntityExpandResult {
@@ -100,7 +174,7 @@ export interface EntityExpandResult {
 }
 
 export interface EntityAdapter<TRow, TTx = unknown> {
-  select(input: EntitySelectInput): Promise<EntitySelectResult<TRow>>;
+  select(input: EntitySelectInput<TTx>): Promise<EntitySelectResult<TRow>>;
   loadByIds(input: EntityLoadByIdsInput<TTx>): Promise<readonly TRow[]>;
   transaction<TResult>(fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
   expand?(input: EntityExpandInput): Promise<EntityExpandResult>;
@@ -301,6 +375,7 @@ export interface EntityConfig<
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
+  readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, RelationExposeConfig>>;
   readonly adapter: EntityAdapter<TRow, TTx>;
   readonly actions?: Readonly<Record<string, ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
@@ -326,6 +401,7 @@ export interface CompiledEntity<
   readonly key: string;
   readonly keyKind: "string" | "number" | "integer";
   readonly expose: readonly string[];
+  readonly computedFields: Readonly<Record<string, CompiledComputedField>>;
   readonly relations: Readonly<Record<string, readonly string[]>>;
   readonly relationMeta: Readonly<Record<string, CompiledRelationMetadata>>;
   readonly lazyRelationNames: readonly string[];
@@ -350,10 +426,13 @@ export interface CompiledEntity<
   ) => Readonly<Record<string, unknown>>;
   readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
   parseRow(raw: unknown): Record<string, unknown>;
+  parseProjectedRow(raw: unknown, fields: readonly string[]): Record<string, unknown>;
   parseExpandedRelation(
     relationName: string,
     raw: unknown,
+    fields?: readonly string[],
   ): Record<string, unknown> | readonly Record<string, unknown>[] | null;
+  parseWhere(where: unknown): readonly ParsedFilterCondition[];
   parseFilter(input?: unknown): ParsedFilterQuery;
   parseAggregate(name?: string): AggregateSpec;
   parseOrderBy(raw?: string | OrderBySpec): OrderBySpec;
@@ -411,7 +490,16 @@ function unwrapSchema(schema: z.core.$ZodType, fieldPath: string): UnwrapResult 
   };
 }
 
-function inferFieldKind(unwrapped: z.ZodType, fieldPath: string): FieldKind {
+interface InferredFieldInfo {
+  readonly kind: FieldKind;
+  readonly enumValues?: readonly (string | number | boolean)[];
+}
+
+function isScalarEnumValue(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+function inferFieldInfo(unwrapped: z.ZodType, fieldPath: string): InferredFieldInfo {
   let jsonSchema: Record<string, unknown>;
   try {
     jsonSchema = z.toJSONSchema(unwrapped);
@@ -421,6 +509,17 @@ function inferFieldKind(unwrapped: z.ZodType, fieldPath: string): FieldKind {
       `Field "${fieldPath}" cannot be represented as JSON Schema`,
       { cause },
     );
+  }
+
+  let enumValues: readonly (string | number | boolean)[] | undefined;
+  const rawEnum = jsonSchema["enum"];
+  if (Array.isArray(rawEnum)) {
+    const scalars = rawEnum.filter(isScalarEnumValue);
+    if (scalars.length > 0 && scalars.length === rawEnum.filter((v) => v !== null).length) {
+      enumValues = scalars;
+    }
+  } else if ("const" in jsonSchema && isScalarEnumValue(jsonSchema["const"])) {
+    enumValues = [jsonSchema["const"]];
   }
 
   const rawType = jsonSchema["type"];
@@ -435,17 +534,28 @@ function inferFieldKind(unwrapped: z.ZodType, fieldPath: string): FieldKind {
     if (nonNullTypes.length === 1) {
       resolvedType = nonNullTypes[0];
     }
+  } else if (enumValues !== undefined && enumValues.length > 0) {
+    const first = enumValues[0];
+    if (typeof first === "string" && enumValues.every((v) => typeof v === "string")) {
+      resolvedType = "string";
+    } else if (typeof first === "boolean" && enumValues.every((v) => typeof v === "boolean")) {
+      resolvedType = "boolean";
+    } else if (typeof first === "number" && enumValues.every((v) => typeof v === "number")) {
+      resolvedType = enumValues.every((v) => typeof v === "number" && Number.isInteger(v))
+        ? "integer"
+        : "number";
+    }
   }
 
   switch (resolvedType) {
     case "string":
-      return "string";
+      return { kind: "string", ...(enumValues !== undefined ? { enumValues } : {}) };
     case "integer":
-      return "integer";
+      return { kind: "integer", ...(enumValues !== undefined ? { enumValues } : {}) };
     case "number":
-      return "number";
+      return { kind: "number", ...(enumValues !== undefined ? { enumValues } : {}) };
     case "boolean":
-      return "boolean";
+      return { kind: "boolean", ...(enumValues !== undefined ? { enumValues } : {}) };
     default:
       throw new TalvyError(
         "INVALID_ENTITY",
@@ -470,17 +580,39 @@ function defaultAllowedOpsForKind(kind: FieldKind): readonly FilterOperator[] {
   }
 }
 
+function defaultWhereOpsForKind(kind: FieldKind): readonly FilterOperator[] {
+  switch (kind) {
+    case "string":
+      return ["eq", "contains", "in"];
+    case "number":
+    case "integer":
+      return ["eq", "gt", "gte", "lt", "lte", "in"];
+    case "boolean":
+      return ["eq"];
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
 function filterParamNameForOp(path: string, op: FilterOperator): string {
   const safePath = path.replaceAll(".", "_");
   switch (op) {
     case "eq":
       return safePath;
+    case "gt":
+      return `${safePath}_gt`;
     case "gte":
       return `${safePath}_gte`;
+    case "lt":
+      return `${safePath}_lt`;
     case "lte":
       return `${safePath}_lte`;
     case "contains":
       return `${safePath}_contains`;
+    case "in":
+      return `${safePath}_in`;
     default: {
       const _exhaustive: never = op;
       return _exhaustive;
@@ -494,14 +626,55 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
       return field.schema;
     case "contains":
       return z.string().min(1);
+    case "gt":
     case "gte":
+    case "lt":
     case "lte":
       return field.kind === "integer" ? z.number().int() : z.number();
+    case "in":
+      return z.array(field.schema).max(MAX_IN_FILTER_VALUES);
     default: {
       const _exhaustive: never = op;
       return _exhaustive;
     }
   }
+}
+
+function flipComparisonOp(op: FilterOperator): FilterOperator {
+  switch (op) {
+    case "gt":
+      return "lt";
+    case "gte":
+      return "lte";
+    case "lt":
+      return "gt";
+    case "lte":
+      return "gte";
+    case "eq":
+    case "contains":
+    case "in":
+      return op;
+    default: {
+      const _exhaustive: never = op;
+      return _exhaustive;
+    }
+  }
+}
+
+function isPlainObjectRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFilterOperatorKey(key: string): key is FilterOperator {
+  return (
+    key === "eq" ||
+    key === "gt" ||
+    key === "gte" ||
+    key === "lt" ||
+    key === "lte" ||
+    key === "contains" ||
+    key === "in"
+  );
 }
 
 function toNonEmptyTuple(values: readonly string[], label: string): [string, ...string[]] {
@@ -671,20 +844,99 @@ export function defineEntity<
     }
 
     const unwrapped = unwrapSchema(rawFieldSchema, fieldName);
-    const kind = inferFieldKind(unwrapped.inner, fieldName);
+    const info = inferFieldInfo(unwrapped.inner, fieldName);
     const metadata: FieldMetadata = {
       path: fieldName,
       column: fieldName,
       relationName: null,
-      kind,
-      allowedOps: defaultAllowedOpsForKind(kind),
+      kind: info.kind,
+      allowedOps: defaultAllowedOpsForKind(info.kind),
+      whereOps: defaultWhereOpsForKind(info.kind),
       schema: unwrapped.inner,
+      ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
     };
 
     exposedBaseSet.add(fieldName);
     exposedShape[fieldName] = rawFieldSchema;
     fields[fieldName] = metadata;
     fieldList.push(metadata);
+  }
+
+  const computedFields: Record<string, CompiledComputedField> = {};
+  if (config.computed !== undefined) {
+    for (const [computedName, computedConfig] of Object.entries(config.computed)) {
+      if (!IDENTIFIER_PATTERN.test(computedName)) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" must match ${IDENTIFIER_PATTERN.source}`,
+        );
+      }
+      if (computedName === ROW_ACTIONS_KEY) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" cannot declare computed field "${ROW_ACTIONS_KEY}"`,
+        );
+      }
+      if (exposedBaseSet.has(computedName)) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" collides with an exposed base field`,
+        );
+      }
+      if (QUERY_OPTION_KEYS.has(computedName)) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" collides with a reserved query key`,
+        );
+      }
+      if (!Array.isArray(computedConfig.from) || computedConfig.from.length === 0) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" must specify a non-empty "from" column list`,
+        );
+      }
+      if (
+        computedConfig.mapFilter !== undefined &&
+        (typeof computedConfig.mapFilter.column !== "string" ||
+          computedConfig.mapFilter.column.length === 0)
+      ) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" mapFilter.column must be a non-empty string`,
+        );
+      }
+
+      const unwrapped = unwrapSchema(computedConfig.schema, computedName);
+      const info = inferFieldInfo(unwrapped.inner, computedName);
+      const isFilterable = computedConfig.mapFilter !== undefined;
+      const compiledComputed: CompiledComputedField = {
+        name: computedName,
+        from: [...computedConfig.from],
+        kind: info.kind,
+        schema: unwrapped.inner,
+        ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
+        compute: computedConfig.compute,
+        ...(computedConfig.mapFilter !== undefined
+          ? { mapFilter: computedConfig.mapFilter }
+          : {}),
+      };
+      computedFields[computedName] = compiledComputed;
+
+      const metadata: FieldMetadata = {
+        path: computedName,
+        column: computedName,
+        relationName: null,
+        kind: info.kind,
+        allowedOps: isFilterable ? defaultAllowedOpsForKind(info.kind) : [],
+        whereOps: isFilterable ? defaultWhereOpsForKind(info.kind) : [],
+        schema: unwrapped.inner,
+        ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
+        computed: true,
+      };
+      exposedShape[computedName] = computedConfig.schema;
+      fields[computedName] = metadata;
+      fieldList.push(metadata);
+    }
   }
 
   if (!exposedBaseSet.has(keyName)) {
@@ -752,10 +1004,13 @@ export function defineEntity<
         );
       }
 
-      if (exposedBaseSet.has(relationName)) {
+      if (
+        exposedBaseSet.has(relationName) ||
+        getOwnProperty(computedFields, relationName) !== undefined
+      ) {
         throw new TalvyError(
           "INVALID_ENTITY",
-          `Entity "${config.name}" relation "${relationName}" conflicts with an exposed base field`,
+          `Entity "${config.name}" relation "${relationName}" conflicts with an exposed or computed field`,
         );
       }
 
@@ -864,7 +1119,7 @@ export function defineEntity<
 
         const path = `${relationName}.${relField}`;
         const unwrappedRelField = unwrapSchema(rawRelFieldSchema, path);
-        const kind = inferFieldKind(unwrappedRelField.inner, path);
+        const info = inferFieldInfo(unwrappedRelField.inner, path);
 
         exposedRelationFields.add(relField);
         exposedRelationShape[relField] = rawRelFieldSchema;
@@ -875,9 +1130,11 @@ export function defineEntity<
             path,
             column: relField,
             relationName,
-            kind,
-            allowedOps: defaultAllowedOpsForKind(kind),
+            kind: info.kind,
+            allowedOps: defaultAllowedOpsForKind(info.kind),
+            whereOps: defaultWhereOpsForKind(info.kind),
             schema: unwrappedRelField.inner,
+            ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
           };
           fields[path] = metadata;
           fieldList.push(metadata);
@@ -915,15 +1172,23 @@ export function defineEntity<
 
   const exposedSchema = z.object(exposedShape);
 
+  const isSortableOrAggregatable = (field: FieldMetadata): boolean => {
+    if (field.computed !== true) {
+      return true;
+    }
+    return getOwnProperty(computedFields, field.path)?.mapFilter !== undefined;
+  };
+
   const defaultOrderBy: OrderBySpec = config.defaultOrderBy ?? {
     field: keyName,
     direction: "asc",
   };
 
-  if (getOwnProperty(fields, defaultOrderBy.field) === undefined) {
+  const defaultOrderField = getOwnProperty(fields, defaultOrderBy.field);
+  if (defaultOrderField === undefined || !isSortableOrAggregatable(defaultOrderField)) {
     throw new TalvyError(
       "INVALID_ENTITY",
-      `Entity "${config.name}" defaultOrderBy field "${defaultOrderBy.field}" must be an exposed field`,
+      `Entity "${config.name}" defaultOrderBy field "${defaultOrderBy.field}" must be a sortable exposed field`,
     );
   }
   if (defaultOrderBy.direction !== "asc" && defaultOrderBy.direction !== "desc") {
@@ -935,6 +1200,7 @@ export function defineEntity<
 
   const filterRules: Record<string, FilterRule> = {};
   const filterShape: Record<string, z.ZodType> = {};
+  const whereAllowedOpsByField: Record<string, readonly FilterOperator[]> = {};
 
   const configuredFilters: (readonly [FieldMetadata, readonly FilterOperator[]])[] = [];
   if (config.filters !== undefined) {
@@ -947,7 +1213,7 @@ export function defineEntity<
         );
       }
 
-      const validOps = new Set(field.allowedOps);
+      const validOps = new Set(field.whereOps);
       const seenOps = new Set<FilterOperator>();
       for (const op of ops) {
         if (!validOps.has(op)) {
@@ -966,10 +1232,16 @@ export function defineEntity<
       }
 
       configuredFilters.push([field, ops]);
+      whereAllowedOpsByField[path] = [...ops];
     }
   } else {
     for (const field of fieldList) {
-      configuredFilters.push([field, field.allowedOps]);
+      if (field.allowedOps.length > 0) {
+        configuredFilters.push([field, field.allowedOps]);
+      }
+      if (field.whereOps.length > 0) {
+        whereAllowedOpsByField[field.path] = field.whereOps;
+      }
     }
   }
 
@@ -1004,6 +1276,9 @@ export function defineEntity<
   const orderByOptions: string[] = [];
   const orderByLookup = new Map<string, OrderBySpec>();
   for (const field of fieldList) {
+    if (!isSortableOrAggregatable(field)) {
+      continue;
+    }
     const ascKey = `${field.path}:asc`;
     const descKey = `${field.path}:desc`;
     orderByOptions.push(ascKey, descKey);
@@ -1017,6 +1292,9 @@ export function defineEntity<
   const aggregateNames: string[] = ["count"];
 
   for (const field of fieldList) {
+    if (!isSortableOrAggregatable(field)) {
+      continue;
+    }
     if (field.kind === "number" || field.kind === "integer") {
       const numericKinds = ["sum", "avg", "min", "max"] as const;
       for (const aggKind of numericKinds) {
@@ -1103,9 +1381,303 @@ export function defineEntity<
     return spec;
   };
 
+  const buildCondition = (
+    field: FieldMetadata,
+    op: FilterOperator,
+    rawValue: unknown,
+  ): ParsedFilterCondition => {
+    const valueSchema = filterValueSchemaForOp(field, op);
+    const parsedVal = valueSchema.safeParse(rawValue);
+    if (!parsedVal.success) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Invalid "${op}" filter value for field "${field.path}" on entity "${config.name}"`,
+        { details: parsedVal.error.issues },
+      );
+    }
+    const value = parsedVal.data;
+    const computed = field.computed === true ? getOwnProperty(computedFields, field.path) : undefined;
+    if (computed !== undefined) {
+      const mapFilter = computed.mapFilter;
+      if (mapFilter === undefined) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Computed field "${field.path}" on entity "${config.name}" is not filterable`,
+        );
+      }
+      const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(op) : op;
+      const sourceValue =
+        op === "in" && Array.isArray(value)
+          ? value.map((item) => mapFilter.toSourceValue(item, "eq"))
+          : mapFilter.toSourceValue(value, op);
+      return {
+        path: field.path,
+        column: field.column,
+        relationName: null,
+        operator: effectiveOp,
+        kind: field.kind,
+        value,
+        sourceColumn: mapFilter.column,
+        sourceValue,
+      };
+    }
+    return {
+      path: field.path,
+      column: field.column,
+      relationName: field.relationName,
+      operator: op,
+      kind: field.kind,
+      value,
+    };
+  };
+
+  const parseWhere = (where: unknown): readonly ParsedFilterCondition[] => {
+    if (!isPlainObjectRecord(where)) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `"where" for entity "${config.name}" must be an object`,
+      );
+    }
+
+    const conditions: ParsedFilterCondition[] = [];
+    const filterablePaths = Object.keys(whereAllowedOpsByField);
+
+    for (const [fieldPath, rawSpec] of Object.entries(where)) {
+      if (rawSpec === undefined) {
+        continue;
+      }
+      const field = getOwnProperty(fields, fieldPath);
+      const allowedOps = getOwnProperty(whereAllowedOpsByField, fieldPath);
+      if (field === undefined || allowedOps === undefined || allowedOps.length === 0) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Field "${fieldPath}" cannot be filtered on entity "${config.name}"`,
+          {
+            hint:
+              filterablePaths.length > 0
+                ? `Filterable fields for "${config.name}": ${filterablePaths.join(", ")}.`
+                : `Entity "${config.name}" does not allow filtering.`,
+          },
+        );
+      }
+
+      const allowedSet = new Set(allowedOps);
+      if (isPlainObjectRecord(rawSpec)) {
+        const entries = Object.entries(rawSpec).filter(([, v]) => v !== undefined);
+        if (entries.length === 0) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Filter object for "${fieldPath}" on entity "${config.name}" must specify at least one operator`,
+            { hint: `Allowed operators for "${fieldPath}": ${allowedOps.join(", ")}.` },
+          );
+        }
+        for (const [opKey, opVal] of entries) {
+          if (!isFilterOperatorKey(opKey) || !allowedSet.has(opKey)) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Operator "${opKey}" is not allowed for field "${fieldPath}" on entity "${config.name}"`,
+              { hint: `Allowed operators for "${fieldPath}": ${allowedOps.join(", ")}.` },
+            );
+          }
+          conditions.push(buildCondition(field, opKey, opVal));
+        }
+      } else {
+        if (!allowedSet.has("eq")) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Equality filter is not allowed for field "${fieldPath}" on entity "${config.name}"`,
+            { hint: `Allowed operators for "${fieldPath}": ${allowedOps.join(", ")}.` },
+          );
+        }
+        conditions.push(buildCondition(field, "eq", rawSpec));
+      }
+    }
+
+    return conditions;
+  };
+
+  const parseRequestedFields = (
+    rawFields: unknown,
+  ): {
+    readonly baseFields: readonly string[];
+    readonly relationFields: Readonly<Record<string, readonly string[]>>;
+    readonly autoInclude: readonly string[];
+  } => {
+    if (!Array.isArray(rawFields) || rawFields.length === 0) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `"fields" for entity "${config.name}" must be a non-empty array of field names`,
+      );
+    }
+
+    const baseFields: string[] = [];
+    const seenBase = new Set<string>();
+    const relFieldSets = new Map<string, Set<string>>();
+    const relFieldLists = new Map<string, string[]>();
+    const autoInclude: string[] = [];
+    const seenAutoInclude = new Set<string>();
+    const validFieldPaths = fieldList.map((f) => f.path);
+
+    for (const entry of rawFields) {
+      if (typeof entry !== "string" || entry.length === 0) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Every entry in "fields" for entity "${config.name}" must be a non-empty string`,
+        );
+      }
+
+      if (getOwnProperty(fields, entry) !== undefined) {
+        if (seenBase.has(entry)) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Duplicate field "${entry}" in "fields" for entity "${config.name}"`,
+          );
+        }
+        seenBase.add(entry);
+        baseFields.push(entry);
+        continue;
+      }
+
+      const dotIndex = entry.indexOf(".");
+      if (dotIndex > 0) {
+        const relName = entry.slice(0, dotIndex);
+        const relCol = entry.slice(dotIndex + 1);
+        const relMeta = getOwnProperty(relationMeta, relName);
+        if (relMeta !== undefined && relMeta.lazy && relMeta.expose.includes(relCol)) {
+          let set = relFieldSets.get(relName);
+          let list = relFieldLists.get(relName);
+          if (set === undefined || list === undefined) {
+            set = new Set<string>();
+            list = [];
+            relFieldSets.set(relName, set);
+            relFieldLists.set(relName, list);
+          }
+          if (set.has(relCol)) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Duplicate field "${entry}" in "fields" for entity "${config.name}"`,
+            );
+          }
+          set.add(relCol);
+          list.push(relCol);
+          if (!seenAutoInclude.has(relName)) {
+            seenAutoInclude.add(relName);
+            autoInclude.push(relName);
+          }
+          continue;
+        }
+      }
+
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Unknown field "${entry}" in "fields" for entity "${config.name}"`,
+        { hint: `Exposed fields for "${config.name}": ${validFieldPaths.join(", ")}.` },
+      );
+    }
+
+    const relationFields: Record<string, readonly string[]> = {};
+    for (const [relName, list] of relFieldLists.entries()) {
+      relationFields[relName] = list;
+    }
+
+    return { baseFields, relationFields, autoInclude };
+  };
+
+  const parseInclude = (rawInclude: unknown): readonly string[] => {
+    if (!Array.isArray(rawInclude) || rawInclude.length === 0) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `"include" for entity "${config.name}" must be a non-empty array of lazy relation names`,
+      );
+    }
+    const result: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawInclude) {
+      if (typeof item !== "string" || item.length === 0) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Every entry in "include" for entity "${config.name}" must be a non-empty string`,
+        );
+      }
+      if (seen.has(item)) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Duplicate relation "${item}" in "include" for entity "${config.name}"`,
+        );
+      }
+      const meta = getOwnProperty(relationMeta, item);
+      if (meta === undefined || !meta.lazy) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Relation "${item}" is not a declared lazy relation on entity "${config.name}"`,
+          {
+            hint:
+              lazyRelationNames.length > 0
+                ? `Lazy relations for "${config.name}": ${lazyRelationNames.join(", ")}.`
+                : `Entity "${config.name}" has no lazy relations.`,
+          },
+        );
+      }
+      seen.add(item);
+      result.push(item);
+    }
+    return result;
+  };
+
   const parseFilter = (input?: unknown): ParsedFilterQuery => {
     const candidate = input === undefined ? {} : input;
-    const parsed = filterSchema.safeParse(candidate);
+    if (!isPlainObjectRecord(candidate)) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Invalid query filter for entity "${config.name}"`,
+      );
+    }
+
+    const rawWhere =
+      Object.prototype.hasOwnProperty.call(candidate, "where") &&
+      getOwnProperty(filterRules, "where") === undefined
+        ? candidate["where"]
+        : undefined;
+    const rawFields =
+      Object.prototype.hasOwnProperty.call(candidate, "fields") &&
+      getOwnProperty(filterRules, "fields") === undefined
+        ? candidate["fields"]
+        : undefined;
+    const rawInclude =
+      Object.prototype.hasOwnProperty.call(candidate, "include") &&
+      getOwnProperty(filterRules, "include") === undefined
+        ? candidate["include"]
+        : undefined;
+    const rawLimitPerParent =
+      Object.prototype.hasOwnProperty.call(candidate, "limitPerParent") &&
+      getOwnProperty(filterRules, "limitPerParent") === undefined
+        ? candidate["limitPerParent"]
+        : undefined;
+
+    const hasExtendedKeys =
+      rawWhere !== undefined ||
+      rawFields !== undefined ||
+      rawInclude !== undefined ||
+      rawLimitPerParent !== undefined;
+
+    let flatCandidate: Readonly<Record<string, unknown>> = candidate;
+    if (hasExtendedKeys) {
+      const stripped: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(candidate)) {
+        if (
+          (key === "where" && rawWhere !== undefined) ||
+          (key === "fields" && rawFields !== undefined) ||
+          (key === "include" && rawInclude !== undefined) ||
+          (key === "limitPerParent" && rawLimitPerParent !== undefined)
+        ) {
+          continue;
+        }
+        stripped[key] = value;
+      }
+      flatCandidate = stripped;
+    }
+
+    const parsed = filterSchema.safeParse(flatCandidate);
     if (!parsed.success) {
       const validFilters = Object.keys(filterRules);
       const filterHint =
@@ -1124,11 +1696,62 @@ export function defineEntity<
 
     const data: Record<string, unknown> = parsed.data;
     const filters: Record<string, unknown> = {};
+    const flatConditions: ParsedFilterCondition[] = [];
     for (const [paramName, value] of Object.entries(data)) {
       if (RESERVED_FILTER_KEYS.has(paramName) || value === undefined) {
         continue;
       }
       filters[paramName] = value;
+      const rule = getOwnProperty(filterRules, paramName);
+      const field = rule !== undefined ? getOwnProperty(fields, rule.path) : undefined;
+      if (rule !== undefined && field !== undefined) {
+        flatConditions.push(buildCondition(field, rule.operator, value));
+      }
+    }
+
+    const whereConditions = rawWhere !== undefined ? parseWhere(rawWhere) : [];
+    const allConditions = [...flatConditions, ...whereConditions];
+
+    let parsedFields: readonly string[] | undefined;
+    let relationFields: Readonly<Record<string, readonly string[]>> | undefined;
+    let autoInclude: readonly string[] = [];
+    if (rawFields !== undefined) {
+      const resolved = parseRequestedFields(rawFields);
+      parsedFields = resolved.baseFields;
+      if (Object.keys(resolved.relationFields).length > 0) {
+        relationFields = resolved.relationFields;
+      }
+      autoInclude = resolved.autoInclude;
+    }
+
+    let include: readonly string[] | undefined;
+    if (rawInclude !== undefined) {
+      const explicitInclude = parseInclude(rawInclude);
+      const merged = [...explicitInclude];
+      for (const rel of autoInclude) {
+        if (!merged.includes(rel)) {
+          merged.push(rel);
+        }
+      }
+      include = merged;
+    } else if (autoInclude.length > 0) {
+      include = autoInclude;
+    }
+
+    let limitPerParent: number | undefined;
+    if (rawLimitPerParent !== undefined) {
+      if (
+        typeof rawLimitPerParent !== "number" ||
+        !Number.isInteger(rawLimitPerParent) ||
+        rawLimitPerParent < 1 ||
+        rawLimitPerParent > MAX_ITEMS_PER_PARENT_CAP
+      ) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `"limitPerParent" for entity "${config.name}" must be an integer between 1 and ${MAX_ITEMS_PER_PARENT_CAP}`,
+        );
+      }
+      limitPerParent = rawLimitPerParent;
     }
 
     const rawOrderBy = data["orderBy"];
@@ -1144,8 +1767,17 @@ export function defineEntity<
     const aggregateName = typeof rawAggregate === "string" ? rawAggregate : "count";
     const aggregate = parseAggregate(aggregateName);
 
+    const hasComputedCondition = allConditions.some((c) => c.sourceColumn !== undefined);
+
     return {
       filters,
+      ...(rawWhere !== undefined || hasComputedCondition
+        ? { conditions: allConditions }
+        : {}),
+      ...(parsedFields !== undefined ? { fields: parsedFields } : {}),
+      ...(include !== undefined ? { include } : {}),
+      ...(relationFields !== undefined ? { relationFields } : {}),
+      ...(limitPerParent !== undefined ? { limitPerParent } : {}),
       orderBy,
       limit,
       offset,
@@ -1162,9 +1794,85 @@ export function defineEntity<
     return parsed.data;
   };
 
+  const parseProjectedRow = (
+    raw: unknown,
+    requestedFields: readonly string[],
+  ): Record<string, unknown> => {
+    if (!isPlainObjectRecord(raw)) {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        `Projected row for entity "${config.name}" must be an object`,
+      );
+    }
+
+    const baseWanted = new Set<string>();
+    const relWanted = new Map<string, Set<string>>();
+    for (const path of requestedFields) {
+      const meta = getOwnProperty(fields, path);
+      if (meta === undefined) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Unknown projected field "${path}" for entity "${config.name}"`,
+        );
+      }
+      if (meta.relationName === null) {
+        baseWanted.add(meta.column);
+      } else {
+        let cols = relWanted.get(meta.relationName);
+        if (cols === undefined) {
+          cols = new Set<string>();
+          relWanted.set(meta.relationName, cols);
+        }
+        cols.add(meta.column);
+      }
+    }
+
+    const projectedShape: Record<string, z.core.$ZodType> = {};
+    for (const col of baseWanted) {
+      const fieldSchema = getOwnProperty(exposedShape, col);
+      if (fieldSchema !== undefined) {
+        projectedShape[col] = fieldSchema;
+      }
+    }
+    for (const [relName, cols] of relWanted.entries()) {
+      const relMeta = getOwnProperty(relationMeta, relName);
+      if (relMeta === undefined) {
+        continue;
+      }
+      const subShape: Record<string, z.core.$ZodType> = {};
+      for (const col of cols) {
+        const subSchema = getOwnProperty(relMeta.itemSchema.shape, col);
+        if (subSchema !== undefined) {
+          subShape[col] = subSchema;
+        }
+      }
+      const rawRelSchema = getOwnProperty(baseShape, relName);
+      const unwrappedRel =
+        rawRelSchema !== undefined ? unwrapSchema(rawRelSchema, relName) : undefined;
+      let relSubSchema: z.ZodType = z.object(subShape);
+      if (unwrappedRel?.isNullable) {
+        relSubSchema = relSubSchema.nullable();
+      }
+      if (unwrappedRel?.isOptional || relMeta.lazy) {
+        relSubSchema = relSubSchema.optional();
+      }
+      projectedShape[relName] = relSubSchema;
+    }
+
+    const parsed = z.object(projectedShape).safeParse(raw);
+    if (!parsed.success) {
+      throw rejectedRowError(
+        `Projected row failed exposed schema validation for entity "${config.name}"`,
+        parsed.error,
+      );
+    }
+    return parsed.data;
+  };
+
   const parseExpandedRelation = (
     relationName: string,
     raw: unknown,
+    requestedFields?: readonly string[],
   ): Record<string, unknown> | readonly Record<string, unknown>[] | null => {
     const meta = getOwnProperty(relationMeta, relationName);
     if (meta === undefined) {
@@ -1181,9 +1889,25 @@ export function defineEntity<
       );
     }
 
+    let itemSchema: z.ZodObject<z.ZodRawShape> = meta.itemSchema;
+    if (requestedFields !== undefined && requestedFields.length > 0) {
+      const subShape: Record<string, z.core.$ZodType> = {};
+      for (const field of requestedFields) {
+        const subSchema = getOwnProperty(meta.itemSchema.shape, field);
+        if (subSchema === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Unknown field "${field}" on relation "${relationName}" of entity "${config.name}"`,
+          );
+        }
+        subShape[field] = subSchema;
+      }
+      itemSchema = z.object(subShape);
+    }
+
     switch (meta.cardinality) {
       case "one": {
-        const parsed = meta.itemSchema.nullable().safeParse(raw);
+        const parsed = itemSchema.nullable().safeParse(raw);
         if (!parsed.success) {
           throw rejectedRowError(
             `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
@@ -1193,7 +1917,7 @@ export function defineEntity<
         return parsed.data;
       }
       case "many": {
-        const parsed = z.array(meta.itemSchema).safeParse(raw);
+        const parsed = z.array(itemSchema).safeParse(raw);
         if (!parsed.success) {
           throw rejectedRowError(
             `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
@@ -1226,6 +1950,7 @@ export function defineEntity<
     key: keyName,
     keyKind,
     expose: [...config.expose],
+    computedFields,
     relations: relationsMap,
     relationMeta,
     lazyRelationNames,
@@ -1248,10 +1973,72 @@ export function defineEntity<
     ...(config.compactPreview !== undefined ? { compactPreview: config.compactPreview } : {}),
     ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
     parseRow,
+    parseProjectedRow,
     parseExpandedRelation,
+    parseWhere,
     parseFilter,
     parseAggregate,
     parseOrderBy,
     getPrimaryId,
   };
+}
+
+/**
+ * Normalizes adapter filter inputs into one uniform list of `ParsedFilterCondition`s.
+ * Prefers explicit `conditions` when supplied; otherwise translates legacy flat `filters`.
+ */
+export function resolveFilterConditions<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  filters: Readonly<Record<string, unknown>>,
+  conditions?: readonly ParsedFilterCondition[],
+): readonly ParsedFilterCondition[] {
+  if (conditions !== undefined) {
+    return conditions;
+  }
+  const out: ParsedFilterCondition[] = [];
+  for (const [paramName, rawValue] of Object.entries(filters)) {
+    if (rawValue === undefined) {
+      continue;
+    }
+    const rule = getOwnProperty(entity.filterRules, paramName);
+    if (rule === undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Unknown filter "${paramName}" for entity "${entity.name}"`,
+      );
+    }
+    const computed = getOwnProperty(entity.computedFields, rule.path);
+    if (computed?.mapFilter !== undefined) {
+      const mapFilter = computed.mapFilter;
+      const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(rule.operator) : rule.operator;
+      const sourceValue =
+        rule.operator === "in" && Array.isArray(rawValue)
+          ? rawValue.map((item) => mapFilter.toSourceValue(item, "eq"))
+          : mapFilter.toSourceValue(rawValue, rule.operator);
+      out.push({
+        path: rule.path,
+        column: rule.column,
+        relationName: null,
+        operator: effectiveOp,
+        kind: rule.kind,
+        value: rawValue,
+        sourceColumn: mapFilter.column,
+        sourceValue,
+      });
+    } else {
+      out.push({
+        path: rule.path,
+        column: rule.column,
+        relationName: rule.relationName,
+        operator: rule.operator,
+        kind: rule.kind,
+        value: rawValue,
+      });
+    }
+  }
+  return out;
 }

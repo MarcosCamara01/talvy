@@ -5,9 +5,11 @@ import {
   desc,
   eq,
   getTableColumns,
+  gt,
   gte,
   inArray,
   is,
+  lt,
   lte,
   sql,
 } from "drizzle-orm";
@@ -34,10 +36,12 @@ import {
   TalvyError,
   defineEntity,
   requireScope,
+  resolveFilterConditions,
   resolvePage,
   type ActionDefinition,
   type AggregateSpec,
   type CompiledEntity,
+  type ComputedFieldConfig,
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
@@ -116,6 +120,7 @@ export interface DrizzleEntityConfig<
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
+  readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleRelationsConfig<TRelTables>;
   /**
    * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
@@ -179,6 +184,7 @@ export interface DrizzlePgEntityConfig<
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
+  readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
   /**
    * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
@@ -242,6 +248,7 @@ export interface DrizzleMysqlEntityConfig<
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
+  readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
   /**
    * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
@@ -297,6 +304,7 @@ interface GenericEntityConfig<
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
+  readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
   /**
    * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
@@ -450,6 +458,10 @@ function baseProjectionKey(colName: string): string {
   return `__b_${colName}`;
 }
 
+function sourceProjectionKey(colName: string): string {
+  return `__src_${colName}`;
+}
+
 function relationProjectionKey(relName: string, colName: string): string {
   return `__r_${relName}__${colName}`;
 }
@@ -520,16 +532,40 @@ function buildSelectProjection<TTable, TColumn>(
   baseExpose: readonly string[],
   baseColumns: Readonly<Record<string, TColumn>>,
   activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+  options?: {
+    readonly keyCol?: TColumn;
+    readonly sourceColumns?: readonly string[];
+    readonly relationColumns?: ReadonlyMap<string, readonly string[]>;
+  },
 ): Record<string, TColumn> {
   const projection: Record<string, TColumn> = {};
+  if (options?.keyCol !== undefined) {
+    projection["__pk"] = options.keyCol;
+  }
+  const baseSet = new Set<string>(baseExpose);
   for (const colName of baseExpose) {
     const col = getOwnColumn(baseColumns, colName);
     if (col !== undefined) {
       projection[baseProjectionKey(colName)] = col;
     }
   }
+  if (options?.sourceColumns !== undefined) {
+    for (const srcColName of options.sourceColumns) {
+      if (baseSet.has(srcColName)) {
+        continue;
+      }
+      const col = getOwnColumn(baseColumns, srcColName);
+      if (col !== undefined) {
+        projection[sourceProjectionKey(srcColName)] = col;
+      }
+    }
+  }
   for (const rel of activeRelations) {
-    for (const relColName of rel.expose) {
+    const relCols =
+      options?.relationColumns !== undefined
+        ? (options.relationColumns.get(rel.name) ?? [])
+        : rel.expose;
+    for (const relColName of relCols) {
       const aliasedCol = getOwnColumn(rel.aliasedColumns, relColName);
       if (aliasedCol !== undefined) {
         projection[relationProjectionKey(rel.name, relColName)] = aliasedCol;
@@ -970,6 +1006,30 @@ function compileDrizzleEntityWithDriver<
     );
   }
 
+  const allComputedSourceCols = new Set<string>();
+  const computedConfigs = config.computed ?? {};
+  for (const [computedName, computedConfig] of Object.entries(computedConfigs)) {
+    for (const srcColName of computedConfig.from) {
+      if (getOwnColumn(baseColumns, srcColName) === undefined) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" references unknown column "${srcColName}"`,
+        );
+      }
+      allComputedSourceCols.add(srcColName);
+    }
+    if (computedConfig.mapFilter !== undefined) {
+      const mapCol = getOwnColumn(baseColumns, computedConfig.mapFilter.column);
+      if (mapCol === undefined) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" mapFilter column "${computedConfig.mapFilter.column}" does not exist on the Drizzle table`,
+        );
+      }
+      columnByPath.set(computedName, mapCol);
+    }
+  }
+
   const compiledRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
   const relationByName = new Map<string, CompiledDrizzleRelation<TTable, TColumn>>();
   const entityRelations: Record<string, RelationExposeConfig> = {};
@@ -1019,6 +1079,10 @@ function compileDrizzleEntityWithDriver<
     config.expose,
     baseColumns,
     eagerRelations,
+    {
+      keyCol: baseKeyCol,
+      sourceColumns: [...allComputedSourceCols],
+    },
   );
 
   let compiled: CompiledEntity<Record<string, unknown>, TCtx, TTx> | undefined;
@@ -1033,6 +1097,37 @@ function compileDrizzleEntityWithDriver<
     return compiled;
   };
 
+  const readBaseOrSource = (
+    rawRow: Readonly<Record<string, unknown>>,
+    colName: string,
+  ): unknown => {
+    const baseKey = baseProjectionKey(colName);
+    if (Object.prototype.hasOwnProperty.call(rawRow, baseKey)) {
+      return rawRow[baseKey];
+    }
+    return rawRow[sourceProjectionKey(colName)];
+  };
+
+  const computeFieldsInto = (
+    rawRow: Readonly<Record<string, unknown>>,
+    computedNames: readonly string[],
+    target: Record<string, unknown>,
+  ): void => {
+    for (const computedName of computedNames) {
+      const computedConfig = Object.prototype.hasOwnProperty.call(computedConfigs, computedName)
+        ? computedConfigs[computedName]
+        : undefined;
+      if (computedConfig === undefined) {
+        continue;
+      }
+      const source: Record<string, unknown> = {};
+      for (const srcCol of computedConfig.from) {
+        source[srcCol] = readBaseOrSource(rawRow, srcCol);
+      }
+      target[computedName] = computedConfig.compute(source);
+    }
+  };
+
   const hydrateRow = (
     rawRow: Readonly<Record<string, unknown>>,
     entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>,
@@ -1042,6 +1137,7 @@ function compileDrizzleEntityWithDriver<
     for (const colName of config.expose) {
       hydrated[colName] = rawRow[baseProjectionKey(colName)];
     }
+    computeFieldsInto(rawRow, Object.keys(computedConfigs), hydrated);
 
     for (const rel of activeRelations) {
       const relObj: Record<string, unknown> = {};
@@ -1059,6 +1155,52 @@ function compileDrizzleEntityWithDriver<
     return entity.parseRow(hydrated);
   };
 
+  const hydrateProjectedRow = (
+    rawRow: Readonly<Record<string, unknown>>,
+    entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>,
+    requestedFields: readonly string[],
+    requestedBaseCols: readonly string[],
+    requestedComputedNames: readonly string[],
+    requestedRelColumns: ReadonlyMap<string, readonly string[]>,
+    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+  ): Record<string, unknown> => {
+    const hydrated: Record<string, unknown> = {};
+    for (const colName of requestedBaseCols) {
+      hydrated[colName] = rawRow[baseProjectionKey(colName)];
+    }
+    computeFieldsInto(rawRow, requestedComputedNames, hydrated);
+
+    for (const rel of activeRelations) {
+      const cols = requestedRelColumns.get(rel.name);
+      if (cols === undefined || cols.length === 0) {
+        continue;
+      }
+      const relObj: Record<string, unknown> = {};
+      let allNull = true;
+      for (const relColName of cols) {
+        const value = rawRow[relationProjectionKey(rel.name, relColName)];
+        relObj[relColName] = value;
+        if (value !== null && value !== undefined) {
+          allNull = false;
+        }
+      }
+      hydrated[rel.name] = rel.join === "left" && allNull ? null : relObj;
+    }
+
+    return entity.parseProjectedRow(hydrated, requestedFields);
+  };
+
+  const readRawPrimaryId = (rawRow: Readonly<Record<string, unknown>>): EntityId => {
+    const pkVal = rawRow["__pk"] ?? rawRow[baseProjectionKey(keyName)];
+    if (typeof pkVal === "string" || typeof pkVal === "number") {
+      return pkVal;
+    }
+    throw new TalvyError(
+      "INTERNAL_ERROR",
+      `Row for entity "${config.name}" is missing primary key "${keyName}"`,
+    );
+  };
+
   const scopeFn = config.scope;
   const resolveRootScope = (ctx: TalvyContext): readonly SQL[] =>
     scopeFn === undefined
@@ -1066,58 +1208,69 @@ function compileDrizzleEntityWithDriver<
       : [requireSqlScope(`entity "${config.name}"`, () => scopeFn(ctx, config.table))];
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, orderBy, limit, offset = 0, aggregate }) {
+    async select({ ctx, filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx }) {
       const entity = requireCompiled();
+      const executor = asExecutor(tx ?? config.db);
       const conditions: SQL[] = [...resolveRootScope(ctx)];
       const referencedRelations = new Set<string>();
+      const resolvedConditions = resolveFilterConditions(entity, filters, inputConditions);
 
-      for (const [paramName, rawValue] of Object.entries(filters)) {
-        if (rawValue === undefined) {
-          continue;
-        }
-        const rule = Object.prototype.hasOwnProperty.call(entity.filterRules, paramName)
-          ? entity.filterRules[paramName]
-          : undefined;
-        if (rule === undefined) {
-          throw new TalvyError(
-            "INVALID_INPUT",
-            `Unknown filter "${paramName}" for entity "${entity.name}"`,
-          );
+      for (const cond of resolvedConditions) {
+        if (cond.relationName !== null) {
+          referencedRelations.add(cond.relationName);
         }
 
-        if (rule.relationName !== null) {
-          referencedRelations.add(rule.relationName);
-        }
-
-        const column = columnByPath.get(rule.path);
+        const column =
+          cond.sourceColumn !== undefined
+            ? getOwnColumn(baseColumns, cond.sourceColumn)
+            : columnByPath.get(cond.path);
         if (column === undefined) {
           throw new TalvyError(
             "INVALID_INPUT",
-            `Filter column "${rule.path}" is not exposed on entity "${entity.name}"`,
+            `Filter column "${cond.path}" is not exposed on entity "${entity.name}"`,
           );
         }
+        const targetValue =
+          cond.sourceColumn !== undefined ? cond.sourceValue : cond.value;
 
-        switch (rule.operator) {
+        switch (cond.operator) {
           case "eq":
-            conditions.push(eq(column, rawValue));
+            conditions.push(eq(column, targetValue));
+            break;
+          case "gt":
+            conditions.push(gt(column, targetValue));
             break;
           case "gte":
-            conditions.push(gte(column, rawValue));
+            conditions.push(gte(column, targetValue));
+            break;
+          case "lt":
+            conditions.push(lt(column, targetValue));
             break;
           case "lte":
-            conditions.push(lte(column, rawValue));
+            conditions.push(lte(column, targetValue));
             break;
           case "contains":
-            if (typeof rawValue !== "string") {
+            if (typeof targetValue !== "string") {
               throw new TalvyError(
                 "INVALID_INPUT",
-                `Contains filter "${paramName}" expects a string value`,
+                `Contains filter "${cond.path}" expects a string value`,
               );
             }
-            conditions.push(driver.buildContains(column, rawValue));
+            conditions.push(driver.buildContains(column, targetValue));
+            break;
+          case "in":
+            if (!Array.isArray(targetValue)) {
+              throw new TalvyError(
+                "INVALID_INPUT",
+                `"in" filter "${cond.path}" expects an array of values`,
+              );
+            }
+            conditions.push(
+              targetValue.length === 0 ? sql`1 = 0` : inArray(column, targetValue),
+            );
             break;
           default: {
-            const _exhaustive: never = rule.operator;
+            const _exhaustive: never = cond.operator;
             return _exhaustive;
           }
         }
@@ -1142,15 +1295,65 @@ function compileDrizzleEntityWithDriver<
         }
       }
 
-      const activeRelations = compiledRelations.filter(
-        (rel) =>
-          rel.cardinality === "one" && (!rel.lazy || referencedRelations.has(rel.name)),
-      );
-      const selectProjection = buildSelectProjection(
-        config.expose,
-        baseColumns,
-        activeRelations,
-      );
+      const isProjected = fields !== undefined;
+      const requestedBaseCols: string[] = [];
+      const requestedComputedNames: string[] = [];
+      const requestedSourceCols = new Set<string>();
+      const requestedRelColumns = new Map<string, string[]>();
+
+      if (fields !== undefined) {
+        for (const path of fields) {
+          const fieldMeta = Object.prototype.hasOwnProperty.call(entity.fields, path)
+            ? entity.fields[path]
+            : undefined;
+          if (fieldMeta === undefined) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Unknown field "${path}" in projection for entity "${entity.name}"`,
+            );
+          }
+          if (fieldMeta.computed === true) {
+            requestedComputedNames.push(fieldMeta.column);
+            const compCfg = computedConfigs[fieldMeta.column];
+            if (compCfg !== undefined) {
+              for (const srcCol of compCfg.from) {
+                requestedSourceCols.add(srcCol);
+              }
+            }
+          } else if (fieldMeta.relationName === null) {
+            requestedBaseCols.push(fieldMeta.column);
+          } else {
+            referencedRelations.add(fieldMeta.relationName);
+            let cols = requestedRelColumns.get(fieldMeta.relationName);
+            if (cols === undefined) {
+              cols = [];
+              requestedRelColumns.set(fieldMeta.relationName, cols);
+            }
+            cols.push(fieldMeta.column);
+          }
+        }
+      }
+
+      const activeRelations = compiledRelations.filter((rel) => {
+        if (rel.cardinality !== "one") {
+          return false;
+        }
+        if (isProjected) {
+          return referencedRelations.has(rel.name);
+        }
+        return !rel.lazy || referencedRelations.has(rel.name);
+      });
+
+      const selectProjection = isProjected
+        ? buildSelectProjection(requestedBaseCols, baseColumns, activeRelations, {
+            keyCol: baseKeyCol,
+            sourceColumns: [...requestedSourceCols],
+            relationColumns: requestedRelColumns,
+          })
+        : buildSelectProjection(config.expose, baseColumns, activeRelations, {
+            keyCol: baseKeyCol,
+            sourceColumns: [...allComputedSourceCols],
+          });
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
@@ -1162,22 +1365,43 @@ function compileDrizzleEntityWithDriver<
         );
       }
 
+      const orderComputed = Object.prototype.hasOwnProperty.call(computedConfigs, orderBy.field)
+        ? computedConfigs[orderBy.field]
+        : undefined;
+      const effectiveOrderDir =
+        orderComputed?.mapFilter?.ascending === false
+          ? orderBy.direction === "asc"
+            ? "desc"
+            : "asc"
+          : orderBy.direction;
       const primaryOrder =
-        orderBy.direction === "desc" ? desc(orderCol) : asc(orderCol);
+        effectiveOrderDir === "desc" ? desc(orderCol) : asc(orderCol);
       const orderClauses: readonly SQL[] =
         orderBy.field === keyName ? [primaryOrder] : [primaryOrder, asc(baseKeyCol)];
 
       const joins = resolveJoins(activeRelations, ctx);
       const selectMatching = (projection: Record<string, TColumn | SQL>) =>
         applyJoins(
-          driver.selectDynamic(asExecutor(config.db), projection, config.table),
+          driver.selectDynamic(executor, projection, config.table),
           joins,
         ).where(whereClause);
 
       const pageQuery = selectMatching(selectProjection).orderBy(...orderClauses).limit(limit);
       const rawRows = await (offset > 0 ? pageQuery.offset(offset) : pageQuery);
-      const rows = rawRows.map((rawRow) => hydrateRow(rawRow, entity, activeRelations));
-      const ids: EntityId[] = rows.map((row) => entity.getPrimaryId(row));
+      const ids: EntityId[] = rawRows.map(readRawPrimaryId);
+      const rows = isProjected
+        ? rawRows.map((rawRow) =>
+            hydrateProjectedRow(
+              rawRow,
+              entity,
+              fields,
+              requestedBaseCols,
+              requestedComputedNames,
+              requestedRelColumns,
+              activeRelations,
+            ),
+          )
+        : rawRows.map((rawRow) => hydrateRow(rawRow, entity, activeRelations));
 
       const { page, countQueries } = await resolvePage({
         offset,
@@ -1207,7 +1431,19 @@ function compileDrizzleEntityWithDriver<
         );
       }
 
-      const total = await driver.selectWindowAggregate({
+      const aggComputed = Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
+        ? computedConfigs[aggregate.field]
+        : undefined;
+      const effectiveAggKind =
+        aggComputed?.mapFilter?.ascending === false
+          ? aggregate.kind === "min"
+            ? "max"
+            : aggregate.kind === "max"
+              ? "min"
+              : aggregate.kind
+          : aggregate.kind;
+
+      const rawTotal = await driver.selectWindowAggregate({
         db: config.db,
         table: config.table,
         aggColumn,
@@ -1216,8 +1452,13 @@ function compileDrizzleEntityWithDriver<
         orderClauses,
         limit,
         offset,
-        kind: aggregate.kind,
+        kind: effectiveAggKind,
       });
+
+      const total =
+        rawTotal !== null && aggComputed?.mapFilter?.fromAggregate !== undefined
+          ? aggComputed.mapFilter.fromAggregate(rawTotal, aggregate.kind)
+          : rawTotal;
 
       return {
         rows,
@@ -1244,7 +1485,7 @@ function compileDrizzleEntityWithDriver<
       return rawRows.map((rawRow) => hydrateRow(rawRow, entity, eagerRelations));
     },
 
-    async expand({ ctx, parentIds, relations, limitPerParent }): Promise<EntityExpandResult> {
+    async expand({ ctx, parentIds, relations, limitPerParent, relationFields }): Promise<EntityExpandResult> {
       if (parentIds.length === 0) {
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
@@ -1329,7 +1570,22 @@ function compileDrizzleEntityWithDriver<
           continue;
         }
 
-        const targetInExpose = rel.expose.includes(rel.targetKey);
+        const requestedRelExpose =
+          relationFields !== undefined &&
+          Object.prototype.hasOwnProperty.call(relationFields, rel.name) &&
+          (relationFields[rel.name]?.length ?? 0) > 0
+            ? relationFields[rel.name]
+            : rel.expose;
+        const effectiveExpose = requestedRelExpose ?? rel.expose;
+        for (const colName of effectiveExpose) {
+          if (!rel.expose.includes(colName)) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Unknown field "${colName}" on relation "${rel.name}" of entity "${config.name}"`,
+            );
+          }
+        }
+        const targetInExpose = effectiveExpose.includes(rel.targetKey);
         const fkProjKey = targetInExpose
           ? expandProjectionKey(rel.targetKey)
           : "__fk";
@@ -1337,7 +1593,7 @@ function compileDrizzleEntityWithDriver<
         if (!targetInExpose) {
           expandProjection["__fk"] = rel.rawTargetCol;
         }
-        for (const colName of rel.expose) {
+        for (const colName of effectiveExpose) {
           const col = getOwnColumn(rel.rawColumns, colName);
           if (col !== undefined) {
             expandProjection[expandProjectionKey(colName)] = col;
@@ -1365,7 +1621,7 @@ function compileDrizzleEntityWithDriver<
               const fkKey = String(fkVal);
               if (!rowByTargetKey.has(fkKey)) {
                 const exposedObj: Record<string, unknown> = {};
-                for (const colName of rel.expose) {
+                for (const colName of effectiveExpose) {
                   exposedObj[colName] = rawRow[expandProjectionKey(colName)];
                 }
                 rowByTargetKey.set(fkKey, exposedObj);
@@ -1411,7 +1667,7 @@ function compileDrizzleEntityWithDriver<
                 continue;
               }
               const exposedObj: Record<string, unknown> = {};
-              for (const colName of rel.expose) {
+              for (const colName of effectiveExpose) {
                 exposedObj[colName] = rawRow[expandProjectionKey(colName)];
               }
               list.push(exposedObj);
@@ -1458,6 +1714,7 @@ function compileDrizzleEntityWithDriver<
     schema: config.schema,
     expose: config.expose,
     ...(config.key !== undefined ? { key: config.key } : {}),
+    ...(config.computed !== undefined ? { computed: config.computed } : {}),
     ...(Object.keys(entityRelations).length > 0 ? { relations: entityRelations } : {}),
     adapter,
     ...(config.actions !== undefined ? { actions: config.actions } : {}),
