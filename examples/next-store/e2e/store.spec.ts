@@ -61,6 +61,10 @@ const mcpExpandResponseSchema = z.object({
   }),
 });
 
+const stateResponseSchema = z.object({
+  ledger: z.object({ uiState: z.record(z.string(), z.unknown()).optional() }),
+});
+
 function assertNoPrivateLeak(payload: string, source: string): void {
   for (const token of FORBIDDEN_PRIVATE_TOKENS) {
     expect(
@@ -421,6 +425,107 @@ test.describe("Talvy Store E2E", () => {
     for (const captured of networkPayloads) {
       assertNoPrivateLeak(captured.body, captured.url);
     }
+  });
+
+  test("selected products survive a reload, reach the agent without a model call, and answer \"add these to cart\"", async ({
+    page,
+    baseURL,
+  }) => {
+    const readUiState = async (): Promise<unknown> => {
+      const res = await page.request.get(`${baseURL}/api/talvy/state`);
+      return stateResponseSchema.parse(await res.json()).ledger.uiState;
+    };
+
+    await page.goto("/");
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+    await page.getByTestId("quick-prompt-browse").click();
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
+
+    const grid = page.getByTestId("product-grid-card").last();
+    await grid.getByRole("checkbox", { name: "Select Acoustic Desk Mat" }).check();
+    await grid.getByRole("checkbox", { name: "Select USB-C Dock Pro" }).check();
+    await grid.getByRole("checkbox", { name: "Select USB Condenser Microphone" }).check();
+    await grid.getByRole("checkbox", { name: "Select USB-C Dock Pro" }).uncheck();
+    await expect(grid.getByTestId("products-selected-count")).toHaveText("2 selected");
+    await expect.poll(readUiState).toEqual({ "products.selected": [8, 6] });
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
+    expect(Number(await page.getByTestId("telemetry-zero").textContent())).toBeGreaterThan(0);
+
+    await page.reload();
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+    await page.getByTestId("quick-prompt-browse").click();
+    const reloaded = page.getByTestId("product-grid-card").last();
+    await expect(reloaded.getByTestId("products-selected-count")).toHaveText("2 selected");
+    await expect(reloaded.getByRole("checkbox", { name: "Select Acoustic Desk Mat" })).toBeChecked();
+    await expect(reloaded.getByRole("checkbox", { name: "Select USB Condenser Microphone" })).toBeChecked();
+    await expect(reloaded.getByRole("checkbox", { name: "Select USB-C Dock Pro" })).not.toBeChecked();
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
+
+    await page.getByTestId("chat-input").fill("add these to cart");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-message-assistant").last()).toContainText("Added 2 selected product(s)");
+    await expect(page.getByTestId("live-cart-count")).toHaveText("2");
+    await expect(page.getByTestId("telemetry-llm")).toHaveText("2");
+
+    await page.getByTestId("quick-prompt-cart").click();
+    const cartCard = page.getByTestId("cart-card").last();
+    await expect(cartCard).toContainText("Acoustic Desk Mat");
+    await expect(cartCard).toContainText("USB Condenser Microphone");
+    await expect(cartCard).not.toContainText("USB-C Dock Pro");
+
+    await reloaded.getByRole("button", { name: "Clear selection" }).click();
+    await expect.poll(readUiState).toEqual({ "products.selected": [] });
+    await page.getByTestId("quick-prompt-add-selected").click();
+    await expect(page.getByTestId("chat-message-assistant").last()).toContainText("Nothing is selected");
+    await expect(page.getByTestId("live-cart-count")).toHaveText("2");
+  });
+
+  test("a message sent right after a click already carries that selection", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+    await page.getByTestId("quick-prompt-browse").click();
+    const grid = page.getByTestId("product-grid-card").last();
+    const checkbox = grid.getByRole("checkbox", { name: "Select Acoustic Desk Mat" });
+    await expect(checkbox).toBeEnabled();
+
+    await page.route("**/api/talvy/ui-state", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await route.continue();
+    });
+    await page.getByTestId("chat-input").fill("add these to cart");
+    await checkbox.check();
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-message-assistant").last()).toContainText("Added 1 selected product(s)");
+    await expect(page.getByTestId("live-cart-count")).toHaveText("1");
+  });
+
+  test("an out-of-stock product offers no cart action, and the server refuses it anyway", async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+    await page.getByTestId("quick-prompt-browse").click();
+    const grid = page.getByTestId("product-grid-card").last();
+
+    await expect(grid.getByTestId("add-to-cart-btn-7")).toBeDisabled();
+    await expect(grid.getByTestId("add-to-cart-btn-7")).toHaveText("Out of stock");
+    await expect(grid.getByTestId("favorite-btn-7")).toBeEnabled();
+    await expect(grid.getByTestId("add-to-cart-btn-8")).toBeEnabled();
+
+    const direct = await page.request.post(`${baseURL}/api/talvy/action`, {
+      data: { entity: "products", action: "addToCart", ids: [7] },
+    });
+    expect(await direct.json()).toMatchObject({
+      result: { status: "guard_rejected", reason: "Out of stock: Monitor Arm Dual." },
+    });
+
+    await grid.getByRole("checkbox", { name: "Select Monitor Arm Dual" }).check();
+    await grid.getByRole("checkbox", { name: "Select Acoustic Desk Mat" }).check();
+    await page.getByTestId("chat-input").fill("add these to cart");
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("chat-message-assistant").last()).toContainText("Out of stock: Monitor Arm Dual.");
+    await expect(page.getByTestId("live-cart-count")).toHaveText("0");
   });
 
   test("serves valid /.well-known/talvy.json discovery manifest with zero private field leakage", async ({

@@ -1,18 +1,19 @@
-import type {
-  AppendUiEventInput,
-  ConsumeConfirmationResult,
-  CreateConfirmationInput,
-  LedgerEntryInput,
-  LedgerEntryRecord,
-  ListLedgerEntriesOptions,
-  PendingConfirmationRecord,
-  SaveRefInput,
-  SelectionRefRecord,
-  SessionKey,
-  SessionRecord,
-  SessionStore,
-  SessionUpdatePatch,
-  UiEventRecord,
+import {
+  createUiStateMethods,
+  type AppendUiEventInput,
+  type ConsumeConfirmationResult,
+  type CreateConfirmationInput,
+  type LedgerEntryInput,
+  type LedgerEntryRecord,
+  type ListLedgerEntriesOptions,
+  type PendingConfirmationRecord,
+  type SaveRefInput,
+  type SelectionRefRecord,
+  type SessionKey,
+  type SessionRecord,
+  type SessionStore,
+  type SessionUpdatePatch,
+  type UiEventRecord,
 } from "../../src/index.js";
 
 interface SessionBucket {
@@ -21,6 +22,7 @@ interface SessionBucket {
   ledger: LedgerEntryRecord[];
   uiEvents: UiEventRecord[];
   confirmations: Map<string, PendingConfirmationRecord>;
+  uiState: Map<string, string>;
 }
 
 export interface InMemoryTestStoreOptions {
@@ -70,12 +72,26 @@ export function createInMemoryTestStore(
       ledger: [],
       uiEvents: [],
       confirmations: new Map(),
+      uiState: new Map(),
     };
     buckets.set(id, created);
     return created;
   };
 
   return {
+    ...createUiStateMethods({
+      async list(key, limit) {
+        const entries = [...(buckets.get(serializeKey(key))?.uiState ?? [])];
+        return entries.slice(0, limit).map(([stateKey, valueJson]) => ({ stateKey, valueJson }));
+      },
+      async upsert(key, { stateKey, valueJson }) {
+        getOrCreateBucket(key).uiState.set(stateKey, valueJson);
+      },
+      async remove(key, stateKey) {
+        buckets.get(serializeKey(key))?.uiState.delete(stateKey);
+      },
+    }),
+
     async getOrCreateSession(key) {
       return getOrCreateBucket(key).session;
     },

@@ -63,6 +63,24 @@ export const aggregateSpecSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+/**
+ * Field that tells which actions apply to a card row or a preview row.
+ *
+ * - Missing: every action of the entity applies, or the entity declares no `available` predicate.
+ * - `[]`: no action applies.
+ * - `["addToCart"]`: only the listed actions apply.
+ *
+ * It exists to hide buttons and to save the model a call that would fail. The server checks
+ * `authorize` and `guard` on every execution, whatever this list says.
+ */
+export const ROW_ACTIONS_KEY = "_actions";
+
+/** Whether a row accepts an action, according to its `_actions` list. */
+export function isActionAvailable(row: object, action: string): boolean {
+  const listed: unknown = ROW_ACTIONS_KEY in row ? row[ROW_ACTIONS_KEY] : undefined;
+  return !Array.isArray(listed) || listed.includes(action);
+}
+
 export interface PendingConfirmationView {
   readonly confirmationId: string;
   readonly entity: string;

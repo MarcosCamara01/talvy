@@ -1,3 +1,5 @@
+import { ROW_ACTIONS_KEY } from "@talvy/core";
+
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app" as const;
 
 export interface McpAppResourceConfig {
@@ -227,7 +229,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       }
 
       function collectColumns(rows) {
-        var seen = new Set();
+        var seen = new Set([${serializeForScript(ROW_ACTIONS_KEY)}]);
         var columns = [];
         for (var i = 0; i < rows.length; i += 1) {
           var row = rows[i];

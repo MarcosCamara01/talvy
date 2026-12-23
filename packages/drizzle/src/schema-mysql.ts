@@ -132,6 +132,21 @@ export const talvyMysqlConfirmations = mysqlTable(
   ],
 );
 
+export const talvyMysqlUiState = mysqlTable(
+  "talvy_ui_state",
+  {
+    tenantId: varchar("tenant_id", { length: 191 }).notNull(),
+    userId: varchar("user_id", { length: 191 }).notNull(),
+    sessionId: varchar("session_id", { length: 191 }).notNull(),
+    stateKey: varchar("state_key", { length: 64 }).notNull(),
+    valueJson: text("value_json").notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.userId, table.sessionId, table.stateKey] }),
+  ],
+);
+
 export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS talvy_sessions (
     tenant_id VARCHAR(191) NOT NULL,
@@ -201,6 +216,15 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
     consumed_at BIGINT,
     created_at BIGINT NOT NULL,
     INDEX idx_talvy_confirmations_session_status (tenant_id, user_id, session_id, status)
+  )`,
+  `CREATE TABLE IF NOT EXISTS talvy_ui_state (
+    tenant_id VARCHAR(191) NOT NULL,
+    user_id VARCHAR(191) NOT NULL,
+    session_id VARCHAR(191) NOT NULL,
+    state_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (tenant_id, user_id, session_id, state_key)
   )`,
 ];
 

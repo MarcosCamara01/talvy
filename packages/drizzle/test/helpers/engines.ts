@@ -20,9 +20,10 @@ import {
   ensureTalvySessionStoreSchema,
   type DrizzleMysqlTx,
   type DrizzlePgTx,
+  type DrizzleSessionStoreOptions,
   type DrizzleSqliteTx,
 } from "../../src/index.js";
-import { createDrizzleMysqlEntity } from "../../src/mysql.js";
+import { createDrizzleMysqlEntity, createDrizzleMysqlSessionStore } from "../../src/mysql.js";
 import {
   createDrizzlePgEntity,
   createDrizzlePgSessionStore,
@@ -56,11 +57,13 @@ export interface Engine {
   /** The `items` entity, scoped by tenant, with `supplier` (N:1), `notes` (1:N) and a `restock` action. */
   readonly items: (options?: ItemsOptions) => AnyCompiledEntity<TalvyContext>;
   readonly store: SessionStore;
+  /** Another store on the same database, as a second server process would open. */
+  readonly openStore: (options?: DrizzleSessionStoreOptions) => SessionStore;
   /** Statements on application tables since the test started. Session bookkeeping is left out. */
   readonly dataSql: () => readonly string[];
 }
 
-interface OpenEngine extends Pick<Engine, "items" | "store"> {
+interface OpenEngine extends Pick<Engine, "items" | "openStore"> {
   readonly log: string[];
   readonly close: () => unknown;
 }
@@ -164,7 +167,7 @@ async function openSqlite(seed: readonly string[]): Promise<OpenEngine> {
       });
     },
     log,
-    store: createDrizzleSessionStore(db),
+    openStore: (options) => createDrizzleSessionStore(db, options),
     close: () => client.close(),
   };
 }
@@ -214,14 +217,23 @@ async function openPg(seed: readonly string[]): Promise<OpenEngine> {
       });
     },
     log,
-    store: createDrizzlePgSessionStore(db),
+    openStore: (options) => createDrizzlePgSessionStore(db, options),
     close: () => client.close(),
   };
 }
 
+/** What SQLite spells differently in the inserts of the MySQL session store. Omitted columns there are nullable or autoincrement. */
+const toSqlite = (statement: string) =>
+  statement.startsWith("insert ")
+    ? statement
+        .replace(/^insert ignore /, "insert or ignore ")
+        .replace(/\bdefault\b/g, "null")
+        .replace(/ on duplicate key update /, " on conflict do update set ")
+    : statement;
+
 /**
  * MySQL has no embeddable server. SQLite accepts the backticks, `?` parameters and `LIMIT ? OFFSET ?` that Drizzle's
- * MySQL dialect emits, so the entity's MySQL statements run there for real. Sessions use the SQLite store.
+ * MySQL dialect emits, so the MySQL statements of the entity and of the session store run there for real.
  */
 async function openMysql(seed: readonly string[]): Promise<OpenEngine> {
   const suppliers = mysqlTable("suppliers", {
@@ -249,7 +261,7 @@ async function openMysql(seed: readonly string[]): Promise<OpenEngine> {
   const log: string[] = [];
   const { db } = createMockMysqlDb(async (query, fields) => {
     log.push(query.sql);
-    const result = await client.execute({ sql: query.sql, args: query.params as InValue[] });
+    const result = await client.execute({ sql: toSqlite(query.sql), args: query.params as InValue[] });
     if (fields === undefined) {
       return [{ affectedRows: result.rowsAffected }];
     }
@@ -277,7 +289,7 @@ async function openMysql(seed: readonly string[]): Promise<OpenEngine> {
       });
     },
     log,
-    store: createDrizzleSessionStore(drizzleLibsql(client)),
+    openStore: (options) => createDrizzleMysqlSessionStore(db, options),
     close: () => client.close(),
   };
 }
@@ -290,8 +302,8 @@ export const DIALECTS = [
 
 /** Opens one seeded database for the surrounding `describe` block. Tests that write must undo it. */
 export function useEngine(open: (seed: readonly string[]) => Promise<OpenEngine>, seed: readonly string[]): Engine {
-  let opened: OpenEngine | undefined;
-  const engine = (): OpenEngine => {
+  let opened: (OpenEngine & Pick<Engine, "store">) | undefined;
+  const engine = () => {
     if (opened === undefined) {
       throw new Error("The database opens in beforeAll, so use it inside a test");
     }
@@ -299,7 +311,8 @@ export function useEngine(open: (seed: readonly string[]) => Promise<OpenEngine>
   };
 
   beforeAll(async () => {
-    opened = await open(seed);
+    const database = await open(seed);
+    opened = { ...database, store: database.openStore() };
   });
   beforeEach(() => {
     engine().log.length = 0;
@@ -313,6 +326,7 @@ export function useEngine(open: (seed: readonly string[]) => Promise<OpenEngine>
     get store() {
       return engine().store;
     },
+    openStore: (options) => engine().openStore(options),
     dataSql: () => engine().log.filter((statement) => /["`](items|suppliers|notes)["`]/.test(statement)),
   };
 }

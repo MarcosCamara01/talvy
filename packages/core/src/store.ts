@@ -6,6 +6,7 @@ import {
   type ExecutionActor,
   type SessionKey,
 } from "./types.js";
+import type { UiState, UiStateMethods } from "./ui-state.js";
 
 export interface LedgerMessageEntry {
   readonly role: "user" | "assistant" | "tool";
@@ -45,6 +46,8 @@ export interface LedgerSnapshot {
   readonly recentSelections: readonly LedgerSelectionEntry[];
   readonly recentMutations: readonly LedgerMutationEntry[];
   readonly recentUiEvents: readonly Readonly<Record<string, unknown>>[];
+  /** Absent when the session has no UI state, and in snapshots stored before v0.4. */
+  readonly uiState?: UiState;
 }
 
 /** Stores parse persisted JSON with these schemas. A field missing from its schema fails to compile here. */
@@ -89,6 +92,7 @@ export const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
   recentSelections: z.array(ledgerSelectionEntrySchema),
   recentMutations: z.array(ledgerMutationEntrySchema),
   recentUiEvents: z.array(jsonRecordSchema),
+  uiState: jsonRecordSchema.exactOptional(),
 } satisfies SchemaShape<LedgerSnapshot>);
 
 export interface SessionRecord {
@@ -231,7 +235,8 @@ export interface CreateConfirmationInput {
   readonly ttlMs: number;
 }
 
-export interface SessionStore {
+/** Implement the three UI state methods with createUiStateMethods, which applies the shared limits. */
+export interface SessionStore extends UiStateMethods {
   getOrCreateSession(key: SessionKey): Promise<SessionRecord>;
   updateSession(key: SessionKey, patch: SessionUpdatePatch): Promise<SessionRecord>;
   saveRef(key: SessionKey, input: SaveRefInput): Promise<SelectionRefRecord>;

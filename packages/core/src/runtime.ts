@@ -8,6 +8,7 @@ import {
 } from "./budget.js";
 import { computePayloadHash } from "./confirmation.js";
 import type {
+  ActionAvailabilityInput,
   CompiledActionCallbackInput,
   CompiledActionExecuteInput,
   CompiledEntity,
@@ -18,6 +19,7 @@ import type {
 import { TalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import type { PageInfo } from "./pagination.js";
+import { attachRowActions, resolveRowActions } from "./row-actions.js";
 import type { LedgerSelectionEntry, SessionStore } from "./store.js";
 import { buildEntityToolDescriptors, type TalvyToolDescriptor } from "./tools.js";
 import {
@@ -62,6 +64,9 @@ export interface RuntimeAction<TCtx extends TalvyContext = TalvyContext> {
   readonly description?: string;
   readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
+  available?(
+    input: ActionAvailabilityInput<Readonly<Record<string, unknown>>, TCtx>,
+  ): boolean | Promise<boolean>;
   authorize(
     input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,
   ): boolean | Promise<boolean>;
@@ -554,15 +559,19 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       refId = savedRef.refId;
     }
 
-    const previewRows = safeRows
-      .slice(0, previewLimit)
-      .map((row) => (entity.compactPreview !== undefined ? entity.compactPreview(row) : row));
+    const rowActions = await resolveRowActions(entity, ctx, safeRows);
+    const previewRows = attachRowActions(
+      safeRows
+        .slice(0, previewLimit)
+        .map((row) => (entity.compactPreview !== undefined ? entity.compactPreview(row) : row)),
+      rowActions,
+    );
 
     const card: CardDescriptor = {
       kind: "talvy_card",
       entity: entity.name,
       query: querySummary,
-      rows: safeRows,
+      rows: attachRowActions(safeRows, rowActions),
       ids,
       total: selectResult.total,
       aggregate: parsedQuery.aggregate,
@@ -942,7 +951,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         kind: "talvy_card",
         entity: entity.name,
         query: {},
-        rows,
+        rows: attachRowActions(rows, await resolveRowActions(entity, ctx, rows)),
         ids,
         total: null,
         aggregate: { kind: "count" },

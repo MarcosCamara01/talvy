@@ -1,5 +1,6 @@
 import { TalvyError } from "./errors.js";
 import type {
+  LedgerEntryRecord,
   LedgerMessageEntry,
   LedgerMutationEntry,
   LedgerSelectionEntry,
@@ -9,6 +10,7 @@ import type {
   UiEventRecord,
 } from "./store.js";
 import type { SessionKey } from "./types.js";
+import type { UiState } from "./ui-state.js";
 
 const DEFAULT_COMPACTION_TURN_INTERVAL = 20;
 const DEFAULT_COMPACTION_TOKEN_THRESHOLD = 12_000;
@@ -16,10 +18,13 @@ const DEFAULT_MAX_SELECTIONS = 6;
 const DEFAULT_MAX_MUTATIONS = 20;
 const DEFAULT_MAX_UI_EVENTS = 10;
 const DEFAULT_MAX_PREVIEW_CHARS = 160;
+const DEFAULT_MAX_UI_STATE_CHARS = 1_000;
 const MAX_CLIP_DEPTH = 6;
 
 const UI_EVENTS_OPEN_TAG = '<talvy_ui_events untrusted="true">';
 const UI_EVENTS_CLOSE_TAG = "</talvy_ui_events>";
+const UI_STATE_OPEN_TAG = '<talvy_ui_state untrusted="true">';
+const UI_STATE_CLOSE_TAG = "</talvy_ui_state>";
 const SESSION_LEDGER_OPEN_TAG = '<talvy_session_ledger untrusted="true">';
 const SESSION_LEDGER_CLOSE_TAG = "</talvy_session_ledger>";
 
@@ -37,6 +42,8 @@ export interface LedgerConfig {
   readonly maxMutations?: number;
   readonly maxUiEvents?: number;
   readonly maxPreviewChars?: number;
+  /** Longest JSON the prompt shows for one UI state value. Longer values appear cut, as a string. */
+  readonly maxUiStateChars?: number;
   readonly now?: () => number;
 }
 
@@ -47,6 +54,7 @@ interface ResolvedLedgerConfig {
   readonly maxMutations: number;
   readonly maxUiEvents: number;
   readonly maxPreviewChars: number;
+  readonly maxUiStateChars: number;
   readonly now: () => number;
 }
 
@@ -122,6 +130,10 @@ function resolveLedgerConfig(config?: LedgerConfig): ResolvedLedgerConfig {
     maxPreviewChars: assertPositiveInt(
       config?.maxPreviewChars ?? DEFAULT_MAX_PREVIEW_CHARS,
       "maxPreviewChars",
+    ),
+    maxUiStateChars: assertPositiveInt(
+      config?.maxUiStateChars ?? DEFAULT_MAX_UI_STATE_CHARS,
+      "maxUiStateChars",
     ),
     now: config?.now ?? Date.now,
   };
@@ -216,7 +228,8 @@ function formatUiEventForPrompt(
   };
 }
 
-function safeJsonForXmlTag(value: unknown): string {
+/** JSON for the inside of a prompt tag. Escaping the markup characters keeps a value from closing the tag. */
+export function safeJsonForXmlTag(value: unknown): string {
   return JSON.stringify(value)
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
@@ -233,6 +246,38 @@ function formatUserMessageWithUiEvents(
   }
   const compactEvents = events.map((event) => formatUiEventForPrompt(event, maxChars));
   return `${UI_EVENTS_OPEN_TAG}\n${safeJsonForXmlTag(compactEvents)}\n${UI_EVENTS_CLOSE_TAG}\n\n${userMessage}`;
+}
+
+function clipUiState(uiState: UiState, maxChars: number): UiState {
+  const clipped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(uiState)) {
+    const json = JSON.stringify(value);
+    clipped[key] = json.length > maxChars ? clipString(json, maxChars) : value;
+  }
+  return clipped;
+}
+
+function formatUiStateBlock(uiState: UiState): string {
+  return `${UI_STATE_OPEN_TAG}\n${safeJsonForXmlTag(uiState)}\n${UI_STATE_CLOSE_TAG}`;
+}
+
+/** The UI state block the model read last. The milestone counts, because it opens the epoch with the state of that moment. */
+function lastUiStateBlock(
+  milestone: LedgerSnapshot | null,
+  history: readonly LedgerEntryRecord[],
+): string {
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const entry = history[i];
+    if (
+      entry?.kind === "message" &&
+      entry.payload.role === "user" &&
+      entry.payload.content.startsWith(UI_STATE_OPEN_TAG)
+    ) {
+      const { content } = entry.payload;
+      return content.slice(0, content.indexOf(UI_STATE_CLOSE_TAG) + UI_STATE_CLOSE_TAG.length);
+    }
+  }
+  return formatUiStateBlock(milestone?.uiState ?? {});
 }
 
 function formatMilestoneBlock(milestone: LedgerSnapshot): string {
@@ -317,17 +362,39 @@ async function compileSnapshot(
     formatUiEventForPrompt(event, config.maxPreviewChars),
   );
 
+  const uiState = clipUiState(await store.getUiState(key), config.maxUiStateChars);
+
   return {
     epoch,
     upToTurn,
     recentSelections,
     recentMutations,
     recentUiEvents,
+    ...(Object.keys(uiState).length > 0 ? { uiState } : {}),
   };
 }
 
 export function createLedger(store: SessionStore, config?: LedgerConfig): SessionLedger {
   const resolved = resolveLedgerConfig(config);
+
+  /**
+   * The user message as the model reads it. The UI state goes first, and only when it differs from the last
+   * one the model read, so an unchanged selection costs no tokens and a cleared one is still reported.
+   */
+  const renderUserMessage = async (
+    key: SessionKey,
+    milestone: LedgerSnapshot | null,
+    history: readonly LedgerEntryRecord[],
+    events: readonly UiEventRecord[],
+    userMessage: string,
+  ): Promise<string> => {
+    const uiState = clipUiState(await store.getUiState(key), resolved.maxUiStateChars);
+    const uiStateBlock = formatUiStateBlock(uiState);
+    const message = formatUserMessageWithUiEvents(events, userMessage, resolved.maxPreviewChars);
+    return uiStateBlock === lastUiStateBlock(milestone, history)
+      ? message
+      : `${uiStateBlock}\n\n${message}`;
+  };
 
   const buildPrompt = async (input: BuildPromptInput): Promise<BuiltPrompt> => {
     let session = await store.getOrCreateSession(input.key);
@@ -378,10 +445,12 @@ export function createLedger(store: SessionStore, config?: LedgerConfig): Sessio
     }
 
     const pendingUiEvents = await store.consumePendingUiEvents(input.key, nextTurn);
-    const newestUserContent = formatUserMessageWithUiEvents(
+    const newestUserContent = await renderUserMessage(
+      input.key,
+      session.milestone,
+      epochEntries,
       pendingUiEvents,
       input.userMessage,
-      resolved.maxPreviewChars,
     );
     messages.push({ role: "user", content: newestUserContent });
 
@@ -409,15 +478,17 @@ export function createLedger(store: SessionStore, config?: LedgerConfig): Sessio
         input.key,
         Math.max(resolved.maxUiEvents, 1000),
       );
-      const turnEvents = recentEvents.filter((event) => event.consumedAtTurn === turn);
-      storedUserContent =
-        turnEvents.length > 0
-          ? formatUserMessageWithUiEvents(
-              turnEvents,
-              input.userMessage,
-              resolved.maxPreviewChars,
-            )
-          : input.userMessage;
+      const history = await store.listLedgerEntries(input.key, {
+        epoch: session.currentEpoch,
+        kind: "message",
+      });
+      storedUserContent = await renderUserMessage(
+        input.key,
+        session.milestone,
+        history,
+        recentEvents.filter((event) => event.consumedAtTurn === turn),
+        input.userMessage,
+      );
     }
 
     let totalChars = storedUserContent.length + input.assistantText.length;

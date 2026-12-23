@@ -4,6 +4,7 @@ import {
   type EntityId,
   type TalvyErrorCode,
   type TalvyTelemetry,
+  type UiState,
 } from "@talvy/core/client";
 import type { z } from "zod";
 import {
@@ -13,6 +14,7 @@ import {
   talvyExpandResponseSchema,
   talvyQueryResponseSchema,
   talvyStateResponseSchema,
+  talvyUiStateResponseSchema,
   type TalvyActionRequest,
   type TalvyActionResponse,
   type TalvyConfirmRequest,
@@ -22,7 +24,10 @@ import {
   type TalvyQueryResponse,
   type TalvyRoutePath,
   type TalvyStateResponse,
+  type TalvyUiStateRequest,
+  type TalvyUiStateResponse,
 } from "./protocol.js";
+import { createUiStateSync } from "./ui-state.js";
 
 export interface TalvyRequestOptions {
   readonly headers?: Readonly<Record<string, string>>;
@@ -34,11 +39,17 @@ export interface TalvyClientTransport {
   act(req: TalvyActionRequest, options?: TalvyRequestOptions): Promise<TalvyActionResponse>;
   confirm(req: TalvyConfirmRequest, options?: TalvyRequestOptions): Promise<TalvyActionResponse>;
   getState(options?: TalvyRequestOptions): Promise<TalvyStateResponse>;
+  getUiState?(): Promise<TalvyUiStateResponse>;
+  setUiState?(req: TalvyUiStateRequest): Promise<TalvyUiStateResponse>;
 }
 
 export interface TalvyClientSnapshot {
   readonly telemetry: TalvyTelemetry;
   readonly liveState: Readonly<Record<string, unknown>> | null;
+  /** The shared UI state, which is the stored one with local changes applied. */
+  readonly uiState: UiState;
+  /** Whether the server said what is stored. Until then `uiState` holds only local changes. */
+  readonly uiStateLoaded: boolean;
 }
 
 export interface TalvyClientOptions {
@@ -100,6 +111,17 @@ export interface TalvyClient {
     requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse>;
   getState(requestOptions?: TalvyRequestOptions): Promise<TalvyStateResponse>;
+  /**
+   * Shares a choice made in the interface with the agent, such as the ids of the checked rows. `value` is any JSON
+   * up to 4 KB, and `undefined` deletes the key. The snapshot shows it at once. The promise resolves when the server
+   * stored it, or a newer value of the same key. If the write fails, the key goes back to its last stored value and
+   * the promise rejects.
+   */
+  setUiState(key: string, value: unknown): Promise<void>;
+  /** Loads the UI state of the session. Calls made while a load is running share it. */
+  getUiState(): Promise<UiState>;
+  /** Waits for pending writes, whatever their outcome. Await it before a chat message, so the agent reads the latest choice. */
+  flushUiState(): Promise<void>;
   recordLlmTurn(input?: RecordLlmTurnInput): void;
   setLiveState(nextState: Readonly<Record<string, unknown>> | null): void;
   subscribe(listener: () => void): () => void;
@@ -235,6 +257,10 @@ function createHttpTransport(
       requestHeaders["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
+    if (route === TALVY_ROUTES.uiState) {
+      // A choice made right before leaving the page still has to reach the server.
+      init.keepalive = true;
+    }
 
     const response = await fetchFn(buildRouteUrl(endpoint, route), init);
     if (!response.ok) {
@@ -299,6 +325,12 @@ function createHttpTransport(
         undefined,
         reqOptions,
       );
+    },
+    getUiState() {
+      return sendJson(TALVY_ROUTES.uiState, "GET", talvyUiStateResponseSchema);
+    },
+    setUiState(req) {
+      return sendJson(TALVY_ROUTES.uiState, "POST", talvyUiStateResponseSchema, req);
     },
   };
 }
@@ -377,6 +409,8 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
   const initialSnapshot: TalvyClientSnapshot = Object.freeze({
     telemetry: INITIAL_TELEMETRY,
     liveState: options?.initialState ?? null,
+    uiState: {},
+    uiStateLoaded: false,
   });
 
   let snapshot: TalvyClientSnapshot = initialSnapshot;
@@ -387,39 +421,61 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     }
   }
 
-  function commit(
-    nextTelemetry: TalvyTelemetry,
-    nextLiveState: Readonly<Record<string, unknown>> | null,
-    telemetryChanged: boolean,
-  ): void {
-    snapshot = Object.freeze({
-      telemetry: Object.freeze(nextTelemetry),
-      liveState: nextLiveState,
-    });
-    if (telemetryChanged) {
-      options?.onTelemetry?.(snapshot.telemetry);
+  function commit(patch: Partial<TalvyClientSnapshot>): void {
+    snapshot = Object.freeze({ ...snapshot, ...patch });
+    if (patch.telemetry !== undefined) {
+      options?.onTelemetry?.(patch.telemetry);
     }
     notify();
+  }
+
+  function countZeroInferenceAction(sqlQueries: number): TalvyTelemetry {
+    const prev = snapshot.telemetry;
+    return Object.freeze({
+      llmInferences: prev.llmInferences,
+      llmTokens: prev.llmTokens,
+      zeroInferenceActions: prev.zeroInferenceActions + 1,
+      sqlQueries: prev.sqlQueries + toNonNegativeInt(sqlQueries),
+      lastEventAt: new Date().toISOString(),
+    });
   }
 
   function recordZeroInferenceInteraction(
     sqlQueries: number,
     nextState?: Readonly<Record<string, unknown>>,
   ): void {
-    const prev = snapshot.telemetry;
-    const nextTelemetry: TalvyTelemetry = {
-      llmInferences: prev.llmInferences,
-      llmTokens: prev.llmTokens,
-      zeroInferenceActions: prev.zeroInferenceActions + 1,
-      sqlQueries: prev.sqlQueries + toNonNegativeInt(sqlQueries),
-      lastEventAt: new Date().toISOString(),
-    };
-    commit(
-      nextTelemetry,
-      nextState !== undefined ? nextState : snapshot.liveState,
-      true,
+    commit({
+      telemetry: countZeroInferenceAction(sqlQueries),
+      ...(nextState !== undefined ? { liveState: nextState } : {}),
+    });
+  }
+
+  function missingUiStateMethod(method: "getUiState" | "setUiState"): TalvyError {
+    return new TalvyError(
+      "INTERNAL_ERROR",
+      `Configured Talvy client transport does not implement ${method}()`,
     );
   }
+
+  const { setUiState, getUiState, flushUiState } = createUiStateSync({
+    async load() {
+      if (transport.getUiState === undefined) {
+        throw missingUiStateMethod("getUiState");
+      }
+      const raw = await transport.getUiState();
+      return parseBoundary(talvyUiStateResponseSchema, raw, TALVY_ROUTES.uiState).uiState;
+    },
+    async store(key, value) {
+      if (transport.setUiState === undefined) {
+        throw missingUiStateMethod("setUiState");
+      }
+      const raw = await transport.setUiState(value === undefined ? { key } : { key, value });
+      return parseBoundary(talvyUiStateResponseSchema, raw, TALVY_ROUTES.uiState).uiState;
+    },
+    publish(view, wasStored) {
+      commit({ ...view, ...(wasStored ? { telemetry: countZeroInferenceAction(0) } : {}) });
+    },
+  });
 
   async function query(
     entityOrRequest: string | TalvyQueryRequest,
@@ -501,24 +557,25 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
         ? await transport.getState(requestOptions)
         : await transport.getState();
     const validated = parseBoundary(talvyStateResponseSchema, raw, TALVY_ROUTES.state);
-    commit(snapshot.telemetry, validated.state, false);
+    commit({ liveState: validated.state });
     return validated;
   }
 
   function recordLlmTurn(input: RecordLlmTurnInput = {}): void {
     const prev = snapshot.telemetry;
-    const nextTelemetry: TalvyTelemetry = {
-      llmInferences: prev.llmInferences + toNonNegativeInt(input.inferences ?? 1),
-      llmTokens: prev.llmTokens + toNonNegativeInt(input.tokens ?? 0),
-      sqlQueries: prev.sqlQueries + toNonNegativeInt(input.sqlQueries ?? 0),
-      zeroInferenceActions: prev.zeroInferenceActions,
-      lastEventAt: new Date().toISOString(),
-    };
-    commit(nextTelemetry, snapshot.liveState, true);
+    commit({
+      telemetry: Object.freeze({
+        llmInferences: prev.llmInferences + toNonNegativeInt(input.inferences ?? 1),
+        llmTokens: prev.llmTokens + toNonNegativeInt(input.tokens ?? 0),
+        sqlQueries: prev.sqlQueries + toNonNegativeInt(input.sqlQueries ?? 0),
+        zeroInferenceActions: prev.zeroInferenceActions,
+        lastEventAt: new Date().toISOString(),
+      }),
+    });
   }
 
   function setLiveState(nextState: Readonly<Record<string, unknown>> | null): void {
-    commit(snapshot.telemetry, nextState, false);
+    commit({ liveState: nextState });
   }
 
   function subscribe(listener: () => void): () => void {
@@ -543,6 +600,9 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     act,
     confirm,
     getState,
+    setUiState,
+    getUiState,
+    flushUiState,
     recordLlmTurn,
     setLiveState,
     subscribe,

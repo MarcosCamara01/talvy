@@ -133,7 +133,7 @@ export const SEED_PRODUCTS: readonly SeedProduct[] = [
     name: "Monitor Arm Dual",
     category: "desks",
     priceCents: 18900,
-    stock: 15,
+    stock: 0,
     supplierId: 3,
     wholesaleCostCents: 10200,
   },

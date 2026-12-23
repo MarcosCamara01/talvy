@@ -225,6 +225,7 @@ function createInMemoryPrismaMock() {
     talvyLedgerEntry: [],
     talvyUiEvent: [],
     talvyConfirmation: [],
+    talvyUiState: [],
   };
 
   const makeModelDelegate = (modelName: string): MockModelDelegate => ({
@@ -381,6 +382,13 @@ function createInMemoryPrismaMock() {
       create: makeModelDelegate("talvyConfirmation").create!,
       findFirst: makeModelDelegate("talvyConfirmation").findFirst!,
       updateMany: makeModelDelegate("talvyConfirmation").updateMany!,
+    },
+    talvyUiState: {
+      findMany: makeModelDelegate("talvyUiState").findMany!,
+      upsert: makeModelDelegate("talvyUiState").create!,
+      async deleteMany() {
+        throw new Error("Not used by these tests");
+      },
     },
     async $transaction<TResult>(
       fn: (tx: MockPrismaClient) => Promise<TResult>,
@@ -697,13 +705,14 @@ describe("@talvy/prisma", () => {
     const updatedProduct = (tables["product"] ?? []).find((p) => p["id"] === 1);
     expect(updatedProduct?.["stock"]).toBe(0);
 
-    // Verify TALVY_PRISMA_SESSION_SCHEMA and TALVY_PRISMA_MYSQL_SESSION_SCHEMA define all 5 models cleanly
+    // Verify TALVY_PRISMA_SESSION_SCHEMA and TALVY_PRISMA_MYSQL_SESSION_SCHEMA define every model
     for (const model of [
       "model TalvySession",
       "model TalvyRef",
       "model TalvyLedgerEntry",
       "model TalvyUiEvent",
       "model TalvyConfirmation",
+      "model TalvyUiState",
     ]) {
       expect(TALVY_PRISMA_SESSION_SCHEMA).toContain(model);
       expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain(model);

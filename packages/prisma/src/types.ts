@@ -62,6 +62,10 @@ export interface PrismaUpdateManyArgs {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+export interface PrismaDeleteManyArgs {
+  readonly where: PrismaWhereInput;
+}
+
 export interface PrismaBatchPayload {
   readonly count: number;
 }
@@ -112,6 +116,12 @@ export interface PrismaConfirmationModelDelegate {
   updateMany(args: never): PromiseLike<unknown>;
 }
 
+export interface PrismaUiStateModelDelegate {
+  findMany(args?: never): PromiseLike<unknown>;
+  upsert(args: never): PromiseLike<unknown>;
+  deleteMany(args?: never): PromiseLike<unknown>;
+}
+
 export type PrismaTransactionClientLike = object;
 
 export interface PrismaClientLike<
@@ -126,6 +136,7 @@ export interface PrismaSessionStoreTx {
   readonly talvyLedgerEntry: PrismaLedgerEntryModelDelegate;
   readonly talvyUiEvent: PrismaUiEventModelDelegate;
   readonly talvyConfirmation: PrismaConfirmationModelDelegate;
+  readonly talvyUiState: PrismaUiStateModelDelegate;
 }
 
 export interface PrismaSessionStoreClient<

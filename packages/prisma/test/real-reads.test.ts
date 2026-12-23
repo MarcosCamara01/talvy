@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  MAX_UI_STATE_KEYS,
+  createLedger,
   createTalvyRuntime,
   defineAction,
   isTalvyError,
@@ -346,5 +348,70 @@ describe("offset pagination on a real Prisma client", () => {
       { totalCount: 23, hasMore: true },
       { totalCount: 23, hasMore: false },
     ]);
+  });
+});
+
+describe("UI state on a real client", () => {
+  const session = { tenantId: "acme", userId: "alice", sessionId: "ui-state" };
+
+  it("persists across stores, stays inside its session, and replaces or deletes one key", async () => {
+    const selection = { ids: [3, 5], label: "Árbol 🌳", nested: { b: 1, a: null } };
+    const store = createPrismaSessionStore(real.client);
+    await store.setUiState(session, "products.selected", selection);
+    await store.setUiState(session, "size", 42);
+    await store.setUiState(session, "size", 43);
+
+    const restarted = createPrismaSessionStore(real.client);
+    expect(JSON.stringify(await restarted.getUiState(session))).toBe(
+      JSON.stringify({ "products.selected": selection, size: 43 }),
+    );
+    for (const other of [
+      { ...session, tenantId: "globex" },
+      { ...session, userId: "bob" },
+      { ...session, sessionId: "another" },
+    ]) {
+      expect(await restarted.getUiState(other)).toEqual({});
+      await restarted.setUiState(other, "size", 1);
+      await restarted.deleteUiState(other, "products.selected");
+    }
+    expect(await restarted.deleteUiState(session, "size")).toEqual({ "products.selected": selection });
+    expect(await restarted.deleteUiState(session, "size")).toEqual({ "products.selected": selection });
+  });
+
+  it("enforces the key limit, also when requests arrive together", async () => {
+    const store = createPrismaSessionStore(real.client);
+    const full = { ...session, sessionId: "ui-state-full" };
+    const writes = await Promise.allSettled(
+      Array.from({ length: MAX_UI_STATE_KEYS + 4 }, (_, index) => store.setUiState(full, `key${index}`, index)),
+    );
+    const stored = Object.keys(await store.getUiState(full));
+    expect(stored.length).toBeLessThanOrEqual(MAX_UI_STATE_KEYS);
+    expect(stored).toHaveLength(writes.filter((write) => write.status === "fulfilled").length);
+  });
+
+  it("reaches the prompt and survives compaction into the stored milestone", async () => {
+    const chat = { ...session, sessionId: "ui-state-chat" };
+    const ask = async (userMessage: string) => {
+      const ledger = createLedger(createPrismaSessionStore(real.client), { compactionTurnInterval: 1 });
+      const built = await ledger.buildPrompt({ key: chat, systemPrompt: "Static", userMessage });
+      await ledger.recordTurn({ key: chat, userMessage, assistantText: "ok" });
+      return built;
+    };
+    await createPrismaSessionStore(real.client).setUiState(chat, "size", 43);
+    expect((await ask("Buy it")).renderedUserMessage).toContain('{"size":43}');
+    const compacted = await ask("Thanks");
+    expect(compacted.messages[1]?.content).toContain('"uiState":{"size":43}');
+    expect(compacted.renderedUserMessage).toBe("Thanks");
+  });
+
+  it("explains how to add the model when the client was generated without it", async () => {
+    const { $transaction, talvySession, talvyRef, talvyLedgerEntry, talvyUiEvent, talvyConfirmation } = real.client;
+    const olderClient = { $transaction, talvySession, talvyRef, talvyLedgerEntry, talvyUiEvent, talvyConfirmation };
+    // @ts-expect-error The type requires the model, so TypeScript projects find out when they compile.
+    const store = createPrismaSessionStore(olderClient);
+    await expect(store.getUiState(session)).rejects.toMatchObject({
+      code: "INTERNAL_ERROR",
+      hint: expect.stringContaining("prisma generate"),
+    });
   });
 });

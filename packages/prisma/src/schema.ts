@@ -81,6 +81,18 @@ model TalvyConfirmation {
   @@index([tenantId, userId, sessionId, status], map: "idx_talvy_confirmations_session_status")
   @@map("talvy_confirmations")
 }
+
+model TalvyUiState {
+  tenantId  String @map("tenant_id")
+  userId    String @map("user_id")
+  sessionId String @map("session_id")
+  stateKey  String @map("state_key")
+  valueJson String @map("value_json")
+  updatedAt BigInt @map("updated_at")
+
+  @@id([tenantId, userId, sessionId, stateKey])
+  @@map("talvy_ui_state")
+}
 `;
 
 export const TALVY_PRISMA_MYSQL_SESSION_SCHEMA = `model TalvySession {
@@ -165,5 +177,17 @@ model TalvyConfirmation {
 
   @@index([tenantId, userId, sessionId, status], map: "idx_talvy_confirmations_session_status")
   @@map("talvy_confirmations")
+}
+
+model TalvyUiState {
+  tenantId  String @db.VarChar(191) @map("tenant_id")
+  userId    String @db.VarChar(191) @map("user_id")
+  sessionId String @db.VarChar(191) @map("session_id")
+  stateKey  String @db.VarChar(64) @map("state_key")
+  valueJson String @db.Text @map("value_json")
+  updatedAt BigInt @map("updated_at")
+
+  @@id([tenantId, userId, sessionId, stateKey])
+  @@map("talvy_ui_state")
 }
 `;

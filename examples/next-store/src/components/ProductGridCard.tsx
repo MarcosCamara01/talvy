@@ -1,7 +1,9 @@
 "use client";
 
+import { isActionAvailable } from "@talvy/client";
 import {
   defineEntityView,
+  useAgentState,
   useTalvy,
   type EntityViewProps,
 } from "@talvy/react";
@@ -32,7 +34,11 @@ const productRowSchema = z.object({
   }),
 });
 
-type ProductRow = z.infer<typeof productRowSchema>;
+interface ProductRow extends z.infer<typeof productRowSchema> {
+  readonly canAddToCart: boolean;
+}
+
+const selectedIdsSchema = z.array(z.number().int());
 
 const CATEGORIES = ["keyboards", "audio", "desks", "accessories"] as const;
 
@@ -65,7 +71,7 @@ function parseProducts(rows: readonly Record<string, unknown>[]): readonly Produ
   for (const row of rows) {
     const result = productRowSchema.safeParse(row);
     if (result.success) {
-      parsed.push(result.data);
+      parsed.push({ ...result.data, canAddToCart: isActionAvailable(row, "addToCart") });
     }
   }
   return parsed;
@@ -84,6 +90,9 @@ export function ProductGridCard({
     Readonly<Record<number, readonly ReviewRow[]>>
   >({});
   const [reviewsLoadingId, setReviewsLoadingId] = useState<number | null>(null);
+  const [selectedIds, setSelectedIds, selection] = useAgentState("products.selected", [], {
+    parse: selectedIdsSchema.parse,
+  });
 
   const currentCategory =
     typeof card.query["category"] === "string" ? card.query["category"] : "";
@@ -142,16 +151,25 @@ export function ProductGridCard({
     }
   };
 
+  const handleToggleSelected = (productId: number): void => {
+    setSelectedIds((ids) =>
+      ids.includes(productId) ? ids.filter((id) => id !== productId) : [...ids, productId],
+    );
+  };
+
   const handleAddToCart = async (productId: number): Promise<void> => {
     setActionBusyId(productId);
     setActionError(null);
     try {
-      await actOnEntity({
+      const { result } = await actOnEntity({
         entity: "products",
         action: "addToCart",
         ids: [productId],
         params: { quantity: 1 },
       });
+      if (result.status === "guard_rejected") {
+        setActionError(result.reason);
+      }
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : "Failed to add item to cart",
@@ -261,6 +279,21 @@ export function ProductGridCard({
             onChange={handleSearchChange}
           />
         </label>
+
+        <div className="selection-summary">
+          <span data-testid="products-selected-count">{selectedIds.length} selected</span>
+          <button
+            type="button"
+            className="btn btn-sm"
+            aria-label="Clear selection"
+            disabled={selectedIds.length === 0}
+            onClick={() => {
+              setSelectedIds([]);
+            }}
+          >
+            Clear
+          </button>
+        </div>
       </div>
 
       {error !== null ? (
@@ -272,6 +305,12 @@ export function ProductGridCard({
       {actionError !== null ? (
         <div className="banner banner-danger" role="alert">
           {actionError}
+        </div>
+      ) : null}
+
+      {selection.error !== null ? (
+        <div className="banner banner-danger" role="alert">
+          Your selection was not saved. {selection.error}
         </div>
       ) : null}
 
@@ -300,7 +339,18 @@ export function ProductGridCard({
               >
                 <div className="product-main">
                   <div className="product-name-line">
-                    <span className="product-name">{row.name}</span>
+                    <label className="product-select">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${row.name}`}
+                        checked={selectedIds.includes(row.id)}
+                        disabled={selection.isLoading}
+                        onChange={() => {
+                          handleToggleSelected(row.id);
+                        }}
+                      />
+                      <span className="product-name">{row.name}</span>
+                    </label>
                     <span className="badge">{row.category}</span>
                   </div>
                   <div className="product-sub">
@@ -350,12 +400,12 @@ export function ProductGridCard({
                     className="btn btn-sm btn-primary"
                     data-testid={`add-to-cart-btn-${row.id}`}
                     aria-label={`Add ${row.name} to cart`}
-                    disabled={rowBusy}
+                    disabled={rowBusy || !row.canAddToCart}
                     onClick={() => {
                       void handleAddToCart(row.id);
                     }}
                   >
-                    Add to cart
+                    {row.canAddToCart ? "Add to cart" : "Out of stock"}
                   </button>
                 </div>
 

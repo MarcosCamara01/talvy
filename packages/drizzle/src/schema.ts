@@ -128,6 +128,21 @@ export const talvyConfirmations = sqliteTable(
   ],
 );
 
+export const talvyUiState = sqliteTable(
+  "talvy_ui_state",
+  {
+    tenantId: text("tenant_id").notNull(),
+    userId: text("user_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    stateKey: text("state_key").notNull(),
+    valueJson: text("value_json").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.userId, table.sessionId, table.stateKey] }),
+  ],
+);
+
 export const TALVY_SESSION_STORE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS talvy_sessions (
     tenant_id TEXT NOT NULL,
@@ -202,6 +217,15 @@ export const TALVY_SESSION_STORE_DDL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_talvy_confirmations_session_status
     ON talvy_confirmations (tenant_id, user_id, session_id, status)`,
+  `CREATE TABLE IF NOT EXISTS talvy_ui_state (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    state_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (tenant_id, user_id, session_id, state_key)
+  )`,
 ];
 
 export interface SqlExecutableClient {

@@ -2,13 +2,14 @@ import { z } from "zod";
 import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
-import type {
-  ActionRisk,
-  AggregateSpec,
-  EntityId,
-  FieldKind,
-  FilterOperator,
-  TalvyContext,
+import {
+  ROW_ACTIONS_KEY,
+  type ActionRisk,
+  type AggregateSpec,
+  type EntityId,
+  type FieldKind,
+  type FilterOperator,
+  type TalvyContext,
 } from "./types.js";
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
@@ -118,6 +119,11 @@ export interface ActionCallbackInput<
   readonly params: z.infer<z.ZodObject<TParams>>;
 }
 
+export interface ActionAvailabilityInput<TRow, TCtx extends TalvyContext> {
+  readonly ctx: TCtx;
+  readonly row: TRow;
+}
+
 export interface ActionExecuteInput<
   TRow,
   TParams extends z.ZodRawShape,
@@ -141,6 +147,15 @@ export interface ActionDefinition<
   readonly description?: string;
   readonly discoverable?: boolean;
   readonly params?: TParams;
+  /**
+   * Whether the action makes sense for a row, for example `row.stock > 0`. Reads report the answer in the
+   * row's `_actions` list, so the UI and the model skip calls that would fail. When one action of an entity
+   * declares it, `authorize` also runs once per row on reads, for every action that needs no parameters.
+   *
+   * This is a hint and grants nothing. `authorize` and `guard` still decide every execution, so repeat in
+   * `guard` any rule that must hold. A predicate that throws hides the action for that row.
+   */
+  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
   readonly authorize: (
     input: ActionCallbackInput<TRow, TParams, TCtx>,
   ) => boolean | Promise<boolean>;
@@ -184,6 +199,7 @@ export function defineAction<
     ...(def.description !== undefined ? { description: def.description } : {}),
     ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
     params: def.params,
+    ...(def.available !== undefined ? { available: def.available } : {}),
     authorize: (input) =>
       def.authorize({
         ctx: input.ctx,
@@ -245,6 +261,7 @@ export interface CompiledAction<
   readonly description?: string;
   readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
+  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
   readonly authorize: (
     input: CompiledActionCallbackInput<TRow, TCtx>,
   ) => boolean | Promise<boolean>;
@@ -529,6 +546,7 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     ...(action.description !== undefined ? { description: action.description } : {}),
     discoverable: action.discoverable ?? true,
     paramSchema,
+    ...(action.available !== undefined ? { available: action.available } : {}),
     authorize: (input) =>
       action.authorize({
         ctx: input.ctx,
@@ -628,6 +646,13 @@ export function defineEntity<
       throw new TalvyError(
         "INVALID_ENTITY",
         `Entity "${config.name}" has duplicate exposed field "${fieldName}"`,
+      );
+    }
+
+    if (fieldName === ROW_ACTIONS_KEY) {
+      throw new TalvyError(
+        "INVALID_ENTITY",
+        `Entity "${config.name}" cannot expose "${ROW_ACTIONS_KEY}", the field that lists the actions of a row`,
       );
     }
 

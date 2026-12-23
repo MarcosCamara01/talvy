@@ -10,11 +10,11 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 
 ## Packages
 
-- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, `lazy` 1:1 and 1:N relations, `{entity}_expand`, progressive response token budgeter (`maxResponseTokens`), `SessionStore`-backed epoch deduplication, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. Sole runtime dependency is `zod`.
+- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, `lazy` 1:1 and 1:N relations, `{entity}_expand`, progressive response token budgeter (`maxResponseTokens`), `SessionStore`-backed epoch deduplication, per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. Sole runtime dependency is `zod`.
 - `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes dynamic lazy `JOIN`s, per-relation tenant `scope(ctx, table)`, batched zero-N+1 `expand()`, windowed SQL aggregates, and real transactions.
 - `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only `select`, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()`, `$transaction` actions, and atomic `updateMany` confirmation consumption. Only runtime dependencies are `@talvy/core` and `zod`.
-- `@talvy/client` (`packages/client`): Zero-inference RPC client (`query`, `expand`, `act`, `confirm`, `getState`), canonical wire schemas (`@talvy/client/protocol` including `talvyDiscoveryManifestSchema`), external telemetry store, card controller, MCP Apps iframe bridge, SSR-safe `<talvy-card>` Web Component (`registerTalvyView`), and browser-native WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`).
-- `@talvy/react` (`packages/react`): Thin React 19 wrapper over `@talvy/client` (`TalvyProvider`, `useTalvy`, `TalvyCard`, `defineEntityView`).
+- `@talvy/client` (`packages/client`): Zero-inference RPC client (`query`, `expand`, `act`, `confirm`, `getState`, `setUiState`), canonical wire schemas (`@talvy/client/protocol` including `talvyDiscoveryManifestSchema`), external telemetry store, card controller, MCP Apps iframe bridge, SSR-safe `<talvy-card>` Web Component (`registerTalvyView`), and browser-native WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`).
+- `@talvy/react` (`packages/react`): Thin React 19 wrapper over `@talvy/client` (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
 - `@talvy/next` (`packages/next`): Next.js App Router RPC handler (`createTalvyHandler`), discovery manifest route handler (`createTalvyWellKnownHandler` for `GET /.well-known/talvy.json`), and client helper (`@talvy/next/client`) with server-only `getContext` auth and Origin validation.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
 - `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), plus `ui://talvy/entity/{name}` resources for MCP Apps.
@@ -95,6 +95,74 @@ scope: (ctx) => (isAdmin(ctx) ? {} : { tenantId: ctx.tenantId }),
 ```
 
 Prisma ignores a field set to `undefined`, so `{ tenantId: undefined }` would match every tenant. Talvy denies that too.
+
+## Per-row actions
+
+An action can say which rows it applies to. Talvy calls `available` on the server for every row it returns.
+
+```ts
+addToCart: defineAction({
+  // risk, params, authorize and execute as usual
+  available: ({ row }) => row.stock > 0,
+  guard: ({ rows }) =>
+    rows.every((row) => row.stock > 0) ? { ok: true } : { ok: false, reason: "Out of stock." },
+}),
+```
+
+When an action does not apply to a row, the row carries `_actions` with the names of those that do. Cards and the model's tool results get the same field.
+
+| `_actions` | Meaning |
+| --- | --- |
+| missing | Every action applies, or no action of the entity declares `available` |
+| `["toggleFavorite"]` | Only the listed actions apply |
+| `[]` | No action applies |
+
+```tsx
+import { isActionAvailable } from "@talvy/client";
+
+<button disabled={!isActionAvailable(row, "addToCart")}>Add to cart</button>
+```
+
+`_actions` is a hint. `authorize` and `guard` still decide when the action runs, so a rule that must hold belongs in `guard` too. Pass `isActionAvailable` the row from `card.rows`, because a schema that drops unknown fields also drops `_actions`.
+
+The list also leaves out actions that `authorize` refuses for the row. Talvy asks it about the actions that need no parameters. Both callbacks run once per row on every read, so keep them cheap. If one throws, the row does not list that action.
+
+## Selections the agent can see
+
+`useAgentState` works like `useState`, for a choice the agent should know about, such as the rows a person checked.
+
+```tsx
+const [selectedIds, setSelectedIds, { isLoading, error }] = useAgentState("products.selected", [], {
+  parse: z.array(z.number()).parse,
+});
+```
+
+A change shows at once and goes to `POST /api/talvy/ui-state` without a model call. The `SessionStore` keeps it with the session, so it survives a reload and a server restart. If it changed since the last message, the next prompt starts with it, and the model knows what "these" means.
+
+```text
+<talvy_ui_state untrusted="true">
+{"products.selected":[8,6]}
+</talvy_ui_state>
+
+add these to cart
+```
+
+- Disable the control while `isLoading` is true. A change made before the stored value arrives replaces it.
+- Run `await client.flushUiState()` before you send a chat message, so a click made just before it reaches the server first.
+- Pass `parse`. The stored value may come from an older version of your page. When `parse` throws, the hook uses the initial value.
+- Store ids, not records. A session holds up to 16 keys of up to 4 KB each, and the prompt cuts each value at 1,000 characters.
+
+Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `client.getSnapshot().uiState`. Server code writes the same state with `runtime.store.setUiState(ctx, key, value)`.
+
+`examples/next-store` uses both features. Check some products, type "add these to cart", and try the monitor arm, which is out of stock.
+
+## Upgrading from v0.3
+
+- **Create the `talvy_ui_state` table.** Every chat turn reads it. The `ensureTalvy...SessionStoreSchema` functions create it. With drizzle-kit, export `talvyUiState`, `talvyPgUiState` or `talvyMysqlUiState` from your schema. With Prisma, add the `TalvyUiState` model from `TALVY_PRISMA_SESSION_SCHEMA` and migrate.
+- **Replace `scope: () => undefined`.** `talvy init` v0.3 wrote that stub for tables it could not map. Those entities now answer `FORBIDDEN` until the callback returns a condition.
+- **Extend your own `SessionStore`.** It needs `getUiState`, `setUiState` and `deleteUiState`. `createUiStateMethods` from `@talvy/core` builds them from three queries.
+- **Rename exposed fields called `offset` or `_actions`.** `defineEntity` rejects `_actions`. It accepts `offset` only when a `filters` list leaves it out.
+- **Deploy the server and the browser bundle together.** Both check messages strictly, so a v0.3 page refuses v0.4 cards. A v0.3 server also refuses sessions that v0.4 wrote, so a rollback needs new sessions.
 
 ## Commands
 

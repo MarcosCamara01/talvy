@@ -120,7 +120,7 @@ export function TalvyProvider({
       setLiveState: (nextState) => client.setLiveState(nextState),
       getView: (entity) => viewMap.get(entity),
     }),
-    [client, snapshot, viewMap],
+    [client, snapshot.telemetry, snapshot.liveState, viewMap],
   );
 
   return (

@@ -89,6 +89,21 @@ describe("<talvy-card> Web Component", () => {
     expect(el.card).toEqual(card);
   });
 
+  it("leaves the action names of a row out of the built-in table", () => {
+    const el = createCardElement();
+    el.card = makeCard({
+      rows: [
+        { id: "inv-1", vendor: "Acme", _actions: ["approve"] },
+        { id: "inv-2", vendor: "Globex", _actions: [] },
+      ],
+    });
+    document.body.appendChild(el);
+
+    const headers = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((th) => th.textContent);
+    expect(headers).toEqual(["id", "vendor"]);
+    expect(el.shadowRoot?.textContent).not.toContain("approve");
+  });
+
   it("mounts via JS .card property, invokes custom registerTalvyView renderer, and runs cleanup on disconnect", () => {
     const cleanupSpy = vi.fn();
     const renderSpy = vi.fn((container: HTMLElement | ShadowRoot, props) => {
