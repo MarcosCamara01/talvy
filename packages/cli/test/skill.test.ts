@@ -1,11 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SKILL_TARGET_PRESETS,
@@ -13,10 +12,10 @@ import {
   runSkillInstallCommand,
   runSkillPrintCommand,
 } from "../src/index.js";
+import { findMissingExports, readDocumentedExports, repoRoot } from "./documented-exports.js";
 
 const execFileAsync = promisify(execFile);
 const testDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(testDir, "../../..");
 const canonicalSkillDir = resolve(repoRoot, "skills/talvy");
 const canonicalSkillPath = join(canonicalSkillDir, "SKILL.md");
 const cliBinPath = resolve(testDir, "../dist/cli.js");
@@ -256,49 +255,8 @@ describe("skills/talvy content", () => {
     // An unscoped "npx talvy" would download somebody else's package.
     expect(text).not.toMatch(/\bnpx talvy\b/);
 
-    const namesByEntry = new Map<string, Set<string>>();
-    const add = (entry: string, name: string) => {
-      namesByEntry.set(entry, (namesByEntry.get(entry) ?? new Set()).add(name));
-    };
-    for (const [, names = "", entry = ""] of text.matchAll(
-      /import (?:type )?\{([^}]*)\} from "(@talvy\/[^"]+)"/g,
-    )) {
-      for (const name of names.split(",")) {
-        const exported = name.trim().replace(/^type /, "").split(" as ")[0];
-        if (exported) add(entry, exported);
-      }
-    }
-    for (const [, name = "", entry = ""] of text.matchAll(/`(\w+)` from `(@talvy\/[^`]+)`/g)) {
-      add(entry, name);
-    }
-    expect(namesByEntry.get("@talvy/ai-sdk")).toContain("talvyToAiTools");
-
-    const typesFiles = new Map([...namesByEntry.keys()].map((entry) => [entry, resolveTypesFile(entry)]));
-    const program = ts.createProgram([...typesFiles.values()], {
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      skipLibCheck: true,
-    });
-    const checker = program.getTypeChecker();
-    const missing: string[] = [];
-    for (const [entry, names] of namesByEntry) {
-      const source = program.getSourceFile(typesFiles.get(entry) ?? "");
-      const module = source === undefined ? undefined : checker.getSymbolAtLocation(source);
-      const exported = module === undefined ? [] : checker.getExportsOfModule(module).map(({ name }) => name);
-      missing.push(...[...names].filter((name) => !exported.includes(name)).map((name) => `${name} from ${entry}`));
-    }
-    expect(missing).toEqual([]);
+    const documented = readDocumentedExports(text);
+    expect(documented.get("@talvy/ai-sdk")).toContain("talvyToAiTools");
+    expect(findMissingExports(documented)).toEqual([]);
   });
 });
-
-/** Built type definitions behind an import path such as "@talvy/drizzle/pg", according to its package.json. */
-function resolveTypesFile(entry: string): string {
-  const [, packageName = "", ...subpath] = entry.split("/");
-  const packageDir = join(repoRoot, "packages", packageName);
-  const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
-    readonly exports: Readonly<Record<string, { readonly types: string } | undefined>>;
-  };
-  const target = manifest.exports[[".", ...subpath].join("/")];
-  if (target === undefined) throw new Error(`${entry} is not an entry point of its package.`);
-  return join(packageDir, target.types);
-}

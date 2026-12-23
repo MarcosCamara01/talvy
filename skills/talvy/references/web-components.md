@@ -22,6 +22,7 @@ import {
   talvyConfirmRequestSchema,
   talvyExpandRequestSchema,
   talvyQueryRequestSchema,
+  talvyUiStateRequestSchema,
 } from "@talvy/client/protocol";
 import { isTalvyError, TalvyError, type ActionExecutionResult, type TalvyContext } from "@talvy/core";
 import type { z } from "zod";
@@ -44,6 +45,8 @@ export async function handleTalvyRequest(req: Request): Promise<Response> {
 async function dispatch(req: Request): Promise<unknown> {
   const ctx = await getTalvyContext(req);
   if (ctx === null) throw new TalvyError("UNAUTHORIZED", "Authentication required");
+  const route = new URL(req.url).pathname.split("/").at(-1);
+  if (req.method === "GET" && route === "ui-state") return { uiState: await talvyRuntime.store.getUiState(ctx) };
   if (req.method !== "POST") throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
   // Browsers attach the session cookie on their own, so refuse posts from other sites.
   if (!isSameOrigin(req)) throw new TalvyError("FORBIDDEN", "Cross-origin request rejected");
@@ -52,7 +55,7 @@ async function dispatch(req: Request): Promise<unknown> {
   const actor = req.headers.get(TALVY_SOURCE_HEADER) === TALVY_WEBMCP_SOURCE ? "agent" : "human";
   const body: unknown = await req.json().catch(() => null);
 
-  switch (new URL(req.url).pathname.split("/").at(-1)) {
+  switch (route) {
     case "query": {
       const { entity, params } = parse(talvyQueryRequestSchema, body);
       const { card, sqlQueries } = await talvyRuntime.query(ctx, entity, params, { actor });
@@ -70,6 +73,11 @@ async function dispatch(req: Request): Promise<unknown> {
     case "confirm": {
       const { confirmationId } = parse(talvyConfirmRequestSchema, body);
       return withFreshCard(ctx, await talvyRuntime.confirmAction(ctx, confirmationId));
+    }
+    case "ui-state": {
+      const { key, value } = parse(talvyUiStateRequestSchema, body);
+      const { store } = talvyRuntime;
+      return { uiState: await (value === undefined ? store.deleteUiState(ctx, key) : store.setUiState(ctx, key, value)) };
     }
     default:
       throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
@@ -167,7 +175,7 @@ Register a view to add buttons and your own layout. The function runs again on e
 
 ```ts
 // src/products-card.ts
-import { registerTalvyView } from "@talvy/client";
+import { isActionAvailable, registerTalvyView } from "@talvy/client";
 import { z } from "zod";
 
 const rowSchema = z.object({ id: z.number(), name: z.string(), status: z.string() });
@@ -211,7 +219,8 @@ registerTalvyView("products", (container, { card, busy, error, patchQuery, runAc
     const row = rowSchema.parse(raw);
     const item = document.createElement("li");
     item.append(`${row.name} (${row.status})`);
-    if (row.status === "active") {
+    // Ask about the row as it came. The schema above drops `_actions`.
+    if (isActionAvailable(raw, "archive")) {
       item.append(
         button("Archive", () =>
           run(runAction("archive", { ids: [row.id], params: { reason: "Archived from card" } })),
@@ -221,6 +230,9 @@ registerTalvyView("products", (container, { card, busy, error, patchQuery, runAc
     list.append(item);
   }
   container.append(button("Cheapest first", () => run(patchQuery({ orderBy: "priceCents:asc" }))), list);
+  if (card.hasMore) {
+    container.append(button("Next page", () => run(patchQuery({ offset: (card.offset ?? 0) + card.count }))));
+  }
 });
 ```
 
@@ -229,16 +241,16 @@ registerTalvyView("products", (container, { card, busy, error, patchQuery, runAc
 - **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it ran, the card shows what the server sent back. If your view has filters, keep them in a variable outside the view function and pass them to `patchQuery` after the action and on Cancel.
 - The view lives in a shadow root, so page CSS doesn't reach it. Add a `<style>` as above, use CSS variables, or set `el.part` and style it with `talvy-card::part(name)`.
 - To use a framework component, mount it into `container` and return a function that unmounts it.
+- To tell the assistant what a person picked, call `client.setUiState("products.selected", ids)`. The next chat message carries it, as described in [nextjs.md](nextjs.md#selections-the-agent-can-see).
 
 ## WebMCP without React
 
-Read [the WebMCP section](mcp-webmcp.md#webmcp) first and copy `browserModelContext` from it. Without that adapter, current browsers get no tools. If the page already shows a card for the entity, it can show the approval too:
+Read [the WebMCP section](mcp-webmcp.md#webmcp) first. If the page already shows a card for the entity, it can show the approval too:
 
 ```ts
 // src/webmcp.ts
 import { createTalvyClient, type TalvyCardElementInstance } from "@talvy/client";
 import { registerTalvyWebMcp } from "@talvy/client/webmcp";
-import { browserModelContext } from "./lib/model-context";
 
 const cardsOf = (entity: string) =>
   [...document.querySelectorAll<TalvyCardElementInstance>("talvy-card")].filter((el) => el.card?.entity === entity);
@@ -260,7 +272,6 @@ const client = createTalvyClient({
 
 registerTalvyWebMcp({
   client,
-  modelContext: browserModelContext(),
   onConfirmationRequired: (pending) => {
     const [el] = cardsOf(pending.entity);
     if (!el?.card) return console.warn("No card on this page can show the approval", pending);

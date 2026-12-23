@@ -1,28 +1,47 @@
 {
   "name": "@talvy/client",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "description": "Browser client for Talvy. Queries, actions and confirmations without a model call, the <talvy-card> element, and WebMCP tools.",
+  "keywords": [
+    "talvy",
+    "webmcp",
+    "web-components",
+    "custom-elements",
+    "mcp-apps",
+    "ai-agents",
+    "agent-ui"
+  ],
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./protocol": {
       "types": "./dist/protocol.d.ts",
-      "import": "./dist/protocol.js"
+      "default": "./dist/protocol.js"
     },
     "./webmcp": {
       "types": "./dist/webmcp.d.ts",
-      "import": "./dist/webmcp.js"
+      "default": "./dist/webmcp.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/core": "workspace:*",
+    "@talvy/core": "workspace:^",
     "zod": "^4.6.7"
   }
 }

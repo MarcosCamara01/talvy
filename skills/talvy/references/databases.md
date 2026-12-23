@@ -11,11 +11,30 @@
 
 ## Session tables
 
-Talvy keeps refs, chat history, UI events and pending approvals in five `talvy_*` tables in the app's database. Without them, the first query fails with a missing table error.
+Talvy keeps refs, chat history, clicks, selections and pending approvals in six `talvy_*` tables in the app's database. Without them, the first query fails with a missing table error.
 
 ### Drizzle
 
-Create them where the app runs its migrations, not inside a request. If the project migrates from a script, add one line to it. The call is safe to repeat.
+If the project uses `drizzle-kit`, export Talvy's tables from the schema file it reads. Then create and run a migration as usual, with `npx drizzle-kit generate` and `npx drizzle-kit migrate`.
+
+```ts
+// src/db/talvy-schema.ts
+export {
+  talvyPgConfirmations,
+  talvyPgLedgerEntries,
+  talvyPgRefs,
+  talvyPgSessions,
+  talvyPgUiEvents,
+  talvyPgUiState,
+} from "@talvy/drizzle/pg";
+```
+
+Add the file to `schema` in `drizzle.config.ts`, or re-export it from the existing schema file. SQLite has the same names without `Pg` in `@talvy/drizzle`, and MySQL has them with `Mysql` in `@talvy/drizzle/mysql`.
+
+- **Without this, `drizzle-kit push` drops the tables**, because they aren't in the app's schema.
+- On Postgres, prefer `generate` and `migrate`. `drizzle-kit push` 0.31 drops and creates every composite primary key again on each run, in any table.
+
+If the project migrates from its own script, call this instead. It is safe to repeat.
 
 ```ts
 // scripts/migrate.ts
@@ -26,26 +45,11 @@ await ensureTalvyPgSessionStoreSchema(db);
 process.exit(0); // An open database pool keeps the script running.
 ```
 
-| Database | Function | Argument | Statements for a migration file |
+| Database | Function | Argument | The same as SQL statements |
 | --- | --- | --- | --- |
 | Postgres | `ensureTalvyPgSessionStoreSchema` from `@talvy/drizzle/pg` | the Drizzle `db` | `TALVY_PG_SESSION_STORE_DDL` |
 | SQLite, libSQL | `ensureTalvySessionStoreSchema` from `@talvy/drizzle` | the libSQL client, not `db` | `TALVY_SESSION_STORE_DDL` |
 | MySQL | `ensureTalvyMysqlSessionStoreSchema` from `@talvy/drizzle/mysql` | the Drizzle `db` | `TALVY_MYSQL_SESSION_STORE_DDL` |
-
-If the project only uses the `drizzle-kit` CLI, put the statements in a custom migration:
-
-```bash
-npx drizzle-kit generate --custom --name=talvy_session
-node --input-type=module -e 'import { TALVY_PG_SESSION_STORE_DDL as ddl } from "@talvy/drizzle/pg"; console.log(ddl.map((s) => s.trim() + ";").join("\n--> statement-breakpoint\n"))' > drizzle/0001_talvy_session.sql
-npx drizzle-kit migrate
-```
-
-Write into the file `generate` just created; its number will differ.
-
-Two `drizzle-kit` traps:
-
-- **`drizzle-kit push` drops the Talvy tables**, because they aren't in the app's schema. Add `tablesFilter: ["!talvy_*"]` to `drizzle.config.ts`.
-- **Don't re-export Talvy's table objects from the schema file.** `drizzle-kit` loads it with `require`, and `@talvy/drizzle` is ESM only, so it fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
 
 ### Prisma
 
@@ -102,7 +106,7 @@ A relation needs an entry in `relations` and a key with the same name in the Zod
 
 ## Totals
 
-**Aggregates only cover the rows returned.** The `sum_`, `avg_`, `min_` and `max_` options and `total` stop at `limit`, which is 20 by default and never more than `maxRows`. On 250 rows worth 25,000, `sum_priceCents` answers 2,000 and gives no warning.
+**Aggregates only cover the rows returned.** The `sum_`, `avg_`, `min_` and `max_` options and `total` stop at `limit`, which is 20 by default and never more than `maxRows`. On 250 rows worth 25,000, `sum_priceCents` answers 2,000 and gives no warning. Only `totalCount` covers every row that matches.
 
 When people will ask for totals, create a view that groups by tenant and expose it as its own entity:
 
@@ -140,7 +144,7 @@ export const productTotalsEntity = createDrizzlePgEntity({
 });
 ```
 
-Without such an entity, say it in the `description` of the original one: "Totals only cover the rows returned, 100 at most".
+Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most".
 
 ## SQLite and libSQL
 
@@ -187,26 +191,6 @@ Same shape as Postgres, from `@talvy/drizzle/mysql`: `createDrizzleMysqlEntity`,
 
 ## Prisma
 
-If an exposed field is a `Decimal`, give the entity this client. With the normal one, every sum and average of that field comes back as `null`, because Talvy 0.3 can't read Prisma's decimal objects there.
-
-```ts
-// src/talvy/prisma-totals.ts
-import type { PrismaClient } from "@prisma/client";
-import { prisma } from "@/lib/prisma";
-
-export const prismaWithTotals = prisma.$extends({
-  query: {
-    $allModels: {
-      // Turns decimals into strings, which Talvy can add up. JSON has no BigInt, so those become strings here too.
-      aggregate: async ({ args, query }) =>
-        JSON.parse(
-          JSON.stringify(await query(args), (_key, value) => (typeof value === "bigint" ? String(value) : value)),
-        ),
-    },
-  },
-}) as unknown as PrismaClient;
-```
-
 ```ts
 // src/talvy/invoices.ts
 import type { Prisma } from "@prisma/client";
@@ -220,7 +204,6 @@ import { createPrismaEntity, createPrismaSessionStore } from "@talvy/prisma";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isoDate } from "./fields";
-import { prismaWithTotals } from "./prisma-totals";
 
 // defineAction can't infer Prisma's transaction client, so set it once here.
 function prismaAction<TParams extends z.ZodRawShape>(
@@ -233,7 +216,7 @@ function prismaAction<TParams extends z.ZodRawShape>(
 
 export const invoicesEntity = createPrismaEntity({
   name: "invoices",
-  prisma: prismaWithTotals, // Or `prisma`, if no exposed field is a Decimal.
+  prisma,
   model: "invoice",
   schema: z.object({
     id: z.string(),
@@ -279,11 +262,11 @@ export const invoicesRuntime = createTalvyRuntime({
 });
 ```
 
-- **Prisma ignores `undefined` in `where`.** `{ orgId: undefined }` returns every tenant's rows, and `updateMany` would write to them. That is why the context must never contain an empty `tenantId`.
+- **Prisma ignores `undefined` in `where`.** Talvy denies a `scope` that contains it, but nothing checks the `where` you write in `execute`. There, `{ orgId: undefined }` would update every tenant's rows. That is why the context must never contain an empty `tenantId`.
 - `model` is the client property (`prisma.invoiceLine` is `"invoiceLine"`).
 - `contains` is case-sensitive on Postgres unless you set `containsMode: "insensitive"`. Leave it unset on SQLite and MySQL, which reject the option.
 - An eager relation without a `scope` must be named exactly like the Prisma relation field.
-- `createPrismaEntity` rejects the type of any client made with `$extends`, although it works at runtime. Cast it as above.
+- `createPrismaEntity` rejects the type of any client made with `$extends`, although it works at runtime. Pass `extendedClient as unknown as PrismaClient`.
 
 ## Other data sources
 

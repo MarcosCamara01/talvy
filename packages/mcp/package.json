@@ -1,30 +1,49 @@
 {
   "name": "@talvy/mcp",
-  "version": "0.1.0",
+  "version": "0.4.0",
+  "description": "Serve Talvy entities over MCP, through Streamable HTTP or stdio.",
+  "keywords": [
+    "talvy",
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "mcp-apps",
+    "chatgpt",
+    "claude",
+    "ai-agents"
+  ],
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/client": "workspace:*",
-    "@talvy/core": "workspace:*",
-    "zod": "^4.6.7"
+    "@talvy/core": "workspace:^"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.20.0"
+    "@modelcontextprotocol/sdk": "^1.23.0"
   },
   "devDependencies": {
     "@libsql/client": "^0.18.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@talvy/drizzle": "workspace:*",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
   }
 }

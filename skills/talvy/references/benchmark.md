@@ -66,8 +66,6 @@ If tasks write, add `reset: async () => { ... }` to restore the data. It runs be
 
 **Never report numbers from `mock`.** It returns token counts you typed in yourself.
 
-**With `claude-cli`, turn off the Chrome extension.** The provider doesn't, so on a machine that has it the model can reach the person's real browser instead of the test one. Set `claudePath` to an executable script that runs `exec claude --no-chrome "$@"`.
-
 ## Run it
 
 ```bash

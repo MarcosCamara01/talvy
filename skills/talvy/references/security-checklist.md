@@ -1,6 +1,20 @@
 # Security checklist
 
-Go through the list with the code open, then run the script at the end. Tell the user about anything you couldn't check.
+Run the audit, go through the list with the code open, then run the script at the end. Tell the user about anything you couldn't check.
+
+## Audit
+
+```bash
+npx @talvy/cli audit                    # reads the code in the current folder
+npx @talvy/cli audit --fail-under 80    # exits with 1 below 80, for CI
+npx -p @talvy/cli -p playwright talvy audit --url https://app.example.com
+```
+
+It gives a score from 0 to 100 and says what to fix first. It finds exposed credentials, entities on tenant tables without a `scope`, a `scope` that denies every read, API routes that return private columns, and rows and lists that cost too many tokens. A critical finding keeps the score at 49 or less.
+
+- It recognizes private columns by their names, such as `email` or `costCents`. It can't know that `salary` or `diagnosis` is private.
+- Read "Worth knowing" in the report. It lists code that the audit couldn't follow, such as a policy from a package.
+- 100 points are not a security review. The rest of this page covers what it can't see.
 
 ## Fields
 
@@ -10,7 +24,7 @@ Go through the list with the code open, then run the script at the end. Tell the
 
 ## Scope
 
-- [ ] Every entity on a tenant or user table has a `scope`. None returns `undefined`, and none compares with an optional claim.
+- [ ] Every entity on a tenant or user table has a `scope`, and none compares with an optional claim. A condition that is always true, for a role that may read everything, checks the role first.
 - [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column.
 - [ ] Every `where` inside `execute` repeats the tenant condition.
 - [ ] Entities that only some roles may read have `authorizeRead: (ctx) => ctx.roles.includes("admin")`. Without it, everyone in the tenant can read them.
@@ -21,7 +35,7 @@ Go through the list with the code open, then run the script at the end. Tell the
 - [ ] Every `authorize` checks a real role or permission. `() => true` is only right when every signed-in user may do it.
 - [ ] Anything a person couldn't undo from the UI is `irreversible`, including emails and webhooks.
 - [ ] `params` have limits: maximum amounts, enums instead of free strings, text lengths.
-- [ ] Rules about state ("only open invoices") are in `guard`, which runs again at approval time.
+- [ ] Rules about state ("only open invoices") are in `guard`, which runs again at approval time. `available` alone only hides a button.
 
 ## Context and endpoints
 

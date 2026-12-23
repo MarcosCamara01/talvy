@@ -41,7 +41,7 @@ Run it with `npx tsx scripts/debug-talvy.ts`. `details` names the exact field an
 | `filter path ... is not an exposed field` | Filters only work on exposed fields and eager relations |
 | `must specify an explicit "targetKey"` | A `cardinality: "many"` relation needs the child's foreign key |
 | `Prisma model delegate ... was not found` | `model` is the client property (`invoiceLine`, not `InvoiceLine`). Run `prisma generate` |
-| `ERR_PACKAGE_PATH_NOT_EXPORTED` from `drizzle-kit` | The schema file imports `@talvy/drizzle`. Remove that import |
+| `ERR_REQUIRE_ESM` from `drizzle-kit` | The schema file imports `@talvy/drizzle`, and Node is older than 22.12. Update Node |
 | `Cannot find module 'next/server'` | `@talvy/next` runs outside Next.js. Use the handler in [web-components.md](web-components.md) |
 
 ## When reading
@@ -50,14 +50,15 @@ Run it with `npx tsx scripts/debug-talvy.ts`. `details` names the exact field an
 | --- | --- |
 | 500, and the script says a `talvy_*` table doesn't exist | The session tables are missing, or `drizzle-kit push` dropped them. See [databases.md](databases.md#session-tables) |
 | `Row failed exposed schema validation` | The Zod type isn't what the driver returns. Usually a timestamp, a decimal, or a null in a field that isn't `.nullable()` |
-| `Invalid query filter` | A filter that isn't in `filters`, a `limit` above `maxRows`, or `offset`, which doesn't exist |
+| `Invalid query filter` | A filter that isn't in `filters`, a `limit` above `maxRows`, or an `offset` above 10,000. The `hint` names the ones that exist |
+| `FORBIDDEN: Row-level scope for ... returned undefined` | The `scope` has no condition for this caller. `hint` says what to return for a role that may read every row. A starter file from `talvy init` has such a `scope` on purpose, until you write the real one |
+| Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
 | No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
 | The model only knows some of the rows on the card | It reads the first `previewLimit` rows, 5 by default. Raise it in `createTalvyRuntime` |
 | Rows without data: `{ id, _seen: true }` | `optimization.deduplicate` is on and the row was sent before in the same session. Turn it off for MCP |
 | Children missing from an expanded record | The list is longer than `maxItemsPerParent`, 10 by default |
-| `sum_` or `avg_` is `null` with Prisma | The field is a `Decimal`. Use the client in [databases.md](databases.md#prisma) |
-| Rows from other tenants | `scope` is missing or returns `undefined`, on the entity or on a relation |
+| Rows from other tenants | `scope` is missing on the entity or on a relation. `npx @talvy/cli audit` lists them |
 
 ## Actions and approvals
 
@@ -78,20 +79,19 @@ Run it with `npx tsx scripts/debug-talvy.ts`. `details` names the exact field an
 | Symptom | Cause and fix |
 | --- | --- |
 | 403 `Cross-origin request rejected` | The page and the API have different origins. Add the exact origin to `allowedOrigins`. In development, check that the proxy keeps the `Host` header |
-| 404 `Unknown Talvy route` | The Next.js folder must be named exactly `[...talvy]`. Only `/state` answers to GET |
+| 404 `Unknown Talvy route` | The Next.js folder must be named exactly `[...talvy]`. Only `/state` and `/ui-state` answer to `GET`. A handler of your own needs `/ui-state` too, see [web-components.md](web-components.md#rpc-handler-for-any-server) |
 | 401 from every call | `getContext` returned `null`. MCP clients don't send the browser's cookie and need their own context |
 | 406 from the MCP route | The client must accept both `application/json` and `text/event-stream` |
-| A filter has no effect over MCP | Its name is wrong, and `@talvy/mcp` 0.1 ignores unknown arguments. Add the check in [mcp-webmcp.md](mcp-webmcp.md#mcp-over-http) |
-| No WebMCP tools, or `supported: false`, in a browser that has WebMCP | Talvy 0.3 looks in the wrong place. Pass the adapter in [mcp-webmcp.md](mcp-webmcp.md#webmcp) as `modelContext` |
-| `Duplicate tool name` | WebMCP tools were registered twice, because without that adapter `dispose()` removes nothing |
+| `supported: false` from `registerTalvyWebMcp` | The browser has no `document.modelContext`. Start it with `--enable-features=WebMCP`, or check the origin trial token. See [mcp-webmcp.md](mcp-webmcp.md#webmcp) |
+| `Duplicate tool name`, and the page has no WebMCP tools | An effect registered again before the first registration ended. Pass `signal` and abort it in the cleanup, as in [mcp-webmcp.md](mcp-webmcp.md#webmcp) |
 | Cards keep the old rows after an action | The response has no fresh card. Add `afterActionCard` as in [nextjs.md](nextjs.md#rpc-route), or return `{ result, card }` from your own handler |
 | After an action, a card shows only the affected rows or has lost its filters | An action replaces the card, including its query. See [nextjs.md](nextjs.md#card-views) |
 | An irreversible action from a card seems to do nothing | The custom view doesn't render `card.pendingConfirmation` |
 | No cards in the chat | The page renders only the text parts, or the cards are outside `TalvyProvider`. See [nextjs.md](nextjs.md#chat-ui) |
-| A card loses its filter, its Confirm button or a finished action while someone types or an answer streams in | `TalvyMessageCards` resets its cards on every render. Replace it with `ToolCards` in [nextjs.md](nextjs.md#chat-ui) |
+| An action button is missing or disabled, or the model says an action doesn't apply | The row's `_actions` leaves it out, because `available` returned false or threw, or `authorize` refused. Call both with that row in a script |
+| "These" means nothing to the assistant | The message left before the selection was stored. Await `client.flushUiState()` first, and explain the key in the system prompt. See [nextjs.md](nextjs.md#selections-the-agent-can-see) |
 | The assistant forgets earlier turns | `commitAssistantTurn` isn't called, `sessionId` changes, or the chat passed 20 turns or 12,000 tokens. See [nextjs.md](nextjs.md#chat-route) for the limits |
 | The model says it did something it didn't | Show the result of `verifyAiSdkResult`, not the model's text |
-| Agent writes appear as made by a person | `createNextTalvyClient` was passed to `registerTalvyWebMcp`. Use `createTalvyClient` |
 
 ## Error codes
 

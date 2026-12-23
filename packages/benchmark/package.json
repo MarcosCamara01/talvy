@@ -1,14 +1,33 @@
 {
   "name": "@talvy/benchmark",
   "version": "0.4.0",
+  "description": "Compare how an agent does your tasks through a browser and through Talvy, in tokens, cost, time and success rate.",
+  "keywords": [
+    "talvy",
+    "benchmark",
+    "ai-agents",
+    "mcp",
+    "playwright",
+    "llm",
+    "tokens"
+  ],
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit"
@@ -25,10 +44,18 @@
     "playwright": ">=1.40.0"
   },
   "peerDependenciesMeta": {
-    "@ai-sdk/anthropic": { "optional": true },
-    "@ai-sdk/openai": { "optional": true },
-    "@ai-sdk/openai-compatible": { "optional": true },
-    "playwright": { "optional": true }
+    "@ai-sdk/anthropic": {
+      "optional": true
+    },
+    "@ai-sdk/openai": {
+      "optional": true
+    },
+    "@ai-sdk/openai-compatible": {
+      "optional": true
+    },
+    "playwright": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@ai-sdk/anthropic": "^4.0.127",

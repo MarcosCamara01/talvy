@@ -6,6 +6,7 @@ These routes use the context, entities and runtime from `SKILL.md`. Paths are th
 - [Chat route](#chat-route)
 - [Chat UI](#chat-ui)
 - [Card views](#card-views)
+- [Selections the agent can see](#selections-the-agent-can-see)
 - [Several conversations per login](#several-conversations-per-login)
 - [Build settings](#build-settings)
 
@@ -36,6 +37,7 @@ Talvy's clients call it for you. To test it with `curl`, send the session cookie
 | `/api/talvy/expand` | `{ "entity": "products", "ids": [1], "relations": ["reviews"] }` |
 | `/api/talvy/action` | `{ "entity": "products", "action": "archive", "ids": [1], "params": { "reason": "Test" } }` |
 | `/api/talvy/confirm` | `{ "confirmationId": "conf_..." }` |
+| `/api/talvy/ui-state` | `{ "key": "products.selected", "value": [1, 2] }`. `GET` returns the stored state |
 
 - Same-origin requests are accepted by default. Add other front ends to `allowedOrigins`, and set `requireOrigin: true` to also refuse requests without an `Origin` header.
 - `getLiveState(ctx)` is optional. It returns extra state, such as a cart count, with every response. React reads it from `useTalvy().liveState`.
@@ -63,16 +65,13 @@ const bodySchema = z.object({ message: z.string().trim().min(1).max(4000) });
 
 // Keep this text static so providers can cache it. Never interpolate user or tenant data.
 const SYSTEM_PROMPT = `You help staff manage the product catalog. Use the tools for every fact.
-When a tool returns awaiting_human_confirmation, nothing has happened yet: say what is waiting and ask the user to press Confirm on the card.`;
+When a tool returns awaiting_human_confirmation, nothing has happened yet: say what is waiting and ask the user to press Confirm on the card.
+A <talvy_ui_state> block holds what the user picked on the page. "These" means the ids in "products.selected" of the latest block.`;
 
 const writeTools = talvyRuntime
   .getToolDescriptors()
   .filter((tool) => tool.kind === "commit" || tool.kind === "apply_selection")
   .map((tool) => tool.name);
-
-// Tool results also carry the card for the browser. In the history it would only repeat every row.
-const withoutCard = (result: unknown) =>
-  typeof result === "object" && result !== null ? { ...result, _talvyCard: undefined } : result;
 
 export async function POST(req: Request) {
   const ctx = await getTalvyContext(req);
@@ -113,10 +112,7 @@ export async function POST(req: Request) {
         userMessage,
         renderedUserMessage: prompt.renderedUserMessage,
         assistantText: await result.text,
-        toolCalls: extractToolCallsFromSteps(steps).map((call) => ({
-          ...call,
-          result: withoutCard(call.result),
-        })),
+        toolCalls: extractToolCallsFromSteps(steps),
       });
     },
   });
@@ -139,12 +135,14 @@ export async function POST(req: Request) {
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { extractTalvyCards } from "@talvy/ai-sdk/client";
-import { TalvyCard, TalvyProvider } from "@talvy/react";
-import { DefaultChatTransport, type UIMessage } from "ai";
+import { TalvyMessageCards } from "@talvy/ai-sdk/client";
+import { createTalvyClient } from "@talvy/client";
+import { TalvyProvider } from "@talvy/react";
+import { DefaultChatTransport } from "ai";
 import { useState } from "react";
 import { productsView } from "./products-view";
 
+const client = createTalvyClient();
 const transport = new DefaultChatTransport({
   api: "/api/chat",
   prepareSendMessagesRequest: ({ messages }) => ({
@@ -154,34 +152,29 @@ const transport = new DefaultChatTransport({
   }),
 });
 
-// Reads the card of a tool result once. A card starts over when it gets a new object, so reading it on every
-// render would undo filters, approvals and waiting Confirm buttons with each typed letter or streamed word.
-function ToolCards({ part }: { part: UIMessage["parts"][number] }) {
-  const [cards] = useState(() => extractTalvyCards({ parts: [part] }));
-  return cards.map((card, index) => <TalvyCard key={index} card={card} />);
-}
-
 export function Assistant() {
   const { messages, sendMessage, status } = useChat({ transport });
   const [input, setInput] = useState("");
 
+  async function send() {
+    setInput("");
+    // A row checked a moment ago has to reach the server before the message that says "these".
+    await client.flushUiState();
+    await sendMessage({ text: input });
+  }
+
   return (
-    <TalvyProvider views={[productsView]}>
+    <TalvyProvider client={client} views={[productsView]}>
       {messages.map((message) => (
         <article key={message.id}>
-          {message.parts.map((part, index) => {
-            if (part.type === "text") return <p key={index}>{part.text}</p>;
-            if ("state" in part && part.state === "output-available") return <ToolCards key={index} part={part} />;
-            return null;
-          })}
+          {message.parts.map((part, index) => part.type === "text" && <p key={index}>{part.text}</p>)}
+          <TalvyMessageCards message={message} />
         </article>
       ))}
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (input.trim() === "") return;
-          void sendMessage({ text: input });
-          setInput("");
+          if (input.trim() !== "") void send();
         }}
       >
         <input value={input} onChange={(event) => setInput(event.target.value)} />
@@ -193,7 +186,7 @@ export function Assistant() {
 ```
 
 - Cards have to sit inside `TalvyProvider`. Clicks on them go to the RPC route and never call the model.
-- **Don't use `TalvyMessageCards` from the same package.** In v0.3 it reads the cards again on every render, so typing one letter brings an archived row back to "active" and hides a waiting Confirm button.
+- To put each card where its tool ran, render the parts in order and use `extractTalvyCards({ parts: [part] })` with `TalvyCard`.
 - **Results of `products_expand` have no card.** The model reads them, but the person sees nothing. To show them, render the parts of type `tool-products_expand`. Their `output.items` is a list like `[{ id: 1, data: { reviews: [...] } }]`.
 
 ## Card views
@@ -204,13 +197,23 @@ Entities without a view get a plain table with a Confirm button, which is enough
 // src/components/products-view.tsx
 "use client";
 
-import { defineEntityView, type EntityViewProps } from "@talvy/react";
+import { isActionAvailable } from "@talvy/client";
+import { defineEntityView, useAgentState, type EntityViewProps } from "@talvy/react";
 import { z } from "zod";
 
-const rowSchema = z.object({ id: z.number(), name: z.string(), status: z.string(), priceCents: z.number() });
+interface ProductRow {
+  id: number;
+  name: string;
+  priceCents: number;
+}
 
-function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction }: EntityViewProps) {
+const idsSchema = z.array(z.number());
+
+function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction }: EntityViewProps<ProductRow>) {
+  const [selected, setSelected, selection] = useAgentState("products.selected", [], { parse: idsSchema.parse });
   const pending = card.pendingConfirmation;
+  const offset = card.offset ?? 0;
+  const problem = error ?? selection.error;
   // Rejected calls already land in `error`, so there is nothing else to handle.
   const ignore = () => undefined;
 
@@ -219,7 +222,7 @@ function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction 
       <button disabled={busy} onClick={() => void patchQuery({ orderBy: "priceCents:asc" }).catch(ignore)}>
         Cheapest first
       </button>
-      {error !== null && <p role="alert">{error}</p>}
+      {problem !== null && <p role="alert">{problem}</p>}
       {pending !== undefined && (
         <p>
           {pending.summary}{" "}
@@ -232,23 +235,40 @@ function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction 
         </p>
       )}
       <ul>
-        {card.rows.map((raw) => {
-          const row = rowSchema.parse(raw);
-          return (
-            <li key={row.id}>
-              {row.name}: {(row.priceCents / 100).toFixed(2)}{" "}
-              <button
-                disabled={busy || row.status !== "active"}
-                onClick={() =>
-                  void runAction("archive", { ids: [row.id], params: { reason: "Archived from card" } }).catch(ignore)
+        {card.rows.map((row) => (
+          <li key={row.id}>
+            <label>
+              <input
+                type="checkbox"
+                disabled={selection.isLoading}
+                checked={selected.includes(row.id)}
+                onChange={(event) =>
+                  setSelected((ids) => (event.target.checked ? [...ids, row.id] : ids.filter((id) => id !== row.id)))
                 }
-              >
-                Archive
-              </button>
-            </li>
-          );
-        })}
+              />
+              {row.name}: {(row.priceCents / 100).toFixed(2)}
+            </label>{" "}
+            <button
+              disabled={busy || !isActionAvailable(row, "archive")}
+              onClick={() =>
+                void runAction("archive", { ids: [row.id], params: { reason: "Archived from card" } }).catch(ignore)
+              }
+            >
+              Archive
+            </button>
+          </li>
+        ))}
       </ul>
+      <button disabled={busy || offset === 0} onClick={() => void patchQuery({ offset: 0 }).catch(ignore)}>
+        First page
+      </button>
+      <button
+        disabled={busy || card.hasMore !== true}
+        onClick={() => void patchQuery({ offset: offset + card.count }).catch(ignore)}
+      >
+        Next page
+      </button>
+      {card.totalCount !== undefined && <span> {card.totalCount} products</span>}
     </section>
   );
 }
@@ -259,9 +279,30 @@ export const productsView = defineEntityView("products", ProductsView);
 - **Always render `pendingConfirmation`.** Irreversible actions are staged for clicks too, so a view without a Confirm button leaves them stuck.
 - **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it ran, the card shows what `afterActionCard` returned. If your view has filters, keep them in `useState` and call `patchQuery(filters)` after the action and on Cancel.
 - A refused or failed action leaves the rows alone and puts the reason in `error`.
-- Parse rows with Zod instead of typing the props. `EntityViewProps<ProductRow>` doesn't type-check against `TalvyProvider`'s `views`.
-- `patchQuery` merges into the current query. Pass `null` or `""` to remove a filter.
+- `EntityViewProps<ProductRow>` types the rows and checks nothing at run time. The rows come from your own server, so that is enough unless the entity and the page are deployed apart. Then parse them with Zod.
+- Pass `isActionAvailable` the row from `card.rows`. A schema that drops unknown fields also drops `_actions`.
+- `patchQuery` merges into the current query. Pass `null` or `""` to remove a filter. `patchQuery({})` reloads the page you are on.
 - To show a card outside a chat, load one with `useTalvy().queryEntity("products")` and render `<TalvyCard card={response.card} />` from `@talvy/react`.
+
+## Selections the agent can see
+
+`useAgentState(key, initialValue, { parse })` works like `useState`, for something the assistant should know about, such as checked rows, a chosen size or two products to compare. `ProductsView` above uses it for its checkboxes. Changing it calls no model. If it changed since the last message, `buildPromptMessages` starts the next one with it:
+
+```text
+<talvy_ui_state untrusted="true">
+{"products.selected":[8,6]}
+</talvy_ui_state>
+
+archive these
+```
+
+- Tell the model in the system prompt what each key means, as in the chat route above.
+- Disable the control while `isLoading` is true. A change made before the stored value arrives replaces it.
+- Call `client.flushUiState()` before you send a message. Without it, the last click can arrive too late.
+- Pass `parse`, because the stored value may come from an older version of the page. When it throws, the hook uses the initial value.
+- Store ids, not records. A session holds 16 keys of up to 4 KB each, and the prompt cuts each value at 1,000 characters.
+- Components that use the same key share the value. It belongs to the session, so it survives a reload.
+- Server code can write it with `talvyRuntime.store.setUiState(ctx, "products.selected", [])`, for example after an action has used the selection. An open page shows that after `client.getUiState()`.
 
 ## Several conversations per login
 

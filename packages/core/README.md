@@ -1,0 +1,117 @@
+# @talvy/core
+
+Say once which fields, rows and actions of a table an AI agent may use. Talvy turns that into typed tools, checks every call on the server, and waits for a person before it does anything irreversible.
+
+This package is the runtime. You also need an adapter for your database, `@talvy/drizzle` or `@talvy/prisma`.
+
+```bash
+npm install @talvy/core @talvy/drizzle drizzle-orm @libsql/client zod
+```
+
+```ts
+// src/runtime.ts
+import { createClient } from "@libsql/client";
+import { createTalvyRuntime, defineAction } from "@talvy/core";
+import { createDrizzleSessionStore, drizzleEntity, ensureTalvySessionStoreSchema } from "@talvy/drizzle";
+import { and, eq, inArray } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/libsql";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { z } from "zod";
+
+export const client = createClient({ url: "file:demo.db" });
+export const db = drizzle(client);
+
+export const invoices = sqliteTable("invoices", {
+  id: integer().primaryKey(),
+  orgId: text("org_id").notNull(),
+  customer: text().notNull(),
+  status: text({ enum: ["open", "void"] }).notNull(),
+  internalNote: text("internal_note"),
+});
+
+const invoicesEntity = drizzleEntity({
+  name: "invoices",
+  db,
+  table: invoices,
+  schema: z.object({ id: z.number().int(), customer: z.string(), status: z.enum(["open", "void"]) }),
+  // An allowlist. `internalNote` never gets into the SELECT.
+  expose: ["id", "customer", "status"],
+  // Limits every read and every action to the caller's rows.
+  scope: (ctx, table) => eq(table.orgId, ctx.tenantId),
+  actions: {
+    void: defineAction({
+      risk: "irreversible",
+      description: "Void open invoices. reason is free text",
+      params: { reason: z.string().min(3) },
+      authorize: ({ ctx }) => ctx.roles.includes("admin"),
+      summarize: ({ rows, params }) => `Void ${rows.length} invoice(s). Reason: ${params.reason}`,
+      execute: async ({ ctx, ids, tx }) => {
+        await tx
+          .update(invoices)
+          .set({ status: "void" })
+          .where(and(eq(invoices.orgId, ctx.tenantId), inArray(invoices.id, ids.map(Number))));
+      },
+    }),
+  },
+});
+
+await ensureTalvySessionStoreSchema(client);
+
+export const runtime = createTalvyRuntime({
+  entities: [invoicesEntity],
+  store: createDrizzleSessionStore(db),
+});
+```
+
+Every call takes a context. Build it on the server from the signed-in session, never from the request body.
+
+```ts
+// src/example.ts
+import { client, runtime } from "./runtime";
+
+// Demo data. Your app has its own tables.
+await client.executeMultiple(`
+  CREATE TABLE IF NOT EXISTS invoices (id INTEGER PRIMARY KEY, org_id TEXT NOT NULL, customer TEXT NOT NULL, status TEXT NOT NULL, internal_note TEXT);
+  INSERT OR REPLACE INTO invoices VALUES (1, 'acme', 'Ada', 'open', 'Pays late'), (2, 'globex', 'Grace', 'open', NULL);
+`);
+
+const ctx = { tenantId: "acme", userId: "lin", sessionId: "session-1", roles: ["admin"] };
+
+const { card } = await runtime.query(ctx, "invoices", { status: "open", limit: 10 });
+console.log(card.rows); // [{ id: 1, customer: "Ada", status: "open" }]
+
+const staged = await runtime.executeAction(ctx, "invoices", "void", {
+  ids: card.ids,
+  params: { reason: "Duplicate" },
+});
+if (staged.status === "awaiting_human_confirmation") {
+  console.log(staged.confirmation.summary); // Show this to a person. Nothing has changed yet.
+  const done = await runtime.confirmAction(ctx, staged.confirmation.confirmationId);
+  console.log(done.status); // "executed"
+}
+```
+
+Set `"type": "module"` in `package.json` and run it with `npx tsx src/example.ts`.
+
+## Serve it
+
+| Channel | Package |
+| --- | --- |
+| AI SDK chat with cards | `@talvy/ai-sdk`, `@talvy/react` |
+| MCP server | `@talvy/mcp` |
+| Next.js routes and `/.well-known/talvy.json` | `@talvy/next` |
+| Web component and WebMCP | `@talvy/client` |
+
+## Exports
+
+| Name | Use |
+| --- | --- |
+| `createTalvyRuntime` | Runs entities. Has `query`, `expand`, `executeAction`, `confirmAction`, `getToolDescriptors` and `store` |
+| `defineAction` | Types an action's `params` for its callbacks |
+| `defineEntity` | An entity on your own `adapter`, for data that isn't in Drizzle or Prisma |
+| `createDiscoveryManifest` | The public description of a runtime. It has no rows and no private columns |
+| `TalvyError`, `isTalvyError` | Errors with a stable `code`, a `message` and often a `hint` |
+
+`@talvy/core/client` has the parts that are safe in a browser, such as the card types and `isActionAvailable`.
+
+ESM only. Needs Node 22.12 or later and Zod 4. For the full guide, run `npx @talvy/cli skill print`.

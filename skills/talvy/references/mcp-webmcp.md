@@ -11,7 +11,6 @@
 ```ts
 // src/app/api/mcp/route.ts
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
-import { rejectUnknownArguments } from "@/talvy/mcp-arguments";
 import { getMcpContext } from "@/talvy/mcp-context";
 import { talvyRuntime } from "@/talvy/runtime";
 
@@ -22,41 +21,7 @@ const handler = createTalvyMcpHttpHandler({
   getContext: getMcpContext,
 });
 
-export async function POST(req: Request) {
-  const signedIn = (await getMcpContext(req)) !== null;
-  return (signedIn ? await rejectUnknownArguments(req) : null) ?? handler(req);
-}
-
-export { handler as DELETE, handler as GET };
-```
-
-`@talvy/mcp` 0.1 ignores arguments a tool doesn't have. If the model misspells a filter, it gets every row back as if they all matched, and may act on them. This check answers with an error the model can correct:
-
-```ts
-// src/talvy/mcp-arguments.ts
-import { talvyRuntime } from "./runtime";
-
-export async function rejectUnknownArguments(req: Request): Promise<Response | null> {
-  const call = await req.clone().json().catch(() => null);
-  // Newer MCP versions have no batches, and calls inside one would skip this check.
-  if (Array.isArray(call)) {
-    const error = { code: -32600, message: "Send one message per request" };
-    return Response.json({ jsonrpc: "2.0", id: null, error }, { status: 400 });
-  }
-  if (call?.method !== "tools/call") return null;
-  const tool = talvyRuntime.getToolDescriptors().find(({ name }) => name === call.params?.name);
-  if (tool === undefined) return null;
-
-  const accepted = Object.keys(tool.inputSchema.shape);
-  const unknown = Object.keys(call.params.arguments ?? {}).filter((key) => !accepted.includes(key));
-  if (unknown.length === 0) return null;
-  const text = `Unknown arguments: ${unknown.join(", ")}. ${tool.name} accepts: ${accepted.join(", ")}.`;
-  return Response.json({
-    jsonrpc: "2.0",
-    id: call.id,
-    result: { isError: true, content: [{ type: "text", text }] },
-  });
-}
+export { handler as DELETE, handler as GET, handler as POST };
 ```
 
 MCP clients send a bearer token, not the browser's cookie, so they need their own context function. Look the token up on the server and take the tenant, user and roles from that record. Store only a hash of the token.
@@ -83,6 +48,7 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
 ```
 
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
+- An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
 - **Raise `previewLimit`** as in `SKILL.md`. Every result has a structured part with all rows and a text part that stops at `previewLimit`. Claude Code gives its model the first, Cursor the second.
 - **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, rows from an earlier conversation are empty in the text part, as `{ id, _seen: true }`.
 
@@ -223,60 +189,14 @@ The manifest is public. It lists entity names, exposed fields, filters and actio
 
 This registers the same tools with the visitor's browser, so agents built into it can use the page. It needs the RPC route and the manifest.
 
-**Talvy 0.3 can't find the API in current browsers on its own.** It looks for `navigator.modelContext`, which Chrome removed in version 152, and it then reports `{ supported: false }` without an error. Always pass this adapter:
-
-```ts
-// src/lib/model-context.ts
-import type { BrowserModelContext } from "@talvy/client";
-import { isTalvyError } from "@talvy/core/client";
-
-interface ToolRegistry {
-  registerTool(tool: object, options: { signal: AbortSignal }): Promise<void>;
-}
-
-/** Chrome registers tools on document.modelContext. The newest draft moves that to window.toolManager. */
-export function browserModelContext(): BrowserModelContext | null {
-  const page = globalThis as unknown as {
-    toolManager?: ToolRegistry;
-    document?: { modelContext?: ToolRegistry };
-  };
-  const registry = page.toolManager ?? page.document?.modelContext;
-  if (registry === undefined) return null;
-
-  // Browsers unregister a tool when its signal is aborted. There is no unregisterTool any more.
-  const registered = new Map<string, AbortController>();
-  return {
-    registerTool(tool) {
-      const controller = new AbortController();
-      const { signal } = controller;
-      registered.set(tool.name, controller);
-      const execute: typeof tool.execute = (input) =>
-        // If a tool throws, the agent only learns that it failed. Return the reason instead.
-        tool.execute(input).catch((error: unknown) => {
-          if (isTalvyError(error)) return error.toPublicJson();
-          throw error;
-        });
-      registry.registerTool({ ...tool, execute }, { signal }).catch((error: unknown) => {
-        if (!signal.aborted) console.error(`WebMCP tool ${tool.name} was refused`, error);
-      });
-    },
-    unregisterTool(name) {
-      registered.get(name)?.abort();
-      registered.delete(name);
-    },
-  };
-}
-```
-
 ```tsx
 // src/components/webmcp-tools.tsx
 "use client";
 
 import { createTalvyClient } from "@talvy/client";
-import { registerTalvyWebMcp, type TalvyWebMcpRegistration } from "@talvy/client/webmcp";
+import { registerTalvyWebMcp } from "@talvy/client/webmcp";
 import type { PendingConfirmationView } from "@talvy/core/client";
 import { useEffect, useState } from "react";
-import { browserModelContext } from "@/lib/model-context";
 
 const client = createTalvyClient();
 
@@ -284,22 +204,11 @@ export function WebMcpTools() {
   const [pending, setPending] = useState<PendingConfirmationView | null>(null);
 
   useEffect(() => {
-    let disposed = false;
-    let registration: TalvyWebMcpRegistration | undefined;
-    registerTalvyWebMcp({
-      client,
-      modelContext: browserModelContext(),
-      onConfirmationRequired: setPending,
-    })
-      .then((result) => {
-        registration = result;
-        if (disposed) result.dispose();
-      })
-      .catch((error: unknown) => console.error("WebMCP registration failed", error));
-    return () => {
-      disposed = true;
-      registration?.dispose();
-    };
+    const controller = new AbortController();
+    registerTalvyWebMcp({ client, signal: controller.signal, onConfirmationRequired: setPending }).catch(
+      (error: unknown) => console.error("WebMCP registration failed", error),
+    );
+    return () => controller.abort();
   }, []);
 
   if (pending === null) return null;
@@ -315,9 +224,11 @@ export function WebMcpTools() {
 }
 ```
 
+- **Abort the `signal` in the cleanup.** React strict mode runs the effect again before the first registration ends, and a browser refuses a second tool with the same name. `dispose()` from the result comes too late for that. It is meant for pages without effects.
 - **Test it in a real browser, not with a stand-in for the API.** Start Chrome or Playwright's Chromium with `--enable-features=WebMCP`. Then `await document.modelContext.getTools()` lists the tools, and `document.modelContext.executeTool(tool, {})` runs one like an agent would.
-- Visitors only have it if the site takes part in Chrome's WebMCP origin trial. Tell the user that they need a token for their domain. Everywhere else the component does nothing.
+- Visitors only have it if the site takes part in Chrome's WebMCP origin trial. Tell the user that they need a token for their domain. Everywhere else the component does nothing, and the result says `supported: false`.
+- Talvy registers on `document.modelContext`, tested up to Chromium 161. The WebMCP draft is moving that to `window.toolManager`. If a newer browser reports `supported: false`, look for an update of `@talvy/client`.
+- When a call fails, the agent gets `{ isError: true, error: { code, message, hint } }`, so it can correct itself.
 - Tools are named per action here (`products_archive`), unlike MCP and the AI SDK (`products_commit` with `action: "archive"`).
 - Cards and lists on the page don't notice what an agent changes. Reload them after a write; [web-components.md](web-components.md#webmcp-without-react) shows one way.
-- Use `createTalvyClient`, not `createNextTalvyClient` from `@talvy/next/client`. The latter drops the header that marks calls as coming from an agent, so the history credits agent writes to the human.
 - Some page has to handle `onConfirmationRequired`. Otherwise irreversible actions stay staged until they expire.

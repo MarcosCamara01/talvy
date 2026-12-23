@@ -1,0 +1,71 @@
+# @talvy/mcp
+
+Serves [Talvy](https://www.npmjs.com/package/@talvy/core) entities to MCP clients such as Claude Code, Cursor and ChatGPT, over Streamable HTTP or stdio.
+
+```bash
+npm install @talvy/core @talvy/mcp @modelcontextprotocol/sdk
+```
+
+The HTTP handler takes a `Request` and returns a `Response`, so it runs in Next.js, Hono, Astro, Bun and Deno.
+
+```ts
+// src/app/api/mcp/route.ts
+import { createTalvyMcpHttpHandler } from "@talvy/mcp";
+import { findApiToken } from "@/lib/api-tokens";
+import { talvyRuntime } from "@/talvy/runtime";
+
+const handler = createTalvyMcpHttpHandler({
+  name: "acme-catalog",
+  version: "1.0.0",
+  runtime: talvyRuntime,
+  getContext: async (req) => {
+    const bearer = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+    const token = bearer === undefined ? null : await findApiToken(bearer);
+    if (token === null) return null; // Answers 401
+    // Keep sessionId the same for every request, or refs and approvals get lost between them.
+    return { tenantId: token.orgId, userId: token.userId, sessionId: "mcp", roles: [token.role] };
+  },
+});
+
+export { handler as DELETE, handler as GET, handler as POST };
+```
+
+```bash
+claude mcp add --transport http acme http://localhost:3000/api/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+| Tool | Use |
+| --- | --- |
+| `{entity}_select` | Filter, sort, page and sum. Returns the rows and a `ref` |
+| `{entity}_expand` | Load lazy relations, such as the reviews of some products |
+| `{entity}_commit` | Run an action on a list of ids |
+| `{entity}_apply_selection` | Run an action on the rows of an earlier `ref` |
+
+An irreversible action returns `awaiting_human_confirmation`. There is no tool to approve it, so your app needs a page where the signed-in person can.
+
+## stdio
+
+For a server that the client starts itself. It acts as one fixed user.
+
+```ts
+// scripts/mcp-stdio.ts
+import { startTalvyMcpStdio } from "@talvy/mcp";
+import { talvyRuntime } from "@/talvy/runtime";
+
+const tenantId = process.env["TALVY_TENANT_ID"];
+const userId = process.env["TALVY_USER_ID"];
+if (!tenantId || !userId) throw new Error("Set TALVY_TENANT_ID and TALVY_USER_ID");
+
+await startTalvyMcpStdio({
+  name: "acme-catalog",
+  version: "1.0.0",
+  runtime: talvyRuntime,
+  resolveContext: () => ({ tenantId, userId, sessionId: "mcp", roles: ["member"] }),
+});
+```
+
+stdout carries the protocol, so log with `console.error`.
+
+`createTalvyMcpServer` takes the same options and returns the SDK's `McpServer`, to add tools of your own or to connect another transport.
+
+ESM only. Needs Node 22.12 or later and Zod 4. For the full guide, run `npx @talvy/cli skill print references/mcp-webmcp.md`.

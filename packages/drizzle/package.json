@@ -1,28 +1,48 @@
 {
   "name": "@talvy/drizzle",
-  "version": "0.3.0",
+  "version": "0.4.0",
+  "description": "Drizzle ORM adapter and session store for Talvy, for SQLite, PostgreSQL and MySQL.",
+  "keywords": [
+    "talvy",
+    "drizzle",
+    "drizzle-orm",
+    "sqlite",
+    "postgres",
+    "mysql",
+    "ai-agents",
+    "agent-tools"
+  ],
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
     },
     "./pg": {
       "types": "./dist/pg.d.ts",
-      "import": "./dist/pg.js"
+      "default": "./dist/pg.js"
     },
     "./mysql": {
       "types": "./dist/mysql.d.ts",
-      "import": "./dist/mysql.js"
+      "default": "./dist/mysql.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsup",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/core": "workspace:*",
+    "@talvy/core": "workspace:^",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
