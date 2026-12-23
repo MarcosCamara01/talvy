@@ -30,7 +30,7 @@ Each one takes about five minutes.
 - `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), with approval links, the OAuth challenge that ChatGPT needs, and `ui://talvy/entity/{name}` resources for MCP Apps.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. `inspectPage` measures one live page for `talvy audit`.
 - `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes and an approvals page), `talvy audit` (a 0 to 100 score of how ready an app is for agents), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
-- `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests.
+- `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests. With `TALVY_SEED_PROFILE=benchmark` it holds 200 products, and `/store` shows them as a plain shop for `talvy.benchmark.3way.mjs`.
 - `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
 ## Coding-agent skill
@@ -51,37 +51,95 @@ node packages/cli/dist/cli.js skill print
 node packages/cli/dist/cli.js skill print references/nextjs.md
 ```
 
-## Live benchmark results (`examples/next-store`)
+## Benchmark: browser, hand-written MCP server, Talvy
 
-Measured against live `examples/next-store` on `2026-12-22` (`benchmarks/next-store-results.json`, `benchmarks/next-store-results.html`) using `claude-cli` (`haiku`), 4 tasks, 2 repetitions per runner (8 runs each for `browser` vs `talvy`). In the demo storefront, the browser arm opens the interactive catalog card via the page's "Browse catalog" button (backed by the demo `/api/chat` endpoint), then filters products, expands customer reviews directly via each card's zero-inference `Reviews` panel (`POST /api/talvy/expand`), and adds items via the card's "Add to cart" button. All medians and total USD costs include all 8 runs per runner.
+Claude does the same four shopping tasks on a made-up store with 200 products, in three ways. It uses a Playwright browser on [`/store`](examples/next-store/src/app/store/page.tsx), [an MCP server written by hand](examples/next-store/src/benchmark/baseline-mcp-server.ts), or Talvy. Every task runs three times each way, so there are 36 runs per model. Measured on 2026-12-23 with Claude Code 2.1.357.
 
-| Metric | Browser (Playwright accessibility bridge) | Talvy MCP | Delta |
+**Talvy was faster and cheaper than the browser in every task. The hand-written server came out ahead of both.** Compared with the browser, Talvy used 38% fewer tokens with Sonnet, took 35% less time and cost 68% less. With Haiku it was 42%, 33% and 73%. Compared with the hand-written server, it used 2.6 times the tokens with Sonnet and 2.9 times with Haiku, mostly because its tool definitions are five times as long. It also cost 7% and 57% more, and took 12% and 2% longer. With Sonnet it was still cheaper than that server in two tasks and faster in one.
+
+No side changed anything it should not have. One of the 72 runs failed, a Talvy run with Sonnet. The cart and the total were right, but the answer gave the price as "$649.99 less $1.00", which no tool had returned. The work of writing and maintaining a server by hand is not part of this benchmark.
+
+**Claude Sonnet 5.6**, all runs in [JSON](benchmarks/store-200-sonnet.json) and [HTML](benchmarks/store-200-sonnet.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
 | --- | ---: | ---: | ---: |
-| Success rate | 100.0% (8/8) | 100.0% (8/8) | 0.0 pp |
-| Failed / errored runs | 0 (0 err) | 0 (0 err) | 0 |
+| Success rate | 100% (12 of 12) | 100% (12 of 12) | 92% (11 of 12) |
 | Wrong writes | 0 | 0 | 0 |
-| Uncached input tokens (median) | 11,593.5 | 1,776 | -84.7% |
-| Cached input tokens (median) | 31,233 | 15,154 | -51.5% |
-| Output tokens (median) | 653 | 411 | -37.1% |
-| Total tokens (median) | 40,593.5 | 20,393.5 | -49.8% |
-| Tool calls (median) | 5.0 | 2.0 | -60.0% |
-| Median latency | 7,023.6 ms | 4,204.8 ms | -40.1% |
-| p95 latency | 9,712.8 ms | 4,489.1 ms | -53.8% |
-| Total USD cost (8 runs) | $0.027388 | $0.007950 | -71.0% |
+| Uncached input tokens, median | 9,194 | 2,754 | 2,720 |
+| Total tokens, median | 30,171 | 7,277 | 18,720 |
+| Tool calls, median | 3.5 | 2 | 2 |
+| Time, median | 5.7 s | 3.3 s | 3.7 s |
+| Time, 95th percentile | 7.9 s | 4.2 s | 5.8 s |
+| Cost of all runs | $0.6228 | $0.1844 | $0.1979 |
 
-All 8 runs on both runners passed with zero errors and zero wrong writes. On `add-mic-to-cart` rep 2, the browser runner hit one stale ref (`e8`), failed fast in 3.0 ms with an updated snapshot, and recovered immediately.
+**Claude Haiku 5.5**, all runs in [JSON](benchmarks/store-200-haiku.json) and [HTML](benchmarks/store-200-haiku.html)
 
-Reproduce with `examples/next-store` running on port `3199` and a signed session cookie from `POST /api/session`:
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 100% (12 of 12) | 100% (12 of 12) | 100% (12 of 12) |
+| Wrong writes | 0 | 0 | 0 |
+| Uncached input tokens, median | 9,754 | 1,120 | 2,179 |
+| Total tokens, median | 30,621 | 6,082 | 17,852 |
+| Tool calls, median | 3.5 | 2 | 2 |
+| Time, median | 5.1 s | 3.3 s | 3.4 s |
+| Time, 95th percentile | 9.2 s | 3.7 s | 4.2 s |
+| Cost of all runs | $0.0428 | $0.0074 | $0.0116 |
+
+**By task**, median total tokens and median time of three runs
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Sonnet, `filter-sort-audio-under-200` | 20,210 in 4.8 s | 7,258 in 3.2 s | 13,923 in 3.4 s |
+| Sonnet, `top-keyboard-reviews` | 47,160 in 7.2 s | 16,535 in 4.1 s | 24,173 in 5.8 s |
+| Sonnet, `find-and-add-to-cart` | 35,072 in 5.9 s | 8,885 in 3.4 s | 23,091 in 4.0 s |
+| Sonnet, `compare-two-products-readonly` | 25,186 in 5.4 s | 4,779 in 3.0 s | 14,365 in 2.8 s |
+| Haiku, `filter-sort-audio-under-200` | 20,524 in 4.4 s | 5,038 in 3.4 s | 14,156 in 3.4 s |
+| Haiku, `top-keyboard-reviews` | 96,269 in 8.4 s | 13,047 in 3.4 s | 29,932 in 4.0 s |
+| Haiku, `find-and-add-to-cart` | 35,907 in 5.3 s | 7,124 in 3.0 s | 20,610 in 3.4 s |
+| Haiku, `compare-two-products-readonly` | 25,507 in 4.4 s | 4,859 in 2.5 s | 14,335 in 2.7 s |
+
+**By request to the model**, averages over all requests. Uncached input in the tables above is plain input and cache writes together.
+
+| | Requests | Plain input | Cache writes | Cache reads | Output | Cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sonnet, browser | 49 | 2 | 2,818 | 5,136 | 92 | $0.01271 |
+| Sonnet, hand-written | 30 | 2 | 1,227 | 2,352 | 100 | $0.00615 |
+| Sonnet, Talvy | 31 | 2 | 1,131 | 6,352 | 122 | $0.00638 |
+| Haiku, browser | 53 | 2 | 3,333 | 6,914 | 145 | $0.00081 |
+| Haiku, hand-written | 30 | 2 | 828 | 2,182 | 116 | $0.00025 |
+| Haiku, Talvy | 30 | 2 | 1,255 | 6,355 | 145 | $0.00039 |
+
+The [config](examples/next-store/talvy.benchmark.3way.mjs) has the prompts, the expected answers and the checks.
+
+### Before you quote these numbers
+
+- **The conditions are the same.** All three ways get the same prompts, system prompt, database and limit of 40 steps. No prompt names a tool or says how to do the task. Every run signs in as a new user, and the three take turns. Claude Code runs with its defaults, which are medium effort and adaptive thinking. The database logs every change to the cart, favorites and orders, so a change counts even when the model takes it back.
+- **All runs are in the files**, with every tool call, its full answer and the tokens of every request. One of the 171 tool calls failed. Haiku clicked a button of the page it had just left, got an error with the current page, and still finished the task. Two pilots with 12 runs per model came first. They showed three handicaps in our browser tools, which we fixed. GPT-6.3 Astra then reviewed the method twice and found gaps in the checks and in how failures were recorded, which we fixed as well. The prompts stayed the same from the first pilot on.
+- **We wrote all three sides.** The browser side uses the Playwright tools of `@talvy/benchmark`. They return the whole page after every action, with up to 8,000 characters of text. There are 5 of them, with 2,104 characters of definitions, and the first page of the store takes 9,153. Microsoft's Playwright MCP 0.0.88 has 25 tools with 19,162 characters, and the same page takes 12,034. We did not measure runs with it, or with agents that work from screenshots. The store adds one unit per click, so two units take the browser two clicks.
+- **Talvy's tools do more than these tasks need.** Its 8 tools also cover favorites, orders and checkout, and their definitions take 11,091 characters. The hand-written server has 5 tools with 2,116 characters, made for this store. Claude Code sends the definitions with every request. Talvy's are about 4,200 tokens longer. That explains all of the gap in total tokens to the hand-written server with Sonnet, and 91% of it with Haiku.
+- **Claude Code hands the model more than Talvy wrote for it.** Talvy sends a short text for the model and structured data for the card on the screen. Claude Code passes on the structured data, including the card with all its rows. In the answers that have a card, it is 60% of the characters with Sonnet and 70% with Haiku. Talvy's response budget only shortens the text, so it had no effect here.
+- **Total tokens count cached ones in full.** Claude Code reports the cost at [list prices](https://platform.claude.com/docs/en/about-claude/pricing). Signed in with a Claude account, it caches prompts for one hour. Writing to that cache costs twice as much as other input. Reading from it costs a tenth with Haiku and a twentieth with Sonnet. All caches were empty when each side began, and warm from its second run on. Without any cache, the same tokens would cost $0.82, $0.24 and $0.50 with Sonnet, and $0.058, $0.011 and $0.025 with Haiku, in the order of the tables. Talvy would then cost more than twice as much as the hand-written server.
+- **Time covers the whole run.** That includes starting Claude Code, connecting to the server and, for the browser, opening Chromium and waiting until the page has been quiet for 150 ms.
+- **There are few runs.** With 12 per column, one failure is 8 points, and the 95th percentile comes from the two slowest runs.
+- **It is one clean store.** It has no ads, popups or login form, and no product has more than five reviews. Other apps, other clients and longer sessions can turn out differently.
+
+### Run it yourself
+
+You need Claude Code, signed in. The runs use your account. At list prices, 36 runs cost us $1.01 with Sonnet and $0.06 with Haiku.
 
 ```bash
-TALVY_BENCHMARK_URL=http://127.0.0.1:3199 \
-TALVY_BENCHMARK_COOKIE="<cookie>" \
-TALVY_BENCHMARK_MODEL=haiku \
-  node packages/cli/dist/cli.js benchmark \
-    --config examples/next-store/talvy.benchmark.live.mjs \
-    --repetitions 2 \
-    --out benchmarks-out
+pnpm install && pnpm build && pnpm --filter @talvy/next-store build
+pnpm --filter @talvy/benchmark exec playwright install chromium
+
+# In one terminal: the store. It creates its database on the first visit.
+cd examples/next-store && TALVY_SEED_PROFILE=benchmark pnpm exec next start -p 3199 -H 127.0.0.1
+
+# In another one: 36 runs, about three minutes. Then the same with haiku.
+TALVY_BENCHMARK_MODEL=sonnet node packages/cli/dist/cli.js benchmark \
+  --config examples/next-store/talvy.benchmark.3way.mjs --out benchmarks-out
 ```
+
+These results replace the ones from 2026-12-22. Those used the demo store with 8 products, had no hand-written server, and one of their prompts told each side what to do. Their raw data is still in [benchmarks/next-store-results.json](benchmarks/next-store-results.json).
 
 ## Audit an app
 
