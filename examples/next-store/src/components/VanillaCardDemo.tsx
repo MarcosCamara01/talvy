@@ -15,7 +15,7 @@ const vanillaProductSchema = z.object({
   sku: z.string(),
   name: z.string(),
   category: z.string(),
-  priceCents: z.number().int(),
+  priceUsd: z.number(),
   stock: z.number().int(),
   supplier: z.object({
     name: z.string(),
@@ -149,7 +149,7 @@ function renderVanillaProductsView(
         row.name,
         row.sku,
         row.category,
-        `$${(row.priceCents / 100).toFixed(2)}`,
+        `$${row.priceUsd.toFixed(2)}`,
         String(row.stock),
         `${row.supplier.name} (★ ${row.supplier.rating.toFixed(1)})`,
       ];

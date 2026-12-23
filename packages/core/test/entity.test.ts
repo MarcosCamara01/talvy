@@ -954,7 +954,7 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
     const selectTool = descriptors[0];
     expect(selectTool).toBeDefined();
     if (selectTool !== undefined) {
-      expect(selectTool.description).toContain("reviews(id,rating)");
+      expect(selectTool.description).toContain("include: reviews");
       expect(selectTool.jsonSchema["additionalProperties"]).toBe(false);
       expect(selectTool.jsonSchema["properties"]).toHaveProperty("include");
       expect(selectTool.jsonSchema["properties"]).toHaveProperty("limitPerParent");

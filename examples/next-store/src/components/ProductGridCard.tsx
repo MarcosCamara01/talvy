@@ -24,7 +24,7 @@ const productRowSchema = z.object({
   sku: z.string(),
   name: z.string(),
   category: z.string(),
-  priceCents: z.number().int(),
+  priceUsd: z.number(),
   stock: z.number().int(),
   supplier: z.object({
     id: z.number().int(),
@@ -43,13 +43,13 @@ const selectedIdsSchema = z.array(z.number().int());
 const CATEGORIES = ["keyboards", "audio", "desks", "accessories"] as const;
 
 const SORT_OPTIONS = [
-  { value: "priceCents:asc", label: "Price: Low to High" },
-  { value: "priceCents:desc", label: "Price: High to Low" },
+  { value: "priceUsd:asc", label: "Price: Low to High" },
+  { value: "priceUsd:desc", label: "Price: High to Low" },
   { value: "supplier.rating:desc", label: "Supplier Rating: High to Low" },
 ] as const;
 
-function formatPrice(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
+function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
 }
 
 function readFavoriteIds(
@@ -99,7 +99,7 @@ export function ProductGridCard({
   const currentSort =
     typeof card.query["orderBy"] === "string"
       ? card.query["orderBy"]
-      : "priceCents:asc";
+      : "priceUsd:asc";
   const currentSearch =
     typeof card.query["name_contains"] === "string"
       ? card.query["name_contains"]
@@ -360,7 +360,7 @@ export function ProductGridCard({
                 </div>
 
                 <div className="product-pricing">
-                  <span className="product-price">{formatPrice(row.priceCents)}</span>
+                  <span className="product-price">{formatUsd(row.priceUsd)}</span>
                   <span className="product-stock">{row.stock} in stock</span>
                 </div>
 

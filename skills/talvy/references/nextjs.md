@@ -187,7 +187,7 @@ export function Assistant() {
 
 - Cards have to sit inside `TalvyProvider`. Clicks on them go to the RPC route and never call the model.
 - To put each card where its tool ran, render the parts in order and use `extractTalvyCards({ parts: [part] })` with `TalvyCard`.
-- **Results of `products_expand` have no card.** The model reads them, but the person sees nothing. To show them, render the parts of type `tool-products_expand`. Their `output.items` is a list like `[{ id: 1, data: { reviews: [...] } }]`.
+- **Inline `include` carries the card.** Passing `include: ["reviews"]` on `talvy_query` returns the card with lazy children attached. Standalone ref-expand results (`ref` + `include`) have no card; render `output.items` (`[{ id: 1, data: { reviews: [...] } }]`) if needed.
 
 ## Card views
 

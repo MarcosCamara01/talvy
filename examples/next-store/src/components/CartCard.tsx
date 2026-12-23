@@ -8,7 +8,7 @@ const cartItemRowSchema = z.object({
   id: z.string(),
   productId: z.number().int(),
   productName: z.string(),
-  unitPriceCents: z.number().int(),
+  unitPriceUsd: z.number(),
   quantity: z.number().int(),
 });
 
@@ -26,6 +26,10 @@ interface OrderReceiptState {
   readonly orderId: string | null;
   readonly totalCents: number | null;
   readonly itemCount: number | null;
+}
+
+function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
 }
 
 function formatPrice(cents: number): string {
@@ -56,7 +60,7 @@ export function CartCard({
   let subtotalCents = 0;
   let totalItems = 0;
   for (const row of rows) {
-    subtotalCents += row.unitPriceCents * row.quantity;
+    subtotalCents += Math.round(row.unitPriceUsd * 100) * row.quantity;
     totalItems += row.quantity;
   }
 
@@ -169,7 +173,7 @@ export function CartCard({
               <div>
                 <div className="product-name">{row.productName}</div>
                 <div className="product-sub">
-                  {formatPrice(row.unitPriceCents)} each
+                  {formatUsd(row.unitPriceUsd)} each
                 </div>
               </div>
 
@@ -202,7 +206,7 @@ export function CartCard({
               </div>
 
               <div className="product-price">
-                {formatPrice(row.unitPriceCents * row.quantity)}
+                {formatUsd(row.unitPriceUsd * row.quantity)}
               </div>
 
               <button

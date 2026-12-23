@@ -26,13 +26,16 @@ const mcpSelectResponseSchema = z.object({
     structuredContent: z.object({
       entity: z.string(),
       ref: z.string().min(1),
-      ids: z.array(z.union([z.string(), z.number()])),
-      expandable: z.array(z.string()),
-      preview: z.array(z.record(z.string(), z.unknown())).optional(),
-      _talvyCard: z.object({
-        rows: z.array(z.record(z.string(), z.unknown())),
-      }),
+      cols: z.array(z.string()),
+      rows: z.array(z.array(z.unknown())),
+      seenIds: z.array(z.union([z.string(), z.number()])).optional(),
     }),
+    _meta: z
+      .object({
+        ui: z.object({ resourceUri: z.string() }).optional(),
+        talvyCard: z.object({ rows: z.array(z.record(z.string(), z.unknown())) }).optional(),
+      })
+      .optional(),
   }),
 });
 
@@ -118,7 +121,7 @@ test.describe("Talvy Store E2E", () => {
     await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
     await expect(page.getByTestId("telemetry-zero")).toHaveText("1");
 
-    await productCard.getByTestId("products-sort-select").selectOption("priceCents:desc");
+    await productCard.getByTestId("products-sort-select").selectOption("priceUsd:desc");
     await expect(page.getByTestId("telemetry-llm")).toHaveText("1");
     await expect(page.getByTestId("telemetry-zero")).toHaveText("2");
 
@@ -269,8 +272,8 @@ test.describe("Talvy Store E2E", () => {
         id: 1,
         method: "tools/call",
         params: {
-          name: "products_select",
-          arguments: { category: "audio" },
+          name: "talvy_query",
+          arguments: { entity: "products", where: { category: "audio" } },
         },
       },
     });
@@ -346,26 +349,23 @@ test.describe("Talvy Store E2E", () => {
         id: 1,
         method: "tools/call",
         params: {
-          name: "products_select",
-          arguments: { category: "audio" },
+          name: "talvy_query",
+          arguments: { entity: "products", where: { category: "audio" } },
         },
       },
     });
     expect(mcpSelectRes.status()).toBe(200);
     const mcpSelectBody = await mcpSelectRes.text();
-    assertNoPrivateLeak(mcpSelectBody, "/api/mcp products_select");
+    assertNoPrivateLeak(mcpSelectBody, "/api/mcp talvy_query");
     expect(mcpSelectBody).not.toContain("Flat neutral frequency response");
     expect(mcpSelectBody).not.toContain("Clear vocal capture");
 
     const parsedSelect = mcpSelectResponseSchema.parse(JSON.parse(mcpSelectBody));
     const selectContent = parsedSelect.result.structuredContent;
-    expect(selectContent.expandable).toEqual(["reviews"]);
-    for (const row of selectContent._talvyCard.rows) {
+    expect(selectContent).not.toHaveProperty("_talvyCard");
+    expect(selectContent.cols).not.toContain("reviews");
+    for (const row of parsedSelect.result._meta?.talvyCard?.rows ?? []) {
       expect(Object.prototype.hasOwnProperty.call(row, "reviews")).toBe(false);
-    }
-    for (const previewRow of selectContent.preview ?? []) {
-      expect(Object.prototype.hasOwnProperty.call(previewRow, "reviews")).toBe(false);
-      expect(previewRow["_seen"]).toBe(true);
     }
 
     const mcpExpandRes = await page.request.post(`${baseURL}/api/mcp`, {
@@ -378,10 +378,11 @@ test.describe("Talvy Store E2E", () => {
         id: 2,
         method: "tools/call",
         params: {
-          name: "products_expand",
+          name: "talvy_query",
           arguments: {
+            entity: "products",
             ref: selectContent.ref,
-            relations: ["reviews"],
+            include: ["reviews"],
             limitPerParent: 2,
           },
         },
@@ -389,7 +390,7 @@ test.describe("Talvy Store E2E", () => {
     });
     expect(mcpExpandRes.status()).toBe(200);
     const mcpExpandBody = await mcpExpandRes.text();
-    assertNoPrivateLeak(mcpExpandBody, "/api/mcp products_expand");
+    assertNoPrivateLeak(mcpExpandBody, "/api/mcp talvy_query expand");
 
     const parsedExpand = mcpExpandResponseSchema.parse(JSON.parse(mcpExpandBody));
     const expandContent = parsedExpand.result.structuredContent;
@@ -413,10 +414,7 @@ test.describe("Talvy Store E2E", () => {
       entry.url.includes("/api/chat"),
     );
     expect(chatPayloads.length).toBeGreaterThan(0);
-    expect(chatPayloads.some((entry) => entry.body.includes("products_select"))).toBe(
-      true,
-    );
-    expect(chatPayloads.some((entry) => entry.body.includes("products_expand"))).toBe(
+    expect(chatPayloads.some((entry) => entry.body.includes("talvy_query"))).toBe(
       true,
     );
 

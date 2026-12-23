@@ -288,6 +288,41 @@ describe("inline lazy relation include in query", () => {
     );
     expect(selectSpy).not.toHaveBeenCalled();
   });
+
+  it("expands bare lazy relation names in fields into include and supports expect: unique on ids", async () => {
+    const { runtime, addToCartSpy } = createCompoundFixture();
+
+    const out = await runtime.callTool(buyerCtx, "talvy_query", {
+      entity: "products",
+      where: { id: 1 },
+      fields: ["id", "name", "reviews"],
+    });
+    expect("cols" in out).toBe(true);
+    if ("cols" in out) {
+      expect(out.cols).toEqual(["id", "name", "reviews"]);
+      expect(decodeColumnarRows({ cols: out.cols, rows: out.rows })[0]?.["reviews"]).toHaveLength(2);
+    }
+
+    const okSingle = await runtime.callTool(buyerCtx, "talvy_act", {
+      entity: "products",
+      action: "addToCart",
+      ids: [1],
+      expect: "unique",
+      params: { quantity: 1 },
+    });
+    expect(okSingle).toMatchObject({ status: "executed", done: true, ids: [1] });
+    expect(addToCartSpy).toHaveBeenCalledTimes(1);
+
+    const multiRejected = await runtime.callTool(buyerCtx, "talvy_act", {
+      entity: "products",
+      action: "addToCart",
+      ids: [1, 3],
+      expect: "unique",
+      params: { quantity: 1 },
+    });
+    expect(multiRejected).toMatchObject({ status: "ambiguous_match", done: false, matchCount: 2 });
+    expect(addToCartSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("batched reads in query", () => {

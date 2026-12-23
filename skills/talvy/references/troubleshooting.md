@@ -50,8 +50,8 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
 | No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
-| The model only knows some of the rows on the card | It reads the first `previewLimit` rows, 5 by default. Raise it in `createTalvyRuntime` |
-| Rows without data: `{ id, _seen: true }` | `optimization.deduplicate` is on and the row was sent before in the same session. Turn it off for MCP |
+| Results truncated before `limit` | The response hit `optimization.maxResponseTokens`. Ask for fewer columns with `fields`, raise `maxResponseTokens`, or page with `offset` |
+| Rows moved into `seenIds` | `optimization.deduplicate` is on and those rows were sent earlier in the same session. Turn it off for MCP |
 | Children missing from an expanded record | The list is longer than `maxItemsPerParent`, 10 by default |
 | Rows from other tenants | `scope` is missing on the entity or on a relation. `npx @talvy/cli audit` lists them |
 

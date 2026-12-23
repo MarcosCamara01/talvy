@@ -35,23 +35,29 @@ export interface ScannedEntity extends ScannedAllowlist {
   readonly hasCompactPreview: boolean;
   /** `authorizeRead` decides who can read the entity, but not which rows. */
   readonly hasReadGuard: boolean;
+  readonly computedFields: readonly string[];
+  readonly computedSources: readonly string[];
   readonly relations: readonly ScannedRelation[];
 }
 
-/** The exposed fields as columns. A field that the table does not show is judged by its name alone. */
-export function listExposedColumns({ expose, table }: ScannedAllowlist): readonly IntrospectedColumn[] {
-  return expose.kind !== "fields"
-    ? []
-    : expose.fields.map(
-        (name) =>
-          table?.columns.find((column) => column.name === name) ?? {
-            name,
-            sqlName: name,
-            kind: "string",
-            isPrimaryKey: false,
-            nullable: true,
-          },
-      );
+/** The exposed fields (and any computed source columns) as columns. A field that the table does not show is judged by its name alone. */
+export function listExposedColumns(allowlist: ScannedAllowlist | ScannedEntity): readonly IntrospectedColumn[] {
+  const { expose, table } = allowlist;
+  if (expose.kind !== "fields") {
+    return [];
+  }
+  const sourceNames = "computedSources" in allowlist ? allowlist.computedSources : [];
+  const allNames = [...expose.fields, ...sourceNames.filter((name) => !expose.fields.includes(name))];
+  return allNames.map(
+    (name) =>
+      table?.columns.find((column) => column.name === name) ?? {
+        name,
+        sqlName: name,
+        kind: "string",
+        isPrimaryKey: false,
+        nullable: true,
+      },
+  );
 }
 
 type EntityFactory = "drizzle" | "prisma" | "custom";
@@ -181,6 +187,32 @@ function readRelations(
   });
 }
 
+function readComputed(
+  index: CodeIndex,
+  config: ConfigObject,
+): { readonly computedFields: readonly string[]; readonly computedSources: readonly string[] } {
+  const computedObj = readOptions(index, config.properties.get("computed"));
+  const computedFields: string[] = [];
+  const computedSources: string[] = [];
+  for (const [name, expr] of computedObj.properties) {
+    computedFields.push(name);
+    const fieldConfig = readOptions(index, expr);
+    const fromExpr = fieldConfig.properties.get("from");
+    if (fromExpr !== undefined && !ts.isMethodDeclaration(fromExpr)) {
+      const resolved = index.resolve(fromExpr);
+      if (resolved !== null && ts.isArrayLiteralExpression(resolved)) {
+        for (const el of resolved.elements) {
+          const col = index.readString(el);
+          if (col !== null && !computedSources.includes(col)) {
+            computedSources.push(col);
+          }
+        }
+      }
+    }
+  }
+  return { computedFields, computedSources };
+}
+
 /** Finds every Talvy entity in the code and reads its configuration without running it. */
 export function scanEntities(
   index: CodeIndex,
@@ -202,6 +234,7 @@ export function scanEntities(
           const relations = readOptions(index, config.properties.get("relations"));
           const table = findTable(index, config, factory, tables);
           const label = index.readString(config.properties.get("name")) ?? table?.exportName ?? "unnamed entity";
+          const { computedFields, computedSources } = readComputed(index, config);
           entities.push({
             label,
             location: locate(node),
@@ -213,6 +246,8 @@ export function scanEntities(
             hasCompactPreview: config.properties.has("compactPreview"),
             hasReadGuard: config.properties.has("authorizeRead"),
             hasHiddenOptions: !config.complete || !relations.complete,
+            computedFields,
+            computedSources,
             relations: readRelations(index, relations, label, factory, table, tables),
           });
         }

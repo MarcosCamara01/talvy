@@ -3,7 +3,7 @@ name: talvy
 description: Talvy (@talvy/* packages) gives AI agents and people safe access to an app's own Drizzle or Prisma data. Load this skill first, before reading the code, whenever a TypeScript web app should let an AI assistant, chat or agent read or change its data. That covers making a Next.js app agent-friendly, an MCP server on top of the app's database, a Vercel AI SDK chat that looks up records and shows them as interactive cards or tables, human approval before an agent deletes, refunds or cancels something, talvy-card web components, WebMCP for browser agents, /.well-known/talvy.json, scoring how ready an app is for agents, and measuring browser automation against MCP. Also use it for everything that involves Talvy, such as adding or changing entities, actions, relations or cards, and for errors like TalvyError, UNKNOWN_REF or "Row failed exposed schema validation". Not for MCP servers without an app database, plain Drizzle or Prisma work, or chats that never touch app data.
 ---
 
-# Talvy v0.4
+# Talvy v0.5
 
 Talvy turns database tables into typed **entities**. One runtime then serves every channel from them: AI SDK tools, an MCP server, clickable cards, WebMCP and a discovery manifest.
 
@@ -130,7 +130,7 @@ export const productsEntity = createDrizzlePgEntity({
       expose: ["id", "name"],
       scope: (ctx, table) => eq(table.orgId, ctx.tenantId),
     },
-    // Many reviews per product: loaded only when the agent calls products_expand.
+    // Many reviews per product: lazy by default, loaded inline via include:["reviews"] or by ref expand.
     // Lists longer than maxItemsPerParent (default 10, maximum 100) are cut without a warning.
     reviews: {
       table: reviews,
@@ -193,30 +193,32 @@ import { productsEntity } from "./entities";
 export const talvyRuntime = createTalvyRuntime({
   entities: [productsEntity],
   store: createDrizzlePgSessionStore(db),
-  // How many rows of a result the model can read. The default is 5, even if 20 match.
-  previewLimit: 20,
+  // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over 8 entities).
+  // Pass toolMode: "entity" for per-entity {entity}_select and {entity}_act tools.
 });
 ```
 
-An agent now gets `products_select`, `products_expand`, `products_apply_selection` (acts on the `ref` from a select) and `products_commit` (acts on explicit `ids`).
+An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more than 8 entities, `talvy_describe` is added automatically so tool definitions stay small.
 
 ## What the runtime does
 
-These are the questions the type definitions don't answer. All of it was checked against v0.4, so you don't need to read `node_modules/@talvy/*/dist` to confirm it.
+These are the questions the type definitions don't answer. All of it was checked against v0.5, so you don't need to read `node_modules/@talvy/*/dist` to confirm it.
 
 | | |
 | --- | --- |
-| Select | Applies `scope`, then returns 20 rows and never more than 100. Change both on the entity, with `defaultLimit` and `maxRows`. The card shows all of them. The model gets every id but only the first `previewLimit` rows |
-| `offset` | Skips up to 10,000 rows. The result has `totalCount`, the number of rows that match, and `hasMore`. Tools tell the model to page while `hasMore` is true |
-| `available` | Runs for every row that is read. A row that some action doesn't apply to gets `_actions`, a list of those that do. It leaves out actions that `authorize` refuses too, if they need no `params` |
-| `orderBy` | Sorting upwards puts empty values first in SQLite and MySQL, last in Postgres. Equal values are sorted by id |
-| `contains` | Ignores case and treats `%` and `_` as plain text. With Prisma, case depends on the database |
-| Expand | Checks the parents against `scope` first. One foreign id fails the call with `NOT_FOUND`. The model gets every child returned, whatever `previewLimit` is. Children come sorted by id, so with serial ids `maxItemsPerParent` cuts the newest |
-| Any action | Loads the rows under `scope`, then calls `authorize`, then `guard`. One id out of scope fails the whole call with `NOT_FOUND` |
-| Reversible action | Repeats those three steps inside a transaction and runs `execute` there. An error in `execute` rolls it back |
-| Irreversible action | Stores a confirmation and returns `awaiting_human_confirmation`, also when a person clicked it on a card |
-| Confirming | Works once, within 5 minutes (`confirmationTtlMs`), for the same tenant, user and session. Checks first that the rows haven't changed, then `authorize` and `guard` again |
-| `ref` from a select | Lasts 15 minutes (`refTtlMs`) in the same session. Any action on that entity makes its refs stale |
+| Select | Applies `scope`, then returns up to `limit` rows (20 by default, never more than `maxRows`) in compact columnar `{ cols, rows }` format. Pass `fields` to push column projection into SQL and skip unrequested joins. Pass `include` for lazy relations in the same call, or `batch` for multiple queries in one call. |
+| `computed` | Declares derived read fields (such as `priceUsd` from `priceCents`) with optional `mapFilter` SQL pushdown for `where`, `orderBy`, and `aggregate`. |
+| `offset` | Skips up to 10,000 rows. The result has `totalCount`, the number of rows that match, and `hasMore` when another page exists. Tools tell the model to page while `hasMore` is true. |
+| `available` | Runs for every row on unprojected reads. A row that some action doesn't apply to gets `_actions`, a list of those that do. It leaves out actions that `authorize` refuses too, if they need no `params`. |
+| `orderBy` | Sorting upwards puts empty values first in SQLite and MySQL, last in Postgres. Equal values are sorted by id. |
+| `contains` | Ignores case and treats `%` and `_` as plain text. With Prisma, case depends on the database. |
+| Expand | Checks the parents against `scope` first. One foreign id fails the call with `NOT_FOUND`. Children come sorted by id, so with serial ids `maxItemsPerParent` cuts the newest. |
+| Any action | Targets by `where` + `expect: "unique"` (re-checked inside the transaction; 0 or >1 matches abort with zero writes and return compact candidates), `ids`, or short `ref` (`r1`). Loads rows under `scope`, then calls `authorize`, then `guard`. One id out of scope fails the whole call with `NOT_FOUND`. |
+| Reversible action | Repeats scope, uniqueness (for `where`), `authorize`, and `guard` inside a transaction and runs `execute` there. An error in `execute` rolls it back. |
+| Irreversible action | Stores a confirmation and returns `awaiting_human_confirmation`, also when a person clicked it on a card. |
+| Confirming | Works once, within 5 minutes (`confirmationTtlMs`), for the same tenant, user and session. Checks first that the rows haven't changed, then `authorize` and `guard` again. |
+| `ref` from a select | Short session-scoped handle (`r1`, `r2`, ...) that lasts 15 minutes (`refTtlMs`) in the same session. Any action on that entity makes its refs stale. |
+| MCP UI cards | Attached in `CallToolResult._meta.talvyCard` (never in `structuredContent` or `content`) and omitted when the MCP client does not declare MCP Apps UI support (`mcpApps: "auto"`). |
 
 ## Rules that keep data safe
 
@@ -232,7 +234,7 @@ These are the questions the type definitions don't answer. All of it was checked
 
 - **A select is one page of 20 rows.** Check `card.hasMore` before you treat the rows as the whole list. In a card, `patchQuery({ offset: (card.offset ?? 0) + card.count })` loads the next page, and changing a filter goes back to the first.
 - **`_actions` is a hint.** Read it with `isActionAvailable(row, "archive")` from `@talvy/client` to disable a button. Put the same rule in `guard`, which decides when the action runs. `available` runs for every row of every read, so don't query the database there.
-- **The model can see less than the person.** With the default `previewLimit` of 5, it answers "which of these is oldest?" from five rows while the card shows twenty.
+- **Use `maxResponseTokens` to cap large outputs.** Columnar `{ cols, rows }` sends up to `limit` rows without repeating JSON keys, and progressively clips strings and trims rows if a response exceeds `optimization.maxResponseTokens`.
 - **Sums only cover the rows returned.** `totalCount` counts every match, but `total`, `sum_*` and the other aggregates stop at `limit` (20 by default). "Total revenue" over 5,000 orders comes back wrong without a warning. `references/databases.md` shows how to expose real totals.
 - **`filters` replaces the defaults.** Without it, every field gets every operator, including `contains` on Postgres enum, uuid and timestamp columns, where the SQL fails with a 500. List the filters you want.
 - **Cards keep the old rows after an action** unless the RPC route has `afterActionCard`. The approval worked, but the row still says "active", so people think it failed. If you are fixing an approval flow that lacks it, add it.

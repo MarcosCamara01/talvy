@@ -55,8 +55,8 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
 - Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
-- **Raise `previewLimit`** as in `SKILL.md`. Every result has a structured part with all rows and a text part that stops at `previewLimit`. Claude Code gives its model the first, Cursor the second.
-- **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, rows from an earlier conversation are empty in the text part, as `{ id, _seen: true }`.
+- **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted altogether when the client does not declare MCP Apps UI support (`mcpApps: "auto"`).
+- **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, unchanged rows from an earlier conversation are moved into `seenIds` instead of `rows`.
 
 Check it without a client. Both headers are required:
 
@@ -312,6 +312,6 @@ export function WebMcpTools() {
 - Visitors only have it if the site takes part in Chrome's WebMCP origin trial. Tell the user that they need a token for their domain. Everywhere else the component does nothing, and the result says `supported: false`.
 - Talvy registers on `document.modelContext`, tested up to Chromium 161. The WebMCP draft is moving that to `window.toolManager`. If a newer browser reports `supported: false`, look for an update of `@talvy/client`.
 - When a call fails, the agent gets `{ isError: true, error: { code, message, hint } }`, so it can correct itself.
-- Tools are named per action here (`products_archive`), unlike MCP and the AI SDK (`products_commit` with `action: "archive"`).
+- Tools are named per action here (`products_archive`), unlike MCP and the AI SDK (`talvy_act` or `products_act` with `action: "archive"`).
 - Cards and lists on the page don't notice what an agent changes. Reload them after a write; [web-components.md](web-components.md#webmcp-without-react) shows one way.
 - Some page has to handle `onConfirmationRequired`. Otherwise irreversible actions stay staged until they expire.

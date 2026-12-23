@@ -161,7 +161,7 @@ export type ActionExecutionResult =
       readonly entity: string;
       readonly action: string;
       readonly ids: readonly EntityId[];
-      readonly total: number | null;
+      readonly total?: number | null;
       readonly data?: unknown;
       readonly card?: CardDescriptor;
     }
@@ -175,7 +175,7 @@ export type ActionExecutionResult =
       readonly status: "guard_rejected";
       readonly done: false;
       readonly reason: string;
-      readonly total: number | null;
+      readonly total?: number | null;
     }
   | {
       readonly status: "no_match";
@@ -191,7 +191,7 @@ export type ActionExecutionResult =
       readonly action: string;
       readonly matchCount: number;
       readonly reason: string;
-      readonly candidates: ColumnarTable;
+      readonly candidates?: ColumnarTable;
     };
 
 export const actionExecutionResultSchema = z.discriminatedUnion("status", [
@@ -202,7 +202,7 @@ export const actionExecutionResultSchema = z.discriminatedUnion("status", [
     entity: z.string().min(1),
     action: z.string().min(1),
     ids: z.array(entityIdSchema),
-    total: z.number().nullable(),
+    total: z.number().nullable().exactOptional(),
     data: z.unknown().exactOptional(),
     card: cardDescriptorSchema.exactOptional(),
   }),
@@ -216,7 +216,7 @@ export const actionExecutionResultSchema = z.discriminatedUnion("status", [
     status: z.literal("guard_rejected"),
     done: z.literal(false),
     reason: z.string().min(1),
-    total: z.number().nullable(),
+    total: z.number().nullable().exactOptional(),
   }),
   z.strictObject({
     status: z.literal("no_match"),
@@ -232,7 +232,7 @@ export const actionExecutionResultSchema = z.discriminatedUnion("status", [
     action: z.string().min(1),
     matchCount: z.number().int().min(2),
     reason: z.string().min(1),
-    candidates: columnarTableSchema,
+    candidates: columnarTableSchema.exactOptional(),
   }),
 ]);
 

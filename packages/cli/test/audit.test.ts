@@ -1704,12 +1704,12 @@ describe("talvy audit --url", () => {
     const { report, text } = await auditPage(NO_TOOLS);
 
     expect(report.project).toBeNull();
-    expect(report.page).toMatchObject({ snapshotTokens: 3_000, talvyTokens: 299, interactiveControls: 84 });
+    expect(report.page).toMatchObject({ snapshotTokens: 3_000, talvyTokens: 247, interactiveControls: 84 });
     // Half of the 20 context points for 3,000 tokens and none of the 20 for discovery, out of 40.
     expect(report.categories.map((category) => category.score)).toEqual([null, null, 50, 0]);
     expect(report.score).toBe(25);
     expect(text).toContain("The page is cheap to read or offers typed tools: 50%");
-    expect(text).toContain("One Talvy answer costs about 299 tokens, 90% less than reading this page once.");
+    expect(text).toContain("One Talvy answer costs about 247 tokens, 91% less than reading this page once.");
   });
 
   it.each<readonly [offer: string, overrides: Partial<PageInspection>]>([
@@ -1829,7 +1829,7 @@ describe("talvy audit --url", () => {
     expect(report.project?.name).toBe("corner-shop");
     expect(report.page?.url).toBe("https://shop.example/products");
     const answers = report.project?.tokens.map((item) => item.talvyTokens) ?? [];
-    expect(report.page?.talvyTokens).toBe(Math.max(299, ...answers));
+    expect(report.page?.talvyTokens).toBe(Math.max(247, ...answers));
     expect(report.categories.find((category) => category.id === "discovery")?.checks).toHaveLength(6);
   });
 });

@@ -163,10 +163,9 @@ export async function POST(req: Request): Promise<Response> {
       verifyAiSdkResult({
         steps: event.steps,
         expectedWriteTools: [
-          "cartItems_commit",
-          "cartItems_apply_selection",
-          "products_commit",
-          "products_apply_selection",
+          "talvy_act",
+          "cartItems_act",
+          "products_act",
         ],
       });
       const toolCalls: readonly LedgerToolCallInput[] = extracted.map((call) => ({

@@ -5,14 +5,13 @@ import { findClosestTable } from "../source.js";
 export const CHARS_PER_TOKEN = 4;
 export const ESTIMATED_ROWS = 20;
 export const ESTIMATED_CHILDREN_PER_ROW = 5;
-/** Rows of a result that Talvy shows the model. It gets the ids of the others. */
-export const PREVIEW_ROWS = 5;
+export const PREVIEW_ROWS = ESTIMATED_ROWS;
 
 /**
- * Talvy's answer without ids and rows, measured on `products_select` in examples/next-store. It holds the entity,
- * the counts, the ref and the relations that can be expanded.
+ * Compact columnar envelope without column headers or row tuples:
+ * `{"entity":"...","cols":[],"rows":[],"count":20,"ref":"r1"}`.
  */
-const ENVELOPE_CHARS = 208;
+const ENVELOPE_CHARS = 58;
 
 /** Typical length of a text value, by the words in its column name. The first match wins. */
 const TEXT_LENGTHS: ReadonlyArray<readonly [pattern: RegExp, length: number]> = [
@@ -35,7 +34,7 @@ function estimateValueChars(column: IntrospectedColumn): number {
     case "number":
     case "bigint":
     case "decimal":
-      return 4;
+      return /(?:usd|Usd|price|Price|total|Total|amount|Amount)$/.test(column.name) ? 6 : 4;
     case "timestamp":
       return 26;
     case "uuid":
@@ -51,17 +50,27 @@ function estimateValueChars(column: IntrospectedColumn): number {
   }
 }
 
-/** Characters of a row as JSON: braces, quoted names, colons, commas and typical values. */
+/** Characters of a row as object JSON: braces, quoted names, colons, commas and typical values. */
 export function estimateRowChars(columns: readonly IntrospectedColumn[]): number {
   return columns.reduce((total, column) => total + column.name.length + 4 + estimateValueChars(column), 1);
+}
+
+/** Characters of a columnar header array (`"col1","col2",...`). */
+function estimateColumnarHeaderChars(columns: readonly IntrospectedColumn[]): number {
+  return columns.reduce((total, column) => total + column.name.length + 3, 2);
+}
+
+/** Characters of one columnar row tuple (`[v1,v2,...],`) without repeated keys. */
+function estimateColumnarRowChars(columns: readonly IntrospectedColumn[]): number {
+  return columns.reduce((total, column) => total + estimateValueChars(column) + 1, 2);
 }
 
 export function toTokens(chars: number): number {
   return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
-/** What the model received for 8 products from `products_select` in examples/next-store. */
-export const MEASURED_ANSWER_TOKENS = 299;
+/** What the model receives for 8 products from `talvy_query` in examples/next-store (columnar format). */
+export const MEASURED_ANSWER_TOKENS = 247;
 
 /** Share of the tokens that disappears, or null when nothing is saved. */
 export function savedShare(before: number, after: number): number | null {
@@ -77,19 +86,50 @@ export interface TokenEstimate {
   readonly talvyTokens: number;
 }
 
-function estimateTalvyTokens(table: IntrospectedTable, rowChars: number): number {
-  const key = table.columns.find((column) => column.isPrimaryKey) ?? table.columns[0];
-  const idChars = key === undefined ? 0 : estimateValueChars(key) + 1;
-  return toTokens(ENVELOPE_CHARS + ESTIMATED_ROWS * idChars + PREVIEW_ROWS * rowChars);
+function estimateTalvyTokens(exposed: readonly IntrospectedColumn[]): number {
+  const headerChars = estimateColumnarHeaderChars(exposed);
+  const tupleChars = estimateColumnarRowChars(exposed);
+  return toTokens(ENVELOPE_CHARS + headerChars + ESTIMATED_ROWS * tupleChars);
 }
 
-/** The columns an entity sends with each row, with the relations it loads eagerly. */
+/** The columns an entity sends with each row, with computed fields and relations it loads eagerly. */
 export function listRowColumns(entity: ScannedEntity): readonly IntrospectedColumn[] {
-  const lists = [entity, ...entity.relations.filter((relation) => !relation.lazy)];
-  return lists.flatMap((list) => (list.table === null ? [] : listExposedColumns(list)));
+  const baseColumns: IntrospectedColumn[] =
+    entity.table === null || entity.expose.kind !== "fields"
+      ? []
+      : entity.expose.fields.map(
+          (name) =>
+            entity.table?.columns.find((column) => column.name === name) ?? {
+              name,
+              sqlName: name,
+              kind: "string",
+              isPrimaryKey: false,
+              nullable: true,
+            },
+        );
+  const computedColumns: IntrospectedColumn[] = entity.computedFields.map((name) => ({
+    name,
+    sqlName: name,
+    kind: /(?:usd|Usd|price|Price|total|Total|count|Count|rate|Rate|avg|Avg|sum|Sum)$/.test(name)
+      ? "number"
+      : "string",
+    isPrimaryKey: false,
+    nullable: false,
+  }));
+  const relationColumns = entity.relations
+    .filter((relation) => !relation.lazy)
+    .flatMap((relation) =>
+      relation.table === null
+        ? []
+        : listExposedColumns(relation).map((col) => ({
+            ...col,
+            name: `${relation.label.split(".").slice(1).join(".")}.${col.name}`,
+          })),
+    );
+  return [...baseColumns, ...computedColumns, ...relationColumns];
 }
 
-/** Compares sending raw rows to a model with sending what Talvy answers. */
+/** Compares sending raw rows to a model with sending what Talvy answers in columnar wire format. */
 export function estimateTokens(
   name: string,
   table: IntrospectedTable,
@@ -109,6 +149,6 @@ export function estimateTokens(
       childChars === 0
         ? null
         : toTokens(ESTIMATED_ROWS * (rawRowChars + ESTIMATED_CHILDREN_PER_ROW * childChars)),
-    talvyTokens: estimateTalvyTokens(table, estimateRowChars(exposed)),
+    talvyTokens: estimateTalvyTokens(exposed),
   };
 }

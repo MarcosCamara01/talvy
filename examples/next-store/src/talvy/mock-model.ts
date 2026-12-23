@@ -1,3 +1,4 @@
+import { decodeColumnarRows, isColumnarTable } from "@talvy/core";
 import type { LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 
@@ -31,8 +32,8 @@ function isPlainRecord(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function formatDollars(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
+function formatUsd(usd: number): string {
+  return `$${usd.toFixed(2)}`;
 }
 
 /** The block appears only in the messages where the selection changed, so the latest one holds. */
@@ -139,7 +140,7 @@ function extractPromptContext(prompt: CallOptions["prompt"]): {
   };
 }
 
-function extractCardRows(payload: unknown): readonly Readonly<Record<string, unknown>>[] {
+function extractRows(payload: unknown): readonly Readonly<Record<string, unknown>>[] {
   if (!isPlainRecord(payload)) {
     return [];
   }
@@ -147,27 +148,50 @@ function extractCardRows(payload: unknown): readonly Readonly<Record<string, unk
   if (isPlainRecord(card) && Array.isArray(card["rows"])) {
     return card["rows"].filter(isPlainRecord);
   }
-  if (Array.isArray(payload["preview"])) {
-    return payload["preview"].filter(isPlainRecord);
+  if (isColumnarTable(payload)) {
+    return decodeColumnarRows(payload);
   }
   return [];
 }
 
 function extractIds(payload: unknown): readonly (string | number)[] {
-  if (!isPlainRecord(payload) || !Array.isArray(payload["ids"])) {
-    return [];
+  const ids: (string | number)[] = [];
+  if (isPlainRecord(payload) && Array.isArray(payload["seenIds"])) {
+    for (const id of payload["seenIds"]) {
+      if (typeof id === "string" || typeof id === "number") {
+        ids.push(id);
+      }
+    }
   }
-  return payload["ids"].filter(
-    (id): id is string | number => typeof id === "string" || typeof id === "number",
-  );
+  const rows = extractRows(payload);
+  for (const row of rows) {
+    const id = row["id"];
+    if ((typeof id === "string" || typeof id === "number") && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids;
 }
 
-function extractRef(payload: unknown): string | undefined {
-  if (!isPlainRecord(payload)) {
-    return undefined;
+function isEntityQueryResult(entry: ParsedToolResult, entity: string): boolean {
+  if (entry.toolName !== "talvy_query" && entry.toolName !== `${entity}_select`) {
+    return false;
   }
-  const ref = payload["ref"];
-  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
+  return isPlainRecord(entry.payload) && entry.payload["entity"] === entity;
+}
+
+function isEntityActResult(entry: ParsedToolResult, entity: string): boolean {
+  if (entry.toolName !== "talvy_act" && entry.toolName !== `${entity}_act`) {
+    return false;
+  }
+  if (!isPlainRecord(entry.payload)) {
+    return false;
+  }
+  if (entry.payload["entity"] === entity) {
+    return true;
+  }
+  const confirmation = entry.payload["confirmation"];
+  return isPlainRecord(confirmation) && confirmation["entity"] === entity;
 }
 
 function detectRequestedCategory(
@@ -274,22 +298,22 @@ function summarizeCart(
     return `${uiNotice}Your shopping cart is currently empty. Browse the catalog to add items.`;
   }
 
-  let totalCents = 0;
+  let totalUsd = 0;
   let totalItems = 0;
   const lineDescriptions: string[] = [];
 
   for (const row of rows) {
     const name = typeof row["productName"] === "string" ? row["productName"] : "Item";
-    const unitPriceCents =
-      typeof row["unitPriceCents"] === "number" ? row["unitPriceCents"] : 0;
+    const unitPriceUsd =
+      typeof row["unitPriceUsd"] === "number" ? row["unitPriceUsd"] : 0;
     const quantity = typeof row["quantity"] === "number" ? row["quantity"] : 1;
-    const lineCents = unitPriceCents * quantity;
-    totalCents += lineCents;
+    const lineUsd = unitPriceUsd * quantity;
+    totalUsd += lineUsd;
     totalItems += quantity;
-    lineDescriptions.push(`${quantity}x ${name} (${formatDollars(lineCents)})`);
+    lineDescriptions.push(`${quantity}x ${name} (${formatUsd(lineUsd)})`);
   }
 
-  return `${uiNotice}Your cart has ${totalItems} item(s): ${lineDescriptions.join(", ")}. Current total: ${formatDollars(totalCents)}. You can adjust quantities, remove items, or check out directly on the cart card.`;
+  return `${uiNotice}Your cart has ${totalItems} item(s): ${lineDescriptions.join(", ")}. Current total: ${formatUsd(totalUsd)}. You can adjust quantities, remove items, or check out directly on the cart card.`;
 }
 
 function summarizeOrders(rows: readonly Readonly<Record<string, unknown>>[]): string {
@@ -300,51 +324,26 @@ function summarizeOrders(rows: readonly Readonly<Record<string, unknown>>[]): st
   const summaries = rows.map((row) => {
     const id = typeof row["id"] === "string" ? row["id"] : "order";
     const itemCount = typeof row["itemCount"] === "number" ? row["itemCount"] : 0;
-    const totalCents = typeof row["totalCents"] === "number" ? row["totalCents"] : 0;
+    const totalUsd = typeof row["totalUsd"] === "number" ? row["totalUsd"] : 0;
     const status = typeof row["status"] === "string" ? row["status"] : "confirmed";
-    return `${id} (${itemCount} item(s), ${formatDollars(totalCents)}, ${status})`;
+    return `${id} (${itemCount} item(s), ${formatUsd(totalUsd)}, ${status})`;
   });
 
   return `You have ${rows.length} placed order(s): ${summaries.join("; ")}.`;
 }
 
-function summarizeProductReviews(
+function summarizeInlineProductReviews(
   productRows: readonly Readonly<Record<string, unknown>>[],
-  expandPayload: unknown,
 ): string {
-  const productNamesById = new Map<string, string>();
-  for (const row of productRows) {
-    const id = row["id"];
-    const name = row["name"];
-    if (
-      (typeof id === "number" || typeof id === "string") &&
-      typeof name === "string" &&
-      name.length > 0
-    ) {
-      productNamesById.set(String(id), name);
-    }
-  }
-
-  if (!isPlainRecord(expandPayload) || !Array.isArray(expandPayload["items"])) {
-    return "No customer reviews were found for the matching products.";
-  }
-
   const sections: string[] = [];
-  for (const rawItem of expandPayload["items"]) {
-    if (!isPlainRecord(rawItem)) {
+  for (const row of productRows) {
+    const label = typeof row["name"] === "string" ? row["name"] : `Product #${String(row["id"] ?? "")}`;
+    const rawReviews = row["reviews"];
+    if (!Array.isArray(rawReviews)) {
       continue;
     }
-    const id = rawItem["id"];
-    if (typeof id !== "number" && typeof id !== "string") {
-      continue;
-    }
-    const data = rawItem["data"];
-    if (!isPlainRecord(data) || !Array.isArray(data["reviews"])) {
-      continue;
-    }
-
     const formattedReviews: string[] = [];
-    for (const rawReview of data["reviews"]) {
+    for (const rawReview of rawReviews) {
       if (!isPlainRecord(rawReview)) {
         continue;
       }
@@ -358,9 +357,7 @@ function summarizeProductReviews(
         typeof rawReview["comment"] === "string" ? rawReview["comment"] : "";
       formattedReviews.push(`${authorName} (${rating}/5): "${comment}"`);
     }
-
     if (formattedReviews.length > 0) {
-      const label = productNamesById.get(String(id)) ?? `Product #${String(id)}`;
       sections.push(`${label}: ${formattedReviews.join(" | ")}`);
     }
   }
@@ -369,7 +366,7 @@ function summarizeProductReviews(
     return "No customer reviews were found for the matching products.";
   }
 
-  return `Customer reviews for ${sections.length} product(s): ${sections.join(" — ")}.`;
+  return `Customer reviews for ${sections.length} product(s): ${sections.join(" | ")}.`;
 }
 
 export function createStoreMockModel(): LanguageModel {
@@ -393,11 +390,17 @@ export function createStoreMockModel(): LanguageModel {
             "Nothing is selected. Check one or more products on the catalog card first.",
           );
         }
-        const commitResult = toolResults.find((entry) => entry.toolName === "products_commit");
-        if (commitResult === undefined) {
-          return makeToolCallStream("products_commit", { ids: selectedIds, action: "addToCart" });
+        const actResult = toolResults.find(
+          (entry) => entry.toolName === "talvy_act" || entry.toolName === "products_act",
+        );
+        if (actResult === undefined) {
+          return makeToolCallStream("talvy_act", {
+            entity: "products",
+            ids: selectedIds,
+            action: "addToCart",
+          });
         }
-        const payload = isPlainRecord(commitResult.payload) ? commitResult.payload : {};
+        const payload = isPlainRecord(actResult.payload) ? actResult.payload : {};
         return makeTextStream(
           payload["status"] === "executed"
             ? `Added ${selectedIds.length} selected product(s) to your cart.`
@@ -406,15 +409,15 @@ export function createStoreMockModel(): LanguageModel {
       }
 
       if (isCheckoutIntent) {
-        const cartSelectResult = toolResults.find(
-          (entry) => entry.toolName === "cartItems_select",
+        const cartSelectResult = toolResults.find((entry) =>
+          isEntityQueryResult(entry, "cartItems"),
         );
-        const cartCommitResult = toolResults.find(
-          (entry) => entry.toolName === "cartItems_commit",
+        const cartCommitResult = toolResults.find((entry) =>
+          isEntityActResult(entry, "cartItems"),
         );
 
         if (cartSelectResult === undefined) {
-          return makeToolCallStream("cartItems_select", {});
+          return makeToolCallStream("talvy_query", { entity: "cartItems" });
         }
 
         if (cartCommitResult === undefined) {
@@ -424,7 +427,8 @@ export function createStoreMockModel(): LanguageModel {
               "Your shopping cart is empty, so there is nothing to check out yet. Add items from the catalog first.",
             );
           }
-          return makeToolCallStream("cartItems_commit", {
+          return makeToolCallStream("talvy_act", {
+            entity: "cartItems",
             ids,
             action: "checkout",
           });
@@ -453,79 +457,56 @@ export function createStoreMockModel(): LanguageModel {
       }
 
       if (isCartIntent) {
-        const cartSelectResult = toolResults.find(
-          (entry) => entry.toolName === "cartItems_select",
+        const cartSelectResult = toolResults.find((entry) =>
+          isEntityQueryResult(entry, "cartItems"),
         );
         if (cartSelectResult === undefined) {
-          return makeToolCallStream("cartItems_select", {});
+          return makeToolCallStream("talvy_query", { entity: "cartItems" });
         }
-        const rows = extractCardRows(cartSelectResult.payload);
+        const rows = extractRows(cartSelectResult.payload);
         return makeTextStream(summarizeCart(rows, userTurn.uiEvents.length));
       }
 
       if (isOrderIntent) {
-        const orderSelectResult = toolResults.find(
-          (entry) => entry.toolName === "orders_select",
+        const orderSelectResult = toolResults.find((entry) =>
+          isEntityQueryResult(entry, "orders"),
         );
         if (orderSelectResult === undefined) {
-          return makeToolCallStream("orders_select", {});
+          return makeToolCallStream("talvy_query", { entity: "orders" });
         }
-        const rows = extractCardRows(orderSelectResult.payload);
+        const rows = extractRows(orderSelectResult.payload);
         return makeTextStream(summarizeOrders(rows));
       }
 
       if (isReviewIntent) {
-        const productSelectResult = toolResults.find(
-          (entry) => entry.toolName === "products_select",
+        const productSelectResult = toolResults.find((entry) =>
+          isEntityQueryResult(entry, "products"),
         );
         if (productSelectResult === undefined) {
           const category = detectRequestedCategory(intent);
-          return makeToolCallStream(
-            "products_select",
-            category !== undefined ? { category, limit: 8 } : { limit: 8 },
-          );
-        }
-
-        const productExpandResult = toolResults.find(
-          (entry) => entry.toolName === "products_expand",
-        );
-        if (productExpandResult === undefined) {
-          const ref = extractRef(productSelectResult.payload);
-          if (ref !== undefined) {
-            return makeToolCallStream("products_expand", {
-              ref,
-              relations: ["reviews"],
-              limitPerParent: 3,
-            });
-          }
-          const ids = extractIds(productSelectResult.payload);
-          if (ids.length === 0) {
-            return makeTextStream(
-              "No matching products were found to load reviews for.",
-            );
-          }
-          return makeToolCallStream("products_expand", {
-            ids,
-            relations: ["reviews"],
+          return makeToolCallStream("talvy_query", {
+            entity: "products",
+            ...(category !== undefined ? { where: { category } } : {}),
+            include: ["reviews"],
             limitPerParent: 3,
+            limit: 8,
           });
         }
 
-        const productRows = extractCardRows(productSelectResult.payload);
-        return makeTextStream(
-          summarizeProductReviews(productRows, productExpandResult.payload),
-        );
+        const productRows = extractRows(productSelectResult.payload);
+        return makeTextStream(summarizeInlineProductReviews(productRows));
       }
 
-      const productSelectResult = toolResults.find(
-        (entry) => entry.toolName === "products_select",
+      const productSelectResult = toolResults.find((entry) =>
+        isEntityQueryResult(entry, "products"),
       );
       if (productSelectResult === undefined) {
         const category = detectRequestedCategory(intent);
-        return makeToolCallStream(
-          "products_select",
-          category !== undefined ? { category, limit: 8 } : { limit: 8 },
-        );
+        return makeToolCallStream("talvy_query", {
+          entity: "products",
+          ...(category !== undefined ? { where: { category } } : {}),
+          limit: 8,
+        });
       }
 
       const count = isPlainRecord(productSelectResult.payload) ? productSelectResult.payload["count"] : 0;

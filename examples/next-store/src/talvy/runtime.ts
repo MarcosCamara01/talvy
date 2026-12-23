@@ -7,6 +7,7 @@ import { createDrizzleSessionStore, type DrizzleSqliteDb } from "@talvy/drizzle"
 import { and, desc, eq } from "drizzle-orm";
 import { getStoreDb, getStoreDbUrl, isBenchmarkStore } from "../db/client";
 import { cartItems, favorites, orders } from "../db/schema";
+import { listCategories } from "../store/catalog";
 import { createStoreEntities } from "./entities";
 
 export interface RecentOrderSummary {
@@ -87,7 +88,14 @@ async function queryLiveState(
 async function initStoreRuntime(): Promise<StoreRuntimeHandle> {
   const { db } = await getStoreDb();
   const store = createDrizzleSessionStore(db);
-  const entities = createStoreEntities(db, { ratingsAndDetails: isBenchmarkStore() });
+  const rawCategories = await listCategories(db);
+  const [firstCategory, ...restCategories] = rawCategories;
+  const categories: readonly [string, ...string[]] | undefined =
+    firstCategory !== undefined ? [firstCategory, ...restCategories] : undefined;
+  const entities = createStoreEntities(db, {
+    ratingsAndDetails: isBenchmarkStore(),
+    ...(categories !== undefined ? { categories } : {}),
+  });
 
   const runtime = createTalvyRuntime<TalvyContext>({
     entities,

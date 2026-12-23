@@ -18,6 +18,13 @@ import {
 } from "../db/schema";
 import { readCart } from "../store/cart";
 
+const DEFAULT_CATEGORIES: readonly [string, ...string[]] = [
+  "audio",
+  "keyboards",
+  "desks",
+  "accessories",
+];
+
 const supplierRelationSchema = z.object({
   id: z.number().int(),
   name: z.string(),
@@ -32,37 +39,44 @@ const reviewRelationSchema = z.object({
   comment: z.string(),
 });
 
-const productRowSchema = z.object({
+const exposedProductRowSchema = z.object({
   id: z.number().int(),
   sku: z.string(),
   name: z.string(),
   category: z.string(),
-  priceCents: z.number().int(),
+  priceUsd: z.number(),
   stock: z.number().int(),
   supplier: supplierRelationSchema,
-  reviews: z.array(reviewRelationSchema).optional(),
-  rating: z.object({ average: z.number().nullable(), reviewCount: z.number().int() }).nullable().optional(),
-  details: z.object({ description: z.string() }).nullable().optional(),
 });
 
-const cartItemRowSchema = z.object({
+const cartItemBaseSchema = z.object({
   id: z.string(),
   productId: z.number().int(),
   productName: z.string(),
-  unitPriceCents: z.number().int(),
   quantity: z.number().int(),
 });
 
-const orderRowSchema = z.object({
+const exposedCartItemRowSchema = cartItemBaseSchema.extend({
+  unitPriceUsd: z.number(),
+});
+
+const orderBaseSchema = z.object({
   id: z.string(),
-  totalCents: z.number().int(),
   itemCount: z.number().int(),
   status: z.string(),
   createdAt: z.number().int(),
 });
 
+function centsToUsd(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+function usdToCents(usd: unknown): number {
+  return Math.round(Number(usd) * 100);
+}
+
 function isInStock(row: Record<string, unknown>): boolean {
-  return productRowSchema.parse(row).stock > 0;
+  return exposedProductRowSchema.parse(row).stock > 0;
 }
 
 function formatDollarsFromCents(cents: number): string {
@@ -72,18 +86,45 @@ function formatDollarsFromCents(cents: number): string {
 export interface StoreEntitiesOptions {
   /** Shows the average rating of every product, and its description on demand, as `/store` does. */
   readonly ratingsAndDetails?: boolean;
+  /** Distinct catalog categories used to build the enum constraint on `category`. */
+  readonly categories?: readonly [string, ...string[]];
 }
 
 export function createStoreEntities(
   db: DrizzleSqliteDb,
   options: StoreEntitiesOptions = {},
 ): readonly AnyCompiledEntity<TalvyContext>[] {
+  const categories = options.categories ?? DEFAULT_CATEGORIES;
+  const productBaseSchema = z.object({
+    id: z.number().int(),
+    sku: z.string(),
+    name: z.string(),
+    category: z.enum(categories),
+    stock: z.number().int(),
+    supplier: supplierRelationSchema,
+    reviews: z.array(reviewRelationSchema).optional(),
+    rating: z.object({ average: z.number().nullable(), reviewCount: z.number().int() }).nullable().optional(),
+    details: z.object({ description: z.string() }).nullable().optional(),
+  });
+
   const productsEntity = drizzleEntity({
     name: "products",
     db,
     table: products,
-    schema: productRowSchema,
-    expose: ["id", "sku", "name", "category", "priceCents", "stock"],
+    schema: productBaseSchema,
+    expose: ["id", "sku", "name", "category", "stock"],
+    computed: {
+      priceUsd: {
+        schema: z.number(),
+        from: ["priceCents"],
+        compute: (row) => centsToUsd(Number(row["priceCents"])),
+        mapFilter: {
+          column: "priceCents",
+          toSourceValue: usdToCents,
+          fromAggregate: centsToUsd,
+        },
+      },
+    },
     relations: {
       supplier: {
         table: suppliers,
@@ -119,7 +160,7 @@ export function createStoreEntities(
           }
         : {}),
     },
-    defaultOrderBy: { field: "priceCents", direction: "asc" },
+    defaultOrderBy: { field: "priceUsd", direction: "asc" },
     defaultLimit: 20,
     maxRows: 50,
     description: "Storefront hardware catalog with supplier details",
@@ -139,7 +180,7 @@ export function createStoreEntities(
             [];
 
           for (const rawRow of rows) {
-            const product = productRowSchema.parse(rawRow);
+            const product = exposedProductRowSchema.parse(rawRow);
             const existing = await tx
               .select({ id: favorites.id })
               .from(favorites)
@@ -186,7 +227,9 @@ export function createStoreEntities(
         authorize: ({ ctx }) => ctx.roles.includes("buyer"),
         available: ({ row }) => isInStock(row),
         guard: ({ rows }) => {
-          const soldOut = rows.filter((row) => !isInStock(row)).map((row) => productRowSchema.parse(row).name);
+          const soldOut = rows
+            .filter((row) => !isInStock(row))
+            .map((row) => exposedProductRowSchema.parse(row).name);
           return soldOut.length === 0
             ? { ok: true }
             : { ok: false, reason: `Out of stock: ${soldOut.join(", ")}.` };
@@ -200,7 +243,8 @@ export function createStoreEntities(
           }> = [];
 
           for (const rawRow of rows) {
-            const product = productRowSchema.parse(rawRow);
+            const product = exposedProductRowSchema.parse(rawRow);
+            const unitPriceCents = usdToCents(product.priceUsd);
             const existingRows = await tx
               .select({
                 id: cartItems.id,
@@ -224,7 +268,7 @@ export function createStoreEntities(
                 .set({
                   quantity: nextQty,
                   productName: product.name,
-                  unitPriceCents: product.priceCents,
+                  unitPriceCents,
                 })
                 .where(eq(cartItems.id, existing.id));
               added.push({
@@ -240,7 +284,7 @@ export function createStoreEntities(
                 userId: ctx.userId,
                 productId: product.id,
                 productName: product.name,
-                unitPriceCents: product.priceCents,
+                unitPriceCents,
                 quantity: delta,
                 createdAt: Date.now(),
               });
@@ -253,7 +297,7 @@ export function createStoreEntities(
           }
 
           const { totalCents } = await readCart(tx, ctx);
-          return { added, cartTotalCents: totalCents };
+          return { added, cartTotalUsd: centsToUsd(totalCents) };
         },
       }),
     },
@@ -263,8 +307,20 @@ export function createStoreEntities(
     name: "cartItems",
     db,
     table: cartItems,
-    schema: cartItemRowSchema,
-    expose: ["id", "productId", "productName", "unitPriceCents", "quantity"],
+    schema: cartItemBaseSchema,
+    expose: ["id", "productId", "productName", "quantity"],
+    computed: {
+      unitPriceUsd: {
+        schema: z.number(),
+        from: ["unitPriceCents"],
+        compute: (row) => centsToUsd(Number(row["unitPriceCents"])),
+        mapFilter: {
+          column: "unitPriceCents",
+          toSourceValue: usdToCents,
+          fromAggregate: centsToUsd,
+        },
+      },
+    },
     scope: (ctx, table) =>
       and(eq(table.tenantId, ctx.tenantId), eq(table.userId, ctx.userId)),
     defaultOrderBy: { field: "productName", direction: "asc" },
@@ -285,7 +341,7 @@ export function createStoreEntities(
         },
         authorize: ({ ctx }) => ctx.roles.includes("buyer"),
         execute: async ({ ctx, rows, params, tx }) => {
-          const itemIds = rows.map((rawRow) => cartItemRowSchema.parse(rawRow).id);
+          const itemIds = rows.map((rawRow) => exposedCartItemRowSchema.parse(rawRow).id);
           await tx
             .update(cartItems)
             .set({ quantity: params.quantity })
@@ -311,7 +367,7 @@ export function createStoreEntities(
         params: {},
         authorize: ({ ctx }) => ctx.roles.includes("buyer"),
         execute: async ({ ctx, rows, tx }) => {
-          const itemIds = rows.map((rawRow) => cartItemRowSchema.parse(rawRow).id);
+          const itemIds = rows.map((rawRow) => exposedCartItemRowSchema.parse(rawRow).id);
           await tx
             .delete(cartItems)
             .where(
@@ -345,19 +401,19 @@ export function createStoreEntities(
           let totalCents = 0;
           let itemCount = 0;
           for (const rawRow of rows) {
-            const item = cartItemRowSchema.parse(rawRow);
-            totalCents += item.unitPriceCents * item.quantity;
+            const item = exposedCartItemRowSchema.parse(rawRow);
+            totalCents += usdToCents(item.unitPriceUsd) * item.quantity;
             itemCount += item.quantity;
           }
           return `Place order for ${itemCount} item(s) totaling $${formatDollarsFromCents(totalCents)}`;
         },
         execute: async ({ ctx, rows, tx }) => {
-          const parsedRows = rows.map((rawRow) => cartItemRowSchema.parse(rawRow));
+          const parsedRows = rows.map((rawRow) => exposedCartItemRowSchema.parse(rawRow));
           const itemIds = parsedRows.map((item) => item.id);
           let totalCents = 0;
           let itemCount = 0;
           for (const item of parsedRows) {
-            totalCents += item.unitPriceCents * item.quantity;
+            totalCents += usdToCents(item.unitPriceUsd) * item.quantity;
             itemCount += item.quantity;
           }
 
@@ -387,6 +443,7 @@ export function createStoreEntities(
           return {
             orderId,
             totalCents,
+            totalUsd: centsToUsd(totalCents),
             itemCount,
             status: "confirmed",
             createdAt,
@@ -400,8 +457,20 @@ export function createStoreEntities(
     name: "orders",
     db,
     table: orders,
-    schema: orderRowSchema,
-    expose: ["id", "totalCents", "itemCount", "status", "createdAt"],
+    schema: orderBaseSchema,
+    expose: ["id", "itemCount", "status", "createdAt"],
+    computed: {
+      totalUsd: {
+        schema: z.number(),
+        from: ["totalCents"],
+        compute: (row) => centsToUsd(Number(row["totalCents"])),
+        mapFilter: {
+          column: "totalCents",
+          toSourceValue: usdToCents,
+          fromAggregate: centsToUsd,
+        },
+      },
+    },
     scope: (ctx, table) =>
       and(eq(table.tenantId, ctx.tenantId), eq(table.userId, ctx.userId)),
     defaultOrderBy: { field: "createdAt", direction: "desc" },

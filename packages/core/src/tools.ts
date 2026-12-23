@@ -103,18 +103,21 @@ function formatLazyRelationsDsl<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
->(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+>(entity: CompiledEntity<TRow, TCtx, TTx>, includeFields = false): string {
   if (entity.lazyRelationNames.length === 0) {
     return "";
+  }
+  if (!includeFields) {
+    return `; include: ${entity.lazyRelationNames.join(", ")}`;
   }
   const relParts = entity.lazyRelationNames.map((relName) => {
     const meta = entity.relationMeta[relName];
     if (meta === undefined) {
       return relName;
     }
-    return `${relName}(${meta.expose.join(",")})`;
+    return `${relName}{${meta.expose.join(",")}}`;
   });
-  return `; lazy: ${relParts.join(", ")}`;
+  return `; include: ${relParts.join(", ")}`;
 }
 
 function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -219,7 +222,9 @@ export function formatEntityDescribeDetail<
   TCtx extends TalvyContext,
   TTx,
 >(entity: CompiledEntity<TRow, TCtx, TTx>): Record<string, unknown> {
-  const line = formatEntityCatalogLine(entity);
+  const fieldsDsl = formatEntityFieldsDsl(entity);
+  const lazyDsl = formatLazyRelationsDsl(entity, true);
+  const line = `- ${entity.name}(max:${entity.maxRows}): ${fieldsDsl}${lazyDsl}`;
   const actions = entity.actionNames.length > 0 ? formatEntityActionLine(entity, true) : undefined;
   return {
     entity: entity.name,
@@ -264,20 +269,20 @@ export function buildCompactToolDescriptors<
 
   const queryShape: z.ZodRawShape = {
     entity: entityEnum.exactOptional(),
-    where: z.record(z.string(), z.unknown()).exactOptional(),
-    fields: z.array(z.string().min(1)).min(1).exactOptional(),
+    where: z.looseObject({}).exactOptional(),
+    fields: z.array(z.string()).min(1).exactOptional(),
     ...(hasAnyLazy
       ? {
-          include: z.array(z.string().min(1)).min(1).exactOptional(),
+          include: z.array(z.string()).min(1).exactOptional(),
           limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-          ref: z.string().min(1).exactOptional(),
+          ref: z.string().exactOptional(),
         }
       : {}),
-    orderBy: z.string().min(1).exactOptional(),
+    orderBy: z.string().exactOptional().describe("field:asc or rel.field:desc"),
     limit: z.number().int().min(1).exactOptional(),
     offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
-    aggregate: z.string().min(1).exactOptional(),
-    batch: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
+    aggregate: z.string().exactOptional(),
+    batch: z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
   };
   const querySchema = strictArguments(queryShape);
 
@@ -290,11 +295,10 @@ export function buildCompactToolDescriptors<
   const describeNote = needsDescribe
     ? " Call talvy_describe first to inspect exact fields, enums, and action params."
     : "";
-  const includeHint = hasAnyLazy ? "/include" : "";
 
   const queryDescription = [
-    `Query entities (or batch:[{entity,...}] for multi-query in 1 call). Use fields:[...] for minimal columns${hasAnyLazy ? " and include:[...] for lazy relations" : ""}. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
-    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} orderBy:"f:asc|desc" aggregate:"count|sum_f|avg_f|min_f|max_f".${includeHint ? ` Pass entity+ref+include to expand a ref.` : ""} Returns {cols,rows}.`,
+    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (fetch lazy relations in the same call instead of a second query)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
+    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
     catalogLines,
   ].join("\n");
 
@@ -312,12 +316,12 @@ export function buildCompactToolDescriptors<
     const actEntityEnum = z.enum(toNonEmptyTuple(entitiesWithActions.map((e) => e.name)));
     const actSchema = strictArguments({
       entity: actEntityEnum,
-      action: z.string().min(1),
-      ids: z.array(entityIdSchema).min(1).exactOptional(),
-      ref: z.string().min(1).exactOptional(),
-      where: z.record(z.string(), z.unknown()).exactOptional(),
+      action: z.string(),
+      where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
       expect: z.literal("unique").exactOptional(),
-      params: z.record(z.string(), z.unknown()).exactOptional(),
+      ids: z.array(entityIdSchema).min(1).exactOptional(),
+      ref: z.string().exactOptional(),
+      params: z.looseObject({}).exactOptional(),
     });
 
     const actionLines = entitiesWithActions
@@ -325,7 +329,7 @@ export function buildCompactToolDescriptors<
       .join("\n");
 
     const actDescription = [
-      `Run an action. Target by ids, ref, or where+expect:"unique" (1-call safe write; aborts with 0 writes if !=1 match). [confirm] actions stage human approval.`,
+      `Run an action. Prefer where+expect:"unique" (same filter fields as talvy_query; aborts with 0 writes if !=1 match) over querying for an id first, or target ids/ref. Returns {status,ids,data}. [confirm] stages approval.`,
       actionLines,
     ].join("\n");
 
@@ -375,26 +379,26 @@ export function buildEntityToolDescriptors<
     : "";
 
   const selectShape: z.ZodRawShape = {
-    where: z.record(z.string(), z.unknown()).exactOptional(),
-    fields: z.array(z.string().min(1)).min(1).exactOptional(),
+    where: z.looseObject({}).exactOptional(),
+    fields: z.array(z.string()).min(1).exactOptional(),
     ...(hasLazy
       ? {
-          include: z.array(z.string().min(1)).min(1).exactOptional(),
+          include: z.array(z.string()).min(1).exactOptional(),
           limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-          ref: z.string().min(1).exactOptional(),
+          ref: z.string().exactOptional(),
         }
       : {}),
-    orderBy: z.string().min(1).exactOptional(),
+    orderBy: z.string().exactOptional().describe("field:asc or rel.field:desc"),
     limit: z.number().int().min(1).max(entity.maxRows).exactOptional(),
     offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
-    aggregate: z.string().min(1).exactOptional(),
-    batch: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
+    aggregate: z.string().exactOptional(),
+    batch: z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
   };
   const selectSchema = strictArguments(selectShape);
 
   const selectDescription = [
-    `Query "${entity.name}" (or batch:[{...}]). Use fields:[...] for minimal columns${hasLazy ? " and include:[...] for lazy relations" : ""}. Page with offset if hasMore.${rowActionsNote}`,
-    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} orderBy:"f:asc|desc" aggregate:"count|sum_f|avg_f|min_f|max_f". Returns {cols,rows}.`,
+    `Query "${entity.name}" or batch:[{...}]. Combine where, orderBy, limit, fields${hasLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${rowActionsNote}`,
+    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
     formatEntityCatalogLine(entity),
   ].join("\n");
 
@@ -412,15 +416,15 @@ export function buildEntityToolDescriptors<
     const actionEnum = z.enum([firstAction, ...restActions]);
     const actSchema = strictArguments({
       action: actionEnum,
-      ids: entity.idsSchema.exactOptional(),
-      ref: z.string().min(1).exactOptional(),
-      where: z.record(z.string(), z.unknown()).exactOptional(),
+      where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
       expect: z.literal("unique").exactOptional(),
-      params: z.record(z.string(), z.unknown()).exactOptional(),
+      ids: entity.idsSchema.exactOptional(),
+      ref: z.string().exactOptional(),
+      params: z.looseObject({}).exactOptional(),
     });
 
     const actDescription = [
-      `Run action on "${entity.name}". Target by ids, ref, or where+expect:"unique" (aborts with 0 writes if !=1 match). [confirm] actions stage approval.`,
+      `Run action on "${entity.name}" in 1 call (no query needed): {action,where:{...},expect:"unique",params:{...}} (aborts with 0 writes if !=1 match), or target ids/ref. Returns {status,ids,data}. [confirm] stages approval.`,
       formatEntityActionLine(entity, true),
     ].join("\n");
 

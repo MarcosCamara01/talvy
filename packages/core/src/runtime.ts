@@ -1199,18 +1199,21 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       );
     }
 
-    if (input.where === undefined && input.expect !== undefined) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `"expect" is only valid when targeting action "${actionName}" with "where"`,
-      );
-    }
-
     let ids: readonly EntityId[];
     let whereConditions: readonly ParsedFilterCondition[] | undefined;
 
     if (input.ids !== undefined) {
       ids = parseValidatedIds(entity, input.ids);
+      if (input.expect === "unique" && ids.length !== 1) {
+        return {
+          status: "ambiguous_match",
+          done: false,
+          entity: entity.name,
+          action: compiledAction.name,
+          matchCount: ids.length,
+          reason: `Expected 1 "${entity.name}" target for "${compiledAction.name}", received ${ids.length} ids. Zero writes performed.`,
+        };
+      }
     } else if (input.ref !== undefined) {
       const refRecord = await store.getRef(key, input.ref);
       if (refRecord === null || refRecord.entity !== entity.name) {
@@ -1232,6 +1235,16 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
       }
       ids = parseValidatedIds(entity, refRecord.ids);
+      if (input.expect === "unique" && ids.length !== 1) {
+        return {
+          status: "ambiguous_match",
+          done: false,
+          entity: entity.name,
+          action: compiledAction.name,
+          matchCount: ids.length,
+          reason: `Expected 1 "${entity.name}" target for "${compiledAction.name}", reference "${input.ref}" resolved to ${ids.length} records. Zero writes performed.`,
+        };
+      }
     } else if (input.where !== undefined) {
       if (input.expect !== "unique") {
         throw new TalvyError(
@@ -1554,7 +1567,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       entity: entity.name,
       action: compiledAction.name,
       ids: finalIds,
-      total: null,
       ...(txOutcome.data !== undefined ? { data: txOutcome.data } : {}),
     };
   };
@@ -1809,7 +1821,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       entity: entity.name,
       action: compiledAction.name,
       ids,
-      total: null,
       ...(txOutcome.data !== undefined ? { data: txOutcome.data } : {}),
     };
   };

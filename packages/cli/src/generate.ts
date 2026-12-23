@@ -340,8 +340,6 @@ export const talvyRuntime = createTalvyRuntime({
   entities: [
 ${names.map((name) => `    ${name},\n`).join("")}  ],
   store: ${adapter.createStore}(${adapter.client}),
-  // How many rows of an answer the model reads. A card shows all of them.
-  previewLimit: 20,
 });
 `;
 }

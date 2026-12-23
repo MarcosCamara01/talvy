@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { strictArguments } from "./arguments.js";
+import { describeIssues, strictArguments } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
@@ -1538,6 +1538,25 @@ export function defineEntity<
         continue;
       }
 
+      const directRelation = getOwnProperty(relationMeta, entry);
+      if (directRelation !== undefined) {
+        if (directRelation.lazy) {
+          if (!seenAutoInclude.has(entry)) {
+            seenAutoInclude.add(entry);
+            autoInclude.push(entry);
+          }
+        } else {
+          for (const relCol of directRelation.expose) {
+            const dotPath = `${entry}.${relCol}`;
+            if (!seenBase.has(dotPath)) {
+              seenBase.add(dotPath);
+              baseFields.push(dotPath);
+            }
+          }
+        }
+        continue;
+      }
+
       const dotIndex = entry.indexOf(".");
       if (dotIndex > 0) {
         const relName = entry.slice(0, dotIndex);
@@ -1679,6 +1698,7 @@ export function defineEntity<
 
     const parsed = filterSchema.safeParse(flatCandidate);
     if (!parsed.success) {
+      const issueSummary = describeIssues(parsed.error);
       const validFilters = Object.keys(filterRules);
       const filterHint =
         validFilters.length > 0
@@ -1689,7 +1709,7 @@ export function defineEntity<
         `Invalid query filter for entity "${config.name}"`,
         {
           details: parsed.error.issues,
-          hint: filterHint,
+          hint: issueSummary !== undefined ? `${issueSummary} ${filterHint}` : filterHint,
         },
       );
     }

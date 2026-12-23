@@ -842,7 +842,7 @@ describe("@talvy/mcp", () => {
     expect(batch.map(({ id, isError }) => [id, isError])).toEqual([[2, false], [3, true], [4, true], [5, true]]);
     expect(rowIdsOf(selectOutputSchema.parse(batch[0]?.structuredContent))).toEqual([3]);
     expect(batch[1]?.text).toContain("Unknown: categry. Allowed: ");
-    expect(batch[2]?.text).toContain("Unknown: parms. Allowed: entity, action, ids, ref, where, expect, params");
+    expect(batch[2]?.text).toContain("Unknown: parms. Allowed: entity, action, where, expect, ids, ref, params");
     expect(batch[3]?.text).toContain("Unknown: stok. Allowed: stock");
     const [tee] = await db.select().from(productsTable).where(eq(productsTable.id, 1));
     expect(tee?.stock).toBe(10);

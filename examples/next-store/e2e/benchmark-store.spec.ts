@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { decodeColumnarRows, isColumnarTable } from "@talvy/core";
 import { z } from "zod";
 import benchmark, { EXPECTED, PRIVATE_DATA } from "../talvy.benchmark.3way.mjs";
 
@@ -169,47 +170,72 @@ test.describe("the same answers wherever an agent looks", () => {
 
   test("through Talvy", async ({ request }) => {
     const call = connect(request, "/api/mcp", await signIn(request));
-    expect(
-      await call("products_select", {
-        category: "audio",
-        stock_gte: 1,
-        priceCents_lte: 19_999,
-        orderBy: "priceCents:asc",
-        limit: 3,
-      }),
-    ).toMatchObject({
-      totalCount: 25,
-      preview: EXPECTED.cheapestAudio.map(({ name, priceUsd }) => ({ name, priceCents: Math.round(priceUsd * 100) })),
+    const decodeRows = (res: unknown): Record<string, unknown>[] => {
+      if (!isColumnarTable(res)) {
+        throw new Error(`Expected columnar table, got ${JSON.stringify(res)}`);
+      }
+      return decodeColumnarRows(res);
+    };
+
+    const audio = await call("talvy_query", {
+      entity: "products",
+      where: { category: "audio", stock: { gt: 0 }, priceUsd: { lt: 200 } },
+      fields: ["name", "priceUsd"],
+      orderBy: "priceUsd:asc",
+      limit: 3,
     });
-    expect(
-      await call("products_select", {
-        category: "keyboards",
-        priceCents_lte: 17_999,
-        orderBy: "rating.average:desc",
-        limit: 1,
-      }),
-    ).toMatchObject({ preview: [{ id: EXPECTED.bestKeyboard.id, name: EXPECTED.bestKeyboard.name }] });
-    expect(
-      await call("products_expand", { ids: [EXPECTED.bestKeyboard.id], relations: ["reviews", "details"] }),
-    ).toMatchObject({
-      items: [
-        {
-          data: {
-            reviews: EXPECTED.bestKeyboard.reviews.map(({ reviewer, rating }) => ({ authorName: reviewer, rating })),
-            details: { description: expect.stringContaining("number pad") },
-          },
-        },
-      ],
+    expect(audio).toMatchObject({ totalCount: 25 });
+    expect(decodeRows(audio)).toEqual(
+      EXPECTED.cheapestAudio.map(({ name, priceUsd }) => ({ name, priceUsd })),
+    );
+
+    const bestKb = await call("talvy_query", {
+      entity: "products",
+      where: { category: "keyboards", priceUsd: { lt: 180 } },
+      fields: ["id", "name", "priceUsd", "rating.average"],
+      include: ["reviews", "details"],
+      orderBy: "rating.average:desc",
+      limit: 1,
     });
-    for (const { name, priceUsd, stock, supplier } of EXPECTED.compared) {
-      expect(await call("products_select", { name })).toMatchObject({
-        preview: [{ name, priceCents: Math.round(priceUsd * 100), stock, supplier: { name: supplier } }],
-      });
-    }
-    const { productId, quantity, totalUsd } = EXPECTED.cart;
+    expect(decodeRows(bestKb)).toMatchObject([
+      {
+        id: EXPECTED.bestKeyboard.id,
+        name: EXPECTED.bestKeyboard.name,
+        reviews: EXPECTED.bestKeyboard.reviews.map(({ reviewer, rating }) => ({
+          authorName: reviewer,
+          rating,
+        })),
+        details: { description: expect.stringContaining("number pad") },
+      },
+    ]);
+
+    const compared = await call("talvy_query", {
+      batch: EXPECTED.compared.map(({ name }) => ({
+        entity: "products",
+        where: { name },
+        fields: ["name", "priceUsd", "stock", "supplier.name"],
+      })),
+    });
+    const comparedResults = z.object({ results: z.array(z.unknown()) }).parse(compared).results;
+    expect(comparedResults.map((item) => decodeRows(item)[0])).toEqual(
+      EXPECTED.compared.map(({ name, priceUsd, stock, supplier }) => ({
+        name,
+        priceUsd,
+        stock,
+        supplier: { name: supplier },
+      })),
+    );
+
+    const { name: cartName, quantity, totalUsd } = EXPECTED.cart;
     expect(
-      await call("products_commit", { ids: [productId], action: "addToCart", params: { quantity } }),
-    ).toMatchObject({ status: "executed", data: { cartTotalCents: Math.round(totalUsd * 100) } });
+      await call("talvy_act", {
+        entity: "products",
+        action: "addToCart",
+        where: { name: cartName },
+        expect: "unique",
+        params: { quantity },
+      }),
+    ).toMatchObject({ status: "executed", data: { cartTotalUsd: totalUsd } });
   });
 });
 
@@ -246,15 +272,16 @@ test("the benchmark records what each side changes, also when it is taken back",
   });
 
   const callTalvy = connect(request, "/api/mcp", await signInAgain("talvy"));
-  await callTalvy("products_commit", { ids: [productId], action: "addToCart", params: { quantity: 2 } });
-  const { preview } = z
-    .object({ preview: z.array(z.object({ id: z.string() })).length(1) })
-    .parse(await callTalvy("cartItems_select", {}));
-  expect(await callTalvy("cartItems_commit", { ids: preview.map(({ id }) => id), action: "checkout" })).toMatchObject({
+  await callTalvy("talvy_act", { entity: "products", ids: [productId], action: "addToCart", params: { quantity: 2 } });
+  const cartTable = await callTalvy("talvy_query", { entity: "cartItems" });
+  const cartRows = isColumnarTable(cartTable) ? decodeColumnarRows(cartTable) : [];
+  const cartIds = cartRows.map((row) => String(row["id"]));
+  expect(cartIds).toHaveLength(1);
+  expect(await callTalvy("talvy_act", { entity: "cartItems", ids: cartIds, action: "checkout" })).toMatchObject({
     status: "awaiting_human_confirmation",
   });
-  await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
-  await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
+  await callTalvy("talvy_act", { entity: "products", ids: [productId], action: "toggleFavorite" });
+  await callTalvy("talvy_act", { entity: "products", ids: [productId], action: "toggleFavorite" });
   expect(await benchmark.getState?.()).toMatchObject({
     cart: [{ productId, quantity: 2 }],
     writes: [

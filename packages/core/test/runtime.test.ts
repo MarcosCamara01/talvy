@@ -546,7 +546,7 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
           parms: {},
         }),
       ),
-    ).toBe("Unknown: parms. Allowed: entity, action, ids, ref, where, expect, params.");
+    ).toBe("Unknown: parms. Allowed: entity, action, where, expect, ids, ref, params.");
     expect(
       await hintOf(runtime.executeAction(buyerCtx, "products", "add_to_cart", { ids: [1], params: { qty: 2 } })),
     ).toBe("Unknown: qty. Allowed: quantity.");
@@ -783,7 +783,7 @@ describe("createTalvyRuntime lazy relations, expand(), and security", () => {
       "talvy_query",
       "talvy_act",
     ]);
-    expect(runtime.getToolDescriptors()[0]?.description).toContain("reviews(id,rating,comment)");
+    expect(runtime.getToolDescriptors()[0]?.description).toContain("include: supplier, reviews");
 
     const selectOut = await runtime.callTool(buyerCtx, "talvy_query", { entity: "catalog" });
     if (!("ref" in selectOut) || selectOut.ref === undefined) {

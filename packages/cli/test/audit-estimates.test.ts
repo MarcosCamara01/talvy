@@ -29,10 +29,10 @@ async function openStore() {
   return {
     db,
     close: () => client.close(),
-    /** Tokens of the text part of an answer. The structured part adds the card, and Claude Code shows the model that one. */
+    /** Tokens of the wire answer the model sees (columnar rows without UI card). */
     async measureAnswer(sessionId: string): Promise<number> {
-      const caller = { tenantId: "shop", userId: "ana", sessionId, roles: ["customer"] };
-      const answer = await runtime.callTool(caller, "products_select", {});
+      const caller = { tenantId: "shop", userId: "ana", sessionId, roles: ["buyer"] };
+      const answer = await runtime.callTool(caller, "talvy_query", { entity: "products" });
       const { _talvyCard, ...textPart } = { _talvyCard: undefined, ...answer };
       return toTokens(JSON.stringify(textPart).length);
     },
