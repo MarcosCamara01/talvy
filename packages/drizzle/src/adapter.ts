@@ -1,4 +1,5 @@
 import {
+  SQL,
   and,
   asc,
   desc,
@@ -6,9 +7,9 @@ import {
   getTableColumns,
   gte,
   inArray,
+  is,
   lte,
   sql,
-  type SQL,
 } from "drizzle-orm";
 import {
   alias as sqliteAlias,
@@ -32,6 +33,8 @@ import { z } from "zod";
 import {
   TalvyError,
   defineEntity,
+  requireScope,
+  resolvePage,
   type ActionDefinition,
   type AggregateSpec,
   type CompiledEntity,
@@ -70,6 +73,7 @@ import {
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
+const COUNT_PROJECTION_KEY = "__count";
 
 export type DrizzleJoinType = "left" | "inner";
 
@@ -82,6 +86,10 @@ export interface DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTab
   readonly lazy?: boolean;
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
 }
 
@@ -109,6 +117,10 @@ export interface DrizzleEntityConfig<
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly relations?: DrizzleRelationsConfig<TRelTables>;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -137,6 +149,10 @@ export interface DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable> {
   readonly lazy?: boolean;
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
 }
 
@@ -164,6 +180,10 @@ export interface DrizzlePgEntityConfig<
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -192,6 +212,10 @@ export interface DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySql
   readonly lazy?: boolean;
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
 }
 
@@ -219,6 +243,10 @@ export interface DrizzleMysqlEntityConfig<
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -247,6 +275,10 @@ interface GenericRelationConfig<TRelTable extends DrizzleTable> {
   readonly lazy?: boolean;
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
 }
 
@@ -266,6 +298,10 @@ interface GenericEntityConfig<
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
+  /**
+   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
+   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -299,8 +335,14 @@ interface CompiledDrizzleRelation<TTable, TColumn> {
   readonly aliasedTargetCol: TColumn;
   readonly aliasedColumns: Readonly<Record<string, TColumn>>;
   readonly expose: readonly string[];
-  readonly resolveJoinScope: ((ctx: TalvyContext) => SQL | undefined) | undefined;
-  readonly resolveExpandScope: ((ctx: TalvyContext) => SQL | undefined) | undefined;
+  /** Returns the checked scope for one of the two tables, or `undefined` when the relation has no scope. */
+  readonly resolveScope: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+}
+
+interface ResolvedJoin<TTable> {
+  readonly type: DrizzleJoinType;
+  readonly table: TTable;
+  readonly on: SQL;
 }
 
 interface DynamicSelect<TTable, TColumn>
@@ -310,6 +352,7 @@ interface DynamicSelect<TTable, TColumn>
   where(where: SQL | undefined): DynamicSelect<TTable, TColumn>;
   orderBy(...columns: (TColumn | SQL | SQL.Aliased)[]): DynamicSelect<TTable, TColumn>;
   limit(limit: number): DynamicSelect<TTable, TColumn>;
+  offset(offset: number): DynamicSelect<TTable, TColumn>;
 }
 
 interface DynamicSqliteWindowSelect {
@@ -318,6 +361,7 @@ interface DynamicSqliteWindowSelect {
   where(where: SQL | undefined): DynamicSqliteWindowSelect;
   orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): DynamicSqliteWindowSelect;
   limit(limit: number): DynamicSqliteWindowSelect;
+  offset(offset: number): DynamicSqliteWindowSelect;
   as<TAlias extends string>(
     alias: TAlias,
   ): SqliteSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
@@ -329,6 +373,7 @@ interface DynamicPgWindowSelect {
   where(where: SQL | undefined): DynamicPgWindowSelect;
   orderBy(...columns: (PgColumn | SQL | SQL.Aliased)[]): DynamicPgWindowSelect;
   limit(limit: number): DynamicPgWindowSelect;
+  offset(offset: number): DynamicPgWindowSelect;
   as<TAlias extends string>(
     alias: TAlias,
   ): PgSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
@@ -340,6 +385,7 @@ interface DynamicMysqlWindowSelect {
   where(where: SQL | undefined): DynamicMysqlWindowSelect;
   orderBy(...columns: (MySqlColumn | SQL | SQL.Aliased)[]): DynamicMysqlWindowSelect;
   limit(limit: number): DynamicMysqlWindowSelect;
+  offset(offset: number): DynamicMysqlWindowSelect;
   as<TAlias extends string>(
     alias: TAlias,
   ): MysqlSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
@@ -358,18 +404,18 @@ interface DialectDriver<
   buildContains(column: TColumn, value: string): SQL;
   selectDynamic(
     executor: TExecutor,
-    projection: Record<string, TColumn>,
+    projection: Record<string, TColumn | SQL>,
     table: TTable,
   ): DynamicSelect<TTable, TColumn>;
   selectWindowAggregate(args: {
     readonly db: TDb;
     readonly table: TTable;
     readonly aggColumn: TColumn;
-    readonly activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[];
-    readonly ctx: TalvyContext;
+    readonly joins: readonly ResolvedJoin<TTable>[];
     readonly whereClause: SQL | undefined;
     readonly orderClauses: readonly SQL[];
     readonly limit: number;
+    readonly offset: number;
     readonly kind: Exclude<AggregateSpec["kind"], "count">;
   }): Promise<number | null>;
   transaction<TResult>(db: TDb, fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
@@ -416,35 +462,53 @@ function localKeyProjectionKey(localKey: string): string {
   return `__lk_${localKey}`;
 }
 
+function requireSqlScope(owner: string, evaluate: () => unknown): SQL {
+  const scope = requireScope<SQL>({
+    owner,
+    allowAll: "sql`1 = 1`",
+    evaluate,
+    check: (value) =>
+      is(value, SQL)
+        ? { ok: true, scope: value }
+        : { ok: false, reason: "a value that is not a Drizzle SQL condition" },
+  });
+  // Drizzle's and() leaves raw sql`a or b` bare, and the OR would cancel every condition joined to the scope.
+  return sql`(${scope})`;
+}
+
+function resolveJoins<TTable, TColumn extends SQLiteColumn | PgColumn | MySqlColumn>(
+  relations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+  ctx: TalvyContext,
+): readonly ResolvedJoin<TTable>[] {
+  return relations.map((rel) => {
+    const keysMatch = eq(rel.localCol, rel.aliasedTargetCol);
+    const scope = rel.resolveScope(ctx, rel.aliasedTable);
+    return {
+      type: rel.join,
+      table: rel.aliasedTable,
+      on: scope === undefined ? keysMatch : sql`${keysMatch} and ${scope}`,
+    };
+  });
+}
+
 function applyJoins<
   TTable,
-  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
   TQuery extends {
     leftJoin(table: TTable, on: SQL): TQuery;
     innerJoin(table: TTable, on: SQL): TQuery;
   },
->(
-  initial: TQuery,
-  relations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
-  ctx: TalvyContext,
-): TQuery {
+>(initial: TQuery, joins: readonly ResolvedJoin<TTable>[]): TQuery {
   let query = initial;
-  for (const rel of relations) {
-    const baseJoinCondition = eq(rel.localCol, rel.aliasedTargetCol);
-    const relScope = rel.resolveJoinScope?.(ctx);
-    const joinCondition =
-      relScope !== undefined
-        ? (and(baseJoinCondition, relScope) ?? baseJoinCondition)
-        : baseJoinCondition;
-    switch (rel.join) {
+  for (const join of joins) {
+    switch (join.type) {
       case "left":
-        query = query.leftJoin(rel.aliasedTable, joinCondition);
+        query = query.leftJoin(join.table, join.on);
         break;
       case "inner":
-        query = query.innerJoin(rel.aliasedTable, joinCondition);
+        query = query.innerJoin(join.table, join.on);
         break;
       default: {
-        const _exhaustive: never = rel.join;
+        const _exhaustive: never = join.type;
         return _exhaustive;
       }
     }
@@ -539,11 +603,11 @@ const sqliteDriver: DialectDriver<
     db,
     table,
     aggColumn,
-    activeRelations,
-    ctx,
+    joins,
     whereClause,
     orderClauses,
     limit,
+    offset,
     kind,
   }) {
     let windowQuery: DynamicSqliteWindowSelect = applyJoins(
@@ -553,18 +617,19 @@ const sqliteDriver: DialectDriver<
         })
         .from(table)
         .$dynamic(),
-      activeRelations,
-      ctx,
+      joins,
     );
 
     if (whereClause !== undefined) {
       windowQuery = windowQuery.where(whereClause);
     }
 
-    const windowSubquery = windowQuery
-      .orderBy(...orderClauses)
-      .limit(limit)
-      .as("__talvy_window");
+    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
+    if (offset > 0) {
+      windowQuery = windowQuery.offset(offset);
+    }
+
+    const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
@@ -599,11 +664,11 @@ const pgDriver: DialectDriver<
     db,
     table,
     aggColumn,
-    activeRelations,
-    ctx,
+    joins,
     whereClause,
     orderClauses,
     limit,
+    offset,
     kind,
   }) {
     let windowQuery: DynamicPgWindowSelect = applyJoins(
@@ -613,18 +678,19 @@ const pgDriver: DialectDriver<
         })
         .from(table)
         .$dynamic(),
-      activeRelations,
-      ctx,
+      joins,
     );
 
     if (whereClause !== undefined) {
       windowQuery = windowQuery.where(whereClause);
     }
 
-    const windowSubquery = windowQuery
-      .orderBy(...orderClauses)
-      .limit(limit)
-      .as("__talvy_window");
+    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
+    if (offset > 0) {
+      windowQuery = windowQuery.offset(offset);
+    }
+
+    const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
@@ -659,11 +725,11 @@ const mysqlDriver: DialectDriver<
     db,
     table,
     aggColumn,
-    activeRelations,
-    ctx,
+    joins,
     whereClause,
     orderClauses,
     limit,
+    offset,
     kind,
   }) {
     let windowQuery: DynamicMysqlWindowSelect = applyJoins(
@@ -673,18 +739,19 @@ const mysqlDriver: DialectDriver<
         })
         .from(table)
         .$dynamic(),
-      activeRelations,
-      ctx,
+      joins,
     );
 
     if (whereClause !== undefined) {
       windowQuery = windowQuery.where(whereClause);
     }
 
-    const windowSubquery = windowQuery
-      .orderBy(...orderClauses)
-      .limit(limit)
-      .as("__talvy_window");
+    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
+    if (offset > 0) {
+      windowQuery = windowQuery.offset(offset);
+    }
+
+    const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
@@ -823,6 +890,7 @@ function compileRelation<
   }
 
   const scopeFn = relConfig.scope;
+  const scopeOwner = `relation "${relName}" of entity "${entityName}"`;
   return {
     name: relName,
     cardinality,
@@ -840,10 +908,10 @@ function compileRelation<
     aliasedTargetCol,
     aliasedColumns,
     expose: [...relConfig.expose],
-    resolveJoinScope:
-      scopeFn !== undefined ? (ctx) => scopeFn(ctx, aliasedTable) : undefined,
-    resolveExpandScope:
-      scopeFn !== undefined ? (ctx) => scopeFn(ctx, relConfig.table) : undefined,
+    resolveScope: (ctx, table) =>
+      scopeFn === undefined
+        ? undefined
+        : requireSqlScope(scopeOwner, () => scopeFn(ctx, table)),
   };
 }
 
@@ -991,23 +1059,17 @@ function compileDrizzleEntityWithDriver<
     return entity.parseRow(hydrated);
   };
 
-  const resolveScope = (ctx: TalvyContext): SQL | undefined => {
-    if (config.scope === undefined) {
-      return undefined;
-    }
-    return config.scope(ctx, config.table);
-  };
+  const scopeFn = config.scope;
+  const resolveRootScope = (ctx: TalvyContext): readonly SQL[] =>
+    scopeFn === undefined
+      ? []
+      : [requireSqlScope(`entity "${config.name}"`, () => scopeFn(ctx, config.table))];
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, orderBy, limit, aggregate }) {
+    async select({ ctx, filters, orderBy, limit, offset = 0, aggregate }) {
       const entity = requireCompiled();
-      const conditions: SQL[] = [];
+      const conditions: SQL[] = [...resolveRootScope(ctx)];
       const referencedRelations = new Set<string>();
-
-      const scopeCondition = resolveScope(ctx);
-      if (scopeCondition !== undefined) {
-        conditions.push(scopeCondition);
-      }
 
       for (const [paramName, rawValue] of Object.entries(filters)) {
         if (rawValue === undefined) {
@@ -1105,26 +1167,35 @@ function compileDrizzleEntityWithDriver<
       const orderClauses: readonly SQL[] =
         orderBy.field === keyName ? [primaryOrder] : [primaryOrder, asc(baseKeyCol)];
 
-      let selectQuery = applyJoins(
-        driver.selectDynamic(asExecutor(config.db), selectProjection, config.table),
-        activeRelations,
-        ctx,
-      );
+      const joins = resolveJoins(activeRelations, ctx);
+      const selectMatching = (projection: Record<string, TColumn | SQL>) =>
+        applyJoins(
+          driver.selectDynamic(asExecutor(config.db), projection, config.table),
+          joins,
+        ).where(whereClause);
 
-      if (whereClause !== undefined) {
-        selectQuery = selectQuery.where(whereClause);
-      }
-
-      const rawRows = await selectQuery.orderBy(...orderClauses).limit(limit);
+      const pageQuery = selectMatching(selectProjection).orderBy(...orderClauses).limit(limit);
+      const rawRows = await (offset > 0 ? pageQuery.offset(offset) : pageQuery);
       const rows = rawRows.map((rawRow) => hydrateRow(rawRow, entity, activeRelations));
       const ids: EntityId[] = rows.map((row) => entity.getPrimaryId(row));
+
+      const { page, countQueries } = await resolvePage({
+        offset,
+        limit,
+        rowCount: rows.length,
+        countMatching: async () => {
+          const [countRow] = await selectMatching({ [COUNT_PROJECTION_KEY]: sql`count(*)` });
+          return countRow?.[COUNT_PROJECTION_KEY];
+        },
+      });
 
       if (aggregate.kind === "count") {
         return {
           rows,
           ids,
           total: rows.length,
-          sqlQueries: 1,
+          sqlQueries: 1 + countQueries,
+          ...page,
         };
       }
 
@@ -1140,11 +1211,11 @@ function compileDrizzleEntityWithDriver<
         db: config.db,
         table: config.table,
         aggColumn,
-        activeRelations,
-        ctx,
+        joins,
         whereClause,
         orderClauses,
         limit,
+        offset,
         kind: aggregate.kind,
       });
 
@@ -1152,7 +1223,8 @@ function compileDrizzleEntityWithDriver<
         rows,
         ids,
         total,
-        sqlQueries: 2,
+        sqlQueries: 2 + countQueries,
+        ...page,
       };
     },
 
@@ -1163,20 +1235,12 @@ function compileDrizzleEntityWithDriver<
 
       const entity = requireCompiled();
       const executor = asExecutor(tx ?? config.db);
-      const conditions: SQL[] = [inArray(baseKeyCol, [...ids])];
+      const conditions: SQL[] = [inArray(baseKeyCol, [...ids]), ...resolveRootScope(ctx)];
 
-      const scopeCondition = resolveScope(ctx);
-      if (scopeCondition !== undefined) {
-        conditions.push(scopeCondition);
-      }
-
-      const loadQuery = applyJoins(
+      const rawRows = await applyJoins(
         driver.selectDynamic(executor, eagerSelectProjection, config.table),
-        eagerRelations,
-        ctx,
-      );
-
-      const rawRows = await loadQuery.where(and(...conditions));
+        resolveJoins(eagerRelations, ctx),
+      ).where(and(...conditions));
       return rawRows.map((rawRow) => hydrateRow(rawRow, entity, eagerRelations));
     },
 
@@ -1185,8 +1249,9 @@ function compileDrizzleEntityWithDriver<
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
-      const requestedRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
-      for (const relName of relations) {
+      // Every scope is checked before the first query, including the entity's own when no base row has to be read.
+      const rootScope = resolveRootScope(ctx);
+      const requestedRelations = relations.map((relName) => {
         const rel = relationByName.get(relName);
         if (rel === undefined) {
           throw new TalvyError(
@@ -1194,8 +1259,8 @@ function compileDrizzleEntityWithDriver<
             `Unknown relation "${relName}" for entity "${config.name}"`,
           );
         }
-        requestedRelations.push(rel);
-      }
+        return { rel, scope: rel.resolveScope(ctx, rel.rawTable) };
+      });
 
       const expandedByParentId: Record<string, Record<string, unknown>> = {};
       for (const parentId of parentIds) {
@@ -1205,7 +1270,7 @@ function compileDrizzleEntityWithDriver<
       let sqlQueries = 0;
 
       const neededLocalKeys = new Set<string>();
-      for (const rel of requestedRelations) {
+      for (const { rel } of requestedRelations) {
         if (rel.localKey !== keyName) {
           neededLocalKeys.add(rel.localKey);
         }
@@ -1224,15 +1289,9 @@ function compileDrizzleEntityWithDriver<
           parentKeyLookup.set(localKey, new Map<string, EntityId | null>());
         }
 
-        const fkConditions: SQL[] = [inArray(baseKeyCol, [...parentIds])];
-        const baseScope = resolveScope(ctx);
-        if (baseScope !== undefined) {
-          fkConditions.push(baseScope);
-        }
-
         const fkRows = await driver
           .selectDynamic(asExecutor(config.db), fkProjection, config.table)
-          .where(and(...fkConditions));
+          .where(and(inArray(baseKeyCol, [...parentIds]), ...rootScope));
         sqlQueries += 1;
 
         for (const row of fkRows) {
@@ -1250,7 +1309,7 @@ function compileDrizzleEntityWithDriver<
         }
       }
 
-      for (const rel of requestedRelations) {
+      for (const { rel, scope } of requestedRelations) {
         const lookupKeySet = new Set<EntityId>();
         for (const parentId of parentIds) {
           const lookupKey = getParentLookupKey(rel, keyName, parentId, parentKeyLookup);
@@ -1285,15 +1344,9 @@ function compileDrizzleEntityWithDriver<
           }
         }
 
-        const whereConditions: SQL[] = [inArray(rel.rawTargetCol, lookupKeys)];
-        const relScope = rel.resolveExpandScope?.(ctx);
-        if (relScope !== undefined) {
-          whereConditions.push(relScope);
-        }
-
         let expandQuery = driver
           .selectDynamic(asExecutor(config.db), expandProjection, rel.rawTable)
-          .where(and(...whereConditions));
+          .where(and(inArray(rel.rawTargetCol, lookupKeys), scope));
         if (rel.cardinality === "many" && rel.rawIdCol !== undefined) {
           expandQuery = expandQuery.orderBy(asc(rel.rawIdCol));
         }

@@ -20,6 +20,7 @@ const SYSTEM_PROMPT = `You are the Talvy Hardware Store shopping assistant.
 Help buyers browse products, inspect their shopping cart, review past orders, and stage checkout confirmations.
 Always use the provided Talvy tools to read catalog records, inspect the cart, inspect orders, or stage checkout.
 Never invent product prices, stock counts, cart contents, or order IDs.
+A <talvy_ui_state> block lists what the buyer selected on the cards. "These" or "the selected ones" means the ids in "products.selected" of the latest block.
 When a checkout action returns an awaiting_human_confirmation status, explain the staged summary clearly and instruct the buyer to click "Confirm order" on the interactive card.
 Keep responses concise, clear, and written in English.`;
 
@@ -161,7 +162,12 @@ export async function POST(req: Request): Promise<Response> {
       const extracted = extractToolCallsFromSteps(event.steps);
       verifyAiSdkResult({
         steps: event.steps,
-        expectedWriteTools: ["cartItems_commit", "cartItems_apply_selection"],
+        expectedWriteTools: [
+          "cartItems_commit",
+          "cartItems_apply_selection",
+          "products_commit",
+          "products_apply_selection",
+        ],
       });
       const toolCalls: readonly LedgerToolCallInput[] = extracted.map((call) => ({
         toolName: call.toolName,

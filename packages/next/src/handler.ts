@@ -6,7 +6,9 @@ import {
   talvyConfirmRequestSchema,
   talvyExpandRequestSchema,
   talvyQueryRequestSchema,
+  talvyUiStateRequestSchema,
   type TalvyRoutePath,
+  type TalvyUiStateResponse,
 } from "@talvy/client/protocol";
 import {
   TalvyError,
@@ -108,6 +110,7 @@ async function resolveRoute(
     case TALVY_ROUTES.action:
     case TALVY_ROUTES.confirm:
     case TALVY_ROUTES.state:
+    case TALVY_ROUTES.uiState:
       return segment;
     default:
       return null;
@@ -154,6 +157,7 @@ function toLedgerRecord(snapshot: LedgerSnapshot): Readonly<Record<string, unkno
     recentSelections: snapshot.recentSelections,
     recentMutations: snapshot.recentMutations,
     recentUiEvents: snapshot.recentUiEvents,
+    ...(snapshot.uiState !== undefined ? { uiState: snapshot.uiState } : {}),
   };
 }
 
@@ -192,6 +196,12 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
     try {
       const ctx = await requireContext(config, req);
       const route = await resolveRoute(routeCtx);
+      if (route === TALVY_ROUTES.uiState) {
+        const payload: TalvyUiStateResponse = {
+          uiState: await config.runtime.store.getUiState(ctx),
+        };
+        return NextResponse.json(payload);
+      }
       if (route !== TALVY_ROUTES.state) {
         throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
       }
@@ -334,6 +344,19 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
           const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirm");
           const result = await config.runtime.confirmAction(ctx, body.confirmationId);
           const payload = await buildActionResponse(config, ctx, result);
+          return NextResponse.json(payload);
+        }
+
+        case TALVY_ROUTES.uiState: {
+          const rawBody = await readJsonBody(req);
+          const { key, value } = parseBody(talvyUiStateRequestSchema, rawBody, "ui-state");
+          const { store } = config.runtime;
+          const payload: TalvyUiStateResponse = {
+            uiState:
+              value === undefined
+                ? await store.deleteUiState(ctx, key)
+                : await store.setUiState(ctx, key, value),
+          };
           return NextResponse.json(payload);
         }
 

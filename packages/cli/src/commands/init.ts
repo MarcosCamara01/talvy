@@ -3,9 +3,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { detectProjectStack } from "../detect.js";
 import { planInitFiles } from "../generate.js";
-import { introspectDrizzleFiles } from "../introspect-drizzle.js";
-import { introspectPrismaFile } from "../introspect-prisma.js";
+import { introspectSchemaFiles } from "../introspect.js";
 import { classifyTableSecurity, formatSecurityReport } from "../security.js";
+import { readProjectFiles } from "../source.js";
 import type {
   DetectedStack,
   GeneratedFile,
@@ -30,51 +30,22 @@ export interface InitCommandResult {
   readonly written: boolean;
 }
 
-function introspectStackSchemas(
-  rootDir: string,
-  stack: DetectedStack,
-): readonly IntrospectedTable[] {
-  switch (stack.orm) {
-    case "drizzle": {
-      const absPaths = stack.schemaFiles
-        .filter((file) => file.endsWith(".ts"))
-        .map((file) => resolve(rootDir, file));
-      if (absPaths.length === 0) {
-        return [];
-      }
-      return introspectDrizzleFiles(absPaths);
-    }
-    case "prisma": {
-      const tables: IntrospectedTable[] = [];
-      for (const file of stack.schemaFiles) {
-        if (!file.endsWith(".prisma")) {
-          continue;
-        }
-        tables.push(...introspectPrismaFile(resolve(rootDir, file)));
-      }
-      return tables;
-    }
-    case "none":
-      return [];
-    default: {
-      const _exhaustive: never = stack.orm;
-      return _exhaustive;
-    }
-  }
-}
-
 export async function runInitCommand(
   options: InitCommandOptions,
 ): Promise<InitCommandResult> {
   const rootDir = resolve(options.dir);
   const stack = detectProjectStack(rootDir);
-  const tables = introspectStackSchemas(rootDir, stack);
+  const { code } = readProjectFiles(rootDir);
+  const tables = introspectSchemaFiles(
+    stack.schemaFiles.map((file) => resolve(rootDir, file)),
+    code.filter((file) => !stack.schemaFiles.includes(file.path)),
+  );
   const classifications = tables.map((table) => classifyTableSecurity(table));
   const securityReport = formatSecurityReport(classifications);
   const files = planInitFiles({
     rootDir,
     stack,
-    tables,
+    tables: tables.filter((table) => table.columns.length > 0),
     classifications,
   });
 

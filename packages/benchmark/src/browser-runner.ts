@@ -1,6 +1,7 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { z } from "zod";
+import { loadPlaywright } from "./playwright.js";
 import type { BenchmarkToolCallLog, BenchmarkToolkit } from "./types.js";
 
 export interface BrowserToolkitOptions {
@@ -342,15 +343,7 @@ const clickInputSchema: JSONSchema7 = {
 export async function createBrowserToolkit(
   options: BrowserToolkitOptions,
 ): Promise<BenchmarkToolkit> {
-  let playwrightModule: typeof import("playwright");
-  try {
-    playwrightModule = await import("playwright");
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Playwright is required for the browser benchmark runner. Install 'playwright' to use it. (${detail})`,
-    );
-  }
+  const playwrightModule = await loadPlaywright("the browser benchmark runner");
 
   let browser: Browser | undefined;
   let context: BrowserContext | undefined;

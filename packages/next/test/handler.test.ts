@@ -1,5 +1,7 @@
 import { createClient, type Client } from "@libsql/client";
 import {
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
   talvyActionResponseSchema,
   talvyErrorEnvelopeSchema,
   talvyQueryResponseSchema,
@@ -23,6 +25,7 @@ import {
   createTalvyHandler,
   toErrorResponse,
   validateOrigin,
+  type TalvyNextHandler,
   type TalvyNextRouteContext,
 } from "../src/index.js";
 
@@ -246,6 +249,23 @@ async function createFixture(options?: {
     advanceTime: (ms: number) => {
       currentTime += ms;
     },
+  };
+}
+
+/** A `fetch` that calls the handler directly, so a client runs against it without a server. */
+function fetchInto(handler: TalvyNextHandler): typeof globalThis.fetch {
+  return async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input, "http://localhost:3000");
+    const segment = url.pathname.replace(/^\/api\/talvy\//, "");
+    const method = (init?.method ?? "GET").toUpperCase();
+    const request = new NextRequest(url, {
+      method,
+      ...(init?.headers !== undefined ? { headers: init.headers } : {}),
+      ...(typeof init?.body === "string" ? { body: init.body } : {}),
+    });
+    return method === "GET"
+      ? handler.GET(request, routeCtx(segment))
+      : handler.POST(request, routeCtx(segment));
   };
 }
 
@@ -570,34 +590,8 @@ describe("@talvy/next handler", () => {
     const { handler } = await createFixture();
     const onMutation = vi.fn();
 
-    const customFetch: typeof globalThis.fetch = async (input, init) => {
-      const rawUrl =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.toString()
-            : input.url;
-      const fullUrl = rawUrl.startsWith("http")
-        ? rawUrl
-        : `http://localhost:3000${rawUrl}`;
-      const url = new URL(fullUrl);
-      const segment = url.pathname.replace(/^\/api\/talvy\//, "");
-      const method = (init?.method ?? "GET").toUpperCase();
-
-      const nextReq = new NextRequest(fullUrl, {
-        method,
-        ...(init?.headers !== undefined ? { headers: init.headers } : {}),
-        ...(typeof init?.body === "string" ? { body: init.body } : {}),
-      });
-
-      if (method === "GET") {
-        return handler.GET(nextReq, routeCtx(segment));
-      }
-      return handler.POST(nextReq, routeCtx(segment));
-    };
-
     const client = createNextTalvyClient({
-      fetch: customFetch,
+      fetch: fetchInto(handler),
       onMutation,
     });
 
@@ -633,5 +627,113 @@ describe("@talvy/next handler", () => {
     const confirmed = await client.confirm(staged.result.confirmation.confirmationId);
     expect(confirmed.result.status).toBe("executed");
     expect(onMutation).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("/ui-state", () => {
+  const post = async (handler: TalvyNextHandler, body: unknown, headers: Record<string, string> = {}) => {
+    const response = await handler.POST(makePostRequest("ui-state", body, headers), routeCtx("ui-state"));
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+  const get = async (handler: TalvyNextHandler) => {
+    const response = await handler.GET(makeGetRequest("ui-state"), routeCtx("ui-state"));
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+
+  it("stores, returns and deletes values for the session of the request", async () => {
+    let activeCtx: TalvyContext = acmeAliceCtx;
+    const { handler } = await createFixture({ getContext: () => activeCtx });
+
+    expect(await get(handler)).toEqual({ status: 200, body: { uiState: {} } });
+    expect(await post(handler, { key: "selected", value: [1, 2] })).toEqual({
+      status: 200,
+      body: { uiState: { selected: [1, 2] } },
+    });
+    expect(await post(handler, { key: "tab", value: null })).toMatchObject({
+      body: { uiState: { selected: [1, 2], tab: null } },
+    });
+
+    activeCtx = acmeBobCtx;
+    expect(await get(handler)).toEqual({ status: 200, body: { uiState: {} } });
+
+    activeCtx = acmeAliceCtx;
+    expect(await post(handler, { key: "tab" })).toEqual({ status: 200, body: { uiState: { selected: [1, 2] } } });
+    expect(await get(handler)).toEqual({ status: 200, body: { uiState: { selected: [1, 2] } } });
+  });
+
+  it("requires a session and a trusted origin", async () => {
+    const anonymous = await createFixture({ getContext: () => null });
+    expect((await get(anonymous.handler)).status).toBe(401);
+    expect((await post(anonymous.handler, { key: "selected", value: [1] })).status).toBe(401);
+
+    const { handler, store } = await createFixture();
+    const foreign = await post(handler, { key: "selected", value: [1] }, { origin: "https://evil.example" });
+    expect(foreign).toMatchObject({ status: 403, body: { error: { code: "FORBIDDEN" } } });
+    expect(await store.getUiState(acmeAliceCtx)).toEqual({});
+  });
+
+  it("rejects bad keys, oversized values and forged session fields, and says why", async () => {
+    const { handler, store } = await createFixture();
+    expect(await post(handler, { key: "1abc", value: 1 })).toMatchObject({
+      status: 400,
+      body: { error: { code: "INVALID_INPUT", hint: expect.stringContaining("start with a letter") } },
+    });
+    expect(await post(handler, { key: "big", value: "a".repeat(5000) })).toMatchObject({
+      status: 400,
+      body: { error: { message: expect.stringContaining("4096") } },
+    });
+    for (const body of [{ value: 1 }, { key: "selected", value: 1, tenantId: "tenant_globex" }, []]) {
+      expect((await post(handler, body)).status).toBe(400);
+    }
+    expect(await store.getUiState(acmeAliceCtx)).toEqual({});
+  });
+
+  it("shows the state in GET /state and in the next prompt, without recording a turn", async () => {
+    const { handler, runtime } = await createFixture();
+    const client = createNextTalvyClient({ fetch: fetchInto(handler) });
+    await client.setUiState("invoices.selected", [1, 2]);
+
+    const { ledger } = await client.getState();
+    expect(ledger).toMatchObject({ uiState: { "invoices.selected": [1, 2] }, upToTurn: 0, recentUiEvents: [] });
+    expect(client.getSnapshot().telemetry).toMatchObject({ llmInferences: 0, zeroInferenceActions: 1 });
+
+    const { renderedUserMessage } = await runtime.ledger.buildPrompt({
+      key: acmeAliceCtx,
+      systemPrompt: "Static",
+      userMessage: "Void these",
+    });
+    expect(renderedUserMessage).toContain('{"invoices.selected":[1,2]}');
+  });
+});
+
+describe("createNextTalvyClient request options", () => {
+  it("forwards headers, so an agent's action and confirmation are not recorded as a person's", async () => {
+    const { handler, store } = await createFixture();
+    const seenSources: (string | null)[] = [];
+    const intoHandler = fetchInto(handler);
+    const client = createNextTalvyClient({
+      fetch: (input, init) => {
+        seenSources.push(new Headers(init?.headers).get(TALVY_SOURCE_HEADER));
+        return intoHandler(input, init);
+      },
+    });
+    const asAgent = { headers: { [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE } };
+
+    await client.act(
+      { entity: "invoices", action: "flagInvoices", ids: [1], params: { note: "from WebMCP" } },
+      asAgent,
+    );
+    const [mutation] = await store.listLedgerEntries(acmeAliceCtx, { kind: "mutation" });
+    expect(mutation?.payload).toMatchObject({ actor: "agent" });
+
+    const staged = await client.act(
+      { entity: "invoices", action: "voidInvoices", ids: [2], params: { reason: "duplicate" } },
+      asAgent,
+    );
+    if (staged.result.status !== "awaiting_human_confirmation") {
+      throw new Error("Expected awaiting_human_confirmation");
+    }
+    await client.confirm({ confirmationId: staged.result.confirmation.confirmationId }, asAgent);
+    expect(seenSources).toEqual([TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE]);
   });
 });

@@ -1,18 +1,18 @@
 import { z } from "zod";
 import {
   TalvyError,
+  createUiStateMethods,
   entityIdSchema,
-  executionActorSchema,
+  ledgerMessageEntrySchema,
+  ledgerMutationEntrySchema,
+  ledgerSelectionEntrySchema,
+  ledgerSnapshotSchema,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
   type CreateConfirmationInput,
   type LedgerEntryInput,
   type LedgerEntryRecord,
-  type LedgerMessageEntry,
-  type LedgerMutationEntry,
-  type LedgerSelectionEntry,
-  type LedgerSnapshot,
   type ListLedgerEntriesOptions,
   type PendingConfirmationRecord,
   type SaveRefInput,
@@ -22,16 +22,18 @@ import {
   type SessionStore,
   type SessionUpdatePatch,
   type UiEventRecord,
+  type UiStateRow,
 } from "@talvy/core";
 import {
   invokeCreate,
+  invokeDeleteMany,
   invokeFindFirst,
   invokeFindMany,
   invokeUpdate,
   invokeUpdateMany,
   invokeUpsert,
 } from "./invoke.js";
-import type { PrismaSessionStoreClient } from "./types.js";
+import type { PrismaSessionStoreClient, PrismaUiStateModelDelegate } from "./types.js";
 
 export interface PrismaSessionStoreOptions {
   readonly now?: () => number;
@@ -54,6 +56,11 @@ const storedSessionRowSchema = z.object({
   epochTokensEst: z.number().int(),
   milestoneJson: z.string().nullable(),
   updatedAt: numericTimestampSchema,
+});
+
+const storedUiStateRowSchema = z.object({
+  stateKey: z.string(),
+  valueJson: z.string(),
 });
 
 const storedRefRowSchema = z.object({
@@ -101,43 +108,6 @@ const storedConfirmationRowSchema = z.object({
   expiresAt: numericTimestampSchema,
   consumedAt: numericTimestampSchema.nullable(),
   createdAt: numericTimestampSchema,
-});
-
-const ledgerMessageEntrySchema: z.ZodType<LedgerMessageEntry> = z.strictObject({
-  role: z.enum(["user", "assistant", "tool"]),
-  content: z.string(),
-  toolName: z.string().exactOptional(),
-  toolCallId: z.string().exactOptional(),
-});
-
-const ledgerSelectionEntrySchema: z.ZodType<LedgerSelectionEntry> = z.strictObject({
-  turn: z.number().int(),
-  entity: z.string(),
-  refId: z.string().exactOptional(),
-  filters: recordSchema,
-  ids: entityIdsSchema,
-  count: z.number().int(),
-  total: z.number().nullable(),
-  aggregate: z.string(),
-  preview: z.array(recordSchema).exactOptional(),
-});
-
-const ledgerMutationEntrySchema: z.ZodType<LedgerMutationEntry> = z.strictObject({
-  turn: z.number().int(),
-  receiptId: z.string(),
-  entity: z.string(),
-  action: z.string(),
-  ids: entityIdsSchema,
-  total: z.number().nullable(),
-  actor: executionActorSchema,
-});
-
-const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
-  epoch: z.number().int(),
-  upToTurn: z.number().int(),
-  recentSelections: z.array(ledgerSelectionEntrySchema),
-  recentMutations: z.array(ledgerMutationEntrySchema),
-  recentUiEvents: z.array(recordSchema),
 });
 
 const uiEventTypeSchema = z.enum(["query", "expand", "action", "confirm"]);
@@ -223,6 +193,16 @@ function toRefRecord(raw: unknown): SelectionRefRecord {
     createdTurn: row.createdTurn,
     expiresAt: row.expiresAt,
   };
+}
+
+function toUiStateRow(raw: unknown): UiStateRow {
+  const parsed = storedUiStateRowSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TalvyError("INTERNAL_ERROR", "Stored UI state row failed validation", {
+      details: parsed.error.issues,
+    });
+  }
+  return parsed.data;
 }
 
 function toLedgerEntryRecord(raw: unknown): LedgerEntryRecord {
@@ -344,6 +324,17 @@ function compositeSessionWhere(key: SessionKey) {
   };
 }
 
+function requireUiStateModel(prisma: PrismaSessionStoreClient): PrismaUiStateModelDelegate {
+  // Missing at runtime when the client was generated from a schema older than v0.4.
+  const delegate: PrismaUiStateModelDelegate | undefined = prisma.talvyUiState;
+  if (delegate === undefined) {
+    throw new TalvyError("INTERNAL_ERROR", "The Prisma client has no TalvyUiState model", {
+      hint: "Copy the TalvyUiState model from TALVY_PRISMA_SESSION_SCHEMA into schema.prisma, then run prisma migrate and prisma generate.",
+    });
+  }
+  return delegate;
+}
+
 export function createPrismaSessionStore(
   prisma: PrismaSessionStoreClient,
   options?: PrismaSessionStoreOptions,
@@ -371,6 +362,41 @@ export function createPrismaSessionStore(
   };
 
   return {
+    ...createUiStateMethods({
+      async list(key, limit) {
+        const rows = await invokeFindMany(requireUiStateModel(prisma), {
+          where: { tenantId: key.tenantId, userId: key.userId, sessionId: key.sessionId },
+          select: { stateKey: true, valueJson: true },
+          take: limit,
+        });
+        return rows.map(toUiStateRow);
+      },
+      async upsert(key, { stateKey, valueJson }) {
+        const id = {
+          tenantId: key.tenantId,
+          userId: key.userId,
+          sessionId: key.sessionId,
+          stateKey,
+        };
+        const updatedAt = now();
+        await invokeUpsert(requireUiStateModel(prisma), {
+          where: { tenantId_userId_sessionId_stateKey: id },
+          create: { ...id, valueJson, updatedAt },
+          update: { valueJson, updatedAt },
+        });
+      },
+      async remove(key, stateKey) {
+        await invokeDeleteMany(requireUiStateModel(prisma), {
+          where: {
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+            stateKey,
+          },
+        });
+      },
+    }),
+
     getOrCreateSession,
 
     async updateSession(key: SessionKey, patch: SessionUpdatePatch) {

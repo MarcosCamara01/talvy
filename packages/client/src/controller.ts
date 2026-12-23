@@ -25,6 +25,10 @@ export interface CardController<TRow = Record<string, unknown>> {
   getSnapshot(): CardControllerSnapshot<TRow>;
   subscribe(listener: () => void): () => void;
   setCard(next: CardDescriptor<TRow>): void;
+  /**
+   * Re-runs the card's query with `patch` merged in. A patch without `offset` returns to the first page, and an
+   * empty patch refreshes the current one. For the next page, pass `{ offset: card.offset + card.count }`.
+   */
   patchQuery(patch: Readonly<Record<string, unknown>>): Promise<CardDescriptor<TRow>>;
   runAction(action: string, input?: CardActionInput): Promise<ActionExecutionResult>;
   confirmAction(confirmationId: string): Promise<ActionExecutionResult>;
@@ -41,7 +45,13 @@ function mergeQueryParams(
   current: Readonly<Record<string, unknown>>,
   patch: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...current, ...patch };
+  // An offset belongs to the filters and order it was read with. Changing those starts again at the first page.
+  const keepsPage = Object.keys(patch).length === 0 || "offset" in patch;
+  const merged: Record<string, unknown> = {
+    ...current,
+    ...(keepsPage ? {} : { offset: undefined }),
+    ...patch,
+  };
   const cleaned: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(merged)) {
     if (value === undefined || value === null || value === "") {

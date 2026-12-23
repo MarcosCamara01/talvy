@@ -1,20 +1,5 @@
-import { eq, type Query, type SQLWrapper } from "drizzle-orm";
-import {
-  MySqlDatabase,
-  MySqlDialect,
-  MySqlPreparedQuery,
-  MySqlSession,
-  MySqlTransaction,
-  boolean,
-  double,
-  int,
-  mysqlTable,
-  varchar,
-  type MySqlPreparedQueryConfig,
-  type MySqlQueryResultHKT,
-  type PreparedQueryHKTBase,
-  type SelectedFieldsOrdered,
-} from "drizzle-orm/mysql-core";
+import { eq, type SQLWrapper } from "drizzle-orm";
+import { boolean, double, int, mysqlTable, varchar } from "drizzle-orm/mysql-core";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createTalvyRuntime, type TalvyContext } from "@talvy/core";
@@ -25,6 +10,7 @@ import {
   createDrizzleMysqlSessionStore,
   ensureTalvyMysqlSessionStoreSchema,
 } from "../src/mysql.js";
+import { createMockMysqlDb } from "./helpers/mock-mysql.js";
 
 const mysqlSuppliers = mysqlTable("suppliers", {
   id: int("id").primaryKey(),
@@ -79,102 +65,6 @@ const productSchema = z.object({
   supplier: supplierSchema.nullable(),
   reviews: z.array(reviewSchema),
 });
-
-interface RecordedQuery {
-  readonly sql: string;
-  readonly params: readonly unknown[];
-}
-
-type MockQueryResponder = (query: Query, fields: SelectedFieldsOrdered | undefined) => unknown;
-
-class MockMysqlPreparedQuery<
-  T extends MySqlPreparedQueryConfig,
-> extends MySqlPreparedQuery<T> {
-  private readonly queryObj: Query;
-  private readonly fields: SelectedFieldsOrdered | undefined;
-  private readonly onExecute: (
-    query: Query,
-    fields: SelectedFieldsOrdered | undefined,
-  ) => unknown;
-
-  constructor(
-    query: Query,
-    fields: SelectedFieldsOrdered | undefined,
-    onExecute: (query: Query, fields: SelectedFieldsOrdered | undefined) => unknown,
-  ) {
-    super(undefined, undefined, undefined);
-    this.queryObj = query;
-    this.fields = fields;
-    this.onExecute = onExecute;
-  }
-
-  async execute(): Promise<T["execute"]> {
-    return this.onExecute(this.queryObj, this.fields) as T["execute"];
-  }
-
-  async *iterator(): AsyncGenerator<T["iterator"]> {
-    return;
-  }
-}
-
-class MockMysqlTransaction extends MySqlTransaction<
-  MySqlQueryResultHKT,
-  PreparedQueryHKTBase
-> {
-  async transaction<T>(
-    txFn: (
-      tx: MySqlTransaction<MySqlQueryResultHKT, PreparedQueryHKTBase>,
-    ) => Promise<T>,
-  ): Promise<T> {
-    return txFn(this);
-  }
-}
-
-class MockMysqlSession extends MySqlSession<MySqlQueryResultHKT, PreparedQueryHKTBase> {
-  private readonly recorded: RecordedQuery[];
-  private readonly responder: MockQueryResponder;
-
-  constructor(
-    dialect: MySqlDialect,
-    recorded: RecordedQuery[],
-    responder: MockQueryResponder,
-  ) {
-    super(dialect);
-    this.recorded = recorded;
-    this.responder = responder;
-  }
-
-  prepareQuery<T extends MySqlPreparedQueryConfig>(
-    query: Query,
-    fields: SelectedFieldsOrdered | undefined,
-  ) {
-    return new MockMysqlPreparedQuery<T>(query, fields, (q, f) => {
-      this.recorded.push({ sql: q.sql, params: [...q.params] });
-      return this.responder(q, f);
-    }) as never;
-  }
-
-  async all<T = unknown>(): Promise<T[]> {
-    return [];
-  }
-
-  async transaction<T>(
-    transaction: (
-      tx: MySqlTransaction<MySqlQueryResultHKT, PreparedQueryHKTBase>,
-    ) => Promise<T>,
-  ): Promise<T> {
-    const tx = new MockMysqlTransaction(this.dialect, this, undefined, 0, "default");
-    return transaction(tx);
-  }
-}
-
-function createMockMysqlDb(responder: MockQueryResponder) {
-  const dialect = new MySqlDialect();
-  const recorded: RecordedQuery[] = [];
-  const session = new MockMysqlSession(dialect, recorded, responder);
-  const db = new MySqlDatabase(dialect, session, undefined, "default");
-  return { db, recorded, dialect };
-}
 
 const ctxAcme: TalvyContext = {
   tenantId: "tenant_acme",

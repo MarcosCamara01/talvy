@@ -21,6 +21,7 @@ export {
   talvyMysqlRefs,
   talvyMysqlSessions,
   talvyMysqlUiEvents,
+  talvyMysqlUiState,
   type MysqlSqlExecutableClient,
 } from "./schema-mysql.js";
 export {

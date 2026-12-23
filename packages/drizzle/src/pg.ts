@@ -21,6 +21,7 @@ export {
   talvyPgRefs,
   talvyPgSessions,
   talvyPgUiEvents,
+  talvyPgUiState,
   type PgSqlExecutableClient,
 } from "./schema-pg.js";
 export {

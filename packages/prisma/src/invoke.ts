@@ -4,7 +4,9 @@ import type {
   PrismaAggregateArgs,
   PrismaAggregateResult,
   PrismaBatchPayload,
+  PrismaCountArgs,
   PrismaCreateArgs,
+  PrismaDeleteManyArgs,
   PrismaFindFirstArgs,
   PrismaFindManyArgs,
   PrismaUpdateArgs,
@@ -58,6 +60,10 @@ export async function invokeFindMany(
   return rows;
 }
 
+export async function invokeCount(delegate: object, args?: PrismaCountArgs): Promise<unknown> {
+  return callDelegateMethod(delegate, "count", args);
+}
+
 export async function invokeFindFirst(
   delegate: object,
   args?: PrismaFindFirstArgs,
@@ -103,6 +109,10 @@ export async function invokeUpdate(
     throw new TalvyError("INTERNAL_ERROR", "Prisma update returned a non-object row");
   }
   return raw;
+}
+
+export async function invokeDeleteMany(delegate: object, args: PrismaDeleteManyArgs): Promise<void> {
+  await callDelegateMethod(delegate, "deleteMany", args);
 }
 
 export async function invokeUpdateMany(

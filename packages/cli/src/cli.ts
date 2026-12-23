@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
+import { runAuditCommand } from "./commands/audit.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import { runInitCommand } from "./commands/init.js";
 import {
@@ -10,7 +11,9 @@ import {
   runSkillPrintCommand,
 } from "./commands/skill.js";
 
-const CLI_VERSION = "0.3.0";
+const CLI_VERSION = "0.4.0";
+
+const AUDIT_FLAGS = ["--dir", "--url", "--json", "--html", "--fail-under"] as const;
 
 const DEFAULT_BENCHMARK_CONFIG_CANDIDATES = [
   "talvy.benchmark.ts",
@@ -26,6 +29,14 @@ export type ParsedCliCommand =
       readonly dir: string;
       readonly dryRun: boolean;
       readonly yes: boolean;
+    }
+  | {
+      readonly kind: "audit";
+      readonly dir?: string;
+      readonly url?: string;
+      readonly jsonPath?: string;
+      readonly htmlPath?: string;
+      readonly failUnder?: number;
     }
   | {
       readonly kind: "benchmark";
@@ -52,6 +63,7 @@ export function formatHelpText(): string {
     "",
     "Usage:",
     "  npx @talvy/cli init [--dir <path>] [--dry-run] [--yes]",
+    "  npx @talvy/cli audit [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
     "  npx @talvy/cli skill print [<file>]",
     "  npx @talvy/cli skill install [--target claude|codex|cursor|agents|<path>] [--dir <path>] [--dry-run] [--yes]",
@@ -60,6 +72,7 @@ export function formatHelpText(): string {
     "",
     "Commands:",
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
+    "  audit      Score how ready an app is for agents, from its schema and routes (--dir) or from a live page (--url, needs Playwright).",
     "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
     "  skill      Print or install the official Talvy coding-agent skill (SKILL.md and references).",
   ].join("\n");
@@ -119,6 +132,47 @@ export function parseCliArgs(
     }
 
     return { kind: "init", dir, dryRun, yes };
+  }
+
+  if (first === "audit") {
+    const values = new Map<(typeof AUDIT_FLAGS)[number], string>();
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--help" || token === "-h") {
+        return { kind: "help" };
+      }
+      const flag = AUDIT_FLAGS.find((name) => token === name || token.startsWith(`${name}=`));
+      if (flag === undefined) {
+        throw new Error(`Unknown option for "talvy audit": ${token}`);
+      }
+      const inline = token.slice(flag.length + 1);
+      if (token !== flag && inline === "") {
+        throw new Error(`Missing value for flag ${flag}.`);
+      }
+      values.set(flag, token === flag ? readFlagValue(rest, i, flag) : inline);
+      i += token === flag ? 1 : 0;
+    }
+
+    const dir = values.get("--dir");
+    const url = values.get("--url");
+    const jsonPath = values.get("--json");
+    const htmlPath = values.get("--html");
+    const threshold = values.get("--fail-under");
+    const failUnder = threshold === undefined ? undefined : Number(threshold);
+    if (failUnder !== undefined && !(failUnder >= 0 && failUnder <= 100)) {
+      throw new Error(`Invalid --fail-under value "${threshold}": expected a number from 0 to 100.`);
+    }
+    return {
+      kind: "audit",
+      ...(dir !== undefined ? { dir } : {}),
+      ...(url !== undefined ? { url } : {}),
+      ...(jsonPath !== undefined ? { jsonPath } : {}),
+      ...(htmlPath !== undefined ? { htmlPath } : {}),
+      ...(failUnder !== undefined ? { failUnder } : {}),
+    };
   }
 
   if (first === "benchmark") {
@@ -320,6 +374,31 @@ export async function runCli(
           for (const file of result.files) {
             stdout(`  - ${file.relativePath}`);
           }
+        }
+        return 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "audit": {
+      const { kind: _kind, failUnder, ...options } = command;
+      try {
+        const { report, text } = await runAuditCommand({ ...options, cwd });
+        stdout(text);
+        if (options.jsonPath !== undefined || options.htmlPath !== undefined) {
+          stdout("");
+        }
+        if (options.jsonPath !== undefined) {
+          stdout(`JSON report: ${options.jsonPath}`);
+        }
+        if (options.htmlPath !== undefined) {
+          stdout(`HTML report: ${options.htmlPath}`);
+        }
+        if (failUnder !== undefined && report.score < failUnder) {
+          stderr(`The score ${report.score} is below --fail-under ${failUnder}.`);
+          return 1;
         }
         return 0;
       } catch (error) {

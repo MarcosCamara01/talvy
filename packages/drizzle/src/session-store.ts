@@ -2,18 +2,18 @@ import { and, asc, desc, eq, gt, inArray, isNull, lte, type SQL } from "drizzle-
 import { z } from "zod";
 import {
   TalvyError,
+  createUiStateMethods,
   entityIdSchema,
-  executionActorSchema,
+  ledgerMessageEntrySchema,
+  ledgerMutationEntrySchema,
+  ledgerSelectionEntrySchema,
+  ledgerSnapshotSchema,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
   type CreateConfirmationInput,
   type LedgerEntryInput,
   type LedgerEntryRecord,
-  type LedgerMessageEntry,
-  type LedgerMutationEntry,
-  type LedgerSelectionEntry,
-  type LedgerSnapshot,
   type ListLedgerEntriesOptions,
   type PendingConfirmationRecord,
   type SaveRefInput,
@@ -38,6 +38,7 @@ import {
   talvyRefs,
   talvySessions,
   talvyUiEvents,
+  talvyUiState,
 } from "./schema.js";
 import {
   talvyPgConfirmations,
@@ -45,6 +46,7 @@ import {
   talvyPgRefs,
   talvyPgSessions,
   talvyPgUiEvents,
+  talvyPgUiState,
 } from "./schema-pg.js";
 import {
   talvyMysqlConfirmations,
@@ -52,6 +54,7 @@ import {
   talvyMysqlRefs,
   talvyMysqlSessions,
   talvyMysqlUiEvents,
+  talvyMysqlUiState,
 } from "./schema-mysql.js";
 
 export interface DrizzleSessionStoreOptions {
@@ -61,43 +64,6 @@ export interface DrizzleSessionStoreOptions {
 
 const recordSchema = z.record(z.string(), z.unknown());
 const entityIdsSchema = z.array(entityIdSchema);
-
-const ledgerMessageEntrySchema: z.ZodType<LedgerMessageEntry> = z.strictObject({
-  role: z.enum(["user", "assistant", "tool"]),
-  content: z.string(),
-  toolName: z.string().exactOptional(),
-  toolCallId: z.string().exactOptional(),
-});
-
-const ledgerSelectionEntrySchema: z.ZodType<LedgerSelectionEntry> = z.strictObject({
-  turn: z.number().int(),
-  entity: z.string(),
-  refId: z.string().exactOptional(),
-  filters: recordSchema,
-  ids: entityIdsSchema,
-  count: z.number().int(),
-  total: z.number().nullable(),
-  aggregate: z.string(),
-  preview: z.array(recordSchema).exactOptional(),
-});
-
-const ledgerMutationEntrySchema: z.ZodType<LedgerMutationEntry> = z.strictObject({
-  turn: z.number().int(),
-  receiptId: z.string(),
-  entity: z.string(),
-  action: z.string(),
-  ids: entityIdsSchema,
-  total: z.number().nullable(),
-  actor: executionActorSchema,
-});
-
-const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
-  epoch: z.number().int(),
-  upToTurn: z.number().int(),
-  recentSelections: z.array(ledgerSelectionEntrySchema),
-  recentMutations: z.array(ledgerMutationEntrySchema),
-  recentUiEvents: z.array(recordSchema),
-});
 
 const uiEventTypeSchema = z.enum(["query", "expand", "action", "confirm"]);
 const confirmationStatusSchema = z.enum([
@@ -485,7 +451,52 @@ function createDrizzleSqliteSessionStore(
     return toSessionRecord(row);
   };
 
+  const ownUiState = (key: SessionKey) =>
+    and(
+      eq(talvyUiState.tenantId, key.tenantId),
+      eq(talvyUiState.userId, key.userId),
+      eq(talvyUiState.sessionId, key.sessionId),
+    );
+
   return {
+    ...createUiStateMethods({
+      list: (key, limit) =>
+        db
+          .select({ stateKey: talvyUiState.stateKey, valueJson: talvyUiState.valueJson })
+          .from(talvyUiState)
+          .where(ownUiState(key))
+          .limit(limit),
+      async upsert(key, { stateKey, valueJson }) {
+        const updatedAt = now();
+        await withBusyRetry(() =>
+          db
+            .insert(talvyUiState)
+            .values({
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              stateKey,
+              valueJson,
+              updatedAt,
+            })
+            .onConflictDoUpdate({
+              target: [
+                talvyUiState.tenantId,
+                talvyUiState.userId,
+                talvyUiState.sessionId,
+                talvyUiState.stateKey,
+              ],
+              set: { valueJson, updatedAt },
+            }),
+        );
+      },
+      async remove(key, stateKey) {
+        await withBusyRetry(() =>
+          db.delete(talvyUiState).where(and(ownUiState(key), eq(talvyUiState.stateKey, stateKey))),
+        );
+      },
+    }),
+
     getOrCreateSession,
 
     async updateSession(key: SessionKey, patch: SessionUpdatePatch) {
@@ -878,7 +889,50 @@ export function createDrizzlePgSessionStore(
     return toSessionRecord(row);
   };
 
+  const ownUiState = (key: SessionKey) =>
+    and(
+      eq(talvyPgUiState.tenantId, key.tenantId),
+      eq(talvyPgUiState.userId, key.userId),
+      eq(talvyPgUiState.sessionId, key.sessionId),
+    );
+
   return {
+    ...createUiStateMethods({
+      list: (key, limit) =>
+        db
+          .select({ stateKey: talvyPgUiState.stateKey, valueJson: talvyPgUiState.valueJson })
+          .from(talvyPgUiState)
+          .where(ownUiState(key))
+          .limit(limit),
+      async upsert(key, { stateKey, valueJson }) {
+        const updatedAt = now();
+        await db
+          .insert(talvyPgUiState)
+          .values({
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+            stateKey,
+            valueJson,
+            updatedAt,
+          })
+          .onConflictDoUpdate({
+            target: [
+              talvyPgUiState.tenantId,
+              talvyPgUiState.userId,
+              talvyPgUiState.sessionId,
+              talvyPgUiState.stateKey,
+            ],
+            set: { valueJson, updatedAt },
+          });
+      },
+      async remove(key, stateKey) {
+        await db
+          .delete(talvyPgUiState)
+          .where(and(ownUiState(key), eq(talvyPgUiState.stateKey, stateKey)));
+      },
+    }),
+
     getOrCreateSession,
 
     async updateSession(key: SessionKey, patch: SessionUpdatePatch) {
@@ -1269,7 +1323,42 @@ export function createDrizzleMysqlSessionStore(
     return toSessionRecord(row);
   };
 
+  const ownUiState = (key: SessionKey) =>
+    and(
+      eq(talvyMysqlUiState.tenantId, key.tenantId),
+      eq(talvyMysqlUiState.userId, key.userId),
+      eq(talvyMysqlUiState.sessionId, key.sessionId),
+    );
+
   return {
+    ...createUiStateMethods({
+      list: (key, limit) =>
+        db
+          .select({ stateKey: talvyMysqlUiState.stateKey, valueJson: talvyMysqlUiState.valueJson })
+          .from(talvyMysqlUiState)
+          .where(ownUiState(key))
+          .limit(limit),
+      async upsert(key, { stateKey, valueJson }) {
+        const updatedAt = now();
+        await db
+          .insert(talvyMysqlUiState)
+          .values({
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+            stateKey,
+            valueJson,
+            updatedAt,
+          })
+          .onDuplicateKeyUpdate({ set: { valueJson, updatedAt } });
+      },
+      async remove(key, stateKey) {
+        await db
+          .delete(talvyMysqlUiState)
+          .where(and(ownUiState(key), eq(talvyMysqlUiState.stateKey, stateKey)));
+      },
+    }),
+
     getOrCreateSession,
 
     async updateSession(key: SessionKey, patch: SessionUpdatePatch) {

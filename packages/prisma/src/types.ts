@@ -8,7 +8,12 @@ export interface PrismaFindManyArgs {
   readonly where?: PrismaWhereInput;
   readonly select?: PrismaSelectInput;
   readonly orderBy?: PrismaOrderByInput;
+  readonly skip?: number;
   readonly take?: number;
+}
+
+export interface PrismaCountArgs {
+  readonly where?: PrismaWhereInput;
 }
 
 export interface PrismaFindFirstArgs {
@@ -57,6 +62,10 @@ export interface PrismaUpdateManyArgs {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
+export interface PrismaDeleteManyArgs {
+  readonly where: PrismaWhereInput;
+}
+
 export interface PrismaBatchPayload {
   readonly count: number;
 }
@@ -66,6 +75,7 @@ export interface PrismaBatchPayload {
 // without `any` or casts. All return values are validated at runtime boundaries.
 export interface PrismaModelDelegate {
   findMany(args?: never): PromiseLike<unknown>;
+  count(args?: never): PromiseLike<unknown>;
   findFirst?(args?: never): PromiseLike<unknown>;
   findUnique?(args: never): PromiseLike<unknown>;
   aggregate?(args: never): PromiseLike<unknown>;
@@ -106,6 +116,12 @@ export interface PrismaConfirmationModelDelegate {
   updateMany(args: never): PromiseLike<unknown>;
 }
 
+export interface PrismaUiStateModelDelegate {
+  findMany(args?: never): PromiseLike<unknown>;
+  upsert(args: never): PromiseLike<unknown>;
+  deleteMany(args?: never): PromiseLike<unknown>;
+}
+
 export type PrismaTransactionClientLike = object;
 
 export interface PrismaClientLike<
@@ -120,6 +136,7 @@ export interface PrismaSessionStoreTx {
   readonly talvyLedgerEntry: PrismaLedgerEntryModelDelegate;
   readonly talvyUiEvent: PrismaUiEventModelDelegate;
   readonly talvyConfirmation: PrismaConfirmationModelDelegate;
+  readonly talvyUiState: PrismaUiStateModelDelegate;
 }
 
 export interface PrismaSessionStoreClient<

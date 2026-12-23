@@ -63,6 +63,24 @@ export const aggregateSpecSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+/**
+ * Field that tells which actions apply to a card row or a preview row.
+ *
+ * - Missing: every action of the entity applies, or the entity declares no `available` predicate.
+ * - `[]`: no action applies.
+ * - `["addToCart"]`: only the listed actions apply.
+ *
+ * It exists to hide buttons and to save the model a call that would fail. The server checks
+ * `authorize` and `guard` on every execution, whatever this list says.
+ */
+export const ROW_ACTIONS_KEY = "_actions";
+
+/** Whether a row accepts an action, according to its `_actions` list. */
+export function isActionAvailable(row: object, action: string): boolean {
+  const listed: unknown = ROW_ACTIONS_KEY in row ? row[ROW_ACTIONS_KEY] : undefined;
+  return !Array.isArray(listed) || listed.includes(action);
+}
+
 export interface PendingConfirmationView {
   readonly confirmationId: string;
   readonly entity: string;
@@ -92,6 +110,11 @@ export interface CardDescriptor<TRow = Record<string, unknown>> {
   readonly total: number | null;
   readonly aggregate: AggregateSpec;
   readonly count: number;
+  /** Matching rows before this page. Absent, like the next two, when the entity adapter does not paginate. */
+  readonly offset?: number;
+  /** Rows that match the filters and scope, whatever the page size is. `total` only covers this page. */
+  readonly totalCount?: number;
+  readonly hasMore?: boolean;
   readonly ref?: string;
   readonly pendingConfirmation?: PendingConfirmationView;
 }
@@ -105,6 +128,9 @@ export const cardDescriptorSchema = z.strictObject({
   total: z.number().nullable(),
   aggregate: aggregateSpecSchema,
   count: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative().exactOptional(),
+  totalCount: z.number().int().nonnegative().exactOptional(),
+  hasMore: z.boolean().exactOptional(),
   ref: z.string().min(1).exactOptional(),
   pendingConfirmation: pendingConfirmationViewSchema.exactOptional(),
 });

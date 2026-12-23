@@ -28,6 +28,7 @@ const STORE_VIEWS = [productView, cartView] as const;
 
 const QUICK_PROMPTS = [
   { id: "browse", text: "Browse catalog" },
+  { id: "add-selected", text: "Add these to cart" },
   { id: "cart", text: "What is in my cart?" },
   { id: "checkout", text: "Checkout my cart" },
   { id: "orders", text: "Show my orders" },
@@ -72,6 +73,7 @@ function StoreWorkspace(): ReactElement {
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [inputValue, setInputValue] = useState("");
+  const [isSavingSelection, setIsSavingSelection] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -144,17 +146,21 @@ function StoreWorkspace(): ReactElement {
     },
   });
 
-  const isStreaming = status === "submitted" || status === "streaming";
+  const isBusy = isSavingSelection || status === "submitted" || status === "streaming";
   const cartCount = readCountField(liveState, "cartCount");
   const orderCount = readCountField(liveState, "orderCount");
   const displayUserId = readStringField(liveState, "userId") ?? sessionUserId;
 
-  const submitPrompt = (text: string): void => {
+  const submitPrompt = async (text: string): Promise<void> => {
     const trimmed = text.trim();
-    if (!sessionReady || isStreaming || trimmed.length === 0) {
+    if (!sessionReady || isBusy || trimmed.length === 0) {
       return;
     }
-    void sendMessage({ text: trimmed });
+    // The server adds the selection to the message, so it has to be stored first.
+    setIsSavingSelection(true);
+    await client.flushUiState();
+    setIsSavingSelection(false);
+    await sendMessage({ text: trimmed });
   };
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -164,7 +170,7 @@ function StoreWorkspace(): ReactElement {
       return;
     }
     setInputValue("");
-    submitPrompt(trimmed);
+    void submitPrompt(trimmed);
   };
 
   return (
@@ -262,9 +268,9 @@ function StoreWorkspace(): ReactElement {
                   type="button"
                   className="chip-btn"
                   data-testid={`quick-prompt-${prompt.id}`}
-                  disabled={!sessionReady || isStreaming}
+                  disabled={!sessionReady || isBusy}
                   onClick={() => {
-                    submitPrompt(prompt.text);
+                    void submitPrompt(prompt.text);
                   }}
                 >
                   {prompt.text}
@@ -320,7 +326,7 @@ function StoreWorkspace(): ReactElement {
                 data-testid="chat-input"
                 placeholder="Ask about products, your cart, checkout, or orders..."
                 value={inputValue}
-                disabled={!sessionReady || isStreaming}
+                disabled={!sessionReady || isBusy}
                 onChange={(event) => {
                   setInputValue(event.target.value);
                 }}
@@ -329,9 +335,9 @@ function StoreWorkspace(): ReactElement {
                 type="submit"
                 className="btn btn-primary"
                 data-testid="chat-send-btn"
-                disabled={!sessionReady || isStreaming || inputValue.trim().length === 0}
+                disabled={!sessionReady || isBusy || inputValue.trim().length === 0}
               >
-                {isStreaming ? "Sending..." : "Send"}
+                {isBusy ? "Sending..." : "Send"}
               </button>
             </form>
           </section>

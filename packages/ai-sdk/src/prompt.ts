@@ -1,8 +1,9 @@
-import type {
-  LedgerToolCallInput,
-  PromptMessage,
-  TalvyContext,
-  TalvyRuntime,
+import {
+  safeJsonForXmlTag,
+  type LedgerToolCallInput,
+  type PromptMessage,
+  type TalvyContext,
+  type TalvyRuntime,
 } from "@talvy/core";
 import type { ModelMessage } from "ai";
 
@@ -53,7 +54,7 @@ function formatToolHistoryBlock(
     ...(entry.toolCallId !== undefined ? { toolCallId: entry.toolCallId } : {}),
     summary: entry.content,
   }));
-  return `${TOOL_HISTORY_OPEN_TAG}\n${JSON.stringify(compactEntries)}\n${TOOL_HISTORY_CLOSE_TAG}`;
+  return `${TOOL_HISTORY_OPEN_TAG}\n${safeJsonForXmlTag(compactEntries)}\n${TOOL_HISTORY_CLOSE_TAG}`;
 }
 
 function mapPromptMessagesToModelMessages(

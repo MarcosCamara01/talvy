@@ -1,17 +1,20 @@
 import { z } from "zod";
 import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
-import type {
-  ActionRisk,
-  AggregateSpec,
-  EntityId,
-  FieldKind,
-  FilterOperator,
-  TalvyContext,
+import { MAX_QUERY_OFFSET } from "./pagination.js";
+import {
+  ROW_ACTIONS_KEY,
+  type ActionRisk,
+  type AggregateSpec,
+  type EntityId,
+  type FieldKind,
+  type FilterOperator,
+  type TalvyContext,
 } from "./types.js";
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
-const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "aggregate"]);
+const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate"]);
+const RESERVED_OPTIONS = [...RESERVED_FILTER_KEYS].join(", ");
 const DEFAULT_MAX_ROWS = 100;
 const DEFAULT_LIMIT_CAP = 20;
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
@@ -48,6 +51,7 @@ export interface ParsedFilterQuery {
   readonly filters: Readonly<Record<string, unknown>>;
   readonly orderBy: OrderBySpec;
   readonly limit: number;
+  readonly offset: number;
   readonly aggregate: AggregateSpec;
   readonly aggregateName: string;
 }
@@ -57,14 +61,23 @@ export interface EntitySelectInput {
   readonly filters: Readonly<Record<string, unknown>>;
   readonly orderBy: OrderBySpec;
   readonly limit: number;
+  /** Matching rows to skip. The runtime always sends it, and a missing value means 0. */
+  readonly offset?: number;
   readonly aggregate: AggregateSpec;
 }
 
 export interface EntitySelectResult<TRow> {
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
+  /** Aggregate over the returned rows. The number of matching rows is `totalCount`. */
   readonly total: number | null;
   readonly sqlQueries: number;
+  /** The offset the adapter applied. The runtime rejects a page request that comes back without it. */
+  readonly offset?: number;
+  /** Rows that match the filters and scope, whatever `limit` and `offset` are. */
+  readonly totalCount?: number;
+  /** Whether matching rows remain after this page. */
+  readonly hasMore?: boolean;
 }
 
 export interface EntityLoadByIdsInput<TTx = unknown> {
@@ -106,6 +119,11 @@ export interface ActionCallbackInput<
   readonly params: z.infer<z.ZodObject<TParams>>;
 }
 
+export interface ActionAvailabilityInput<TRow, TCtx extends TalvyContext> {
+  readonly ctx: TCtx;
+  readonly row: TRow;
+}
+
 export interface ActionExecuteInput<
   TRow,
   TParams extends z.ZodRawShape,
@@ -129,6 +147,15 @@ export interface ActionDefinition<
   readonly description?: string;
   readonly discoverable?: boolean;
   readonly params?: TParams;
+  /**
+   * Whether the action makes sense for a row, for example `row.stock > 0`. Reads report the answer in the
+   * row's `_actions` list, so the UI and the model skip calls that would fail. When one action of an entity
+   * declares it, `authorize` also runs once per row on reads, for every action that needs no parameters.
+   *
+   * This is a hint and grants nothing. `authorize` and `guard` still decide every execution, so repeat in
+   * `guard` any rule that must hold. A predicate that throws hides the action for that row.
+   */
+  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
   readonly authorize: (
     input: ActionCallbackInput<TRow, TParams, TCtx>,
   ) => boolean | Promise<boolean>;
@@ -172,6 +199,7 @@ export function defineAction<
     ...(def.description !== undefined ? { description: def.description } : {}),
     ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
     params: def.params,
+    ...(def.available !== undefined ? { available: def.available } : {}),
     authorize: (input) =>
       def.authorize({
         ctx: input.ctx,
@@ -233,6 +261,7 @@ export interface CompiledAction<
   readonly description?: string;
   readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
+  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
   readonly authorize: (
     input: CompiledActionCallbackInput<TRow, TCtx>,
   ) => boolean | Promise<boolean>;
@@ -517,6 +546,7 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     ...(action.description !== undefined ? { description: action.description } : {}),
     discoverable: action.discoverable ?? true,
     paramSchema,
+    ...(action.available !== undefined ? { available: action.available } : {}),
     authorize: (input) =>
       action.authorize({
         ctx: input.ctx,
@@ -616,6 +646,13 @@ export function defineEntity<
       throw new TalvyError(
         "INVALID_ENTITY",
         `Entity "${config.name}" has duplicate exposed field "${fieldName}"`,
+      );
+    }
+
+    if (fieldName === ROW_ACTIONS_KEY) {
+      throw new TalvyError(
+        "INVALID_ENTITY",
+        `Entity "${config.name}" cannot expose "${ROW_ACTIONS_KEY}", the field that lists the actions of a row`,
       );
     }
 
@@ -989,6 +1026,7 @@ export function defineEntity<
 
   filterShape["orderBy"] = z.enum(orderByTuple).exactOptional();
   filterShape["limit"] = z.number().int().min(1).max(maxRows).exactOptional();
+  filterShape["offset"] = z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional();
   filterShape["aggregate"] = z.enum(aggregateTuple).exactOptional();
 
   const filterSchema = z.strictObject(filterShape);
@@ -1066,8 +1104,8 @@ export function defineEntity<
       const validFilters = Object.keys(filterRules);
       const filterHint =
         validFilters.length > 0
-          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: orderBy, limit, aggregate.`
-          : "Only reserved options (orderBy, limit, aggregate) are accepted for this entity.";
+          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: ${RESERVED_OPTIONS}.`
+          : `Only reserved options (${RESERVED_OPTIONS}) are accepted for this entity.`;
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
@@ -1093,6 +1131,9 @@ export function defineEntity<
     const rawLimit = data["limit"];
     const limit = typeof rawLimit === "number" ? rawLimit : defaultLimit;
 
+    const rawOffset = data["offset"];
+    const offset = typeof rawOffset === "number" ? rawOffset : 0;
+
     const rawAggregate = data["aggregate"];
     const aggregateName = typeof rawAggregate === "string" ? rawAggregate : "count";
     const aggregate = parseAggregate(aggregateName);
@@ -1101,6 +1142,7 @@ export function defineEntity<
       filters,
       orderBy,
       limit,
+      offset,
       aggregate,
       aggregateName,
     };

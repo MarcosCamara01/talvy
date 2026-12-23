@@ -1,4 +1,5 @@
 import {
+  ROW_ACTIONS_KEY,
   cardDescriptorSchema,
   type CardDescriptor,
   type TalvyTelemetry,
@@ -143,7 +144,7 @@ function formatCellValue(value: unknown): string {
 }
 
 function collectColumns(rows: readonly Record<string, unknown>[]): string[] {
-  const seen = new Set<string>();
+  const seen = new Set<string>([ROW_ACTIONS_KEY]);
   const columns: string[] = [];
   for (const row of rows) {
     for (const key of Object.keys(row)) {

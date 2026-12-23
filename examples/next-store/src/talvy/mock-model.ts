@@ -22,6 +22,8 @@ interface ParsedUserTurn {
 
 const UI_EVENTS_REGEX =
   /<talvy_ui_events[^>]*>\s*([\s\S]*?)\s*<\/talvy_ui_events>/u;
+const UI_STATE_REGEX =
+  /<talvy_ui_state[^>]*>\s*([\s\S]*?)\s*<\/talvy_ui_state>/u;
 
 function isPlainRecord(
   value: unknown,
@@ -33,7 +35,28 @@ function formatDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
-function extractUserTurn(rawText: string): ParsedUserTurn {
+/** The block appears only in the messages where the selection changed, so the latest one holds. */
+function extractSelectedProductIds(prompt: CallOptions["prompt"]): readonly number[] {
+  let selected: readonly number[] = [];
+  for (const message of prompt) {
+    if (message.role !== "user") {
+      continue;
+    }
+    for (const part of message.content) {
+      const block = part.type === "text" ? UI_STATE_REGEX.exec(part.text)?.[1] : undefined;
+      if (block === undefined) {
+        continue;
+      }
+      const uiState: unknown = JSON.parse(block);
+      const ids = isPlainRecord(uiState) ? uiState["products.selected"] : undefined;
+      selected = Array.isArray(ids) ? ids.filter((id): id is number => typeof id === "number") : [];
+    }
+  }
+  return selected;
+}
+
+function extractUserTurn(textWithState: string): ParsedUserTurn {
+  const rawText = textWithState.replace(UI_STATE_REGEX, "");
   const match = UI_EVENTS_REGEX.exec(rawText);
   if (match === null) {
     return {
@@ -363,6 +386,25 @@ export function createStoreMockModel(): LanguageModel {
       const isOrderIntent = /\borders?\b/iu.test(intent);
       const isReviewIntent = /\breviews?\b/iu.test(intent);
 
+      if (/\badd\b.*\b(these|those|them|selected)\b/iu.test(intent)) {
+        const selectedIds = extractSelectedProductIds(options.prompt);
+        if (selectedIds.length === 0) {
+          return makeTextStream(
+            "Nothing is selected. Check one or more products on the catalog card first.",
+          );
+        }
+        const commitResult = toolResults.find((entry) => entry.toolName === "products_commit");
+        if (commitResult === undefined) {
+          return makeToolCallStream("products_commit", { ids: selectedIds, action: "addToCart" });
+        }
+        const payload = isPlainRecord(commitResult.payload) ? commitResult.payload : {};
+        return makeTextStream(
+          payload["status"] === "executed"
+            ? `Added ${selectedIds.length} selected product(s) to your cart.`
+            : `I could not add the selected products. ${String(payload["reason"] ?? "")}`,
+        );
+      }
+
       if (isCheckoutIntent) {
         const cartSelectResult = toolResults.find(
           (entry) => entry.toolName === "cartItems_select",
@@ -486,9 +528,9 @@ export function createStoreMockModel(): LanguageModel {
         );
       }
 
-      const rows = extractCardRows(productSelectResult.payload);
+      const count = isPlainRecord(productSelectResult.payload) ? productSelectResult.payload["count"] : 0;
       return makeTextStream(
-        `Showing ${rows.length} product(s) from the store catalog. You can filter by category, sort by price or supplier rating, toggle favorites, or add items to your cart directly on the interactive card at zero extra LLM inferences.`,
+        `Showing ${String(count)} product(s) from the store catalog. You can filter by category, sort by price or supplier rating, toggle favorites, or add items to your cart directly on the interactive card at zero extra LLM inferences.`,
       );
     },
   });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CompiledEntity } from "./entity.js";
-import type { TalvyContext } from "./types.js";
+import { reportsRowActions } from "./row-actions.js";
+import { ROW_ACTIONS_KEY, type TalvyContext } from "./types.js";
 
 export type TalvyToolKind = "select" | "apply_selection" | "commit" | "expand";
 
@@ -54,7 +55,10 @@ export function buildEntityToolDescriptors<
   const entityIntro =
     entity.description !== undefined ? `${entity.description}. ` : "";
   const exposedList = entity.fieldList.map((field) => field.path).join(", ");
-  const selectDescription = `${entityIntro}Select, filter, sort, and aggregate "${entity.name}" records. Exposed fields: ${exposedList}. Max rows: ${entity.maxRows}.`;
+  const rowActionsNote = reportsRowActions(entity)
+    ? ` A row that lists ${ROW_ACTIONS_KEY} accepts only those actions.`
+    : "";
+  const selectDescription = `${entityIntro}Select, filter, sort, and aggregate "${entity.name}" records. Exposed fields: ${exposedList}. Max rows: ${entity.maxRows}. Page with offset while hasMore is true.${rowActionsNote}`;
 
   descriptors.push({
     name: `${entity.name}_select`,

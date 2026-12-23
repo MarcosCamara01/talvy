@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTalvyClient, type TalvyClientTransport } from "../src/rpc.js";
 import {
   TALVY_SOURCE_HEADER,
@@ -141,8 +141,82 @@ function createStubTransport() {
   return { transport, queryCalls, expandCalls, actCalls, confirmCalls };
 }
 
+/** What Chrome 152 and later expose: tools leave through an AbortSignal, and registering returns a promise. */
+function createChromeModelContext(options: { readonly rejectAt?: number } = {}) {
+  const tools = new Map<string, WebMcpToolDefinition>();
+  const context: BrowserModelContext = {
+    async registerTool(tool, registerOptions) {
+      if (tools.size === options.rejectAt) {
+        throw new Error("Simulated asynchronous registration failure");
+      }
+      tools.set(tool.name, tool);
+      registerOptions?.signal?.addEventListener("abort", () => tools.delete(tool.name));
+    },
+  };
+  return { context, tools };
+}
+
+const ALL_TOOL_NAMES = [
+  "products_select",
+  "products_expand",
+  "products_addToCart",
+  "products_deleteProduct",
+];
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("@talvy/client/webmcp", () => {
-  it("gracefully returns supported: false when navigator.modelContext is unavailable (SSR/unsupported browser)", async () => {
+  it("registers on document.modelContext, ignores the removed navigator name, and takes its tools back on dispose", async () => {
+    const current = createChromeModelContext();
+    const removed = createChromeModelContext();
+    vi.stubGlobal("document", { modelContext: current.context });
+    vi.stubGlobal("navigator", { modelContext: removed.context });
+
+    const reg = await registerTalvyWebMcp({
+      manifest: sampleManifest,
+      client: createTalvyClient({ transport: createStubTransport().transport }),
+    });
+
+    expect(reg.supported).toBe(true);
+    expect(reg.registeredTools).toEqual(ALL_TOOL_NAMES);
+    expect([...current.tools.keys()]).toEqual(ALL_TOOL_NAMES);
+    expect(removed.tools.size).toBe(0);
+
+    reg.dispose();
+    expect(current.tools.size).toBe(0);
+    expect(() => reg.dispose()).not.toThrow();
+  });
+
+  it("still uses navigator.modelContext in browsers that only have the old name", async () => {
+    const old = createChromeModelContext();
+    vi.stubGlobal("document", {});
+    vi.stubGlobal("navigator", { modelContext: old.context });
+
+    const reg = await registerTalvyWebMcp({
+      manifest: sampleManifest,
+      client: createTalvyClient({ transport: createStubTransport().transport }),
+    });
+
+    expect(reg.supported).toBe(true);
+    expect([...old.tools.keys()]).toEqual(ALL_TOOL_NAMES);
+  });
+
+  it("reports a registration that fails asynchronously and leaves no tool behind", async () => {
+    const failing = createChromeModelContext({ rejectAt: 2 });
+
+    await expect(
+      registerTalvyWebMcp({
+        manifest: sampleManifest,
+        client: createTalvyClient({ transport: createStubTransport().transport }),
+        modelContext: failing.context,
+      }),
+    ).rejects.toThrow("Simulated asynchronous registration failure");
+    expect(failing.tools.size).toBe(0);
+  });
+
+  it("gracefully returns supported: false when the page has no model context (SSR/unsupported browser)", async () => {
     const reg = await registerTalvyWebMcp({
       manifest: sampleManifest,
       modelContext: null,
@@ -210,6 +284,9 @@ describe("@talvy/client/webmcp", () => {
       const addTool = toolsByName.get("products_addToCart");
       const deleteTool = toolsByName.get("products_deleteProduct");
 
+      expect(selectTool?.inputSchema).toMatchObject({
+        properties: { offset: { type: "integer", minimum: 0, maximum: 10_000 } },
+      });
       expect(selectTool?.annotations).toEqual({
         readOnlyHint: true,
         destructiveHint: false,

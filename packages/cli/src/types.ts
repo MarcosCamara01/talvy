@@ -35,6 +35,8 @@ export interface IntrospectedTable {
   readonly dialect: IntrospectedDialect;
   readonly prismaProvider?: string;
   readonly columns: readonly IntrospectedColumn[];
+  /** Set when more columns come from code that the introspector cannot follow. */
+  readonly hasHiddenColumns?: true;
   readonly relations: readonly IntrospectedRelation[];
 }
 

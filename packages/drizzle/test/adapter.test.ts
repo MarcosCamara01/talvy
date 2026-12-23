@@ -448,7 +448,8 @@ describe("drizzleEntity adapter", () => {
 
     const runtime = createTalvyRuntime({ entities: [products], store });
 
-    // Prices for tenant_acme sorted desc: 3200 (id 4), 2500 (id 1), 1500 (id 2), 1001 (id 3)
+    // Prices for tenant_acme sorted desc: 3200 (id 4), 2500 (id 1), 1500 (id 2), 1001 (id 3).
+    // Each full page costs one extra query, because only COUNT(*) can tell whether more rows match.
     const countRes = await runtime.query(acmeCtx, "products", {
       orderBy: "priceCents:desc",
       limit: 3,
@@ -456,7 +457,7 @@ describe("drizzleEntity adapter", () => {
     });
     expect(countRes.card.ids).toEqual([4, 1, 2]);
     expect(countRes.card.total).toBe(3);
-    expect(countRes.sqlQueries).toBe(1);
+    expect(countRes.sqlQueries).toBe(2);
 
     const sumRes = await runtime.query(acmeCtx, "products", {
       orderBy: "priceCents:desc",
@@ -465,7 +466,7 @@ describe("drizzleEntity adapter", () => {
     });
     expect(sumRes.card.ids).toEqual([4, 1]);
     expect(sumRes.card.total).toBe(5700);
-    expect(sumRes.sqlQueries).toBe(2);
+    expect(sumRes.sqlQueries).toBe(3);
 
     // Filter stock_lte: 5 selects ids 2 (1500), 3 (1001), 4 (3200) -> 5701 / 3 = 1900.333... -> 1900.33
     const avgRes = await runtime.query(acmeCtx, "products", {
@@ -476,7 +477,7 @@ describe("drizzleEntity adapter", () => {
     });
     expect(avgRes.card.ids).toEqual([2, 3, 4]);
     expect(avgRes.card.total).toBe(1900.33);
-    expect(avgRes.sqlQueries).toBe(2);
+    expect(avgRes.sqlQueries).toBe(3);
 
     const minRes = await runtime.query(acmeCtx, "products", {
       orderBy: "priceCents:desc",
@@ -484,7 +485,7 @@ describe("drizzleEntity adapter", () => {
       aggregate: "min_priceCents",
     });
     expect(minRes.card.total).toBe(2500);
-    expect(minRes.sqlQueries).toBe(2);
+    expect(minRes.sqlQueries).toBe(3);
 
     const maxRes = await runtime.query(acmeCtx, "products", {
       orderBy: "priceCents:asc",
@@ -493,7 +494,7 @@ describe("drizzleEntity adapter", () => {
     });
     expect(maxRes.card.ids).toEqual([3, 2]);
     expect(maxRes.card.total).toBe(1500);
-    expect(maxRes.sqlQueries).toBe(2);
+    expect(maxRes.sqlQueries).toBe(3);
 
     const emptySum = await runtime.query(acmeCtx, "products", {
       priceCents_gte: 999999,

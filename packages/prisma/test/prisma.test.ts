@@ -14,6 +14,7 @@ import {
   type PrismaAggregateArgs,
   type PrismaAggregateResult,
   type PrismaBatchPayload,
+  type PrismaCountArgs,
   type PrismaCreateArgs,
   type PrismaFindFirstArgs,
   type PrismaFindManyArgs,
@@ -24,6 +25,7 @@ import {
 
 interface MockModelDelegate {
   findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
+  count(args?: PrismaCountArgs): Promise<number>;
   findFirst(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
   aggregate(args: PrismaAggregateArgs): Promise<PrismaAggregateResult>;
   create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
@@ -223,6 +225,7 @@ function createInMemoryPrismaMock() {
     talvyLedgerEntry: [],
     talvyUiEvent: [],
     talvyConfirmation: [],
+    talvyUiState: [],
   };
 
   const makeModelDelegate = (modelName: string): MockModelDelegate => ({
@@ -231,10 +234,13 @@ function createInMemoryPrismaMock() {
       const rows = tables[modelName] ?? [];
       let matched = rows.filter((row) => matchesWhere(row, args?.where));
       matched = applyOrderBy(matched, args?.orderBy);
-      if (args?.take !== undefined) {
-        matched = matched.slice(0, args.take);
-      }
+      const skip = args?.skip ?? 0;
+      matched = matched.slice(skip, args?.take !== undefined ? skip + args.take : undefined);
       return matched.map((row) => projectRow(row, args?.select));
+    },
+    async count(args?: PrismaCountArgs) {
+      calls.push({ model: modelName, op: "count", args });
+      return (tables[modelName] ?? []).filter((row) => matchesWhere(row, args?.where)).length;
     },
     async findFirst(args?: PrismaFindFirstArgs) {
       calls.push({ model: modelName, op: "findFirst", args });
@@ -376,6 +382,13 @@ function createInMemoryPrismaMock() {
       create: makeModelDelegate("talvyConfirmation").create!,
       findFirst: makeModelDelegate("talvyConfirmation").findFirst!,
       updateMany: makeModelDelegate("talvyConfirmation").updateMany!,
+    },
+    talvyUiState: {
+      findMany: makeModelDelegate("talvyUiState").findMany!,
+      upsert: makeModelDelegate("talvyUiState").create!,
+      async deleteMany() {
+        throw new Error("Not used by these tests");
+      },
     },
     async $transaction<TResult>(
       fn: (tx: MockPrismaClient) => Promise<TResult>,
@@ -692,13 +705,14 @@ describe("@talvy/prisma", () => {
     const updatedProduct = (tables["product"] ?? []).find((p) => p["id"] === 1);
     expect(updatedProduct?.["stock"]).toBe(0);
 
-    // Verify TALVY_PRISMA_SESSION_SCHEMA and TALVY_PRISMA_MYSQL_SESSION_SCHEMA define all 5 models cleanly
+    // Verify TALVY_PRISMA_SESSION_SCHEMA and TALVY_PRISMA_MYSQL_SESSION_SCHEMA define every model
     for (const model of [
       "model TalvySession",
       "model TalvyRef",
       "model TalvyLedgerEntry",
       "model TalvyUiEvent",
       "model TalvyConfirmation",
+      "model TalvyUiState",
     ]) {
       expect(TALVY_PRISMA_SESSION_SCHEMA).toContain(model);
       expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain(model);

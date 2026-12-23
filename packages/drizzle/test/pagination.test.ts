@@ -1,0 +1,116 @@
+import { describe, expect, it } from "vitest";
+import { createTalvyRuntime, type EntityId } from "@talvy/core";
+import { DIALECTS, acme, useEngine, type ItemsOptions } from "./helpers/engines.js";
+
+interface SeedItem {
+  readonly id: number;
+  readonly tenant: "acme" | "globex";
+  readonly stock: number;
+  readonly supplier: 1 | 2 | null;
+}
+
+/** Stock repeats, so ordering by it needs the id tiebreak. Supplier 2 is globex's and out of acme's relation scope. */
+const ITEMS: readonly SeedItem[] = Array.from({ length: 34 }, (_, index) => ({
+  id: index + 1,
+  tenant: index % 3 === 2 ? "globex" : "acme",
+  stock: index % 5,
+  supplier: index % 4 === 0 ? null : index % 4 === 1 ? 2 : 1,
+}));
+
+const SEED = [
+  "INSERT INTO suppliers (id, tenant_id, name) VALUES (1, 'acme', 'Parts'), (2, 'globex', 'Parts')",
+  `INSERT INTO items (id, tenant_id, name, stock, shared, supplier_id) VALUES ${ITEMS.map(
+    ({ id, tenant, stock, supplier }) => `(${id}, '${tenant}', 'Item ${id}', ${stock}, 0, ${supplier ?? "NULL"})`,
+  ).join(", ")}`,
+];
+
+const visible = ITEMS.filter((item) => item.tenant === "acme").sort((a, b) => a.stock - b.stock || a.id - b.id);
+
+const idsOf = (items: readonly SeedItem[]): readonly EntityId[] => items.map((item) => item.id);
+
+describe.each(DIALECTS)("offset pagination on $dialect", ({ open }) => {
+  const engine = useEngine(open, SEED);
+
+  const query = async (params: Record<string, unknown>, options?: ItemsOptions) => {
+    const runtime = createTalvyRuntime({ entities: [engine.items(options)], store: engine.store });
+    const sentBefore = engine.dataSql().length;
+    const { card, sqlQueries } = await runtime.query(acme, "items", { orderBy: "stock:asc", ...params });
+    const statements = engine.dataSql().slice(sentBefore);
+    expect(sqlQueries).toBe(statements.length);
+    return { card, statements };
+  };
+
+  it("returns every visible row once, in a stable order", async () => {
+    expect(visible).toHaveLength(23);
+    const pages = [];
+    for (const offset of [0, 10, 20]) {
+      pages.push((await query({ limit: 10, offset })).card);
+    }
+    expect(pages.flatMap((page) => page.ids)).toEqual(idsOf(visible));
+    expect(pages.map(({ offset, count, totalCount, hasMore }) => ({ offset, count, totalCount, hasMore }))).toEqual([
+      { offset: 0, count: 10, totalCount: 23, hasMore: true },
+      { offset: 10, count: 10, totalCount: 23, hasMore: true },
+      { offset: 20, count: 3, totalCount: 23, hasMore: false },
+    ]);
+  });
+
+  it("counts what the filters and scope match, whatever the page is", async () => {
+    const inStock = visible.filter((item) => item.stock >= 2);
+    const { card } = await query({ stock_gte: 2, limit: 4, offset: 4 });
+    expect(card.ids).toEqual(idsOf(inStock.slice(4, 8)));
+    expect(card).toMatchObject({ totalCount: inStock.length, hasMore: true });
+  });
+
+  it("applies the relation scope to a relation filter, for the rows and for the count", async () => {
+    const fromAcme = visible.filter((item) => item.supplier === 1);
+    const { card } = await query({ supplier_name: "Parts", limit: 3 });
+    expect(card.ids).toEqual(idsOf(fromAcme.slice(0, 3)));
+    expect(card.totalCount).toBe(fromAcme.length);
+  });
+
+  it("leaves rows that an inner join drops out of the count", async () => {
+    const joined = visible.filter((item) => item.supplier === 1);
+    const inner = await query({ limit: 2 }, { supplier: "inner" });
+    expect(inner.card).toMatchObject({ ids: idsOf(joined.slice(0, 2)), totalCount: joined.length });
+    const left = await query({ limit: 2 }, { supplier: "left" });
+    expect(left.card).toMatchObject({ ids: idsOf(visible.slice(0, 2)), totalCount: visible.length });
+  });
+
+  it("aggregates the rows of the requested page", async () => {
+    const page = visible.slice(10, 20);
+    const { card } = await query({ limit: 10, offset: 10, aggregate: "sum_stock" });
+    expect(card.ids).toEqual(idsOf(page));
+    expect(card.total).toBe(page.reduce((sum, item) => sum + item.stock, 0));
+    expect(card.totalCount).toBe(23);
+  });
+
+  it("reports the real total for a page past the end", async () => {
+    const { card } = await query({ limit: 10, offset: 500 });
+    expect(card).toMatchObject({ rows: [], ids: [], count: 0, totalCount: 23, hasMore: false });
+  });
+
+  it("reads the page back from the persisted ledger", async () => {
+    const ctx = { ...acme, sessionId: "ledger-session" };
+    const runtime = createTalvyRuntime({ entities: [engine.items()], store: engine.store });
+    await runtime.callTool(ctx, "items_select", { limit: 5 });
+    await runtime.callTool(ctx, "items_select", { limit: 5, offset: 5 });
+
+    const { recentSelections } = await runtime.ledger.getSnapshot(ctx);
+    expect(recentSelections.map(({ offset, totalCount }) => ({ offset, totalCount }))).toEqual([
+      { offset: undefined, totalCount: 23 },
+      { offset: 5, totalCount: 23 },
+    ]);
+  });
+
+  it("skips rows in SQL, and counts only when the page cannot tell the total", async () => {
+    const first = await query({ limit: 10 });
+    expect(first.statements).toHaveLength(2);
+    expect(first.statements[0]).not.toMatch(/offset/i);
+    expect(first.statements[1]).toMatch(/select count\(\*\)/i);
+    expect(first.statements[1]).not.toMatch(/limit|order by/i);
+
+    const last = await query({ limit: 10, offset: 20 });
+    expect(last.statements).toHaveLength(1);
+    expect(last.statements[0]).toMatch(/limit \S+ offset \S+$/i);
+  });
+});

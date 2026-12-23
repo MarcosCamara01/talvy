@@ -6,6 +6,8 @@ import {
 import { z } from "zod";
 
 export {
+  ROW_ACTIONS_KEY,
+  isActionAvailable,
   talvyDiscoveryActionSchema,
   talvyDiscoveryCapabilitiesSchema,
   talvyDiscoveryEndpointsSchema,
@@ -27,6 +29,7 @@ export const TALVY_ROUTES = {
   action: "action",
   confirm: "confirm",
   state: "state",
+  uiState: "ui-state",
 } as const;
 
 export type TalvyRouteName = keyof typeof TALVY_ROUTES;
@@ -34,6 +37,7 @@ export type TalvyRoutePath = (typeof TALVY_ROUTES)[TalvyRouteName];
 
 export const talvyQueryRequestSchema = z.strictObject({
   entity: z.string().min(1),
+  /** Filters plus the reserved options `orderBy`, `limit`, `offset` and `aggregate`. The server validates them. */
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });
 
@@ -57,6 +61,16 @@ export const talvyConfirmRequestSchema = z.strictObject({
   confirmationId: z.string().min(1),
 });
 
+/** Body of `POST /ui-state`. It stores `value`, any JSON, under `key`. Without `value` it deletes the key. */
+export const talvyUiStateRequestSchema = z.strictObject({
+  key: z.string().min(1),
+  value: z.unknown().exactOptional(),
+});
+
+/**
+ * Card rows are the entity's exposed fields. A row may also carry `_actions`, the names of the actions that apply
+ * to it. See `ROW_ACTIONS_KEY`, and read the field with `isActionAvailable`.
+ */
 export const talvyQueryResponseSchema = z.strictObject({
   card: cardDescriptorSchema,
   sqlQueries: z.number().int().nonnegative(),
@@ -96,6 +110,11 @@ export const talvyStateResponseSchema = z.strictObject({
   ledger: z.record(z.string(), z.unknown()).nullable().exactOptional(),
 });
 
+/** Answer to `GET /ui-state` and `POST /ui-state`: every key of the session, after the write if there was one. */
+export const talvyUiStateResponseSchema = z.strictObject({
+  uiState: z.record(z.string(), z.unknown()),
+});
+
 export const talvyErrorEnvelopeSchema = z.strictObject({
   error: z.strictObject({
     code: z.string().min(1),
@@ -108,9 +127,11 @@ export type TalvyQueryRequest = z.infer<typeof talvyQueryRequestSchema>;
 export type TalvyExpandRequest = z.infer<typeof talvyExpandRequestSchema>;
 export type TalvyActionRequest = z.infer<typeof talvyActionRequestSchema>;
 export type TalvyConfirmRequest = z.infer<typeof talvyConfirmRequestSchema>;
+export type TalvyUiStateRequest = z.infer<typeof talvyUiStateRequestSchema>;
 export type TalvyQueryResponse = z.infer<typeof talvyQueryResponseSchema>;
 export type TalvyExpandItem = z.infer<typeof talvyExpandItemSchema>;
 export type TalvyExpandResponse = z.infer<typeof talvyExpandResponseSchema>;
 export type TalvyActionResponse = z.infer<typeof talvyActionResponseSchema>;
 export type TalvyStateResponse = z.infer<typeof talvyStateResponseSchema>;
+export type TalvyUiStateResponse = z.infer<typeof talvyUiStateResponseSchema>;
 export type TalvyErrorEnvelope = z.infer<typeof talvyErrorEnvelopeSchema>;

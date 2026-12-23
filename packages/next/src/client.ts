@@ -13,6 +13,7 @@ import {
   type TalvyErrorEnvelope,
   type TalvyQueryRequest,
   type TalvyQueryResponse,
+  type TalvyRequestOptions,
   type TalvyRouteName,
   type TalvyRoutePath,
   type TalvyStateResponse,
@@ -33,23 +34,24 @@ export function createNextTalvyClient(
     endpoint: clientOptions.endpoint ?? DEFAULT_NEXT_ENDPOINT,
   });
 
-  async function act(request: TalvyActionInput): Promise<TalvyActionResponse> {
-    const response = await baseClient.act(request);
+  async function act(
+    request: TalvyActionInput,
+    requestOptions?: TalvyRequestOptions,
+  ): Promise<TalvyActionResponse> {
+    const response = await baseClient.act(request, requestOptions);
     if (response.result.status === "executed") {
       onMutation?.();
     }
     return response;
   }
 
-  function confirm(confirmationId: string): Promise<TalvyActionResponse>;
-  function confirm(request: TalvyConfirmRequest): Promise<TalvyActionResponse>;
   async function confirm(
     idOrRequest: string | TalvyConfirmRequest,
+    requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
-    const response =
-      typeof idOrRequest === "string"
-        ? await baseClient.confirm(idOrRequest)
-        : await baseClient.confirm(idOrRequest);
+    const request =
+      typeof idOrRequest === "string" ? { confirmationId: idOrRequest } : idOrRequest;
+    const response = await baseClient.confirm(request, requestOptions);
     if (response.result.status === "executed") {
       onMutation?.();
     }
@@ -77,6 +79,7 @@ export type {
   TalvyErrorEnvelope,
   TalvyQueryRequest,
   TalvyQueryResponse,
+  TalvyRequestOptions,
   TalvyRouteName,
   TalvyRoutePath,
   TalvyStateResponse,

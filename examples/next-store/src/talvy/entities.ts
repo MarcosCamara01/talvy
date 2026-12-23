@@ -56,6 +56,10 @@ const orderRowSchema = z.object({
   createdAt: z.number().int(),
 });
 
+function isInStock(row: Record<string, unknown>): boolean {
+  return productRowSchema.parse(row).stock > 0;
+}
+
 function formatDollarsFromCents(cents: number): string {
   return (cents / 100).toFixed(2);
 }
@@ -152,6 +156,13 @@ export function createStoreEntities(
           quantity: z.number().int().min(1).max(20).exactOptional(),
         },
         authorize: ({ ctx }) => ctx.roles.includes("buyer"),
+        available: ({ row }) => isInStock(row),
+        guard: ({ rows }) => {
+          const soldOut = rows.filter((row) => !isInStock(row)).map((row) => productRowSchema.parse(row).name);
+          return soldOut.length === 0
+            ? { ok: true }
+            : { ok: false, reason: `Out of stock: ${soldOut.join(", ")}.` };
+        },
         execute: async ({ ctx, rows, params, tx }) => {
           const delta = params.quantity ?? 1;
           const added: Array<{

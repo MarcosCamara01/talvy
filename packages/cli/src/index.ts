@@ -1,8 +1,13 @@
+export * from "./audit/report-html.js";
+export { formatAuditText } from "./audit/report-text.js";
+export type * from "./audit/types.js";
+export * from "./commands/audit.js";
 export * from "./commands/benchmark.js";
 export * from "./commands/init.js";
 export * from "./commands/skill.js";
 export * from "./detect.js";
 export * from "./generate.js";
+export * from "./introspect.js";
 export * from "./introspect-drizzle.js";
 export * from "./introspect-prisma.js";
 export * from "./security.js";
