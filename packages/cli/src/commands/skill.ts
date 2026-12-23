@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,12 +11,6 @@ export const SKILL_TARGET_PRESETS = {
 } as const;
 
 export type SkillTargetPreset = keyof typeof SKILL_TARGET_PRESETS;
-
-export const TALVY_SKILL_FILES = [
-  "SKILL.md",
-  "references/patterns.md",
-  "references/security-checklist.md",
-] as const;
 
 export interface RunSkillInstallOptions {
   readonly target?: string;
@@ -32,6 +26,8 @@ export interface RunSkillInstallResult {
   readonly plannedFiles: readonly string[];
   readonly writtenFiles: readonly string[];
   readonly skippedExisting: readonly string[];
+  /** Installed references that this version doesn't have, for example from an older one. Never deleted. */
+  readonly leftoverFiles: readonly string[];
 }
 
 function isSkillTargetPreset(value: string): value is SkillTargetPreset {
@@ -157,9 +153,28 @@ export function resolveSkillTargetDir(
   };
 }
 
-export async function runSkillPrintCommand(): Promise<string> {
-  const sourceDir = resolveSkillSourceDir();
-  return readFile(join(sourceDir, "SKILL.md"), "utf8");
+/** Sorted files below a folder, relative to it and with "/" separators. Dotfiles are left out. */
+async function listFiles(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return entries
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .sort();
+}
+
+/** Every bundled file, relative to the skill folder. SKILL.md comes first. */
+export async function listSkillFiles(): Promise<readonly string[]> {
+  const files = await listFiles(resolveSkillSourceDir());
+  return ["SKILL.md", ...files.filter((file) => file !== "SKILL.md")];
+}
+
+export async function runSkillPrintCommand(file = "SKILL.md"): Promise<string> {
+  const files = await listSkillFiles();
+  // Only names from the list are read, so a path can't reach outside the skill folder.
+  if (!files.includes(file)) {
+    throw new Error(`Unknown skill file "${file}". Available files: ${files.join(", ")}.`);
+  }
+  return readFile(join(resolveSkillSourceDir(), file), "utf8");
 }
 
 export async function runSkillInstallCommand(
@@ -172,9 +187,9 @@ export async function runSkillInstallCommand(
   const sourceDir = resolveSkillSourceDir();
   const { targetDir, targetLabel } = resolveSkillTargetDir(options.target, baseDir);
 
-  const entries: Array<{ readonly relPath: string; readonly content: string }> = [];
-  for (const relPath of TALVY_SKILL_FILES) {
-    const content = await readFile(join(sourceDir, relPath), "utf8");
+  const entries: Array<{ readonly relPath: string; readonly content: Buffer }> = [];
+  for (const relPath of await listSkillFiles()) {
+    const content = await readFile(join(sourceDir, relPath));
     entries.push({ relPath, content });
   }
 
@@ -188,6 +203,7 @@ export async function runSkillInstallCommand(
       plannedFiles,
       writtenFiles: [],
       skippedExisting: [],
+      leftoverFiles: [],
     };
   }
 
@@ -230,13 +246,13 @@ export async function runSkillInstallCommand(
         skippedExisting.push(join(targetDir, entry.relPath));
         continue;
       }
-      await writeFile(destAbs, entry.content, "utf8");
+      await writeFile(destAbs, entry.content);
       writtenFiles.push(join(targetDir, entry.relPath));
       continue;
     }
 
     try {
-      await writeFile(destAbs, entry.content, { encoding: "utf8", flag: "wx" });
+      await writeFile(destAbs, entry.content, { flag: "wx" });
       writtenFiles.push(join(targetDir, entry.relPath));
     } catch (error) {
       if (isNodeErrnoException(error) && error.code === "EEXIST" && !overwrite) {
@@ -247,6 +263,11 @@ export async function runSkillInstallCommand(
     }
   }
 
+  // Only this folder, because a custom target can be a folder with files that have nothing to do with the skill.
+  const leftoverFiles = (await listFiles(join(targetRootRealPath, "references")))
+    .map((file) => join(targetDir, "references", file))
+    .filter((file) => !plannedFiles.includes(file));
+
   return {
     targetDir,
     targetLabel,
@@ -254,5 +275,6 @@ export async function runSkillInstallCommand(
     plannedFiles,
     writtenFiles,
     skippedExisting,
+    leftoverFiles,
   };
 }

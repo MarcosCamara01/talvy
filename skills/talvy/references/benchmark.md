@@ -1,0 +1,85 @@
+# Benchmark browser automation against MCP
+
+`@talvy/benchmark` gives one model the same tasks through different runners and records success, time, tokens, cost and unwanted writes.
+
+| Runner | Runs when you set | Needs |
+| --- | --- | --- |
+| `browser` | `appUrl` | `playwright` and `npx playwright install chromium` |
+| `talvy` | `mcpUrl` or `talvyMcp` | The app's MCP route |
+| `baseline-mcp` | `baselineMcp` | Another MCP server to compare with |
+
+## Config
+
+```js
+// talvy.benchmark.mjs
+import { defineBenchmark } from "@talvy/benchmark";
+
+const app = process.env["BENCHMARK_URL"] ?? "http://localhost:3000";
+const headers = {
+  // The browser runner signs in with this cookie, and the MCP runner sends both headers.
+  cookie: process.env["BENCHMARK_COOKIE"] ?? "",
+  authorization: `Bearer ${process.env["BENCHMARK_TOKEN"] ?? ""}`,
+};
+
+// Read the app's real state instead of trusting what the model says it did.
+async function countArchived() {
+  const res = await fetch(`${app}/api/talvy/query`, {
+    method: "POST",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ entity: "products", params: { status: "archived" } }),
+  });
+  if (!res.ok) throw new Error(`State check failed: HTTP ${res.status}`);
+  return (await res.json()).card.count;
+}
+
+export default defineBenchmark({
+  name: "Catalog tasks, browser vs MCP",
+  appUrl: app,
+  mcpUrl: `${app}/api/mcp`,
+  mcpHeaders: headers,
+  provider: { kind: "anthropic", model: "claude-sonnet-5-6" },
+  repetitions: 5,
+  getState: async () => ({ archived: await countArchived() }),
+  tasks: [
+    {
+      id: "cheapest-active",
+      prompt: "What is the cheapest active product, and how much does it cost? Don't change anything.",
+      verify: ({ answer, state }) => {
+        if (state.archived !== 0) return { passed: false, wrongWrite: true, reason: "Archived a product" };
+        return { passed: /cable tidy/i.test(answer) && /4\.50/.test(answer) };
+      },
+    },
+  ],
+  thresholds: { minSuccessRate: 0.8, maxWrongWrites: 0 },
+});
+```
+
+If tasks write, add `reset: async () => { ... }` to restore the data. It runs before every repetition.
+
+## Providers
+
+| `kind` | Needs |
+| --- | --- |
+| `anthropic`, `openai`, `openai-compatible` | The matching `@ai-sdk/*` package and its API key |
+| `claude-cli` | Claude Code installed and signed in. No API key |
+| `mock` | Nothing. Only for testing the config |
+
+**Never report numbers from `mock`.** It returns token counts you typed in yourself.
+
+**With `claude-cli`, turn off the Chrome extension.** The provider doesn't, so on a machine that has it the model can reach the person's real browser instead of the test one. Set `claudePath` to an executable script that runs `exec claude --no-chrome "$@"`.
+
+## Run it
+
+```bash
+npx @talvy/cli benchmark --config talvy.benchmark.mjs --repetitions 5 --out benchmark-results --fail-on-regression
+```
+
+`--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
+
+## Fair results
+
+- Measure a production build (`next build && next start`). A dev server compiles on the first visit.
+- Use the same prompts for every runner and don't name tools in them.
+- Check the result against data you know, and set `wrongWrite: true` when a read-only task changed something.
+- Report the model, the number of repetitions and the success rate next to every time or token figure. A fast wrong answer isn't a win.
+- Include the tasks where the browser won.

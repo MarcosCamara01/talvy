@@ -25,14 +25,20 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 
 ## Coding-agent skill
 
-Install the official Talvy v0.3 skill (`skills/talvy/SKILL.md` and references) into Claude Code, Codex, Cursor, or `.agents`:
+Install the official Talvy v0.3 skill (`skills/talvy/SKILL.md` and its references) into Claude Code, Codex, Cursor, or `.agents`:
 
 ```bash
-node packages/cli/dist/cli.js skill print
 node packages/cli/dist/cli.js skill install --target claude
 node packages/cli/dist/cli.js skill install --target codex
 node packages/cli/dist/cli.js skill install --target cursor
 node packages/cli/dist/cli.js skill install --target agents
+```
+
+`install` keeps files that already exist unless you pass `--yes`. It never deletes any, but lists references left over from an older version. An agent without skill support can read the same files from the shell:
+
+```bash
+node packages/cli/dist/cli.js skill print
+node packages/cli/dist/cli.js skill print references/nextjs.md
 ```
 
 ## Live benchmark results (`examples/next-store`)

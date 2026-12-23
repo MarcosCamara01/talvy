@@ -5,6 +5,7 @@ import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark"
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import { runInitCommand } from "./commands/init.js";
 import {
+  listSkillFiles,
   runSkillInstallCommand,
   runSkillPrintCommand,
 } from "./commands/skill.js";
@@ -35,6 +36,7 @@ export type ParsedCliCommand =
     }
   | {
       readonly kind: "skill_print";
+      readonly file?: string;
     }
   | {
       readonly kind: "skill_install";
@@ -51,7 +53,7 @@ export function formatHelpText(): string {
     "Usage:",
     "  npx @talvy/cli init [--dir <path>] [--dry-run] [--yes]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
-    "  npx @talvy/cli skill print",
+    "  npx @talvy/cli skill print [<file>]",
     "  npx @talvy/cli skill install [--target claude|codex|cursor|agents|<path>] [--dir <path>] [--dry-run] [--yes]",
     "  npx @talvy/cli --help",
     "  npx @talvy/cli --version",
@@ -185,13 +187,17 @@ export function parseCliArgs(
     }
     const subRest = rest.slice(1);
     if (subcommand === "print") {
+      let file: string | undefined;
       for (const token of subRest) {
         if (token === "--help" || token === "-h") {
           return { kind: "help" };
         }
-        throw new Error(`Unknown option for "talvy skill print": ${token}`);
+        if (token.startsWith("-") || file !== undefined) {
+          throw new Error(`Unknown option for "talvy skill print": ${token}`);
+        }
+        file = token;
       }
-      return { kind: "skill_print" };
+      return { kind: "skill_print", ...(file !== undefined ? { file } : {}) };
     }
     if (subcommand === "install") {
       let target: string | undefined;
@@ -360,8 +366,13 @@ export async function runCli(
 
     case "skill_print": {
       try {
-        const content = await runSkillPrintCommand();
-        stdout(content);
+        // stdout() ends the line itself, so "skill print > SKILL.md" writes an exact copy.
+        stdout((await runSkillPrintCommand(command.file)).replace(/\n$/, ""));
+        if (command.file === undefined) {
+          // On stderr, to keep that copy clean.
+          const references = (await listSkillFiles()).slice(1);
+          stderr(`To read a reference, run "npx @talvy/cli skill print <file>" with one of: ${references.join(", ")}`);
+        }
         return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
@@ -399,6 +410,14 @@ export async function runCli(
             `Skipped ${result.skippedExisting.length} existing file(s) (pass --yes to overwrite):`,
           );
           for (const filePath of result.skippedExisting) {
+            stdout(`  - ${filePath}`);
+          }
+        }
+        if (result.leftoverFiles.length > 0) {
+          stdout(
+            `Found ${result.leftoverFiles.length} file(s) that this version doesn't have. Delete them unless you added them:`,
+          );
+          for (const filePath of result.leftoverFiles) {
             stdout(`  - ${filePath}`);
           }
         }

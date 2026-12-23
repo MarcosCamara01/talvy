@@ -1,28 +1,85 @@
-# Talvy security checklist
+# Security checklist
 
-Run through every item before deploying an app with Talvy.
+Go through the list with the code open, then run the script at the end. Tell the user about anything you couldn't check.
 
-## Data exposure
+## Fields
 
-- Every entity declares a minimal `expose` allowlist. Never include password hashes, API keys, tokens, SSNs, internal margins, wholesale costs, or private contact emails.
-- Every relation declares its own `expose` allowlist. Check nested schemas for private fields such as `reviewerEmail` or `contactEmail`.
-- Inspect generated SQL or Prisma `select` objects in tests to confirm excluded columns are never queried from the database.
+- [ ] No entity or relation exposes credentials, tokens, contact details, costs, margins, internal notes, or the scope column.
+- [ ] Fields you weren't sure about are left out, and you told the user which ones.
+- [ ] `summarize` only shows text the person approving is allowed to see. The model receives it too.
 
-## Row-level isolation
+## Scope
 
-- Every tenant-scoped or user-owned entity provides a fail-closed `scope` predicate bound to `ctx.tenantId` and `ctx.userId`.
-- Every scoped relation defines its own `scope` callback so `JOIN` and `expand()` cannot pull rows from another tenant.
-- `getContext(req)` derives `tenantId`, `userId`, `sessionId`, and `roles` strictly from a server-verified session or token. Unauthenticated requests return `null` (`401`).
+- [ ] Every entity on a tenant or user table has a `scope`. None returns `undefined`, and none compares with an optional claim.
+- [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column.
+- [ ] Every `where` inside `execute` repeats the tenant condition.
+- [ ] Entities that only some roles may read have `authorizeRead: (ctx) => ctx.roles.includes("admin")`. Without it, everyone in the tenant can read them.
+- [ ] Tables that are public on purpose have a comment that says so.
 
-## Write safety and two-tier confirmation
+## Actions
 
-- Every destructive, financial, or external side-effect action sets `risk: "irreversible"`.
-- Agent calls (`callTool`, MCP, WebMCP) always stage irreversible actions and return `status: "awaiting_human_confirmation"`.
-- Confirmation tokens are bound to `(tenantId, userId, sessionId)` and a SHA-256 `payloadHash` over the approved entity, action, IDs, params, and row snapshot.
-- `consumeConfirmation` executes atomically at the database layer so concurrent approvals succeed at most once and replays return `409 CONFIRMATION_CONSUMED`.
+- [ ] Every `authorize` checks a real role or permission. `() => true` is only right when every signed-in user may do it.
+- [ ] Anything a person couldn't undo from the UI is `irreversible`, including emails and webhooks.
+- [ ] `params` have limits: maximum amounts, enums instead of free strings, text lengths.
+- [ ] Rules about state ("only open invoices") are in `guard`, which runs again at approval time.
 
-## Prompt and manifest safety
+## Context and endpoints
 
-- Ledger prompt summaries escape XML delimiter tags so untrusted database values cannot break out of `<talvy_ledger>` boundaries.
-- `/.well-known/talvy.json` is built with `createDiscoveryManifest` and validated with `talvyDiscoveryManifestSchema`. Confirm it contains only public entity names, exposed field names, filters, lazy relation names, and action schemas with zero private columns, table names, or user data.
-- Origin validation stays enabled on `POST /api/talvy/*` (`createTalvyHandler`) to block cross-site requests.
+- [ ] Tenant, user and roles come from a verified session or token, never from the request body, the query string or a header the client controls.
+- [ ] Missing identity returns `null`. There is no fallback tenant or demo user outside development.
+- [ ] `sessionId` is stable between requests, and it isn't the raw session token. Talvy stores it in its own tables.
+- [ ] `allowedOrigins` holds exact origins the team owns.
+- [ ] Nothing gives an agent a way to call `confirmAction`. Approving belongs to a signed-in person's click.
+- [ ] The system prompt is static text. Rows can contain instructions planted by other users, so nothing dangerous may depend on the model ignoring them.
+
+## Prove it
+
+Adapt the ids and entity names to the seed data. The script stages and approves an action, so point it at a development database.
+
+```ts
+// scripts/check-talvy.ts
+import assert from "node:assert/strict";
+import { isTalvyError, type TalvyContext, type TalvyErrorCode } from "@talvy/core";
+import { talvyRuntime } from "@/talvy/runtime";
+
+const alice: TalvyContext = { tenantId: "org_a", userId: "alice", sessionId: "check", roles: ["admin"] };
+const bob: TalvyContext = { ...alice, tenantId: "org_b", userId: "bob" };
+const stranger: TalvyContext = { ...alice, tenantId: "nobody", userId: "nobody" };
+
+const select = async (ctx: TalvyContext, entity: string, filters = {}) =>
+  (await talvyRuntime.query(ctx, entity, filters, { recordUiEvent: false })).card;
+
+const rejectsWith = (call: Promise<unknown>, code: TalvyErrorCode) =>
+  assert.rejects(call, (error) => isTalvyError(error) && error.code === code);
+
+for (const entity of talvyRuntime.entities.keys()) {
+  assert.equal((await select(stranger, entity)).count, 0, `${entity} shows rows to an unknown tenant`);
+  const card = await select(alice, entity);
+  assert.ok(card.count > 0, `${entity} has no rows for alice, so this proves nothing. Seed some.`);
+  console.log(entity, card.rows[0]); // Read this. May everyone in the tenant see every field?
+}
+
+// Each run archives one product, so pick one that is still active.
+const [id] = (await select(alice, "products", { status: "active" })).ids;
+assert.ok(id !== undefined, "alice has no active product. Seed some.");
+const input = { ids: [id], params: { reason: "Security check" } };
+
+// Another tenant can't touch the row, and staging changes nothing.
+await rejectsWith(talvyRuntime.executeAction(bob, "products", "archive", input), "NOT_FOUND");
+const staged = await talvyRuntime.executeAction(alice, "products", "archive", input);
+assert.ok(staged.status === "awaiting_human_confirmation");
+console.log(staged.confirmation.summary); // Would you know what you are approving?
+
+// Only the person who staged it can approve, and only once.
+const { confirmationId } = staged.confirmation;
+await rejectsWith(talvyRuntime.confirmAction(bob, confirmationId), "NOT_FOUND");
+assert.equal((await talvyRuntime.confirmAction(alice, confirmationId)).status, "executed");
+await rejectsWith(talvyRuntime.confirmAction(alice, confirmationId), "CONFIRMATION_CONSUMED");
+
+console.log("All checks passed");
+process.exit(0);
+```
+
+Run it with `npx tsx scripts/check-talvy.ts`. If the app imports `server-only`, use `npx tsx --conditions=react-server scripts/check-talvy.ts`.
+
+The script can't see a relation without a scope. To test one, insert a child row that belongs to `org_b` but points to a product of `org_a`. Neither the eager join nor `talvyRuntime.expand(alice, "products", { ids: [id], relations: ["reviews"] })` may return it.
