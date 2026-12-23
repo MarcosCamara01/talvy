@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
+  extractCard,
   omitCard,
   toPublicError,
   type TalvyContext,
@@ -14,6 +15,10 @@ import {
   renderMcpAppHtml,
 } from "./app-resource.js";
 
+export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui" as const;
+
+export type McpAppsMode = "auto" | "always" | "never";
+
 export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly name: string;
   readonly version: string;
@@ -22,20 +27,66 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly appEndpoint?: string;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
   readonly approvalUrl?: (confirmationId: string) => string;
+  /**
+   * Controls whether UI cards are attached under `CallToolResult._meta.talvyCard`.
+   * - `"auto"` (default): includes `_meta.talvyCard` only when the client declared MCP Apps UI support during
+   *   `initialize`, or when client capabilities are unknown (e.g. a stateless worker that did not handle `initialize`).
+   * - `"always"`: always includes `_meta.talvyCard` (still omitted from `content` and `structuredContent`).
+   * - `"never"`: never includes `_meta.talvyCard`.
+   */
+  readonly mcpApps?: McpAppsMode;
+  /** Optional session lookup for stateless transports to pass capabilities observed during an earlier `initialize`. */
+  readonly resolveMcpAppsSupport?: (ctx: TCtx) => boolean | undefined;
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Checks whether an MCP client advertised MCP Apps UI support in its `initialize` capabilities. */
+export function clientSupportsMcpApps(capabilities: unknown): boolean {
+  if (!isPlainObject(capabilities)) {
+    return false;
+  }
+  const extensions = capabilities["extensions"];
+  if (isPlainObject(extensions) && extensions[MCP_APPS_EXTENSION_ID] !== undefined) {
+    return true;
+  }
+  const experimental = capabilities["experimental"];
+  if (isPlainObject(experimental) && experimental[MCP_APPS_EXTENSION_ID] !== undefined) {
+    return true;
+  }
+  const ui = capabilities["ui"];
+  return ui !== undefined && ui !== null && ui !== false;
+}
+
+function toRecordPayload(value: unknown): Record<string, unknown> {
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value));
+  }
+  return { value };
 }
 
 function toToolResult(
   output: ToolCallOutput,
   approvalUrl: ((confirmationId: string) => string) | undefined,
-): Pick<CallToolResult, "content" | "structuredContent"> {
+  includeUiCard: boolean,
+  toolMeta: Readonly<Record<string, unknown>>,
+): CallToolResult {
+  const card = includeUiCard ? extractCard(output) : undefined;
   const link =
     approvalUrl !== undefined && "status" in output && output.status === "awaiting_human_confirmation"
       ? { approvalUrl: approvalUrl(output.confirmation.confirmationId) }
       : {};
-  const structuredContent = { ...output, ...link };
+  const cleanPayload = { ...toRecordPayload(omitCard(output)), ...link };
+  const meta: Record<string, unknown> = {
+    ...(includeUiCard ? toolMeta : {}),
+    ...(card !== undefined ? { talvyCard: card } : {}),
+  };
   return {
-    content: [{ type: "text", text: JSON.stringify(omitCard(structuredContent)) }],
-    structuredContent,
+    content: [{ type: "text", text: JSON.stringify(cleanPayload) }],
+    structuredContent: cleanPayload,
+    ...(Object.keys(meta).length > 0 ? { _meta: meta } : {}),
   };
 }
 
@@ -75,10 +126,26 @@ function describeEffects<TCtx extends TalvyContext>(
 export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
   config: TalvyMcpServerConfig<TCtx>,
 ): McpServer {
+  const mcpAppsMode: McpAppsMode = config.mcpApps ?? "auto";
   const server = new McpServer({
     name: config.name,
     version: config.version,
   });
+
+  const shouldIncludeUiCard = (ctx: TCtx): boolean => {
+    if (mcpAppsMode === "always") {
+      return true;
+    }
+    if (mcpAppsMode === "never") {
+      return false;
+    }
+    const liveCaps = server.server.getClientCapabilities();
+    if (liveCaps !== undefined) {
+      return clientSupportsMcpApps(liveCaps);
+    }
+    const remembered = config.resolveMcpAppsSupport?.(ctx);
+    return remembered ?? true;
+  };
 
   for (const entity of config.runtime.entities.values()) {
     const uri = entityResourceUri(entity.name);
@@ -137,7 +204,12 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             descriptor.name,
             args,
           );
-          return { ...toToolResult(result, config.approvalUrl), _meta: toolMeta };
+          return toToolResult(
+            result,
+            config.approvalUrl,
+            shouldIncludeUiCard(ctx),
+            toolMeta,
+          );
         } catch (error) {
           return toToolErrorResult(error);
         }

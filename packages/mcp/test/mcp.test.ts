@@ -81,6 +81,12 @@ const textContentBlockSchema = z.object({
   text: z.string(),
 });
 
+const cardSchema = z.object({
+  kind: z.literal("talvy_card"),
+  entity: z.string(),
+  rows: z.array(z.record(z.string(), z.unknown())),
+});
+
 const toolCallEnvelopeSchema = z.object({
   isError: z.boolean().optional(),
   content: z.array(textContentBlockSchema),
@@ -92,6 +98,7 @@ const toolCallEnvelopeSchema = z.object({
           resourceUri: z.string(),
         })
         .optional(),
+      talvyCard: cardSchema.optional(),
     })
     .optional(),
 });
@@ -102,11 +109,6 @@ const selectOutputSchema = z.object({
   total: z.number().nullable(),
   ids: z.array(z.union([z.string(), z.number()])),
   ref: z.string().optional(),
-  _talvyCard: z.object({
-    kind: z.literal("talvy_card"),
-    entity: z.string(),
-    rows: z.array(z.record(z.string(), z.unknown())),
-  }),
 });
 
 const awaitingConfirmationSchema = z.object({
@@ -336,10 +338,21 @@ describe("@talvy/mcp", () => {
 
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
-    const client = new Client({
-      name: "talvy-test-client",
-      version: "0.1.0",
-    });
+    const client = new Client(
+      {
+        name: "talvy-test-client",
+        version: "0.1.0",
+      },
+      {
+        capabilities: {
+          extensions: {
+            "io.modelcontextprotocol/ui": {
+              mimeTypes: [MCP_APP_MIME_TYPE],
+            },
+          },
+        },
+      },
+    );
 
     await server.connect(serverTransport);
     await client.connect(clientTransport);
@@ -399,7 +412,9 @@ describe("@talvy/mcp", () => {
     expect(selectEnvelope._meta?.ui?.resourceUri).toBe(
       "ui://talvy/entity/products",
     );
+    expect(selectEnvelope._meta?.talvyCard).toBeDefined();
     expect(selectEnvelope.structuredContent).toBeDefined();
+    expect(selectEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
 
     const firstSelectText = selectEnvelope.content[0]?.text ?? "";
     expect(firstSelectText).not.toContain("_talvyCard");
@@ -408,7 +423,7 @@ describe("@talvy/mcp", () => {
     expect(parsedSelect.count).toBe(2);
     expect(parsedSelect.ref).toBeDefined();
 
-    for (const row of parsedSelect._talvyCard.rows) {
+    for (const row of selectEnvelope._meta?.talvyCard?.rows ?? []) {
       expect(row).not.toHaveProperty("wholesaleCostCents");
       expect(row).not.toHaveProperty("internalCostMargin");
       expect(row).not.toHaveProperty("tenantId");
@@ -637,6 +652,111 @@ describe("@talvy/mcp", () => {
 
     expect(acmeData.ids).toEqual([1, 2, 3]);
     expect(globexData.ids).toEqual([4]);
+    // acme initialized without MCP Apps UI capabilities, so talvyCard is omitted from _meta.
+    expect(acmeToolEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
+    expect(acmeToolEnvelope._meta?.talvyCard).toBeUndefined();
+    // globex did not call initialize on this worker, so _meta.talvyCard stays available in _meta (never in structuredContent).
+    expect(globexToolEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
+    expect(globexToolEnvelope._meta?.talvyCard?.rows).toHaveLength(1);
+  });
+
+  it("omits _meta.talvyCard for clients without MCP Apps UI capabilities and attaches it for MCP Apps hosts", async () => {
+    const { runtime } = await createSqliteFixture();
+
+    const server = createTalvyMcpServer({
+      name: "talvy-plain-client-test",
+      version: "0.1.0",
+      runtime,
+      resolveContext: () => acmeAdminCtx,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const plainClient = new Client(
+      { name: "claude-code", version: "2.1.357" },
+      { capabilities: { roots: { listChanged: true } } },
+    );
+    await server.connect(serverTransport);
+    await plainClient.connect(clientTransport);
+    openMcpClosers.push(async () => {
+      await plainClient.close();
+      await server.close();
+    });
+
+    const plainRaw = await plainClient.callTool({
+      name: "products_select",
+      arguments: { category: "apparel" },
+    });
+    const plainEnvelope = toolCallEnvelopeSchema.parse(plainRaw);
+    expect(plainEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
+    expect(plainEnvelope.content[0]?.text).not.toContain("_talvyCard");
+    expect(plainEnvelope._meta?.talvyCard).toBeUndefined();
+
+    const handler = createTalvyMcpHttpHandler({
+      name: "talvy-http-apps-test",
+      version: "0.1.0",
+      runtime,
+      getContext: (req) =>
+        req.headers.get("authorization") === "Bearer apps-host"
+          ? acmeAdminCtx
+          : req.headers.get("authorization") === "Bearer cli-host"
+            ? globexAdminCtx
+            : null,
+    });
+
+    await handler(
+      makeMcpPostRequest(
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {
+              extensions: {
+                "io.modelcontextprotocol/ui": { mimeTypes: [MCP_APP_MIME_TYPE] },
+              },
+            },
+            clientInfo: { name: "mcp-apps-host", version: "1.0.0" },
+          },
+        },
+        { authorization: "Bearer apps-host" },
+      ),
+    );
+    await handler(
+      makeMcpPostRequest(
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: { roots: { listChanged: true } },
+            clientInfo: { name: "claude-code", version: "2.1.357" },
+          },
+        },
+        { authorization: "Bearer cli-host" },
+      ),
+    );
+
+    const appsCall = await handler(
+      makeMcpPostRequest(
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "products_select", arguments: {} } },
+        { authorization: "Bearer apps-host" },
+      ),
+    );
+    const cliCall = await handler(
+      makeMcpPostRequest(
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "products_select", arguments: {} } },
+        { authorization: "Bearer cli-host" },
+      ),
+    );
+
+    const appsEnvelope = toolCallEnvelopeSchema.parse(jsonRpcSuccessSchema.parse(await appsCall.json()).result);
+    const cliEnvelope = toolCallEnvelopeSchema.parse(jsonRpcSuccessSchema.parse(await cliCall.json()).result);
+
+    expect(appsEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
+    expect(appsEnvelope._meta?.talvyCard?.rows).toHaveLength(3);
+    expect(cliEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
+    expect(cliEnvelope._meta?.talvyCard).toBeUndefined();
   });
 
   it("gives the agent a link to pass on when an action waits for a person", async () => {

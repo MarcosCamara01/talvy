@@ -1,5 +1,32 @@
-function isCard(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "kind" in value && value.kind === "talvy_card";
+import type { CardDescriptor } from "./types.js";
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function isCardDescriptor(value: unknown): value is CardDescriptor {
+  return (
+    isRecord(value) &&
+    value["kind"] === "talvy_card" &&
+    typeof value["entity"] === "string" &&
+    Array.isArray(value["rows"]) &&
+    Array.isArray(value["ids"]) &&
+    typeof value["count"] === "number"
+  );
+}
+
+/** Extracts the UI card descriptor attached to a tool result, if any. */
+export function extractCard(result: unknown): CardDescriptor | undefined {
+  if (!isRecord(result)) {
+    return undefined;
+  }
+  if (isCardDescriptor(result["_talvyCard"])) {
+    return result["_talvyCard"];
+  }
+  if (isCardDescriptor(result["card"])) {
+    return result["card"];
+  }
+  return undefined;
 }
 
 /**
@@ -7,10 +34,10 @@ function isCard(value: unknown): boolean {
  * names. Results without a card come back as they are, so another tool can have a `card` field of its own.
  */
 export function omitCard(result: unknown): unknown {
-  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+  if (!isRecord(result)) {
     return result;
   }
   const entries = Object.entries(result);
-  const kept = entries.filter(([key, value]) => key !== "_talvyCard" && !isCard(value));
+  const kept = entries.filter(([key, value]) => key !== "_talvyCard" && !isCardDescriptor(value));
   return kept.length === entries.length ? result : Object.fromEntries(kept);
 }

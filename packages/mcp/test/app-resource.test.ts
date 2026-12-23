@@ -43,4 +43,35 @@ describe("MCP App page", () => {
     expect(texts("th")).toEqual(["id", "vendor"]);
     expect(texts("td")).toEqual(["1", "Acme", "2", "Globex"]);
   });
+
+  it("draws the rows of a card delivered via _meta.talvyCard in ui/notifications/tool-result", () => {
+    openApp();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          jsonrpc: "2.0",
+          method: "ui/notifications/tool-result",
+          params: {
+            content: [{ type: "text", text: '{"entity":"invoices"}' }],
+            structuredContent: { entity: "invoices" },
+            _meta: {
+              talvyCard: {
+                kind: "talvy_card",
+                entity: "invoices",
+                rows: [{ id: 7, vendor: "Northwind" }],
+                ids: [7],
+                count: 1,
+                total: 1,
+                aggregate: { kind: "count" },
+                query: {},
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    expect(texts("th")).toEqual(["id", "vendor"]);
+    expect(texts("td")).toEqual(["7", "Northwind"]);
+  });
 });

@@ -266,6 +266,14 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         if (isCardDescriptor(payload)) {
           return payload;
         }
+        if (isRecord(payload._meta)) {
+          if (isCardDescriptor(payload._meta.talvyCard)) {
+            return payload._meta.talvyCard;
+          }
+          if (isCardDescriptor(payload._meta._talvyCard)) {
+            return payload._meta._talvyCard;
+          }
+        }
         if (isCardDescriptor(payload._talvyCard)) {
           return payload._talvyCard;
         }
