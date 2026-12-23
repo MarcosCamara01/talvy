@@ -106,7 +106,7 @@ Each check earns the share of its cases that pass. A category with nothing to ch
 - The audit reads Drizzle tables, Prisma models, Talvy entities, and the routes of Next.js and Express apps. Without entities it judges the raw tables.
 - It follows constants, helpers and imports inside the folder. Code it cannot follow, such as a policy from a package, does not change the score. The report lists it under "Worth knowing", so you can check it by hand.
 - It recognizes private columns by their names, and it looks at queries in route files, not in the modules they call. A full score is not a security review.
-- Token figures are estimates from column names and types. For `examples/next-store` they are within 15% of what the model receives.
+- Token figures are estimates from column names and types. For `examples/next-store` they are within 15% of the text part of an answer. Claude Code reads the structured part instead, which repeats the rows for the card, so its model receives more.
 - `--url` opens one `http://` or `https://` page in headless Chromium and stops after 45 seconds. It measures the page as an agent sees it, reads the site's manifest, and asks the browser which WebMCP tools the page offers.
 
 ## Paging

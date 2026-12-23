@@ -29,12 +29,12 @@ async function openStore() {
   return {
     db,
     close: () => client.close(),
-    /** Tokens of the answer without the card, which goes to the UI and never to the model. */
+    /** Tokens of the text part of an answer. The structured part adds the card, and Claude Code shows the model that one. */
     async measureAnswer(sessionId: string): Promise<number> {
       const caller = { tenantId: "shop", userId: "ana", sessionId, roles: ["customer"] };
       const answer = await runtime.callTool(caller, "products_select", {});
-      const { _talvyCard, ...seenByModel } = { _talvyCard: undefined, ...answer };
-      return toTokens(JSON.stringify(seenByModel).length);
+      const { _talvyCard, ...textPart } = { _talvyCard: undefined, ...answer };
+      return toTokens(JSON.stringify(textPart).length);
     },
   };
 }
