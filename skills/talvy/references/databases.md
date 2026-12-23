@@ -37,7 +37,7 @@ Add the file to `schema` in `drizzle.config.ts`, or re-export it from the existi
 If the project migrates from its own script, call this instead. It is safe to repeat.
 
 ```ts
-// scripts/migrate.ts
+// scripts/migrate.mts
 import { ensureTalvyPgSessionStoreSchema } from "@talvy/drizzle/pg";
 import { db } from "@/db";
 
@@ -63,7 +63,7 @@ npx prisma generate
 
 ## Column types
 
-An exposed field must be a string, number, integer, boolean or enum once parsed, and the Zod schema must accept what the driver returns. A mismatch fails at read time, not at compile time: `INVALID_INPUT: Row failed exposed schema validation`.
+An exposed field must be a string, number, integer, boolean or enum once parsed, and the Zod schema must accept what the driver returns. A mismatch fails at read time, not at compile time, with `INTERNAL_ERROR: Row failed exposed schema validation`. The server log names the field.
 
 | Column | Driver returns | Zod field | Filters that work |
 | --- | --- | --- | --- |
@@ -99,8 +99,8 @@ A relation needs an entry in `relations` and a key with the same name in the Zod
 | Loaded | Joined into every row, or on demand with `lazy: true` | On demand only, through `{entity}_expand` |
 | Size limit | | `maxItemsPerParent`, default 10, maximum 100 |
 
-- **Child tables without a tenant column** (invoice lines, order items) need no `scope` as a relation, because `expand` only accepts parents the user can see. Say so in a comment. As an entity of their own they need one: `exists(db.select(...).from(invoices).where(and(eq(invoices.id, table.invoiceId), eq(invoices.orgId, ctx.tenantId))))` in Drizzle, `{ invoice: { orgId: ctx.tenantId } }` in Prisma.
-- **Keep `.nullable()` on a scoped relation even if its foreign key is required.** The scope hides a record that belongs to another tenant. Without `.nullable()`, one such row makes the whole query fail with `INVALID_INPUT`. Handle the `null` in `summarize` and in views. Use `join: "inner"` only to drop those rows on purpose.
+- **Child tables without a tenant column** (invoice lines, order items) need no `scope` as a relation of the record that owns them, because `expand` only accepts parents the user can see. Say so in a comment. As a relation of anything else, such as the order lines of a product, and as an entity of their own, they need one: `exists(db.select(...).from(invoices).where(and(eq(invoices.id, table.invoiceId), eq(invoices.orgId, ctx.tenantId))))` in Drizzle, `{ invoice: { orgId: ctx.tenantId } }` in Prisma.
+- **Keep `.nullable()` on a scoped relation even if its foreign key is required.** The scope hides a record that belongs to another tenant. Without `.nullable()`, one such row makes the whole query fail with a 500. Handle the `null` in `summarize` and in views. Use `join: "inner"` only to drop those rows on purpose.
 - Expanding loads all matching children and trims them in memory. Avoid it for parents with thousands of children; make the child its own entity.
 - Filters and sorts use the dotted path in config (`"supplier.name"`) and underscores in queries (`supplier_name_contains`). `orderBy` keeps the dot: `"supplier.name:asc"`.
 
@@ -191,28 +191,19 @@ Same shape as Postgres, from `@talvy/drizzle/mysql`: `createDrizzleMysqlEntity`,
 
 ## Prisma
 
+Talvy works with Prisma 6 and 7. **Prisma 8 has a different client and doesn't work yet.** It is what a plain `npm install prisma` installs, so pin the version in a new project: `prisma@7` and `@prisma/client@7`.
+
 ```ts
 // src/talvy/invoices.ts
-import type { Prisma } from "@prisma/client";
+import { createTalvyRuntime } from "@talvy/core";
 import {
-  createTalvyRuntime,
-  defineAction,
-  type ActionDefinition,
-  type TalvyContext,
-} from "@talvy/core";
-import { createPrismaEntity, createPrismaSessionStore } from "@talvy/prisma";
+  createPrismaEntity,
+  createPrismaSessionStore,
+  definePrismaAction,
+} from "@talvy/prisma";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { isoDate } from "./fields";
-
-// defineAction can't infer Prisma's transaction client, so set it once here.
-function prismaAction<TParams extends z.ZodRawShape>(
-  def: ActionDefinition<Record<string, unknown>, TParams, TalvyContext, Prisma.TransactionClient> & {
-    readonly params: TParams;
-  },
-) {
-  return defineAction<TParams, Record<string, unknown>, TalvyContext, Prisma.TransactionClient>(def);
-}
 
 export const invoicesEntity = createPrismaEntity({
   name: "invoices",
@@ -238,7 +229,8 @@ export const invoicesEntity = createPrismaEntity({
     },
   },
   actions: {
-    void: prismaAction({
+    // definePrismaAction gives tx the type of your client. With defineAction it would be unknown.
+    void: definePrismaAction(prisma, {
       risk: "irreversible",
       description: "Void open invoices. reason is free text",
       params: { reason: z.string().min(3) },

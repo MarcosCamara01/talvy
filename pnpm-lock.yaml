@@ -256,6 +256,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@electric-sql/pglite':
+        specifier: ^0.6.4
+        version: 0.6.4
       '@libsql/client':
         specifier: ^0.18.0
         version: 0.18.0
@@ -280,21 +283,31 @@ importers:
       '@talvy/react':
         specifier: workspace:*
         version: link:../react
+      '@types/react':
+        specifier: ^19.1.0
+        version: 19.3.4
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)(@prisma/client@6.19.3(prisma@6.19.3(typescript@5.9.3))(typescript@5.9.3))(prisma@6.19.3(typescript@5.9.3))
+      next:
+        specifier: ^16.5.3
+        version: 16.5.3(@playwright/test@1.66.1)(@types/node@22.20.8)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
 
   packages/client:
     dependencies:
       '@talvy/core':
         specifier: workspace:^
         version: link:../core
+    devDependencies:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
 
   packages/core:
-    dependencies:
+    devDependencies:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -304,9 +317,6 @@ importers:
       '@talvy/core':
         specifier: workspace:^
         version: link:../core
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@electric-sql/pglite':
         specifier: ^0.6.4
@@ -317,6 +327,9 @@ importers:
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@electric-sql/pglite@0.6.4)(@libsql/client@0.18.0)(@prisma/client@6.19.3(prisma@6.19.3(typescript@5.9.3))(typescript@5.9.3))(prisma@6.19.3(typescript@5.9.3))
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/mcp:
     dependencies:
@@ -370,9 +383,6 @@ importers:
       '@talvy/core':
         specifier: workspace:^
         version: link:../core
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
     devDependencies:
       '@prisma/client':
         specifier: ^6.19.3
@@ -380,6 +390,9 @@ importers:
       prisma:
         specifier: ^6.19.3
         version: 6.19.3(typescript@5.9.3)
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/react:
     dependencies:
@@ -405,6 +418,9 @@ importers:
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
 packages:
 

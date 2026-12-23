@@ -8,18 +8,28 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state for irreversible actions.
 5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state.
 
+## Quickstarts
+
+| Guide | What you get |
+| --- | --- |
+| [Next.js and Drizzle](docs/quickstart-drizzle.md) | A shop on SQLite or PostgreSQL that Claude Code can read, and change after you approve it |
+| [Next.js and Prisma](docs/quickstart-prisma.md) | The same shop with Prisma 7 |
+| [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a public manifest, and tools for agents in the browser |
+
+Each one takes about five minutes.
+
 ## Packages
 
-- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, `lazy` 1:1 and 1:N relations, `{entity}_expand`, progressive response token budgeter (`maxResponseTokens`), `SessionStore`-backed epoch deduplication, per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. Sole runtime dependency is `zod`.
+- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, `lazy` 1:1 and 1:N relations, `{entity}_expand`, progressive response token budgeter (`maxResponseTokens`), `SessionStore`-backed epoch deduplication, per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. It depends on nothing, and `zod` 4.5 or later is its only peer.
 - `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes dynamic lazy `JOIN`s, per-relation tenant `scope(ctx, table)`, batched zero-N+1 `expand()`, windowed SQL aggregates, and real transactions.
-- `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only `select`, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()`, `$transaction` actions, and atomic `updateMany` confirmation consumption. Only runtime dependencies are `@talvy/core` and `zod`.
+- `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only `select`, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()`, `$transaction` actions, and atomic `updateMany` confirmation consumption. It depends only on `@talvy/core`, with `zod` as a peer.
 - `@talvy/client` (`packages/client`): Zero-inference RPC client (`query`, `expand`, `act`, `confirm`, `getState`, `setUiState`), canonical wire schemas (`@talvy/client/protocol` including `talvyDiscoveryManifestSchema`), external telemetry store, card controller, MCP Apps iframe bridge, SSR-safe `<talvy-card>` Web Component (`registerTalvyView`), and browser-native WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`).
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper over `@talvy/client` (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
 - `@talvy/next` (`packages/next`): Next.js App Router RPC handler (`createTalvyHandler`), discovery manifest route handler (`createTalvyWellKnownHandler` for `GET /.well-known/talvy.json`), and client helper (`@talvy/next/client`) with server-only `getContext` auth and Origin validation.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
-- `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), plus `ui://talvy/entity/{name}` resources for MCP Apps.
+- `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), with approval links, the OAuth challenge that ChatGPT needs, and `ui://talvy/entity/{name}` resources for MCP Apps.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. `inspectPage` measures one live page for `talvy audit`.
-- `@talvy/cli` (`packages/cli`): `talvy init` (Drizzle TS AST and Prisma introspection wiring `@talvy/drizzle` or `@talvy/prisma`), `talvy audit` (a 0 to 100 score of how ready an app is for agents), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
+- `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes and an approvals page), `talvy audit` (a 0 to 100 score of how ready an app is for agents), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
 - `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests.
 - `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
@@ -87,7 +97,7 @@ npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
 | Category | Points | What it checks |
 | --- | ---: | --- |
 | Exposure hygiene | 30 | `expose` lists, queries in API routes and the public manifest leave private columns out |
-| Row-level isolation | 30 | Rows with a `tenantId`, `orgId`, `userId` or `ownerId` are filtered by it in `scope`, and no `scope` denies every read |
+| Row-level isolation | 30 | Rows with an owner column, such as `tenantId`, `workspaceId` or `userId`, are filtered by it in `scope`, and no `scope` denies every read |
 | Context efficiency | 20 | One-to-many relations are lazy and set `maxItemsPerParent`, rows stay under 150 tokens, and a live page is short or offers typed tools |
 | Discovery and actions | 20 | There are entities, actions, `/.well-known/talvy.json` and an MCP endpoint, and a live page registers WebMCP tools |
 
@@ -192,7 +202,10 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 
 - **Create the `talvy_ui_state` table.** Every chat turn reads it. The `ensureTalvy...SessionStoreSchema` functions create it. With drizzle-kit, export `talvyUiState`, `talvyPgUiState` or `talvyMysqlUiState` from your schema. With Prisma, add the `TalvyUiState` model from `TALVY_PRISMA_SESSION_SCHEMA` and migrate.
 - **Replace `scope: () => undefined`.** `talvy init` v0.3 wrote that stub, as `(_ctx, _table) => undefined`, for every table without a `tenantId`, `userId` or `ownerId`. Those entities now answer `FORBIDDEN`. Return a condition, or remove `scope` if every caller may read the rows, as in a public catalog. `talvy audit` lists the ones that are left.
+- **Install `zod` 4.5 or later in the app.** The packages use that copy now. They used to bring their own, and with two versions `tsc` ran out of memory.
 - **Extend your own `SessionStore`.** It needs `getUiState`, `setUiState` and `deleteUiState`. `createUiStateMethods` from `@talvy/core` builds them from three queries.
+- **Expect a 500 for rows that your schema rejects.** They used to answer `INVALID_INPUT`, which blamed the caller. All handlers now print the cause of a 500 on the server.
+- **Add a page for approvals.** People need one to approve what an agent asked for over MCP. `talvy init` writes it in a new app. For yours, copy it from `npx @talvy/cli skill print references/mcp-webmcp.md` and set `approvalUrl` on the MCP handler.
 - **Rename exposed fields called `offset` or `_actions`.** `defineEntity` rejects `_actions`. It accepts `offset` only when a `filters` list leaves it out.
 - **Deploy the server and the browser bundle together.** Both check messages strictly, so a v0.3 page refuses v0.4 cards. A v0.3 server also refuses sessions that v0.4 wrote, so a rollback needs new sessions.
 

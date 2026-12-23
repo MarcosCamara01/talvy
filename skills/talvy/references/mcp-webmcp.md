@@ -1,12 +1,15 @@
 # MCP servers, approvals and WebMCP
 
 - [MCP over HTTP](#mcp-over-http)
+- [Sign-in for ChatGPT](#sign-in-for-chatgpt)
 - [Approving actions staged over MCP](#approving-actions-staged-over-mcp)
 - [MCP over stdio](#mcp-over-stdio)
 - [Discovery manifest](#discovery-manifest)
 - [WebMCP](#webmcp)
 
 ## MCP over HTTP
+
+In Next.js, `npx @talvy/cli init` writes this route, a first `mcp-context.ts` and the approval page.
 
 ```ts
 // src/app/api/mcp/route.ts
@@ -19,6 +22,8 @@ const handler = createTalvyMcpHttpHandler({
   version: "1.0.0",
   runtime: talvyRuntime,
   getContext: getMcpContext,
+  // An agent gets this link with every action that needs approval, so it can pass it on.
+  approvalUrl: (id) => `${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/${id}`,
 });
 
 export { handler as DELETE, handler as GET, handler as POST };
@@ -49,6 +54,7 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
 
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
+- Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
 - **Raise `previewLimit`** as in `SKILL.md`. Every result has a structured part with all rows and a text part that stops at `previewLimit`. Claude Code gives its model the first, Cursor the second.
 - **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, rows from an earlier conversation are empty in the text part, as `{ id, _seen: true }`.
 
@@ -63,21 +69,90 @@ curl -s http://localhost:3000/api/mcp \
 
 To connect Claude Code: `claude mcp add --transport http acme https://app.example.com/api/mcp --header "Authorization: Bearer $TOKEN"`.
 
+## Sign-in for ChatGPT
+
+ChatGPT takes no fixed token. It sends each person to a sign-in page and gets a token for them, with OAuth. Use the same for a team on claude.ai, where everyone would share a fixed token.
+
+Two things have to exist before you write code, so ask the user about them. The app needs a public HTTPS address. The sign-in provider has to support PKCE with `S256`, put the address of the MCP server into the token as its audience, and sign tokens as JWT.
+
+Say where people sign in:
+
+```ts
+// src/app/.well-known/oauth-protected-resource/api/mcp/route.ts
+import { connection } from "next/server";
+
+export async function GET() {
+  // Read the variables while the server runs, not while it builds.
+  await connection();
+  return Response.json({
+    resource: `${process.env["APP_URL"]}/api/mcp`,
+    authorization_servers: [process.env["AUTH_ISSUER"]],
+  });
+}
+```
+
+Point every 401 there with one more option of `createTalvyMcpHttpHandler`:
+
+```ts
+// src/app/api/mcp/route.ts, inside createTalvyMcpHttpHandler
+  resourceMetadataUrl: `${process.env["APP_URL"]}/.well-known/oauth-protected-resource/api/mcp`,
+```
+
+Then check the tokens, with `jose` from npm, and pass this function as `getContext`:
+
+```ts
+// src/talvy/mcp-oauth.ts
+import type { TalvyContext } from "@talvy/core";
+import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { findMember } from "@/lib/auth";
+import { MCP_SESSION_ID } from "./mcp-context";
+
+let keys: JWTVerifyGetKey | undefined;
+
+export async function getOAuthContext(req: Request): Promise<TalvyContext | null> {
+  const token = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+  if (token === undefined) return null;
+
+  const { APP_URL, AUTH_ISSUER, AUTH_JWKS_URL } = process.env;
+  if (!APP_URL || !AUTH_ISSUER || !AUTH_JWKS_URL) throw new Error("Set APP_URL, AUTH_ISSUER and AUTH_JWKS_URL");
+  keys ??= createRemoteJWKSet(new URL(AUTH_JWKS_URL));
+  try {
+    const { payload } = await jwtVerify(token, keys, {
+      issuer: AUTH_ISSUER,
+      // Without this, a token that the person gave to any other app would open this one.
+      audience: `${APP_URL}/api/mcp`,
+      requiredClaims: ["sub", "exp"],
+    });
+    const member = await findMember(payload.sub);
+    if (!member?.orgId) return null;
+    return { tenantId: member.orgId, userId: member.userId, sessionId: MCP_SESSION_ID, roles: [member.role] };
+  } catch (error) {
+    if (!(error instanceof errors.JOSEError)) throw error;
+    // Expired, meant for another app, or not signed by the provider. The message says which.
+    console.warn("Refused a token:", error.message);
+    return null;
+  }
+}
+```
+
+The user connects it at chatgpt.com/plugins with the plus button and **Add custom MCP server**.
+
 ## Approving actions staged over MCP
 
 An irreversible action called over MCP returns `awaiting_human_confirmation` and stops. There is no confirm tool, on purpose: the agent must not approve its own request. So the app needs a page where the signed-in person can.
 
 ```tsx
 // src/app/approvals/[id]/page.tsx
-import { isTalvyError } from "@talvy/core";
+import { isTalvyError, type PendingConfirmationRecord, type TalvyContext } from "@talvy/core";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
 import { getTalvyContext } from "@/talvy/context";
 import { MCP_SESSION_ID } from "@/talvy/mcp-context";
 import { talvyRuntime } from "@/talvy/runtime";
 
 // Only a code travels in the URL, so nobody can craft a link that shows their own text here.
-const PROBLEMS: Record<string, string> = {
+const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",
   CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
   CONFIRMATION_CONSUMED: "This request was already used.",
@@ -85,32 +160,37 @@ const PROBLEMS: Record<string, string> = {
   GUARD: "Not done. The record is no longer in a state that allows it.",
 };
 
-// The person's own web login, pointed at the session where MCP staged the action.
-async function getApprovalContext() {
-  const ctx = await getTalvyContext({ headers: await headers() });
-  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
+function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
+  if (result !== undefined && result !== "done") return PROBLEMS[result] ?? "Something went wrong. Check the record.";
+  if (request.status !== "consumed") return null;
+  // The approval was used, which doesn't say that the action worked.
+  return result === "done" ? "Approved and done." : "This request was already used.";
 }
 
-interface Props {
+// The person's own web login, in the session where agents leave their requests.
+async function getApprover(): Promise<TalvyContext> {
+  const ctx = await getTalvyContext({ headers: await headers() });
+  if (ctx === null) redirect("/login");
+  return { ...ctx, sessionId: MCP_SESSION_ID };
+}
+
+interface ApprovalProps {
   params: Promise<{ id: string }>;
   searchParams: Promise<{ result?: string }>;
 }
 
-export default async function ApprovalPage({ params, searchParams }: Props) {
+async function Approval({ params, searchParams }: ApprovalProps) {
   const { id } = await params;
   const { result } = await searchParams;
-  const ctx = await getApprovalContext();
-  if (ctx === null) redirect("/login");
-  const pending = await talvyRuntime.store.getConfirmation(ctx, id);
-  if (pending === null) notFound();
+  const request = await talvyRuntime.store.getConfirmation(await getApprover(), id);
+  if (request === null) notFound();
 
   async function approve() {
     "use server";
-    const actionCtx = await getApprovalContext();
-    if (actionCtx === null) redirect("/login");
+    const approver = await getApprover();
     let outcome = "done";
     try {
-      const { status } = await talvyRuntime.confirmAction(actionCtx, id);
+      const { status } = await talvyRuntime.confirmAction(approver, id);
       if (status === "guard_rejected") outcome = "GUARD";
     } catch (error) {
       if (!isTalvyError(error)) throw error;
@@ -119,25 +199,26 @@ export default async function ApprovalPage({ params, searchParams }: Props) {
     redirect(`/approvals/${id}?result=${outcome}`);
   }
 
-  // "consumed" means that the approval was used, not that the action worked.
-  const used = pending.status === "consumed";
-  let message: string | null = null;
-  if (result === "done" && used) message = "Approved and done.";
-  else if (result !== undefined && result !== "done") message = PROBLEMS[result] ?? "Something went wrong. Check the record.";
-  else if (used) message = "This request was already used.";
-  else if (pending.expiresAt < Date.now()) message = "This request has expired. Ask your assistant to try again.";
-
+  const message = describeState(request, result);
   return (
     <form action={approve}>
-      <p>{pending.summary}</p>
+      <p>{request.summary}</p>
       {message === null ? <button>Approve</button> : <p role="status">{message}</p>}
     </form>
   );
 }
+
+// Next.js with `cacheComponents` only lets a page read the request inside Suspense.
+export default function ApprovalPage(props: ApprovalProps) {
+  return (
+    <Suspense>
+      <Approval {...props} />
+    </Suspense>
+  );
+}
 ```
 
-Tell the agent where to send people, in the action's `description`: `Needs approval: give the user the link https://app.example.com/approvals/{confirmationId}`.
-
+- The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
 - Approvals expire after 5 minutes. MCP users have to switch apps, so raise `confirmationTtlMs` in `createTalvyRuntime`, for example to `15 * 60_000`.
 - The approval is only as strong as the web login. An agent with a shell or a browser can approve its own request if it can sign in as the person, for example through a demo login. Tell the user when that's the case.
 - Don't rely on the Confirm button inside MCP Apps cards. A card in someone else's MCP host runs on another origin, where it has no session cookie and the RPC route refuses it.
@@ -147,7 +228,7 @@ Tell the agent where to send people, in the action's `description`: `Needs appro
 For a local server started by the client. It acts as one fixed user, so take the identity from the environment and refuse to start without it.
 
 ```ts
-// scripts/mcp-stdio.ts
+// scripts/mcp-stdio.mts
 import { startTalvyMcpStdio } from "@talvy/mcp";
 import { MCP_SESSION_ID } from "@/talvy/mcp-context";
 import { talvyRuntime } from "@/talvy/runtime";
@@ -164,6 +245,10 @@ await startTalvyMcpStdio({
 });
 ```
 
+```bash
+claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -- npx tsx scripts/mcp-stdio.mts
+```
+
 stdout carries the protocol. Log with `console.error`, or the client drops the connection.
 
 ## Discovery manifest
@@ -173,14 +258,12 @@ stdout carries the protocol. Log with `console.error`, or the client drops the c
 import { createTalvyWellKnownHandler } from "@talvy/next";
 import { talvyRuntime } from "@/talvy/runtime";
 
-const handler = createTalvyWellKnownHandler({
+export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
   name: "Acme Catalog",
   description: "Product catalog with supplier details",
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
-
-export const GET = () => handler();
 ```
 
 The manifest is public. It lists entity names, exposed fields, filters and actions, never rows. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
@@ -225,7 +308,7 @@ export function WebMcpTools() {
 ```
 
 - **Abort the `signal` in the cleanup.** React strict mode runs the effect again before the first registration ends, and a browser refuses a second tool with the same name. `dispose()` from the result comes too late for that. It is meant for pages without effects.
-- **Test it in a real browser, not with a stand-in for the API.** Start Chrome or Playwright's Chromium with `--enable-features=WebMCP`. Then `await document.modelContext.getTools()` lists the tools, and `document.modelContext.executeTool(tool, {})` runs one like an agent would.
+- **Test it in a real browser, not with a stand-in for the API.** In Chrome, turn on `chrome://flags/#enable-webmcp-testing`. Start Playwright's Chromium with `--enable-features=WebMCP`. Then `await document.modelContext.getTools()` lists the tools, and `document.modelContext.executeTool(tool, {})` runs one like an agent would.
 - Visitors only have it if the site takes part in Chrome's WebMCP origin trial. Tell the user that they need a token for their domain. Everywhere else the component does nothing, and the result says `supported: false`.
 - Talvy registers on `document.modelContext`, tested up to Chromium 161. The WebMCP draft is moving that to `window.toolManager`. If a newer browser reports `supported: false`, look for an update of `@talvy/client`.
 - When a call fails, the agent gets `{ isError: true, error: { code, message, hint } }`, so it can correct itself.

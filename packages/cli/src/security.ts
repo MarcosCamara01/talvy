@@ -1,3 +1,11 @@
+import {
+  describeReaders,
+  findKey,
+  findOwners,
+  followsCompositeKey,
+  readOwnerField,
+  type TableOwners,
+} from "./row-scope.js";
 import type {
   ExcludedColumn,
   IntrospectedColumn,
@@ -15,7 +23,9 @@ const CREDENTIAL_COLUMN_PATTERN =
 /** `emailVerified` or `passwordChangedAt` say something about a private value without holding it. */
 const COLUMN_ABOUT_A_VALUE_PATTERN = /_(?:at|on|date|count|expires|verified)$/;
 
-const OWNER_COLUMN_PATTERN = /^(tenant_?id|user_?id|owner_?id|org(?:anization)?_?id)$/i;
+/** Tables with codes that sign someone in. Their columns can have harmless names, such as `value`. */
+const SIGN_IN_TABLE_PATTERN =
+  /(?:^|_)(?:verifications?|password_resets?|magic_links?|otps?|one_time|two_factors?|passkeys?|authenticators?|device_codes?|api_?keys?|jwks)(?:_|$)/;
 
 export type ColumnRisk = "credential" | "sensitive";
 
@@ -55,126 +65,107 @@ export function classifyColumnRisk(
   }
 
   // `maxTokens: integer` counts LLM tokens. `token: text` is usually an invitation or a session.
-  const isNumeric = column.kind === "integer" || column.kind === "number";
+  const isNumeric = ["integer", "number", "bigint", "decimal"].includes(column.kind);
   const hasOtherMatch = names.some((name) =>
     SENSITIVE_COLUMN_PATTERN.test(name.replace(/token|hash/g, "")),
   );
   return isNumeric && !hasOtherMatch ? null : "sensitive";
 }
 
-export function isOwnerColumn(column: Pick<IntrospectedColumn, "name" | "sqlName">): boolean {
-  return OWNER_COLUMN_PATTERN.test(column.name) || OWNER_COLUMN_PATTERN.test(column.sqlName);
+function holdsSignInCodes({ exportName, sqlName, columns }: IntrospectedTable): boolean {
+  const names = [toSnakeCase(exportName), toSnakeCase(sqlName)];
+  // `sessions` can be yoga classes too. Those of a login expire.
+  const isLoginSession =
+    names.some((name) => /(?:^|_)sessions?$/.test(name)) && columns.some((column) => /^expires/i.test(column.name));
+  return isLoginSession || names.some((name) => SIGN_IN_TABLE_PATTERN.test(name));
 }
 
-export function classifyTableSecurity(
-  table: IntrospectedTable,
-): SecurityClassification {
+function explainMissingEntity(table: IntrospectedTable, key: IntrospectedColumn | null): string | null {
+  if (table.columns.length === 0) {
+    return "init can't read its columns";
+  }
+  if (key === null) {
+    return "it has no single key column";
+  }
+  if (findSensitiveMatch(key.name, key.sqlName) !== null) {
+    return `its key ${key.name} looks private`;
+  }
+  return key.kind === "opaque" ? `init can't read the type of its key ${key.name}` : null;
+}
+
+function classifyTable(table: IntrospectedTable, allOwners: TableOwners): SecurityClassification {
+  const owners = allOwners.get(table) ?? [];
+  const hiddenBecause = holdsSignInCodes(table)
+    ? "it holds codes that sign people in"
+    : table.orm === "drizzle" && followsCompositeKey(table, allOwners)
+      ? "the owner of its rows is behind a key of several columns"
+      : null;
+  if (hiddenBecause !== null) {
+    return { table: table.exportName, exposed: [], excluded: [], owners, notQueryable: hiddenBecause, warnings: [] };
+  }
+
   const exposed: string[] = [];
   const excluded: ExcludedColumn[] = [];
-  const scopeColumns: string[] = [];
-  const warnings: string[] = [];
-
+  const key = findKey(table);
   for (const column of table.columns) {
-    if (isOwnerColumn(column)) {
-      scopeColumns.push(column.name);
-    }
-
+    const ownerField = column === key ? null : readOwnerField(column);
     const sensitiveMatch = findSensitiveMatch(column.name, column.sqlName);
-    if (sensitiveMatch !== null) {
-      if (column.isPrimaryKey) {
-        exposed.push(column.name);
-        warnings.push(
-          `Primary key column "${column.name}" matches sensitive pattern "${sensitiveMatch}" and remains exposed as the entity key; consider using a non-sensitive surrogate key.`,
-        );
-      } else {
-        excluded.push({
-          column: column.name,
-          reason: `Matches sensitive pattern "${sensitiveMatch}"`,
-        });
-      }
-      continue;
+    const reason =
+      sensitiveMatch !== null
+        ? `matches the sensitive pattern "${sensitiveMatch}"`
+        : ownerField !== null
+          ? `owner, compared with ctx.${ownerField} in scope`
+          : column.kind === "opaque"
+            ? "entities can only hold text, numbers and booleans"
+            : null;
+    if (reason === null) {
+      exposed.push(column.name);
+    } else {
+      excluded.push({ column: column.name, reason });
     }
-
-    exposed.push(column.name);
-  }
-
-  if (exposed.length === 0 && table.columns.length > 0) {
-    const fallbackColumn = table.columns[0];
-    if (fallbackColumn !== undefined) {
-      exposed.push(fallbackColumn.name);
-      const excludedIndex = excluded.findIndex(
-        (item) => item.column === fallbackColumn.name,
-      );
-      if (excludedIndex >= 0) {
-        excluded.splice(excludedIndex, 1);
-      }
-      warnings.push(
-        `All columns matched sensitive patterns; keeping "${fallbackColumn.name}" exposed as a fallback key. Replace with a non-sensitive identifier before deploying.`,
-      );
-    }
-  }
-
-  if (table.hasHiddenColumns === true) {
-    warnings.push(
-      `"${table.exportName}" has columns in code that init cannot follow. Check them for owners and private data.`,
-    );
   }
 
   return {
     table: table.exportName,
     exposed,
     excluded,
-    needsScopeTodo: scopeColumns.length > 0,
-    scopeColumns,
-    warnings,
+    owners,
+    notQueryable: explainMissingEntity(table, key),
+    warnings:
+      table.hasHiddenColumns === true
+        ? [`${table.exportName} has columns in code that init can't follow. Check them for owners and private data.`]
+        : [],
   };
 }
 
-export function formatSecurityReport(
-  classifications: readonly SecurityClassification[],
-): string {
-  const lines: string[] = [];
-  lines.push("Talvy Security Review");
-  lines.push("=====================");
+/** Decides what `talvy init` shows of each table. It takes all of them, because one can hold the owners of another. */
+export function classifyTables(tables: readonly IntrospectedTable[]): readonly SecurityClassification[] {
+  const owners = findOwners(tables);
+  return tables.map((table) => classifyTable(table, owners));
+}
 
-  if (classifications.length === 0) {
-    lines.push("No schema tables were introspected.");
-    return lines.join("\n");
+/** Lists what agents would read, what stays out of their reach and who can read which rows. */
+export function formatSecurityReport(classifications: readonly SecurityClassification[]): string {
+  const entities = classifications.filter((item) => item.notQueryable === null);
+  const others = classifications.filter((item) => item.notQueryable !== null);
+  const lines = ["Security review", "==============="];
+
+  for (const { table, exposed, excluded, owners } of entities) {
+    lines.push("", table, `  Agents can read: ${exposed.join(", ")}`);
+    if (excluded.length > 0) {
+      lines.push(`  Left out (${excluded.length}):`);
+      lines.push(...excluded.map(({ column, reason }) => `    ${column}: ${reason}`));
+    }
+    lines.push(`  ${describeReaders(owners)}`);
+  }
+  if (others.length > 0) {
+    lines.push("", `Without an entity (${others.length}):`);
+    lines.push(...others.map(({ table, notQueryable }) => `  ${table}: ${notQueryable ?? ""}`));
   }
 
-  for (const item of classifications) {
-    lines.push("");
-    lines.push(`Entity: ${item.table}`);
-    lines.push(
-      `  Exposed columns (${item.exposed.length}): ${item.exposed.length > 0 ? item.exposed.join(", ") : "(none)"}`,
-    );
-
-    if (item.excluded.length > 0) {
-      lines.push(`  Auto-excluded sensitive columns (${item.excluded.length}):`);
-      for (const excluded of item.excluded) {
-        lines.push(`    - ${excluded.column}: ${excluded.reason}`);
-      }
-    } else {
-      lines.push("  Auto-excluded sensitive columns (0): none");
-    }
-
-    if (item.warnings.length > 0) {
-      lines.push("  Warnings:");
-      for (const warning of item.warnings) {
-        lines.push(`    ! ${warning}`);
-      }
-    }
-
-    if (item.needsScopeTodo) {
-      lines.push(
-        `  TODO (Row-level scope): Detected scope column(s) [${item.scopeColumns.join(", ")}]. Enforce tenant/user isolation in scope(ctx, table) before deploying.`,
-      );
-    } else {
-      lines.push(
-        "  TODO (Row-level scope): Verify whether this entity requires tenant/user scoping in scope(ctx, table).",
-      );
-    }
+  const warnings = classifications.flatMap((item) => item.warnings);
+  if (warnings.length > 0) {
+    lines.push("", ...warnings.map((warning) => `! ${warning}`));
   }
-
   return lines.join("\n");
 }

@@ -33,7 +33,15 @@ function estimateValueChars(column: IntrospectedColumn): number {
     case "integer":
       return /(?:_at|At)$/.test(column.name) ? 13 : /(?:cents|Cents|amount|Amount)$/.test(column.name) ? 5 : 2;
     case "number":
+    case "bigint":
+    case "decimal":
       return 4;
+    case "timestamp":
+      return 26;
+    case "uuid":
+      return 38;
+    case "label":
+    case "opaque":
     case "string":
       return (TEXT_LENGTHS.find(([pattern]) => pattern.test(column.name))?.[1] ?? DEFAULT_TEXT_LENGTH) + 2;
     default: {

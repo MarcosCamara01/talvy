@@ -25,7 +25,7 @@ It gives a score from 0 to 100 and says what to fix first. It finds exposed cred
 ## Scope
 
 - [ ] Every entity on a tenant or user table has a `scope`, and none compares with an optional claim. A condition that is always true, for a role that may read everything, checks the role first.
-- [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column.
+- [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column, as a relation of the record that owns it.
 - [ ] Every `where` inside `execute` repeats the tenant condition.
 - [ ] Entities that only some roles may read have `authorizeRead: (ctx) => ctx.roles.includes("admin")`. Without it, everyone in the tenant can read them.
 - [ ] Tables that are public on purpose have a comment that says so.
@@ -51,7 +51,7 @@ It gives a score from 0 to 100 and says what to fix first. It finds exposed cred
 Adapt the ids and entity names to the seed data. The script stages and approves an action, so point it at a development database.
 
 ```ts
-// scripts/check-talvy.ts
+// scripts/check-talvy.mts
 import assert from "node:assert/strict";
 import { isTalvyError, type TalvyContext, type TalvyErrorCode } from "@talvy/core";
 import { talvyRuntime } from "@/talvy/runtime";
@@ -94,6 +94,6 @@ console.log("All checks passed");
 process.exit(0);
 ```
 
-Run it with `npx tsx scripts/check-talvy.ts`. If the app imports `server-only`, use `npx tsx --conditions=react-server scripts/check-talvy.ts`.
+Run it with `npx tsx scripts/check-talvy.mts`. If the app imports `server-only`, use `npx tsx --conditions=react-server scripts/check-talvy.mts`.
 
 The script can't see a relation without a scope. To test one, insert a child row that belongs to `org_b` but points to a product of `org_a`. Neither the eager join nor `talvyRuntime.expand(alice, "products", { ids: [id], relations: ["reviews"] })` may return it.

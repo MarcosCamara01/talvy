@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -19,6 +19,7 @@ export interface PackageManifest {
   readonly exports: Readonly<Record<string, { readonly types: string; readonly default: string }>>;
   readonly dependencies?: Readonly<Record<string, string>>;
   readonly peerDependencies?: Readonly<Record<string, string>>;
+  readonly peerDependenciesMeta?: Readonly<Record<string, { readonly optional?: boolean }>>;
 }
 
 export function readManifest(packageDir: string): PackageManifest {
@@ -71,4 +72,32 @@ export function findMissingExports(namesByEntry: ReadonlyMap<string, ReadonlySet
     );
     return [...names].filter((name) => !exported.has(name)).map((name) => `${name} from ${entry}`);
   });
+}
+
+/** `create-next-app` makes CommonJS projects. There, tsx refuses top-level await in a .ts file and accepts it in .mts. */
+export const SCRIPT_WITHOUT_AWAIT = /\bscripts\/[\w-]+\.ts\b/;
+
+export interface DocumentLink {
+  readonly from: string;
+  readonly link: string;
+  readonly target: string;
+  readonly isBroken: boolean;
+}
+
+/** The links between Markdown files, which are keyed by their path. One to a missing file or heading is broken. */
+export function readLinks(files: Readonly<Record<string, string>>): readonly DocumentLink[] {
+  const withoutCode = (markdown: string) => markdown.replace(/^```[\s\S]*?^```/gm, "");
+  const anchorsOf = (markdown: string) =>
+    [...withoutCode(markdown).matchAll(/^#+ (.+)$/gm)].map(([, title = ""]) =>
+      title.toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s/g, "-"),
+    );
+
+  return Object.entries(files).flatMap(([from, markdown]) =>
+    [...withoutCode(markdown).matchAll(/\]\((?!https?:)([^)#]*)(?:#([^)]*))?\)/g)].map(([link, path = "", anchor]) => {
+      const target = path === "" ? from : join(dirname(from), path);
+      const content = files[target];
+      const isBroken = content === undefined || (anchor !== undefined && !anchorsOf(content).includes(anchor));
+      return { from, link, target, isBroken };
+    }),
+  );
 }

@@ -14,7 +14,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { talvyToAiTools } from "../src/index.js";
 
@@ -208,7 +208,7 @@ async function createFixture() {
     store,
   });
 
-  return { db, runtime };
+  return { client, db, runtime };
 }
 
 const zeroUsage = {
@@ -379,6 +379,41 @@ describe("talvyToAiTools", () => {
         code: "UNKNOWN_REF",
       },
     });
+  });
+
+  it("doesn't let the model read a database error, and prints it on the server", async () => {
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { runtime, client } = await createFixture();
+    await client.execute("DROP TABLE products");
+    const model = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [{ type: "tool-call", toolCallId: "call_1", toolName: "products_select", input: "{}" }],
+          finishReason: { unified: "tool-calls", raw: "tool_calls" },
+          usage: zeroUsage,
+          warnings: [],
+        },
+        {
+          content: [{ type: "text", text: "The catalog doesn't answer." }],
+          finishReason: { unified: "stop", raw: "stop" },
+          usage: zeroUsage,
+          warnings: [],
+        },
+      ],
+    });
+
+    await generateText({
+      model,
+      prompt: "List my products.",
+      tools: talvyToAiTools({ runtime, ctx: adminCtx }),
+      stopWhen: stepCountIs(2),
+    });
+
+    const secondPrompt = JSON.stringify(model.doGenerateCalls[1]?.prompt);
+    expect(secondPrompt).toContain("INTERNAL_ERROR");
+    expect(secondPrompt).not.toMatch(/tenant_acme|tenant_id|no such table/);
+    expect(print).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringMatching(/products/) }));
+    print.mockRestore();
   });
 
   it("integrates directly with AI SDK generateText and executes tool calls end-to-end", async () => {

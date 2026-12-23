@@ -111,7 +111,8 @@ Set `"type": "module"` in `package.json` and run it with `npx tsx src/example.ts
 | `defineEntity` | An entity on your own `adapter`, for data that isn't in Drizzle or Prisma |
 | `createDiscoveryManifest` | The public description of a runtime. It has no rows and no private columns |
 | `TalvyError`, `isTalvyError` | Errors with a stable `code`, a `message` and often a `hint` |
+| `toPublicError` | For handlers of your own. Hides an unexpected error from the caller and prints it on the server |
 
 `@talvy/core/client` has the parts that are safe in a browser, such as the card types and `isActionAvailable`.
 
-ESM only. Needs Node 22.12 or later and Zod 4. For the full guide, run `npx @talvy/cli skill print`.
+ESM only. Needs Node 22.12 or later and Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print`.

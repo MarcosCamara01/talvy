@@ -28,23 +28,23 @@ Any task that touches entities also needs [references/databases.md](references/d
 
 ## Workflow
 
-1. **Look first.** Find the ORM and driver, the schema file, how the app identifies the signed-in user and their tenant, and how migrations run. `npx @talvy/cli init --dry-run` lists sensitive and scope columns, and `npx @talvy/cli audit` finds API routes that already return private ones.
+1. **Look first.** Find the ORM and driver, the schema file, how the app identifies the signed-in user and their tenant, and how migrations run. `npx @talvy/cli init --dry-run` lists the columns it would hide and who could read each table. `npx @talvy/cli audit` finds API routes that already return private columns.
 2. **Decide what is exposed.** For each table, write down the fields, the scope column, the relations, and the actions with their risk. If you can't tell whether a field is private, leave it out and tell the user.
 3. **Write the core:** context, entities, runtime (below).
 4. **Create the session tables.** Nothing works without them, and only `references/databases.md` has the recipe for each ORM.
 5. **Wire the channels** from the table above.
 6. **Prove it.** Run `tsc --noEmit`, the build and `npx @talvy/cli audit`, then the leak and approval checks in the security checklist. Neither the compiler nor the audit runs a query, so they can't prove the scoping. Test with more than 20 rows and with rows of a second tenant, because the limits and the leaks don't show in a small demo database.
 
-`init` without `--dry-run` writes starter files. Treat them as a draft with four things to finish:
+In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the schema. It writes entities with their scopes, the runtime and the context. In Next.js you also get the RPC route, the MCP route with its approval page, and a card. Files that exist stay as they are. Four things are left to you:
 
-- When the scope column isn't called `tenantId`, `userId` or `ownerId`, it writes `scope: () => undefined`. Talvy denies those reads until you return a condition.
-- For Drizzle on Postgres or MySQL it writes adapters that only throw `TODO`. Use the real adapters below.
-- It types timestamps as `z.string()` and Prisma decimals as `z.number()`. Those rows fail validation when read.
-- It makes an entity of every table and exposes the scope column. Remove what the user didn't ask for.
+- **Who is calling.** `getTalvyContext` returns `null` until you read the session. `getMcpContext` reuses it, and agents don't send cookies, so it needs a token before the app goes online.
+- **What is exposed.** It hides columns by their names and makes an entity of every table with a key, except those of a sign-in library. Read each `expose`, and delete the entities and routes the user didn't ask for.
+- **Who can read it.** It finds owners by names such as `orgId` and `userId`, and through required foreign keys. A table without an owner gets no `scope`. The output names those tables.
+- **What can change.** It writes no actions.
 
 ## Packages
 
-Every integration needs `@talvy/core`, `zod` 4 and one adapter: `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath.
+Every integration needs `@talvy/core`, `zod` 4.5 or later and one adapter: `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath.
 
 | Channel | Packages |
 | --- | --- |
@@ -240,4 +240,4 @@ These are the questions the type definitions don't answer. All of it was checked
 - **`rows` in action callbacks only hold exposed fields and eager relations.** To use a private column, read it through `tx` inside `execute`.
 - **Every action needs `params`,** even an empty `params: {}`. Models see the parameter names but not their types, so put the allowed values in `description`.
 - **Changing an exposed field between staging and approval cancels the approval** with `CONFIRMATION_INVALID`. Don't expose values that change on every read, such as `lastViewedAt`.
-- **Public errors hide the cause.** In a script, call `talvyRuntime.query(ctx, "products")` and print `error.details`.
+- **A 500 tells the caller nothing.** The server prints the cause, so read its log first.

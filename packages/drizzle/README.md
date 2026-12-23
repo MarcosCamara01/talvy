@@ -98,4 +98,4 @@ Exposed fields must be strings, numbers, booleans or enums once Zod has parsed t
 
 On SQLite, use `@libsql/client`. The transactions of `better-sqlite3` are synchronous, so every action fails there.
 
-ESM only. Needs Node 22.12 or later, Zod 4 and Drizzle ORM 0.40 or later. For the full guide, run `npx @talvy/cli skill print references/databases.md`.
+ESM only. Needs Node 22.12 or later, Zod 4.5 or later and Drizzle ORM 0.40 or later. For the full guide, run `npx @talvy/cli skill print references/databases.md`.

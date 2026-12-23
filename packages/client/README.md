@@ -65,4 +65,4 @@ console.log(supported, registeredTools);
 | `@talvy/client/protocol` | Zod schemas of every request and response |
 | `@talvy/client/webmcp` | `registerTalvyWebMcp` without the element |
 
-ESM only. For the full guide, run `npx @talvy/cli skill print references/web-components.md`.
+ESM only. Needs Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print references/web-components.md`.

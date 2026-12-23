@@ -326,4 +326,4 @@ export function ConversationProvider({ id, children }: { id: string; children: R
 
 ## Build settings
 
-Drivers with native or WASM files must stay out of the bundle. Add the one the app uses to `serverExternalPackages` in `next.config.ts`, for example `["@libsql/client"]` or `["@electric-sql/pglite"]`. The `@talvy/*` packages need no configuration.
+Drivers with native or WASM files must stay out of the bundle. Next.js already does that for `@libsql/client`, `pg` and `@prisma/client`. PGlite needs `serverExternalPackages: ["@electric-sql/pglite"]` in `next.config.ts`. The `@talvy/*` packages need no configuration.

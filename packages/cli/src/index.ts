@@ -10,5 +10,6 @@ export * from "./generate.js";
 export * from "./introspect.js";
 export * from "./introspect-drizzle.js";
 export * from "./introspect-prisma.js";
+export * from "./row-scope.js";
 export * from "./security.js";
 export * from "./types.js";

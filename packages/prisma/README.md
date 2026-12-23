@@ -6,6 +6,8 @@ Turns Prisma models into [Talvy](https://www.npmjs.com/package/@talvy/core) enti
 npm install @talvy/core @talvy/prisma zod
 ```
 
+It works with Prisma 6 and 7. Prisma 8 has a different client and isn't supported yet.
+
 Append Talvy's six session models to your schema, then migrate. On MySQL, use `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`.
 
 ```bash
@@ -58,10 +60,10 @@ export const talvyRuntime = createTalvyRuntime({
 
 - `expose` is an allowlist and becomes the `select` of every query.
 - A `scope` has to return a condition for every caller. Prisma ignores a field set to `undefined`, so Talvy denies the read when it finds one.
-- In an action's `execute`, `tx` is Prisma's transaction client. Nothing scopes it for you, so repeat the tenant condition in every `where`.
+- Write actions with `definePrismaAction(prisma, { … })`. It is `defineAction` from `@talvy/core` with a typed `tx`, Prisma's transaction client. Nothing scopes `tx` for you, so repeat the tenant condition in every `where`.
 - `contains` is case-sensitive on PostgreSQL unless you set `containsMode: "insensitive"`. SQLite and MySQL reject that option.
 - An eager relation without a `scope` must have the name of the Prisma relation field.
 
 The package doesn't depend on `@prisma/client`. It only calls the client you pass in.
 
-ESM only. Needs Node 22.12 or later and Zod 4. For the full guide, run `npx @talvy/cli skill print references/databases.md`.
+ESM only. Needs Node 22.12 or later and Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print references/databases.md`.

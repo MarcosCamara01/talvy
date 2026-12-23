@@ -1,1012 +1,725 @@
-import { dirname, relative, resolve } from "node:path";
+import { posix } from "node:path";
+import type { DatabaseExport } from "./database.js";
+import { findKey, listOwnerTables, renderScope, toScopeName, toVariableName } from "./row-scope.js";
 import type {
-  DetectedStack,
+  DetectedFramework,
   GeneratedFile,
   IntrospectedColumn,
-  IntrospectedColumnKind,
-  IntrospectedOrm,
+  IntrospectedDialect,
   IntrospectedRelation,
   IntrospectedTable,
   SecurityClassification,
 } from "./types.js";
 
 export interface PlanInitFilesInput {
-  readonly rootDir: string;
-  readonly stack: DetectedStack;
+  readonly framework: DetectedFramework;
+  /** The name that MCP clients see. */
+  readonly appName: string;
+  /** The folder of the source code: `src/`, or nothing for the root. */
+  readonly sourceFolder: string;
+  /** Whether relative imports have to end in `.js`. */
+  readonly importExtensions: boolean;
+  readonly database: DatabaseExport;
+  /** Tables of one app and one database. */
   readonly tables: readonly IntrospectedTable[];
   readonly classifications: readonly SecurityClassification[];
 }
 
-function toIdentifierBase(name: string): string {
-  const cleaned = name.replace(/[^A-Za-z0-9_]/g, "_");
-  if (cleaned.length === 0) {
-    return "entity";
-  }
-  const first = cleaned.slice(0, 1);
-  const normalized = `${first.toLowerCase()}${cleaned.slice(1)}`;
-  return /^[0-9]/.test(normalized) ? `_${normalized}` : normalized;
+interface Adapter {
+  readonly module: string;
+  readonly createEntity: string;
+  readonly createStore: string;
+  /** What the generated code calls the database. */
+  readonly client: "db" | "prisma";
+  /** The session tables that drizzle-kit finds in the schema. Prisma has its own models for them. */
+  readonly sessionTables: readonly string[];
+}
+
+const listSessionTables = (prefix: string): readonly string[] =>
+  ["Confirmations", "LedgerEntries", "Refs", "Sessions", "UiEvents", "UiState"].map((name) => `${prefix}${name}`);
+
+const ADAPTERS: Readonly<Record<IntrospectedDialect, Adapter>> = {
+  sqlite: {
+    module: "@talvy/drizzle",
+    createEntity: "drizzleEntity",
+    createStore: "createDrizzleSessionStore",
+    client: "db",
+    sessionTables: listSessionTables("talvy"),
+  },
+  postgresql: {
+    module: "@talvy/drizzle/pg",
+    createEntity: "createDrizzlePgEntity",
+    createStore: "createDrizzlePgSessionStore",
+    client: "db",
+    sessionTables: listSessionTables("talvyPg"),
+  },
+  mysql: {
+    module: "@talvy/drizzle/mysql",
+    createEntity: "createDrizzleMysqlEntity",
+    createStore: "createDrizzleMysqlSessionStore",
+    client: "db",
+    sessionTables: listSessionTables("talvyMysql"),
+  },
+  prisma: {
+    module: "@talvy/prisma",
+    createEntity: "createPrismaEntity",
+    createStore: "createPrismaSessionStore",
+    client: "prisma",
+    sessionTables: [],
+  },
+};
+
+/** A table with what agents may see of it. */
+interface ShownTable {
+  readonly table: IntrospectedTable;
+  readonly review: SecurityClassification;
+  readonly columns: readonly IntrospectedColumn[];
+}
+
+interface ShownRelation {
+  readonly relation: IntrospectedRelation;
+  readonly target: ShownTable;
 }
 
 function toEntityName(table: IntrospectedTable): string {
-  if (table.orm === "prisma") {
-    return toIdentifierBase(table.exportName);
-  }
-  return table.exportName;
+  return toVariableName(table).replace(/^[^A-Za-z]+|\W/g, "");
 }
 
-function toZodScalarExpression(kind: IntrospectedColumnKind, nullable: boolean): string {
-  let expr: string;
-  switch (kind) {
-    case "string":
-      expr = "z.string()";
-      break;
-    case "integer":
-      expr = "z.number().int()";
-      break;
-    case "number":
-      expr = "z.number()";
-      break;
-    case "boolean":
-      expr = "z.boolean()";
-      break;
-    default: {
-      const _exhaustive: never = kind;
-      expr = _exhaustive;
+const quote = (value: string): string => JSON.stringify(value);
+
+const renderKey = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : quote(name));
+
+const renderList = (values: readonly string[]): string => `[${values.map(quote).join(", ")}]`;
+
+/** Names that every query uses for something else. */
+const RESERVED_PARAMETERS: ReadonlySet<string> = new Set(["orderBy", "limit", "offset", "aggregate"]);
+
+type FilterName = "eq" | "contains" | "gte" | "lte";
+
+function listFilters(column: IntrospectedColumn, isKey: boolean): readonly FilterName[] {
+  const isReference = isKey || column.references !== undefined;
+  const listOperators = (): readonly FilterName[] => {
+    switch (column.kind) {
+      case "string":
+        return column.values === undefined && !isReference ? ["eq", "contains"] : ["eq"];
+      case "integer":
+      case "number":
+      case "bigint":
+      case "decimal":
+        return isReference ? ["eq"] : ["eq", "gte", "lte"];
+      case "uuid":
+      case "boolean":
+        return ["eq"];
+      case "timestamp":
+      case "label":
+      case "opaque":
+        return [];
+      default: {
+        const _exhaustive: never = column.kind;
+        return _exhaustive;
+      }
     }
-  }
-  return nullable ? `${expr}.nullable()` : expr;
+  };
+  return listOperators().filter((operator) => operator !== "eq" || !RESERVED_PARAMETERS.has(column.name));
 }
 
-function quoteString(value: string): string {
-  return JSON.stringify(value);
-}
-
-function formatStringArray(values: readonly string[]): string {
-  return `[${values.map((v) => quoteString(v)).join(", ")}]`;
-}
-
-function computeRelativeImportSpecifier(
-  fromFileAbs: string,
-  targetFileAbs: string,
-): string {
-  const rel = relative(dirname(fromFileAbs), targetFileAbs).replaceAll("\\", "/");
-  const withoutTsExt = rel.replace(/\.tsx?$/i, ".js");
-  if (withoutTsExt.startsWith(".") || withoutTsExt.startsWith("/")) {
-    return withoutTsExt;
-  }
-  return `./${withoutTsExt}`;
-}
-
-function buildClassificationMap(
-  classifications: readonly SecurityClassification[],
-): ReadonlyMap<string, SecurityClassification> {
-  const map = new Map<string, SecurityClassification>();
-  for (const item of classifications) {
-    map.set(item.table, item);
-  }
-  return map;
-}
-
-function resolveValidRelations(
-  table: IntrospectedTable,
-  tableByExportName: ReadonlyMap<string, IntrospectedTable>,
-  classificationMap: ReadonlyMap<string, SecurityClassification>,
-): ReadonlyArray<{
-  readonly relation: IntrospectedRelation;
-  readonly targetTable: IntrospectedTable;
-  readonly targetExposed: readonly string[];
-}> {
-  const valid: Array<{
-    readonly relation: IntrospectedRelation;
-    readonly targetTable: IntrospectedTable;
-    readonly targetExposed: readonly string[];
-  }> = [];
-
-  for (const relation of table.relations) {
-    const targetTable = tableByExportName.get(relation.targetTable);
-    if (targetTable === undefined) {
-      continue;
+function renderZodType(column: IntrospectedColumn): string {
+  const renderType = (): string => {
+    switch (column.kind) {
+      case "string":
+        return column.values === undefined ? "z.string()" : `z.enum(${renderList(column.values)})`;
+      case "label":
+      case "opaque":
+        return "z.string()";
+      case "uuid":
+        return "z.guid()";
+      case "integer":
+        return "z.number().int()";
+      case "number":
+        return "z.number()";
+      case "bigint":
+        return "z.coerce.number().int()";
+      case "decimal":
+        return "z.coerce.number()";
+      case "boolean":
+        return "z.boolean()";
+      case "timestamp":
+        return "isoDate";
+      default: {
+        const _exhaustive: never = column.kind;
+        return _exhaustive;
+      }
     }
-    const targetClassification = classificationMap.get(targetTable.exportName);
-    const targetExposed = targetClassification?.exposed ?? [];
-    if (targetExposed.length === 0) {
-      continue;
-    }
-    valid.push({ relation, targetTable, targetExposed });
-  }
-
-  return valid;
+  };
+  return column.nullable ? `${renderType()}.nullable()` : renderType();
 }
 
-function buildBaseSchemaBlock(
-  varPrefix: string,
-  columns: readonly IntrospectedColumn[],
-): string {
-  const fields = columns
-    .map(
-      (col) =>
-        `  ${col.name}: ${toZodScalarExpression(col.kind, col.nullable)},`,
-    )
-    .join("\n");
-  return `const ${varPrefix}BaseSchema = z.object({\n${fields}\n});`;
+interface ImportLine {
+  readonly module: string;
+  readonly names?: readonly string[];
+  readonly defaultName?: string;
 }
 
-function buildExtendedSchemaBlock(
-  varPrefix: string,
-  validRelations: ReadonlyArray<{
-    readonly relation: IntrospectedRelation;
-    readonly targetTable: IntrospectedTable;
-  }>,
-): string {
-  if (validRelations.length === 0) {
-    return `const ${varPrefix}Schema = ${varPrefix}BaseSchema;`;
-  }
-
-  const relationFields = validRelations
-    .map(({ relation, targetTable }) => {
-      const targetPrefix = toIdentifierBase(targetTable.exportName);
-      const schemaRef =
-        relation.cardinality === "many"
-          ? `z.array(${targetPrefix}BaseSchema)`
-          : `${targetPrefix}BaseSchema.nullable()`;
-      return `  ${relation.name}: ${schemaRef},`;
-    })
-    .join("\n");
-
-  return `const ${varPrefix}Schema = ${varPrefix}BaseSchema.extend({\n${relationFields}\n});`;
-}
-
-function buildScopeCommentLines(
-  classification: SecurityClassification | undefined,
-  indent: string,
-  orm: IntrospectedOrm,
-): readonly string[] {
-  if (classification !== undefined && classification.scopeColumns.length > 0) {
-    const primaryScopeCol = classification.scopeColumns[0] ?? "tenantId";
-    const ctxField = primaryScopeCol.toLowerCase().includes("user")
-      ? "userId"
-      : "tenantId";
-    const example =
-      orm === "prisma"
-        ? `(ctx) => ({ ${primaryScopeCol}: ctx.${ctxField} })`
-        : `(ctx, table) => eq(table.${primaryScopeCol}, ctx.${ctxField})`;
-    return [
-      `${indent}// TODO: enforce tenant/user scope(ctx, table) for detected scope column(s): ${classification.scopeColumns.join(", ")}`,
-      `${indent}// Example: scope: ${example},`,
-    ];
-  }
-  return [
-    `${indent}// TODO: enforce tenant/user scope(ctx, table) if this table stores scoped records`,
-  ];
-}
-
-/** Emits a scope that denies every read when a table has an owner column this generator cannot map to the context. */
-function buildUnmappedScopeLines(
-  classification: SecurityClassification | undefined,
-  indent: string,
-  orm: IntrospectedOrm,
-): readonly string[] {
-  const comments = buildScopeCommentLines(classification, indent, orm);
-  return classification === undefined || classification.scopeColumns.length === 0
-    ? comments
-    : [
-        ...comments,
-        `${indent}// Until it returns a condition, Talvy denies every read.`,
-        `${indent}scope: () => undefined,`,
+function renderImports(imports: readonly ImportLine[]): string {
+  const modules = [...new Set(imports.map((item) => item.module))];
+  return modules
+    .map((module) => {
+      const lines = imports.filter((item) => item.module === module);
+      const names = [...new Set(lines.flatMap((item) => item.names ?? []))].sort();
+      const parts = [
+        ...lines.flatMap((item) => item.defaultName ?? []),
+        ...(names.length === 0 ? [] : [`{ ${names.join(", ")} }`]),
       ];
+      const isTypeOnly = names.length > 0 && names.every((name) => name.startsWith("type "));
+      return parts.length === 0
+        ? ""
+        : isTypeOnly
+          ? `import type { ${names.map((name) => name.slice("type ".length)).join(", ")} } from ${quote(module)};\n`
+          : `import ${parts.join(", ")} from ${quote(module)};\n`;
+    })
+    .join("");
 }
 
-function buildDrizzleScopeExpression(
-  classification: SecurityClassification | undefined,
-  tableVar: string,
-): { readonly expr: string; readonly usesAnd: boolean; readonly usesEq: boolean } {
-  const cols = classification?.scopeColumns ?? [];
-  const predicates: string[] = [];
-  for (const col of cols) {
-    const normalized = col.toLowerCase();
-    if (normalized === "tenantid" || normalized === "tenant_id") {
-      predicates.push(`eq(${tableVar}.${col}, ctx.tenantId)`);
-    } else if (
-      normalized === "userid" ||
-      normalized === "user_id" ||
-      normalized === "ownerid" ||
-      normalized === "owner_id"
-    ) {
-      predicates.push(`eq(${tableVar}.${col}, ctx.userId)`);
-    }
-  }
-  if (predicates.length === 0) {
-    return { expr: "undefined", usesAnd: false, usesEq: false };
-  }
-  if (predicates.length === 1 && predicates[0] !== undefined) {
-    return { expr: predicates[0], usesAnd: false, usesEq: true };
-  }
-  return { expr: `and(${predicates.join(", ")})`, usesAnd: true, usesEq: true };
+function createImportPath(importExtensions: boolean): (from: string, to: string) => string {
+  return (from, to) => {
+    const path = posix.relative(posix.dirname(from), to);
+    const target = importExtensions
+      ? path.replace(/\.([cm]?)tsx?$/, ".$1js")
+      : path.replace(/\.[cm]?[jt]sx?$/, "").replace(/(^|\/)index$/, "");
+    return target.startsWith(".") ? target : `./${target}`;
+  };
 }
 
-function generateDrizzleSqliteEntitiesFile(
-  rootDir: string,
-  tables: readonly IntrospectedTable[],
-  classificationMap: ReadonlyMap<string, SecurityClassification>,
-): string {
-  const entitiesFileAbs = resolve(rootDir, "src/talvy/entities.ts");
-  const importsByFile = new Map<string, string[]>();
-
-  for (const table of tables) {
-    const targetAbs = resolve(rootDir, table.sourceFile);
-    const specifier = computeRelativeImportSpecifier(entitiesFileAbs, targetAbs);
-    const existing = importsByFile.get(specifier);
-    if (existing !== undefined) {
-      existing.push(table.exportName);
-    } else {
-      importsByFile.set(specifier, [table.exportName]);
-    }
-  }
-
-  const tableByExportName = new Map<string, IntrospectedTable>();
-  for (const table of tables) {
-    tableByExportName.set(table.exportName, table);
-  }
-
-  let needsAnd = false;
-  let needsEq = false;
-  for (const table of tables) {
-    const scopeInfo = buildDrizzleScopeExpression(
-      classificationMap.get(table.exportName),
-      "table",
-    );
-    if (scopeInfo.usesAnd) needsAnd = true;
-    if (scopeInfo.usesEq) needsEq = true;
-  }
-
-  const lines: string[] = [];
-  lines.push('import { drizzleEntity, type DrizzleSqliteDb } from "@talvy/drizzle";');
-  const drizzleOrmImports: string[] = [];
-  if (needsAnd) drizzleOrmImports.push("and");
-  if (needsEq) drizzleOrmImports.push("eq");
-  if (drizzleOrmImports.length > 0) {
-    lines.push(`import { ${drizzleOrmImports.join(", ")} } from "drizzle-orm";`);
-  }
-  lines.push('import { z } from "zod";');
-
-  for (const [specifier, names] of importsByFile.entries()) {
-    const sortedNames = [...new Set(names)].sort();
-    lines.push(`import { ${sortedNames.join(", ")} } from ${quoteString(specifier)};`);
-  }
-
-  lines.push("");
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    lines.push(buildBaseSchemaBlock(varPrefix, table.columns));
-    lines.push("");
-  }
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-    lines.push(buildExtendedSchemaBlock(varPrefix, validRelations));
-    lines.push("");
-  }
-
-  lines.push("export function createTalvyEntities(db: DrizzleSqliteDb) {");
-
-  const entityVars: string[] = [];
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const entityVar = `${varPrefix}Entity`;
-    entityVars.push(entityVar);
-
-    const classification = classificationMap.get(table.exportName);
-    const exposed = classification?.exposed ?? table.columns.map((c) => c.name);
-    const pkCol = table.columns.find((c) => c.isPrimaryKey);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-
-    lines.push(`  const ${entityVar} = drizzleEntity({`);
-    lines.push(`    name: ${quoteString(toEntityName(table))},`);
-    lines.push("    db,");
-    lines.push(`    table: ${table.exportName},`);
-    lines.push(`    schema: ${varPrefix}Schema,`);
-    if (pkCol !== undefined && pkCol.name !== "id") {
-      lines.push(`    key: ${quoteString(pkCol.name)},`);
-    }
-    lines.push(`    expose: ${formatStringArray(exposed)},`);
-
-    if (validRelations.length > 0) {
-      lines.push("    relations: {");
-      for (const { relation, targetTable, targetExposed } of validRelations) {
-        const targetClass = classificationMap.get(targetTable.exportName);
-        const relScope = buildDrizzleScopeExpression(targetClass, "relTable");
-        const scopeSet = new Set(targetClass?.scopeColumns ?? []);
-        const safeRelExposed = targetExposed.filter(
-          (col) => !scopeSet.has(col) || col === relation.targetKey,
-        );
-        const finalRelExposed =
-          safeRelExposed.length > 0 ? safeRelExposed : targetExposed;
-        lines.push(`      ${relation.name}: {`);
-        lines.push(`        table: ${targetTable.exportName},`);
-        lines.push(`        localKey: ${quoteString(relation.localKey)},`);
-        lines.push(`        targetKey: ${quoteString(relation.targetKey)},`);
-        lines.push(`        cardinality: ${quoteString(relation.cardinality)},`);
-        lines.push(`        lazy: ${relation.lazy ? "true" : "false"},`);
-        if (relation.cardinality === "many") {
-          lines.push("        maxItemsPerParent: 10,");
-        }
-        if (relScope.expr !== "undefined") {
-          lines.push(`        scope: (ctx, relTable) => ${relScope.expr},`);
-        } else if (scopeSet.size > 0) {
-          lines.push(...buildUnmappedScopeLines(targetClass, "        ", "drizzle"));
-        }
-        lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
-        lines.push("      },");
-      }
-      lines.push("    },");
-    }
-
-    const baseScope = buildDrizzleScopeExpression(classification, "table");
-    if (baseScope.expr !== "undefined") {
-      lines.push(`    scope: (ctx, table) => ${baseScope.expr},`);
-    } else {
-      lines.push(...buildUnmappedScopeLines(classification, "    ", "drizzle"));
-    }
-    lines.push("  });");
-    lines.push("");
-  }
-
-  lines.push(`  return [${entityVars.join(", ")}];`);
-  lines.push("}");
-  lines.push("");
-
-  return lines.join("\n");
+function importDatabase({ name }: DatabaseExport, module: string, client: string): ImportLine {
+  return name === null
+    ? { module, defaultName: client }
+    : { module, names: [name === client ? name : `${name} as ${client}`] };
 }
 
-function generateStubEntitiesFile(
-  tables: readonly IntrospectedTable[],
-  classificationMap: ReadonlyMap<string, SecurityClassification>,
-): string {
-  const tableByExportName = new Map<string, IntrospectedTable>();
-  for (const table of tables) {
-    tableByExportName.set(table.exportName, table);
-  }
-
-  const lines: string[] = [];
-  if (tables.length === 0) {
-    lines.push('import type { AnyCompiledEntity, TalvyContext } from "@talvy/core";');
-    lines.push("");
-    lines.push("// TODO: register your Talvy entities with defineEntity(...) or drizzleEntity(...)");
-    lines.push("export function createTalvyEntities(): readonly AnyCompiledEntity<TalvyContext>[] {");
-    lines.push("  return [];");
-    lines.push("}");
-    lines.push("");
-    return lines.join("\n");
-  }
-
-  lines.push(
-    'import { TalvyError, defineEntity, type EntityAdapter } from "@talvy/core";',
-  );
-  lines.push('import { z } from "zod";');
-  lines.push("");
-  lines.push("function createPendingAdapter<TRow>(");
-  lines.push("  entityName: string,");
-  lines.push("): EntityAdapter<TRow> {");
-  lines.push("  const fail = (operation: string): never => {");
-  lines.push("    throw new TalvyError(");
-  lines.push('      "INTERNAL_ERROR",');
-  lines.push(
-    '      `TODO: implement ${operation} adapter for entity "${entityName}"`,',
-  );
-  lines.push("    );");
-  lines.push("  };");
-  lines.push("");
-  lines.push("  return {");
-  lines.push('    async select() { return fail("select"); },');
-  lines.push('    async loadByIds() { return fail("loadByIds"); },');
-  lines.push('    async transaction() { return fail("transaction"); },');
-  lines.push('    async expand() { return fail("expand"); },');
-  lines.push("  };");
-  lines.push("}");
-  lines.push("");
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    lines.push(buildBaseSchemaBlock(varPrefix, table.columns));
-    lines.push("");
-  }
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-    lines.push(buildExtendedSchemaBlock(varPrefix, validRelations));
-    lines.push("");
-  }
-
-  lines.push("export function createTalvyEntities() {");
-
-  const entityVars: string[] = [];
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const entityVar = `${varPrefix}Entity`;
-    entityVars.push(entityVar);
-
-    const entityName = toEntityName(table);
-    const classification = classificationMap.get(table.exportName);
-    const exposed = classification?.exposed ?? table.columns.map((c) => c.name);
-    const pkCol = table.columns.find((c) => c.isPrimaryKey);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-
-    for (const commentLine of buildScopeCommentLines(classification, "  ", table.orm)) {
-      lines.push(commentLine);
-    }
-    lines.push(`  const ${entityVar} = defineEntity({`);
-    lines.push(`    name: ${quoteString(entityName)},`);
-    lines.push(`    schema: ${varPrefix}Schema,`);
-    if (pkCol !== undefined && pkCol.name !== "id") {
-      lines.push(`    key: ${quoteString(pkCol.name)},`);
-    }
-    lines.push(`    expose: ${formatStringArray(exposed)},`);
-
-    if (validRelations.length > 0) {
-      lines.push("    relations: {");
-      for (const { relation, targetExposed } of validRelations) {
-        lines.push(`      ${relation.name}: {`);
-        lines.push(`        expose: ${formatStringArray(targetExposed)},`);
-        lines.push(`        cardinality: ${quoteString(relation.cardinality)},`);
-        lines.push(`        lazy: ${relation.lazy ? "true" : "false"},`);
-        if (relation.cardinality === "many") {
-          lines.push("        maxItemsPerParent: 10,");
-        }
-        lines.push("      },");
-      }
-      lines.push("    },");
-    }
-
-    lines.push(
-      `    // TODO: wire your ${table.orm} query adapter with tenant/user scoping`,
-    );
-    lines.push(
-      `    adapter: createPendingAdapter<Record<string, unknown>>(${quoteString(entityName)}),`,
-    );
-    lines.push("  });");
-    lines.push("");
-  }
-
-  lines.push(`  return [${entityVars.join(", ")}];`);
-  lines.push("}");
-  lines.push("");
-
-  return lines.join("\n");
-}
-
-function buildPrismaScopeExpression(
-  classification: SecurityClassification | undefined,
-): string {
-  const cols = classification?.scopeColumns ?? [];
-  const entries: string[] = [];
-  for (const col of cols) {
-    const normalized = col.toLowerCase();
-    if (normalized === "tenantid" || normalized === "tenant_id") {
-      entries.push(`${col}: ctx.tenantId`);
-    } else if (
-      normalized === "userid" ||
-      normalized === "user_id" ||
-      normalized === "ownerid" ||
-      normalized === "owner_id"
-    ) {
-      entries.push(`${col}: ctx.userId`);
-    }
-  }
-  if (entries.length === 0) {
-    return "undefined";
-  }
-  return `{ ${entries.join(", ")} }`;
-}
-
-function generatePrismaEntitiesFile(
-  tables: readonly IntrospectedTable[],
-  classificationMap: ReadonlyMap<string, SecurityClassification>,
-): string {
-  const tableByExportName = new Map<string, IntrospectedTable>();
-  for (const table of tables) {
-    tableByExportName.set(table.exportName, table);
-  }
-
-  const lines: string[] = [];
-  lines.push(
-    'import { createPrismaEntity, type PrismaClientLike } from "@talvy/prisma";',
-  );
-  lines.push('import { z } from "zod";');
-  lines.push("");
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    lines.push(buildBaseSchemaBlock(varPrefix, table.columns));
-    lines.push("");
-  }
-
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-    lines.push(buildExtendedSchemaBlock(varPrefix, validRelations));
-    lines.push("");
-  }
-
-  lines.push("export function createTalvyEntities(prisma: PrismaClientLike) {");
-
-  const entityVars: string[] = [];
-  for (const table of tables) {
-    const varPrefix = toIdentifierBase(table.exportName);
-    const entityVar = `${varPrefix}Entity`;
-    entityVars.push(entityVar);
-
-    const entityName = toEntityName(table);
-    const classification = classificationMap.get(table.exportName);
-    const exposed = classification?.exposed ?? table.columns.map((c) => c.name);
-    const pkCol = table.columns.find((c) => c.isPrimaryKey);
-    const validRelations = resolveValidRelations(
-      table,
-      tableByExportName,
-      classificationMap,
-    );
-
-    lines.push(`  const ${entityVar} = createPrismaEntity({`);
-    lines.push(`    name: ${quoteString(entityName)},`);
-    lines.push("    prisma,");
-    lines.push(`    model: ${quoteString(varPrefix)},`);
-    lines.push(`    schema: ${varPrefix}Schema,`);
-    if (pkCol !== undefined && pkCol.name !== "id") {
-      lines.push(`    key: ${quoteString(pkCol.name)},`);
-    }
-    if (table.prismaProvider === "postgresql") {
-      lines.push('    containsMode: "insensitive",');
-    }
-    lines.push(`    expose: ${formatStringArray(exposed)},`);
-
-    if (validRelations.length > 0) {
-      lines.push("    relations: {");
-      for (const { relation, targetTable, targetExposed } of validRelations) {
-        const targetClass = classificationMap.get(targetTable.exportName);
-        const relScopeExpr = buildPrismaScopeExpression(targetClass);
-        const scopeSet = new Set(targetClass?.scopeColumns ?? []);
-        const safeRelExposed = targetExposed.filter(
-          (col) => !scopeSet.has(col) || col === relation.targetKey,
-        );
-        const finalRelExposed =
-          safeRelExposed.length > 0 ? safeRelExposed : targetExposed;
-        lines.push(`      ${relation.name}: {`);
-        lines.push(`        model: ${quoteString(toIdentifierBase(targetTable.exportName))},`);
-        lines.push(`        localKey: ${quoteString(relation.localKey)},`);
-        lines.push(`        targetKey: ${quoteString(relation.targetKey)},`);
-        lines.push(`        cardinality: ${quoteString(relation.cardinality)},`);
-        lines.push(`        lazy: ${relation.lazy ? "true" : "false"},`);
-        if (relation.cardinality === "many") {
-          lines.push("        maxItemsPerParent: 10,");
-        }
-        if (relScopeExpr !== "undefined") {
-          lines.push(`        scope: (ctx) => (${relScopeExpr}),`);
-        } else if (scopeSet.size > 0) {
-          lines.push(...buildUnmappedScopeLines(targetClass, "        ", "prisma"));
-        }
-        lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
-        lines.push("      },");
-      }
-      lines.push("    },");
-    }
-
-    const baseScopeExpr = buildPrismaScopeExpression(classification);
-    if (baseScopeExpr !== "undefined") {
-      lines.push(`    scope: (ctx) => (${baseScopeExpr}),`);
-    } else {
-      lines.push(...buildUnmappedScopeLines(classification, "    ", "prisma"));
-    }
-    lines.push("  });");
-    lines.push("");
-  }
-
-  lines.push(`  return [${entityVars.join(", ")}];`);
-  lines.push("}");
-  lines.push("");
-
-  return lines.join("\n");
-}
-
-function generateRuntimeFile(mode: "drizzle-sqlite" | "prisma" | "stub"): string {
-  if (mode === "drizzle-sqlite") {
-    return [
-      'import { createTalvyRuntime, type TalvyContext, type TalvyRuntime } from "@talvy/core";',
-      'import { createDrizzleSessionStore, type DrizzleSqliteDb } from "@talvy/drizzle";',
-      'import { createTalvyEntities } from "./entities.js";',
-      "",
-      "export function createAppTalvyRuntime(",
-      "  db: DrizzleSqliteDb,",
-      "): TalvyRuntime<TalvyContext> {",
-      "  return createTalvyRuntime({",
-      "    entities: createTalvyEntities(db),",
-      "    store: createDrizzleSessionStore(db),",
-      "    optimization: {",
-      "      maxResponseTokens: 1200,",
-      "      deduplicate: true,",
-      "    },",
-      "  });",
-      "}",
-      "",
-    ].join("\n");
-  }
-
-  if (mode === "prisma") {
-    return [
-      'import { createTalvyRuntime, type TalvyContext, type TalvyRuntime } from "@talvy/core";',
-      'import { createPrismaSessionStore, type PrismaSessionStoreClient } from "@talvy/prisma";',
-      'import { createTalvyEntities } from "./entities.js";',
-      "",
-      "export function createAppTalvyRuntime(",
-      "  prisma: PrismaSessionStoreClient,",
-      "): TalvyRuntime<TalvyContext> {",
-      "  return createTalvyRuntime({",
-      "    entities: createTalvyEntities(prisma),",
-      "    store: createPrismaSessionStore(prisma),",
-      "    optimization: {",
-      "      maxResponseTokens: 1200,",
-      "      deduplicate: true,",
-      "    },",
-      "  });",
-      "}",
-      "",
-    ].join("\n");
-  }
-
-  return [
-    "import {",
-    "  createTalvyRuntime,",
-    "  type SessionStore,",
-    "  type TalvyContext,",
-    "  type TalvyRuntime,",
-    '} from "@talvy/core";',
-    'import { createTalvyEntities } from "./entities.js";',
-    "",
-    "export function createAppTalvyRuntime(",
-    "  store: SessionStore,",
-    "): TalvyRuntime<TalvyContext> {",
-    "  return createTalvyRuntime({",
-    "    entities: createTalvyEntities(),",
-    "    store,",
-    "    optimization: {",
-    "      maxResponseTokens: 1200,",
-    "      deduplicate: true,",
-    "    },",
-    "  });",
-    "}",
-    "",
-  ].join("\n");
-}
-
-function generateConfigFile(
-  stack: DetectedStack,
-  tables: readonly IntrospectedTable[],
-  classifications: readonly SecurityClassification[],
-): string {
-  const classificationMap = buildClassificationMap(classifications);
-  const entityEntries = tables.map((table) => {
-    const cls = classificationMap.get(table.exportName);
-    const exposed = cls?.exposed ?? [];
-    const excluded = cls?.excluded.map((item) => item.column) ?? [];
-    const scopeColumns = cls?.scopeColumns ?? [];
-    return [
-      "    {",
-      `      name: ${quoteString(toEntityName(table))},`,
-      `      expose: ${formatStringArray(exposed)},`,
-      `      excluded: ${formatStringArray(excluded)},`,
-      `      scopeColumns: ${formatStringArray(scopeColumns)},`,
-      "    },",
-    ].join("\n");
+function listShownRelations(
+  { table, review }: ShownTable,
+  shown: ReadonlyMap<string, ShownTable>,
+): readonly ShownRelation[] {
+  // Every row that callers can read has the same owner, which is the caller.
+  const ownerKeys = review.owners.flatMap((owner) => (owner.kind === "column" ? [owner.column.name] : []));
+  return table.relations.flatMap((relation) => {
+    const target = shown.get(relation.targetTable);
+    const leadsToCaller = relation.cardinality === "one" && ownerKeys.includes(relation.localKey);
+    return relation.isUnsupported === true || leadsToCaller || target === undefined ? [] : [{ relation, target }];
   });
+}
 
-  const entitiesBlock =
-    entityEntries.length > 0 ? `\n${entityEntries.join("\n")}\n  ` : "";
+function renderScopeFunction({ table, review }: ShownTable): string {
+  const parameters = table.orm === "prisma" ? "ctx: TalvyContext" : `ctx: TalvyContext, table: typeof ${table.exportName}`;
+  const body = renderScope(table.orm, review.owners);
+  return `const ${toScopeName(table)} = (${parameters}) =>\n  ${table.orm === "prisma" ? `(${body})` : body};\n`;
+}
+
+function renderRow({ table, columns }: ShownTable): string {
+  const fields = columns.map((column) => `  ${renderKey(column.name)}: ${renderZodType(column)},\n`);
+  return `const ${toVariableName(table)}Row = z.object({\n${fields.join("")}});\n`;
+}
+
+function renderRelation({ relation, target }: ShownRelation): string {
+  const { table, review } = target;
+  const isMany = relation.cardinality === "many";
+  const lines = [
+    table.orm === "prisma" ? `model: ${quote(toVariableName(table))},` : `table: ${table.exportName},`,
+    `localKey: ${quote(relation.localKey)},`,
+    `targetKey: ${quote(relation.targetKey)},`,
+    ...(isMany ? ['cardinality: "many",', "lazy: true,", "maxItemsPerParent: 10,"] : []),
+    `expose: ${renderList(review.exposed)},`,
+    ...(review.owners.length > 0 ? [`scope: ${toScopeName(table)},`] : []),
+  ];
+  return `    ${renderKey(relation.name)}: {\n${lines.map((line) => `      ${line}\n`).join("")}    },\n`;
+}
+
+function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[], adapter: Adapter): string {
+  const { table, review, columns } = shownTable;
+  const variable = toVariableName(table);
+  const key = findKey(table);
+
+  const filters = [
+    ...columns.map((column) => [column.name, listFilters(column, column === key)] as const),
+    // Relations that load with their row can be searched too, such as products by the name of their category.
+    ...relations
+      .filter(({ relation }) => relation.cardinality === "one")
+      .flatMap(({ relation, target }) =>
+        target.columns
+          .filter((column) => column.kind === "string" && column.values === undefined)
+          .map((column) => [`${relation.name}.${column.name}`, ["contains"]] as const),
+      ),
+  ].filter(([, operators]) => operators.length > 0);
+  const relationFields = relations.map(({ relation, target }) => {
+    const row = `${toVariableName(target.table)}Row`;
+    return `    ${renderKey(relation.name)}: ${relation.cardinality === "many" ? `z.array(${row})` : `${row}.nullable()`},\n`;
+  });
+  const leftOut = review.excluded.filter(({ reason }) => !reason.startsWith("owner")).map(({ column }) => column);
+  const isCaseSensitive = table.prismaProvider === "postgresql" && filters.some(([, names]) => names.includes("contains"));
 
   return [
-    "export interface TalvyProjectConfig {",
-    '  readonly framework: "nextjs" | "astro" | "angular" | "vue" | "react" | "vanilla";',
-    '  readonly orm: "drizzle" | "prisma" | "none";',
-    "  readonly optimization: {",
-    "    readonly maxResponseTokens: number;",
-    "    readonly deduplicate: boolean;",
-    "  };",
-    "  readonly entities: ReadonlyArray<{",
-    "    readonly name: string;",
-    "    readonly expose: readonly string[];",
-    "    readonly excluded: readonly string[];",
-    "    readonly scopeColumns: readonly string[];",
-    "  }>;",
-    "}",
-    "",
-    "export const talvyConfig: TalvyProjectConfig = {",
-    `  framework: ${quoteString(stack.framework)},`,
-    `  orm: ${quoteString(stack.orm)},`,
-    "  optimization: {",
-    "    maxResponseTokens: 1200,",
-    "    deduplicate: true,",
-    "  },",
-    `  entities: [${entitiesBlock}],`,
-    "};",
-    "",
-    "export default talvyConfig;",
-    "",
+    ...(review.owners.length === 0 ? [`// Every signed-in caller can read all rows of ${variable}. Add a scope if that is too much.`] : []),
+    ...(leftOut.length > 0 ? [`// Left out: ${leftOut.join(", ")}.`] : []),
+    `export const ${variable}Entity = ${adapter.createEntity}({`,
+    `  name: ${quote(toEntityName(table))},`,
+    `  ${adapter.client},`,
+    table.orm === "prisma" ? `  model: ${quote(variable)},` : `  table: ${table.exportName},`,
+    relationFields.length === 0
+      ? `  schema: ${variable}Row,`
+      : `  schema: ${variable}Row.extend({\n${relationFields.join("")}  }),`,
+    ...(key === null || key.name === "id" ? [] : [`  key: ${quote(key.name)},`]),
+    `  expose: ${renderList(review.exposed)},`,
+    ...(review.owners.length > 0 ? [`  scope: ${toScopeName(table)},`] : []),
+    `  filters: {\n${filters.map(([path, names]) => `    ${renderKey(path)}: ${renderList(names)},\n`).join("")}  },`,
+    ...(isCaseSensitive ? ['  containsMode: "insensitive",'] : []),
+    ...(relations.length === 0 ? [] : [`  relations: {\n${relations.map(renderRelation).join("")}  },`]),
+    "});\n",
   ].join("\n");
 }
 
-function generateNextTalvyRouteFile(): string {
+const ISO_DATE = `// Dates arrive as objects, and entities can only hold text, numbers and booleans.
+const isoDate = z.preprocess((value) => (value instanceof Date ? value.toISOString() : value), z.string());
+`;
+
+interface RenderContext {
+  readonly input: PlanInitFilesInput;
+  readonly adapter: Adapter;
+  readonly entities: readonly ShownTable[];
+  readonly importPath: (from: string, to: string) => string;
+}
+
+function renderEntitiesFile(path: string, { input, adapter, entities, importPath }: RenderContext): string {
+  const reviewed = new Map(
+    input.tables.flatMap((table) => {
+      const review = input.classifications.find((item) => item.table === table.exportName);
+      const columns = table.columns.filter((column) => review?.exposed.includes(column.name) === true);
+      return review === undefined ? [] : [[table.exportName, { table, review, columns }] as const];
+    }),
+  );
+  const shown = new Map([...reviewed].filter(([, { columns }]) => columns.length > 0));
+  const parts = entities.map((entity) => ({ entity, relations: listShownRelations(entity, shown) }));
+  const rows = [...shown.values()].filter((item) =>
+    parts.some(({ entity, relations }) => entity.table === item.table || relations.some(({ target }) => target === item)),
+  );
+  const owners = new Map([...reviewed.values()].map(({ table, review }) => [table, review.owners] as const));
+  const tables = new Set(rows.flatMap(({ table }) => [table, ...listOwnerTables(table, owners)]));
+  const scopes = [...reviewed.values()].filter(({ table, review }) => tables.has(table) && review.owners.length > 0);
+  const scopeCode = scopes.map(renderScopeFunction);
+  const isDrizzle = adapter.client === "db";
+
   return [
-    'import type { TalvyContext } from "@talvy/core";',
-    'import { createTalvyHandler, type TalvyNextRouteContext } from "@talvy/next";',
-    'import type { NextRequest } from "next/server";',
-    'import { createAppTalvyRuntime } from "../../../../talvy/runtime.js";',
-    "",
-    "// TODO: instantiate and memoize createAppTalvyRuntime(...) with your database or session store.",
-    "function getRuntime(): ReturnType<typeof createAppTalvyRuntime> {",
-    "  throw new Error(",
-    '    "Configure createAppTalvyRuntime(...) in src/app/api/talvy/[...talvy]/route.ts.",',
-    "  );",
-    "}",
-    "",
-    "// TODO: resolve authenticated tenantId, userId, sessionId, and roles from your auth layer.",
-    "async function getContext(_req: NextRequest): Promise<TalvyContext | null> {",
-    "  return null;",
-    "}",
-    "",
-    "export async function GET(req: NextRequest, routeCtx: TalvyNextRouteContext) {",
-    "  const handler = createTalvyHandler({",
-    "    runtime: getRuntime(),",
-    "    getContext,",
-    "  });",
-    "  return handler.GET(req, routeCtx);",
-    "}",
-    "",
-    "export async function POST(req: NextRequest, routeCtx: TalvyNextRouteContext) {",
-    "  const handler = createTalvyHandler({",
-    "    runtime: getRuntime(),",
-    "    getContext,",
-    "  });",
-    "  return handler.POST(req, routeCtx);",
-    "}",
-    "",
+    renderImports([
+      ...(scopes.length === 0 ? [] : [{ module: "@talvy/core", names: ["type TalvyContext"] }]),
+      { module: adapter.module, names: [adapter.createEntity] },
+      {
+        module: "drizzle-orm",
+        names: isDrizzle ? [...scopeCode.join("").matchAll(/\b(and|eq|inArray)\(/g)].flatMap((match) => match[1] ?? []) : [],
+      },
+      { module: "zod", names: ["z"] },
+      importDatabase(input.database, importPath(path, input.database.file), adapter.client),
+      ...(isDrizzle
+        ? [...tables].map((table) => ({ module: importPath(path, table.sourceFile), names: [table.exportName] }))
+        : []),
+    ]),
+    ...(rows.some(({ columns }) => columns.some((column) => column.kind === "timestamp")) ? [ISO_DATE] : []),
+    ...(scopes.length === 0 ? [] : [`// Who can read which rows. Relations use these too.\n${scopeCode.join("\n")}`]),
+    ...rows.map(renderRow),
+    ...parts.map(({ entity, relations }) => renderEntity(entity, relations, adapter)),
   ].join("\n");
 }
 
-function generateNextMcpRouteFile(): string {
-  return [
-    'import type { TalvyContext } from "@talvy/core";',
-    'import { createTalvyMcpHttpHandler } from "@talvy/mcp";',
-    'import { createAppTalvyRuntime } from "../../../talvy/runtime.js";',
-    "",
-    "// TODO: instantiate and memoize createAppTalvyRuntime(...) with your database or session store.",
-    "function getRuntime(): ReturnType<typeof createAppTalvyRuntime> {",
-    "  throw new Error(",
-    '    "Configure createAppTalvyRuntime(...) in src/app/api/mcp/route.ts.",',
-    "  );",
-    "}",
-    "",
-    "// TODO: resolve authenticated tenantId, userId, sessionId, and roles from request headers or session.",
-    "async function getContext(_req: Request): Promise<TalvyContext | null> {",
-    "  return null;",
-    "}",
-    "",
-    "async function handleMcp(req: Request): Promise<Response> {",
-    "  const handler = createTalvyMcpHttpHandler({",
-    '    name: "talvy-mcp",',
-    '    version: "0.1.0",',
-    "    runtime: getRuntime(),",
-    "    getContext,",
-    "  });",
-    "  return handler(req);",
-    "}",
-    "",
-    "export const GET = handleMcp;",
-    "export const POST = handleMcp;",
-    "export const DELETE = handleMcp;",
-    "",
-  ].join("\n");
+function renderRuntimeFile(path: string, { input, adapter, entities, importPath }: RenderContext, entitiesPath: string): string {
+  const names = entities.map(({ table }) => `${toVariableName(table)}Entity`);
+  return `${renderImports([
+    { module: "@talvy/core", names: ["createTalvyRuntime"] },
+    { module: adapter.module, names: [adapter.createStore] },
+    importDatabase(input.database, importPath(path, input.database.file), adapter.client),
+    { module: importPath(path, entitiesPath), names },
+  ])}
+export const talvyRuntime = createTalvyRuntime({
+  entities: [
+${names.map((name) => `    ${name},\n`).join("")}  ],
+  store: ${adapter.createStore}(${adapter.client}),
+  // How many rows of an answer the model reads. A card shows all of them.
+  previewLimit: 20,
+});
+`;
 }
 
-function generateStarterReactCardFile(primaryEntityName: string): string {
-  return [
-    'import { defineEntityView, type EntityViewProps } from "@talvy/react";',
-    "",
-    "function StarterCardView({ card, busy, error }: EntityViewProps) {",
-    '  const columns = Object.keys(card.rows[0] ?? {}).filter((name) => name !== "_actions");',
-    "",
-    "  return (",
-    '    <section aria-busy={busy} style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>',
-    '      <header style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>',
-    "        <strong>{card.entity}</strong>",
-    "        <span>",
-    "          {card.count} row{card.count === 1 ? \"\" : \"s\"}",
-    "          {card.total !== null ? ` · total: ${String(card.total)}` : \"\"}",
-    "        </span>",
-    "      </header>",
-    '      {error !== null ? <p role="alert">{error}</p> : null}',
-    "      {columns.length === 0 ? (",
-    "        <p>No records matched the current query.</p>",
-    "      ) : (",
-    '        <table style={{ width: "100%", borderCollapse: "collapse" }}>',
-    "          <thead>",
-    "            <tr>",
-    "              {columns.map((col) => (",
-    '                <th key={col} style={{ textAlign: "left", padding: "6px 8px" }}>',
-    "                  {col}",
-    "                </th>",
-    "              ))}",
-    "            </tr>",
-    "          </thead>",
-    "          <tbody>",
-    "            {card.rows.map((row, index) => (",
-    "              <tr key={String(card.ids[index] ?? index)}>",
-    "                {columns.map((col) => (",
-    '                  <td key={col} style={{ padding: "6px 8px" }}>',
-    '                    {String(row[col] ?? "")}',
-    "                  </td>",
-    "                ))}",
-    "              </tr>",
-    "            ))}",
-    "          </tbody>",
-    "        </table>",
-    "      )}",
-    "    </section>",
-    "  );",
-    "}",
-    "",
-    `export const starterCardView = defineEntityView(${quoteString(primaryEntityName)}, StarterCardView);`,
-    "",
-  ].join("\n");
+function renderSessionTablesFile({ adapter }: RenderContext): string {
+  return `// The tables of Talvy's sessions, refs and pending approvals. drizzle-kit creates them from here.
+export {
+${adapter.sessionTables.map((name) => `  ${name},\n`).join("")}} from ${quote(adapter.module)};
+`;
 }
 
-function generateWebComponentViewsFile(entityNames: readonly string[]): string {
-  const targets = entityNames.length > 0 ? entityNames : ["items"];
-  const registrations = targets
-    .map((name) => `  registerTalvyView(${quoteString(name)}, renderStarterCard);`)
-    .join("\n");
+const CONTEXT_FILE = `import type { TalvyContext } from "@talvy/core";
 
-  return [
-    "import {",
-    "  defineTalvyCardElement,",
-    "  registerTalvyView,",
-    "  type TalvyCardViewProps,",
-    '} from "@talvy/client";',
-    "",
-    "function renderStarterCard(",
-    "  container: HTMLElement | ShadowRoot,",
-    "  props: TalvyCardViewProps,",
-    "): void {",
-    '  container.textContent = "";',
-    "",
-    '  const wrapper = document.createElement("section");',
-    '  wrapper.className = "talvy-starter-card";',
-    "",
-    '  const header = document.createElement("header");',
-    '  const title = document.createElement("strong");',
-    "  title.textContent = props.card.entity;",
-    '  const summary = document.createElement("span");',
-    '  summary.textContent = ` (${props.card.count} rows)`;',
-    "  header.append(title, summary);",
-    "  wrapper.append(header);",
-    "",
-    "  if (props.error !== null) {",
-    '    const err = document.createElement("p");',
-    "    err.textContent = props.error;",
-    "    wrapper.append(err);",
-    "  }",
-    "",
-    '  const list = document.createElement("ul");',
-    "  for (const row of props.card.rows) {",
-    '    const item = document.createElement("li");',
-    "    item.textContent = JSON.stringify(row);",
-    "    list.append(item);",
-    "  }",
-    "  wrapper.append(list);",
-    "  container.append(wrapper);",
-    "}",
-    "",
-    "export function registerTalvyViews(): void {",
-    "  defineTalvyCardElement();",
-    registrations,
-    "}",
-    "",
-  ].join("\n");
+type GetTalvyContext = (req: { headers: Headers }) => Promise<TalvyContext | null>;
+
+// TODO: Return who is signed in. Until then, every request gets a 401.
+// Read it from your own session on the server, never from the body of the request:
+//
+//   export const getTalvyContext: GetTalvyContext = async (req) => {
+//     const session = await getSession(req.headers);
+//     if (session === null) return null;
+//     return { tenantId: session.orgId, userId: session.userId, sessionId: session.id, roles: [session.role] };
+//   };
+//
+// An app without tenants can use the same tenantId for everyone.
+export const getTalvyContext: GetTalvyContext = async () => null;
+`;
+
+interface RouteImports {
+  readonly context: string;
+  readonly mcpContext: string;
+  readonly runtime: string;
 }
 
+function renderMcpContext({ context }: RouteImports): string {
+  return `import type { TalvyContext } from "@talvy/core";
+import { getTalvyContext } from ${quote(context)};
+
+/** The session that keeps what agents asked for. Every request needs the same one, and so does the approvals page. */
+export const MCP_SESSION_ID = "mcp";
+
+/** The person an agent works for. */
+export async function getMcpContext(req: Request): Promise<TalvyContext | null> {
+  // TODO: Agents don't have the cookies of your site. Read a token from the authorization header before you deploy.
+  const ctx = await getTalvyContext(req);
+  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
+}
+`;
+}
+
+function renderApiRoute({ context, runtime }: RouteImports): string {
+  return `import { createTalvyHandler } from "@talvy/next";
+import { getTalvyContext } from ${quote(context)};
+import { talvyRuntime } from ${quote(runtime)};
+
+export const { GET, POST } = createTalvyHandler({
+  runtime: talvyRuntime,
+  getContext: getTalvyContext,
+  // The rows that a card shows after an action ran.
+  afterActionCard: async (ctx, entity) => {
+    const { card } = await talvyRuntime.query(ctx, entity, {}, { actor: "human", recordUiEvent: false });
+    return card;
+  },
+});
+`;
+}
+
+function renderMcpRoute({ mcpContext, runtime }: RouteImports, appName: string): string {
+  return `import { createTalvyMcpHttpHandler } from "@talvy/mcp";
+import { getMcpContext } from ${quote(mcpContext)};
+import { talvyRuntime } from ${quote(runtime)};
+
+const handler = createTalvyMcpHttpHandler({
+  name: ${quote(appName)},
+  version: "1.0.0",
+  runtime: talvyRuntime,
+  getContext: getMcpContext,
+  // The page where a person approves what an agent asked for. Set APP_URL when you deploy.
+  approvalUrl: (id) => \`\${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/\${id}\`,
+});
+
+export { handler as DELETE, handler as GET, handler as POST };
+`;
+}
+
+function renderApprovalPage({ context, mcpContext, runtime }: RouteImports): string {
+  return `import { isTalvyError, type PendingConfirmationRecord, type TalvyContext } from "@talvy/core";
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { Suspense } from "react";
+import { getTalvyContext } from ${quote(context)};
+import { MCP_SESSION_ID } from ${quote(mcpContext)};
+import { talvyRuntime } from ${quote(runtime)};
+
+// Only a code travels in the URL, so nobody can craft a link that shows their own text here.
+const PROBLEMS: Readonly<Record<string, string>> = {
+  CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",
+  CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
+  CONFIRMATION_CONSUMED: "This request was already used.",
+  FORBIDDEN: "Not done. You don't have permission to approve this.",
+  GUARD: "Not done. The record is no longer in a state that allows it.",
+};
+
+function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
+  if (result !== undefined && result !== "done") {
+    return PROBLEMS[result] ?? "Something went wrong. Check the record.";
+  }
+  if (request.status !== "consumed") return null;
+  // The approval was used, which doesn't say that the action worked.
+  return result === "done" ? "Approved and done." : "This request was already used.";
+}
+
+/** The person who is signed in on this site, in the session where agents leave their requests. */
+async function getApprover(): Promise<TalvyContext | null> {
+  const ctx = await getTalvyContext({ headers: await headers() });
+  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
+}
+
+interface ApprovalProps {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ result?: string }>;
+}
+
+async function Approval({ params, searchParams }: ApprovalProps) {
+  const { id } = await params;
+  const { result } = await searchParams;
+  const approver = await getApprover();
+  const request = approver === null ? null : await talvyRuntime.store.getConfirmation(approver, id);
+  if (request === null) notFound();
+
+  async function approve() {
+    "use server";
+    const caller = await getApprover();
+    if (caller === null) notFound();
+    let outcome = "done";
+    try {
+      const { status } = await talvyRuntime.confirmAction(caller, id);
+      if (status === "guard_rejected") outcome = "GUARD";
+    } catch (error) {
+      if (!isTalvyError(error)) throw error;
+      outcome = error.code;
+    }
+    redirect(\`/approvals/\${id}?result=\${outcome}\`);
+  }
+
+  const message = describeState(request, result);
+  return (
+    <form action={approve} style={{ maxWidth: 480, margin: "64px auto", padding: 16 }}>
+      <p style={{ marginBottom: 16 }}>{request.summary}</p>
+      {message === null ? (
+        <button style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}>Approve</button>
+      ) : (
+        <p role="status">{message}</p>
+      )}
+    </form>
+  );
+}
+
+/** Where a person approves what an agent asked for over MCP. Agents have no tool for it. */
+export default function ApprovalPage(props: ApprovalProps) {
+  return (
+    <Suspense>
+      <Approval {...props} />
+    </Suspense>
+  );
+}
+`;
+}
+
+function renderReactCard(entity: string): string {
+  return `"use client";
+
+import type { TalvyQueryResponse } from "@talvy/client";
+import { TalvyCard, TalvyProvider, defineEntityView, useTalvy, type EntityViewProps } from "@talvy/react";
+import { useEffect, useState } from "react";
+
+function toText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? Object.values(value).map(toText).join(", ") : String(value);
+}
+
+function StarterCardView({ card, busy, error, confirmAction }: EntityViewProps) {
+  const columns = Object.keys(card.rows[0] ?? {}).filter((name) => name !== "_actions");
+  const pending = card.pendingConfirmation;
+
+  return (
+    <section aria-busy={busy} style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
+      <strong>{card.entity}</strong> {card.count} of {card.totalCount}
+      {error !== null && <p role="alert">{error}</p>}
+      {/* Without this button, nobody can approve an irreversible action. */}
+      {pending !== undefined && (
+        <p>
+          {pending.summary}{" "}
+          <button
+            type="button"
+            onClick={() => void confirmAction(pending.confirmationId).catch(() => undefined)}
+            style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}
+          >
+            Confirm
+          </button>
+        </p>
+      )}
+      <table style={{ width: "100%", textAlign: "left" }}>
+        <thead>
+          <tr>
+            {columns.map((column) => (
+              <th key={column}>{column}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {card.rows.map((row, index) => (
+            <tr key={card.ids[index] ?? index}>
+              {columns.map((column) => (
+                <td key={column}>{toText(row[column])}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+export const starterCardView = defineEntityView(${quote(entity)}, StarterCardView);
+
+const views = [starterCardView];
+
+function StarterRows() {
+  const { queryEntity } = useTalvy();
+  const [response, setResponse] = useState<TalvyQueryResponse>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    queryEntity(${quote(entity)}).then(setResponse, (reason: unknown) => {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    });
+  }, [queryEntity]);
+
+  if (error !== undefined) return <p role="alert">{error}</p>;
+  return response === undefined ? <p>Loading</p> : <TalvyCard card={response.card} />;
+}
+
+/** The first ${entity} that the signed-in person can read. */
+export function StarterCard() {
+  return (
+    <TalvyProvider views={views}>
+      <StarterRows />
+    </TalvyProvider>
+  );
+}
+`;
+}
+
+function renderElementViews(entities: readonly string[]): string {
+  return `import { defineTalvyCardElement, registerTalvyView, type TalvyCardViewProps } from "@talvy/client";
+
+function toText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return typeof value === "object" ? Object.values(value).map(toText).join(", ") : String(value);
+}
+
+function renderStarterCard(
+  container: HTMLElement | ShadowRoot,
+  { card, error, confirmAction }: TalvyCardViewProps,
+): void {
+  const title = document.createElement("strong");
+  title.textContent = \`\${card.entity} \${card.count} of \${card.totalCount}\`;
+
+  const list = document.createElement("ul");
+  for (const { _actions, ...row } of card.rows) {
+    const item = document.createElement("li");
+    item.textContent = toText(row);
+    list.append(item);
+  }
+  container.replaceChildren(title, list);
+
+  if (error !== null) {
+    const message = document.createElement("p");
+    message.textContent = error;
+    container.append(message);
+  }
+
+  // Without this button, nobody can approve an irreversible action.
+  const pending = card.pendingConfirmation;
+  if (pending !== undefined) {
+    const button = document.createElement("button");
+    button.textContent = \`Confirm: \${pending.summary}\`;
+    button.addEventListener("click", () => void confirmAction(pending.confirmationId).catch(() => undefined));
+    container.append(button);
+  }
+}
+
+/** Call this once in the browser, then use <talvy-card entity=${quote(entities[0] ?? "")}></talvy-card>. */
+export function registerTalvyViews(): void {
+  defineTalvyCardElement();
+${entities.map((entity) => `  registerTalvyView(${quote(entity)}, renderStarterCard);\n`).join("")}}
+`;
+}
+
+/** Plans every file that `talvy init` writes, with the ones that others import first. No entities means no files. */
 export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile[] {
-  const { rootDir, stack, tables, classifications } = input;
-  const classificationMap = buildClassificationMap(classifications);
-  const useDrizzleSqlite =
-    tables.length > 0 &&
-    tables.every((table) => table.orm === "drizzle" && table.dialect === "sqlite");
-  const usePrisma =
-    tables.length > 0 && tables.every((table) => table.orm === "prisma");
+  const { framework, sourceFolder, classifications, tables } = input;
+  const entities = tables.flatMap((table) => {
+    const review = classifications.find((item) => item.table === table.exportName);
+    return review === undefined || review.notQueryable !== null
+      ? []
+      : [{ table, review, columns: table.columns.filter((column) => review.exposed.includes(column.name)) }];
+  });
+  const [firstTable] = tables;
+  // The one with the most fields is usually what the app is about.
+  const [main] = [...entities].sort((a, b) => b.columns.length - a.columns.length);
+  if (firstTable === undefined || main === undefined) {
+    return [];
+  }
+  const adapter = ADAPTERS[firstTable.dialect];
+  const importPath = createImportPath(input.importExtensions);
+  const context: RenderContext = { input, adapter, entities, importPath };
 
-  const runtimeMode: "drizzle-sqlite" | "prisma" | "stub" = useDrizzleSqlite
-    ? "drizzle-sqlite"
-    : usePrisma
-      ? "prisma"
-      : "stub";
-
-  const entityNames = tables.map((table) => toEntityName(table));
-  const primaryEntityName = entityNames[0] ?? "items";
-
+  const entitiesPath = `${sourceFolder}talvy/entities.ts`;
+  const runtimePath = `${sourceFolder}talvy/runtime.ts`;
   const files: GeneratedFile[] = [
-    {
-      relativePath: "talvy.config.ts",
-      content: generateConfigFile(stack, tables, classifications),
-    },
-    {
-      relativePath: "src/talvy/entities.ts",
-      content: useDrizzleSqlite
-        ? generateDrizzleSqliteEntitiesFile(rootDir, tables, classificationMap)
-        : usePrisma
-          ? generatePrismaEntitiesFile(tables, classificationMap)
-          : generateStubEntitiesFile(tables, classificationMap),
-    },
-    {
-      relativePath: "src/talvy/runtime.ts",
-      content: generateRuntimeFile(runtimeMode),
-    },
+    ...(adapter.sessionTables.length === 0
+      ? []
+      : [
+          {
+            relativePath: posix.join(posix.dirname(firstTable.sourceFile), "talvy-schema.ts"),
+            content: renderSessionTablesFile(context),
+          },
+        ]),
+    { relativePath: entitiesPath, content: renderEntitiesFile(entitiesPath, context) },
+    { relativePath: runtimePath, content: renderRuntimeFile(runtimePath, context, entitiesPath) },
   ];
 
-  switch (stack.framework) {
-    case "nextjs":
+  const names = entities.map(({ table }) => toEntityName(table));
+  const cardFile = {
+    relativePath: `${sourceFolder}components/talvy/StarterCard.tsx`,
+    content: renderReactCard(toEntityName(main.table)),
+  };
+
+  switch (framework) {
+    case "nextjs": {
+      const contextPath = `${sourceFolder}talvy/context.ts`;
+      const mcpContextPath = `${sourceFolder}talvy/mcp-context.ts`;
+      const apiPath = `${sourceFolder}app/api/talvy/[...talvy]/route.ts`;
+      const mcpPath = `${sourceFolder}app/api/mcp/route.ts`;
+      const approvalPath = `${sourceFolder}app/approvals/[id]/page.tsx`;
+      const importsOf = (path: string): RouteImports => ({
+        context: importPath(path, contextPath),
+        mcpContext: importPath(path, mcpContextPath),
+        runtime: importPath(path, runtimePath),
+      });
       files.push(
-        {
-          relativePath: "src/app/api/talvy/[...talvy]/route.ts",
-          content: generateNextTalvyRouteFile(),
-        },
-        {
-          relativePath: "src/app/api/mcp/route.ts",
-          content: generateNextMcpRouteFile(),
-        },
-        {
-          relativePath: "src/components/talvy/StarterCard.tsx",
-          content: generateStarterReactCardFile(primaryEntityName),
-        },
+        { relativePath: contextPath, content: CONTEXT_FILE },
+        { relativePath: mcpContextPath, content: renderMcpContext(importsOf(mcpContextPath)) },
+        { relativePath: apiPath, content: renderApiRoute(importsOf(apiPath)) },
+        { relativePath: mcpPath, content: renderMcpRoute(importsOf(mcpPath), input.appName) },
+        { relativePath: approvalPath, content: renderApprovalPage(importsOf(approvalPath)) },
+        cardFile,
       );
       break;
+    }
     case "react":
-      files.push({
-        relativePath: "src/components/talvy/StarterCard.tsx",
-        content: generateStarterReactCardFile(primaryEntityName),
-      });
+      files.push(cardFile);
       break;
     case "astro":
     case "angular":
     case "vue":
     case "vanilla":
       files.push({
-        relativePath: "src/talvy/register-views.ts",
-        content: generateWebComponentViewsFile(entityNames),
+        relativePath: `${sourceFolder}talvy/register-views.ts`,
+        content: renderElementViews(names),
       });
       break;
     default: {
-      const _exhaustive: never = stack.framework;
+      const _exhaustive: never = framework;
       return _exhaustive;
     }
   }
-
   return files;
 }

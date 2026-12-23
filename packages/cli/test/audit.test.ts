@@ -12,7 +12,7 @@ import { readProjectFiles } from "../src/source.js";
 import { parseCliArgs, runCli } from "../src/cli.js";
 import {
   classifyColumnRisk,
-  classifyTableSecurity,
+  classifyTables,
   formatAuditHtml,
   introspectDrizzleSource,
   isOwnerColumn,
@@ -115,7 +115,7 @@ describe("column risk", () => {
   });
 
   it("never flags a column that talvy init would expose", () => {
-    const [table] = introspectDrizzleSource(
+    const tables = introspectDrizzleSource(
       "schema.ts",
       `export const accounts = pgTable("accounts", {
         id: serial("id").primaryKey(),
@@ -125,19 +125,16 @@ describe("column risk", () => {
         email: text("email"),
       });`,
     );
-    if (table === undefined) {
-      throw new Error("Expected the accounts table");
-    }
 
-    const { exposed } = classifyTableSecurity(table);
+    const exposed = classifyTables(tables).flatMap((item) => item.exposed);
 
     expect(exposed).toEqual(["id", "businessName"]);
     expect(
-      table.columns.filter((item) => exposed.includes(item.name) && classifyColumnRisk(item) !== null),
+      tables.flatMap((table) => table.columns).filter((item) => exposed.includes(item.name) && classifyColumnRisk(item) !== null),
     ).toEqual([]);
   });
 
-  it.each(["tenantId", "tenant_id", "orgId", "organizationId", "userId", "ownerId"])(
+  it.each(["tenantId", "tenant_id", "orgId", "organizationId", "workspaceId", "userId", "ownerId"])(
     "treats %s as an owner column",
     (name) => {
       expect(isOwnerColumn(column(name))).toBe(true);
@@ -233,7 +230,7 @@ describe("talvy audit --dir", () => {
       ["discovery-actions", 5],
     ]);
     expect(before.steps[1]?.example).toBe(
-      "scope: (ctx, table) => and(eq(table.tenantId, ctx.tenantId), eq(table.userId, ctx.userId)),",
+      "scope: (ctx, table) => and(eq(table.tenantId, ctx.tenantId), eq(table.userId, Number(ctx.userId))),",
     );
 
     await runInitCommand({ dir });
@@ -248,11 +245,11 @@ describe("talvy audit --dir", () => {
     expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 50]);
     expect(afterInit.score).toBe(82);
 
-    const entities = await readFile(join(dir, "src/talvy/entities.ts"), "utf8");
+    const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     await writeFiles(dir, {
-      "src/talvy/entities.ts": entities.replace(
+      "talvy/entities.ts": entities.replace(
         'name: "products",',
-        'name: "products",\n    actions: { archive: archiveProduct },',
+        'name: "products",\n  actions: { archive: archiveProduct },',
       ),
       "app/.well-known/talvy.json/route.ts":
         'import { createTalvyWellKnownHandler } from "@talvy/next";\nexport const GET = createTalvyWellKnownHandler({ runtime, name: "Shop" });',
@@ -718,6 +715,55 @@ describe("row-level isolation", () => {
     });
   });
 
+  it("points out rows that belong to someone through another table, unless the parent leads to them", async () => {
+    const relation = (name: string, table: string, targetKey: string): string =>
+      `${name}: { table: ${table}, localKey: "id", targetKey: "${targetKey}", cardinality: "many", maxItemsPerParent: 5, expose: ["id"] },`;
+    const report = await audit({
+      "src/db/schema.ts": `
+        import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+        export const members = sqliteTable("members", { id: text("id").primaryKey() });
+        export const products = sqliteTable("products", { id: integer("id").primaryKey() });
+        export const orders = sqliteTable("orders", {
+          id: integer("id").primaryKey(),
+          userId: text("user_id").notNull().references(() => members.id),
+        });
+        export const lines = sqliteTable("lines", {
+          id: integer("id").primaryKey(),
+          orderId: integer("order_id").notNull().references(() => orders.id),
+          productId: integer("product_id").notNull().references(() => products.id),
+        });
+        export const reviews = sqliteTable("reviews", {
+          id: integer("id").primaryKey(),
+          authorId: text("author_id").notNull().references(() => members.id),
+        });
+      `,
+      "src/talvy/entities.ts": `
+        import { eq } from "drizzle-orm";
+        import { drizzleEntity } from "@talvy/drizzle";
+        import { lines, members, orders, products, reviews } from "../db/schema";
+        drizzleEntity({ name: "products", table: products, expose: ["id"], relations: { ${relation("lines", "lines", "productId")} } });
+        drizzleEntity({
+          name: "orders", table: orders, expose: ["id"], scope: (ctx, table) => eq(table.userId, ctx.userId),
+          relations: { ${relation("lines", "lines", "orderId")} },
+        });
+        drizzleEntity({
+          name: "members", table: members, expose: ["id"], scope: (ctx, table) => eq(table.id, ctx.userId),
+          relations: { ${relation("reviews", "reviews", "authorId")} },
+        });
+        drizzleEntity({ name: "reviews", table: reviews, expose: ["id"] });
+      `,
+    });
+
+    const note = "and its rows seem to belong to someone, through";
+    expect(readCheck(report, "isolation-scope")).toEqual({
+      units: "1/1",
+      findings: [
+        `info: products.lines has no scope, ${note} order. Check that every caller may read them all.`,
+        `info: reviews has no scope, ${note} authorId. Check that every caller may read them all.`,
+      ],
+    });
+  });
+
   const relation = (name: string, scope = ""): string =>
     `relations: { ${name}: { table: ${name}, localKey: "id", targetKey: "orderId", cardinality: "many", maxItemsPerParent: 5, expose: ["id"], ${scope} } },`;
 
@@ -959,8 +1005,12 @@ describe("exposure hygiene", () => {
       const source = await readFile(new URL(`../../drizzle/src/${file}`, import.meta.url), "utf8");
       expect(introspectDrizzleSource(file, source)).toHaveLength(6);
 
-      const dir = await createProject({ "src/db/schema.ts": source });
-      expect((await runInitCommand({ dir, dryRun: true })).tables).toEqual([]);
+      const dir = await createProject({
+        "src/db/schema.ts": source,
+        "src/db/notes.ts": source.replace(/export const \w+Refs\b/, "export const notes").replace('"talvy_refs"', '"notes"'),
+      });
+      const { tables } = await runInitCommand({ dir, dryRun: true });
+      expect(tables.map((table) => table.exportName)).toEqual(["notes"]);
     },
   );
 
@@ -1063,7 +1113,10 @@ describe("how the scan follows names", () => {
     expect(report.project).toMatchObject({ tables: 2, entities: 2 });
     expect(readCheck(report, "isolation-scope")).toEqual({
       units: "0/1",
-      findings: ["critical: admin has no scope, so every caller reads the rows of all owners (tenantId)."],
+      findings: [
+        "critical: admin has no scope, so every caller reads the rows of all owners (tenantId).",
+        "info: blog has no scope, and its rows seem to belong to someone, through id. Check that every caller may read them all.",
+      ],
     });
     expect(report.steps.find((step) => step.check === "exposure-routes")?.findings).toMatchObject([
       { location: { file: "apps/admin/app/api/users/route.ts", line: 2 } },
@@ -1242,7 +1295,7 @@ describe("Drizzle schemas written in other ways", () => {
     );
     expect(tables).toMatchObject([
       { sqlName: "blog_posts", columns: [{ name: "author", sqlName: "author_ref", kind: "integer", nullable: false }] },
-      { sqlName: "notes", columns: [{ name: "password", sqlName: "password", kind: "string", nullable: true }] },
+      { sqlName: "notes", columns: [{ name: "password", sqlName: "password", kind: "opaque", nullable: true }] },
     ]);
   });
 

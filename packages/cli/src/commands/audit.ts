@@ -1,8 +1,7 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { inspectPage, parsePageUrl, type PageInspection } from "@talvy/benchmark";
-import { z } from "zod";
 import { checkPage, checkProject, type ProjectScan } from "../audit/checks.js";
 import { scanEntities } from "../audit/entities.js";
 import { formatAuditHtml } from "../audit/report-html.js";
@@ -11,10 +10,10 @@ import { EXPRESS_IMPORT_PATTERN, scanRoutes } from "../audit/routes.js";
 import { scoreAudit } from "../audit/score.js";
 import { MEASURED_ANSWER_TOKENS, estimateTokens, listRowColumns, toTokens } from "../audit/tokens.js";
 import type { AuditedPage, AuditedProject, AuditReport } from "../audit/types.js";
-import { DRIZZLE_TABLE_CALL_PATTERN, detectProjectStack, toPosixRelative } from "../detect.js";
-import { introspectSchemaFiles } from "../introspect.js";
-import { classifyTableSecurity } from "../security.js";
-import { CodeIndex, readProjectFiles, type ProjectFile } from "../source.js";
+import { detectFramework, readAppPackage } from "../detect.js";
+import { introspectProject } from "../introspect.js";
+import { classifyTables } from "../security.js";
+import { CodeIndex, readProjectFiles } from "../source.js";
 import type { DetectedFramework } from "../types.js";
 
 export interface AuditCommandOptions {
@@ -45,23 +44,6 @@ const FRAMEWORK_NAMES: Readonly<Record<DetectedFramework, string>> = {
   vanilla: "JavaScript",
 };
 
-const packageNameSchema = z.object({ name: z.string().min(1) });
-
-function readProjectName(rootDir: string): string {
-  const path = join(rootDir, "package.json");
-  if (existsSync(path)) {
-    try {
-      const parsed = packageNameSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-      if (parsed.success) {
-        return parsed.data.name;
-      }
-    } catch {
-      // A broken package.json should not hide what the audit finds in the code.
-    }
-  }
-  return basename(rootDir);
-}
-
 function auditProject(
   cwd: string,
   dir: string,
@@ -72,14 +54,8 @@ function auditProject(
   }
 
   const files = readProjectFiles(rootDir);
-  // A file can make its tables with a function from another file. It still imports something from Drizzle.
-  const hasTables = (file: ProjectFile): boolean =>
-    DRIZZLE_TABLE_CALL_PATTERN.test(file.text) || file.text.includes("drizzle-orm");
-  const tables = introspectSchemaFiles(
-    [...files.code.filter(hasTables), ...files.prisma].map((file) => join(rootDir, file.path)),
-    files.code.filter((file) => !hasTables(file)),
-  ).map((table) => ({ ...table, sourceFile: toPosixRelative(rootDir, table.sourceFile) }));
   const index = new CodeIndex(files.code);
+  const tables = introspectProject(index, files.prisma);
   const entities = scanEntities(index, tables);
   if (tables.length === 0 && entities.length === 0) {
     throw new Error(
@@ -88,18 +64,19 @@ function auditProject(
   }
 
   const scan: ProjectScan = { tables, entities, ...scanRoutes(index, tables, files.staticManifest) };
-  const { framework } = detectProjectStack(rootDir);
+  const app = readAppPackage(rootDir);
+  const framework = detectFramework(app.dependencies);
   const isExpress = files.code.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text));
   const tokens =
     entities.length === 0
-      ? tables
-          .filter((table) => table.columns.length > 0)
-          .map((table) => {
-            // What `talvy init` would expose.
-            const { exposed } = classifyTableSecurity(table);
-            const columns = table.columns.filter((column) => exposed.includes(column.name));
-            return estimateTokens(table.exportName, table, columns, tables);
-          })
+      ? classifyTables(tables).flatMap(({ exposed }, position) => {
+          const table = tables[position];
+          // What `talvy init` would expose.
+          const columns = table?.columns.filter((column) => exposed.includes(column.name)) ?? [];
+          return table === undefined || table.columns.length === 0
+            ? []
+            : [estimateTokens(table.exportName, table, columns, tables)];
+        })
       : entities.flatMap((entity) =>
           entity.table === null || entity.expose.kind !== "fields"
             ? []
@@ -109,7 +86,7 @@ function auditProject(
   return {
     scan,
     project: {
-      name: readProjectName(rootDir),
+      name: app.name,
       framework: framework === "vanilla" && isExpress ? "Express" : FRAMEWORK_NAMES[framework],
       tables: tables.length,
       entities: entities.length,

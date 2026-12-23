@@ -98,3 +98,15 @@ export class TalvyError extends Error {
 export function isTalvyError(value: unknown): value is TalvyError {
   return value instanceof TalvyError;
 }
+
+/**
+ * What a caller may see of an error. An unexpected one becomes a plain `INTERNAL_ERROR`, because its message can hold
+ * SQL or data. When the server is at fault, the original goes to the server log, or nobody could find the cause.
+ */
+export function toPublicError(error: unknown): TalvyError {
+  const publicError = isTalvyError(error) ? error : new TalvyError("INTERNAL_ERROR", "Internal server error");
+  if (publicError.httpStatus >= 500) {
+    console.error(error);
+  }
+  return publicError;
+}

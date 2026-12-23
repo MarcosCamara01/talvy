@@ -57,17 +57,15 @@ The manifest tells agents which entities, filters and actions the site has. It n
 import { createTalvyWellKnownHandler } from "@talvy/next";
 import { talvyRuntime } from "@/talvy/runtime";
 
-const handler = createTalvyWellKnownHandler({
+export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
   name: "Acme Catalog",
   endpoints: { rpc: "/api/talvy" },
 });
-
-export const GET = () => handler();
 ```
 
 ## In the browser
 
 `createNextTalvyClient({ onMutation })` from `@talvy/next/client` is the client from `@talvy/client` with a callback for every action that ran. Call `router.refresh()` there to update server components.
 
-ESM only. Needs Node 22.12 or later and Next.js 15 or later. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.
+ESM only. Needs Node 22.12 or later, Next.js 15 or later and Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.

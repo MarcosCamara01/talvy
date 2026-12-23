@@ -1,8 +1,7 @@
 import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
-import { getPropertyNameText, unwrapExpression } from "./ast.js";
-import type { IntrospectedTable } from "./types.js";
+import { getPropertyNameText, getStringLiteralValue, unwrapExpression } from "./ast.js";
 
 export interface ProjectFile {
   /** Tells files apart and names them in findings. `readProjectFiles` makes it relative, with forward slashes. */
@@ -179,19 +178,25 @@ function readImports(source: ts.SourceFile): ReadonlyMap<string, ImportBinding> 
   return imports;
 }
 
-/** Several apps of a monorepo can have a table with one name. Code means the one in the closest folder. */
-export function findClosestTable(
-  tables: readonly IntrospectedTable[],
-  file: string,
-  matches: (table: IntrospectedTable) => boolean,
-): IntrospectedTable | null {
+/** How many folders two paths have in common, counted from the root of the project. */
+export function countSharedFolders(file: string, other: string): number {
   const folders = file.split("/");
-  const countShared = (table: IntrospectedTable): number => {
-    const others = table.sourceFile.split("/");
-    const firstDifference = folders.findIndex((folder, position) => folder !== others[position]);
-    return firstDifference === -1 ? folders.length : firstDifference;
-  };
-  return tables.filter(matches).sort((a, b) => countShared(b) - countShared(a))[0] ?? null;
+  const others = other.split("/");
+  const firstDifference = folders.findIndex((folder, position) => folder !== others[position]);
+  return firstDifference === -1 ? folders.length : firstDifference;
+}
+
+/** Several apps of a monorepo can have a table with one name. Code means the one in the closest folder. */
+export function findClosestTable<TTable extends { readonly sourceFile: string }>(
+  tables: readonly TTable[],
+  file: string,
+  matches: (table: TTable) => boolean,
+): TTable | null {
+  return (
+    tables
+      .filter(matches)
+      .sort((a, b) => countSharedFolders(file, b.sourceFile) - countSharedFolders(file, a.sourceFile))[0] ?? null
+  );
 }
 
 export function locate(node: ts.Node): { readonly file: string; readonly line: number } {
@@ -343,6 +348,19 @@ export class CodeIndex {
       return value;
     }
     return declared === null || ts.isFunctionDeclaration(declared) ? declared : this.resolve(declared, depth + 1);
+  }
+
+  readString(value: ts.Expression | ts.MethodDeclaration | undefined): string | null {
+    const resolved = value === undefined || ts.isMethodDeclaration(value) ? null : this.resolve(value);
+    return resolved === null || ts.isFunctionDeclaration(resolved) ? null : getStringLiteralValue(resolved);
+  }
+
+  /** Null when the list is unknown, or holds something else than strings. */
+  readStrings(value: ts.Expression | undefined): readonly string[] | null {
+    const list = value === undefined ? null : this.resolve(value);
+    const strings =
+      list !== null && ts.isArrayLiteralExpression(list) ? list.elements.map((item) => this.readString(item)) : [null];
+    return strings.every((item) => item !== null) ? strings : null;
   }
 
   readObject(expr: ts.Expression, depth = 0): ConfigObject | null {

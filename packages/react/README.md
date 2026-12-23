@@ -87,4 +87,4 @@ An entity without a view gets a plain table with a Confirm button. A view of you
 
 To show the cards of an AI SDK chat, use `TalvyMessageCards` from `@talvy/ai-sdk/client`.
 
-ESM only. Works with React 18 and 19. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.
+ESM only. Needs React 18 or 19 and Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.

@@ -7,12 +7,13 @@ import { longest } from "../ui/format";
 const PACKAGES = [
   { name: "core", does: "Entities, tool contracts, confirmations and session memory", needs: "zod" },
   { name: "drizzle", does: "Compiles selections to parameterized SQL and runs them in transactions", needs: "core" },
+  { name: "prisma", does: "Runs selections and actions through your own Prisma client", needs: "core" },
   { name: "client", does: "Fetches cards without the model, and ships the <talvy-card> element", needs: "core" },
   { name: "react", does: "Provider, card and hooks for React 19", needs: "client, core" },
   { name: "next", does: "App Router handler with server-side auth", needs: "client, core" },
   { name: "ai-sdk", does: "Tools, prompt building and result checks for the Vercel AI SDK", needs: "core, react" },
   { name: "mcp", does: "MCP server over HTTP and stdio", needs: "client, core" },
-  { name: "cli", does: "talvy init and talvy benchmark", needs: "benchmark" },
+  { name: "cli", does: "Writes entities from your schema, audits an app and installs the agent skill", needs: "benchmark" },
   { name: "benchmark", does: "Runs your tasks through a browser and through Talvy, side by side", needs: "ai, MCP SDK" },
 ] as const;
 
@@ -34,7 +35,7 @@ export function Packages(): ReactElement {
   return (
     <section id="packages" className="section">
       <header className="section-head">
-        <h2>Nine packages. Take the ones you need.</h2>
+        <h2>Ten packages. Take the ones you need.</h2>
         <p className="lead">The core depends on zod and nothing else.</p>
       </header>
       <div className="row stack-picker" role="group" aria-label="Your stack">

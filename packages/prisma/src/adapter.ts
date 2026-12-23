@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   TalvyError,
+  defineAction,
   defineEntity,
   requireScope,
   resolvePage,
@@ -390,6 +391,23 @@ function matchesLiteralContains(
     }
   }
   return true;
+}
+
+/**
+ * `defineAction` whose `tx` has the type of your client's transaction, so `tx.product.updateMany(...)` is checked.
+ * TypeScript can't carry that type from `createPrismaEntity` into a `defineAction` inside the same object.
+ */
+export function definePrismaAction<
+  TTx extends PrismaTransactionClientLike,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+>(
+  _prisma: PrismaClientLike<TTx>,
+  def: Omit<ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx>, "params"> & {
+    readonly params: TParams;
+  },
+): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx> {
+  return defineAction<TParams, Record<string, unknown>, TCtx, TTx>(def);
 }
 
 export function createPrismaEntity<

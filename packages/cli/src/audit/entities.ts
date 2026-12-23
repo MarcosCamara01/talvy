@@ -1,5 +1,4 @@
 import ts from "typescript";
-import { getStringLiteralValue } from "../ast.js";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
 import { readScope, type ScannedScope } from "./scope.js";
 import { findClosestTable, locate, type CodeIndex, type ConfigObject } from "../source.js";
@@ -77,14 +76,6 @@ function readOptions(index: CodeIndex, value: ts.Expression | ts.MethodDeclarati
   return ts.isMethodDeclaration(value) ? UNREADABLE_OBJECT : (index.readObject(value) ?? UNREADABLE_OBJECT);
 }
 
-function readString(index: CodeIndex, value: ts.Expression | ts.MethodDeclaration | undefined): string | null {
-  if (value === undefined || ts.isMethodDeclaration(value)) {
-    return null;
-  }
-  const resolved = index.resolve(value);
-  return resolved === null || ts.isFunctionDeclaration(resolved) ? null : getStringLiteralValue(resolved);
-}
-
 function readExpose(index: CodeIndex, config: ConfigObject): ScannedExpose {
   const value = config.properties.get("expose");
   if (value === undefined || ts.isMethodDeclaration(value)) {
@@ -108,7 +99,7 @@ function readExpose(index: CodeIndex, config: ConfigObject): ScannedExpose {
         }
         continue;
       }
-      const field = readString(index, element);
+      const field = index.readString(element);
       if (field === null) {
         return index.resolve(element) === null ? "unreadable" : "computed";
       }
@@ -135,7 +126,7 @@ function findTable(
   if (reference === undefined || ts.isMethodDeclaration(reference)) {
     return null;
   }
-  const name = factory === "drizzle" ? index.exportedName(reference)?.name : readString(index, reference);
+  const name = factory === "drizzle" ? index.exportedName(reference)?.name : index.readString(reference);
   return findClosestTable(tables, reference.getSourceFile().fileName, (table) => {
     switch (factory) {
       case "drizzle":
@@ -169,7 +160,7 @@ function readRelations(
         : parent === null
           ? null
           : findClosestTable(tables, parent.sourceFile, (item) => item.exportName === known?.targetTable);
-    const cardinality = readString(index, config.properties.get("cardinality")) === "many" ? "many" : "one";
+    const cardinality = index.readString(config.properties.get("cardinality")) === "many" ? "many" : "one";
     const lazyOption = config.properties.get("lazy");
     const lazy = lazyOption === undefined || ts.isMethodDeclaration(lazyOption) ? undefined : index.resolve(lazyOption);
     return {
@@ -210,7 +201,7 @@ export function scanEntities(
           const config = readOptions(index, argument);
           const relations = readOptions(index, config.properties.get("relations"));
           const table = findTable(index, config, factory, tables);
-          const label = readString(index, config.properties.get("name")) ?? table?.exportName ?? "unnamed entity";
+          const label = index.readString(config.properties.get("name")) ?? table?.exportName ?? "unnamed entity";
           entities.push({
             label,
             location: locate(node),

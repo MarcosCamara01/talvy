@@ -1,16 +1,9 @@
-import { isTalvyError, type TalvyPublicErrorJson } from "@talvy/core";
-import { NextResponse, type NextRequest } from "next/server";
+import { toPublicError, type TalvyPublicErrorJson } from "@talvy/core";
+import { NextResponse, type NextRequest } from "next/server.js";
 
 export interface ValidateOriginOptions {
   readonly requireOrigin?: boolean;
 }
-
-const INTERNAL_ERROR_PAYLOAD: TalvyPublicErrorJson = {
-  error: {
-    code: "INTERNAL_ERROR",
-    message: "Internal server error",
-  },
-};
 
 function normalizeOrigin(raw: string): string | null {
   try {
@@ -88,8 +81,6 @@ export function validateOrigin(
 }
 
 export function toErrorResponse(error: unknown): NextResponse<TalvyPublicErrorJson> {
-  if (isTalvyError(error)) {
-    return NextResponse.json(error.toPublicJson(), { status: error.httpStatus });
-  }
-  return NextResponse.json(INTERNAL_ERROR_PAYLOAD, { status: 500 });
+  const publicError = toPublicError(error);
+  return NextResponse.json(publicError.toPublicJson(), { status: publicError.httpStatus });
 }

@@ -1,6 +1,10 @@
 # Benchmark browser automation against MCP
 
-`@talvy/benchmark` gives one model the same tasks through different runners and records success, time, tokens, cost and unwanted writes.
+`@talvy/benchmark` gives one model the same tasks through different runners and records success, time, tokens, cost and unwanted writes. Install it in the project, because `npx` alone can't find Playwright or a provider there:
+
+```bash
+npm install --save-dev @talvy/benchmark @talvy/cli playwright @ai-sdk/anthropic
+```
 
 | Runner | Runs when you set | Needs |
 | --- | --- | --- |

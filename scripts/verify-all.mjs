@@ -33,9 +33,8 @@ function walk(dir, out = []) {
 }
 
 function checkHygiene() {
-  const files = ["apps", "packages", "examples", "skills"].flatMap((dir) =>
-    walk(join(ROOT, dir)),
-  );
+  const folders = ["apps", "docs", "examples", "packages", "skills"];
+  const files = [join(ROOT, "README.md"), ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
   const violations = [];
   for (const file of files) {
     const rel = relative(ROOT, file);

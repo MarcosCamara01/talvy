@@ -40,7 +40,8 @@
     "@talvy/core": "workspace:^"
   },
   "peerDependencies": {
-    "next": ">=15.0.0"
+    "next": ">=15.0.0",
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@libsql/client": "^0.18.0",

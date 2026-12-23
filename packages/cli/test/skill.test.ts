@@ -12,7 +12,13 @@ import {
   runSkillInstallCommand,
   runSkillPrintCommand,
 } from "../src/index.js";
-import { findMissingExports, readDocumentedExports, repoRoot } from "./documented-exports.js";
+import {
+  SCRIPT_WITHOUT_AWAIT,
+  findMissingExports,
+  readDocumentedExports,
+  readLinks,
+  repoRoot,
+} from "./documented-exports.js";
 
 const execFileAsync = promisify(execFile);
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -224,28 +230,9 @@ describe("skills/talvy content", () => {
 
   it("has no broken links, and SKILL.md links to every reference", async () => {
     const tree = await readTree(canonicalSkillDir);
-    const withoutCode = (markdown: string) => markdown.replace(/^```[\s\S]*?^```/gm, "");
-    const anchorsOf = (markdown: string) =>
-      [...withoutCode(markdown).matchAll(/^#+ (.+)$/gm)].map(([, title = ""]) =>
-        title.toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s/g, "-"),
-      );
-
-    const broken: string[] = [];
-    const linkedFromMain = new Set<string>();
-    for (const [file, markdown] of Object.entries(tree)) {
-      for (const [link, path = "", anchor] of withoutCode(markdown).matchAll(
-        /\]\((?!https?:)([^)#]*)(?:#([^)]*))?\)/g,
-      )) {
-        const target = path === "" ? file : join(dirname(file), path);
-        const content = tree[target];
-        if (content === undefined || (anchor !== undefined && !anchorsOf(content).includes(anchor))) {
-          broken.push(`${file}: ${link}`);
-        }
-        if (file === "SKILL.md") linkedFromMain.add(target);
-      }
-    }
-    expect(broken).toEqual([]);
-    expect([...linkedFromMain].sort()).toEqual(
+    const links = readLinks(tree);
+    expect(links.filter((link) => link.isBroken)).toEqual([]);
+    expect([...new Set(links.filter((link) => link.from === "SKILL.md").map((link) => link.target))].sort()).toEqual(
       Object.keys(tree).filter((file) => file !== "SKILL.md").sort(),
     );
   });
@@ -254,6 +241,7 @@ describe("skills/talvy content", () => {
     const text = Object.values(await readTree(canonicalSkillDir)).join("\n");
     // An unscoped "npx talvy" would download somebody else's package.
     expect(text).not.toMatch(/\bnpx talvy\b/);
+    expect(text).not.toMatch(SCRIPT_WITHOUT_AWAIT);
 
     const documented = readDocumentedExports(text);
     expect(documented.get("@talvy/ai-sdk")).toContain("talvyToAiTools");

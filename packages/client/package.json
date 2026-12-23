@@ -41,7 +41,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/core": "workspace:^",
+    "@talvy/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "zod": "^4.5.0"
+  },
+  "devDependencies": {
     "zod": "^4.6.7"
   }
 }

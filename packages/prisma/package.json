@@ -33,11 +33,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/core": "workspace:^",
-    "zod": "^4.6.7"
+    "@talvy/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@prisma/client": "^6.19.3",
-    "prisma": "^6.19.3"
+    "prisma": "^6.19.3",
+    "zod": "^4.6.7"
   }
 }

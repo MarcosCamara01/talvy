@@ -6,7 +6,7 @@ import {
   type TalvyDiscoveryManifest,
   type TalvyRuntime,
 } from "@talvy/core";
-import { NextResponse, type NextRequest } from "next/server";
+import { NextResponse, type NextRequest } from "next/server.js";
 import { toErrorResponse } from "./security.js";
 
 const DEFAULT_CACHE_CONTROL =

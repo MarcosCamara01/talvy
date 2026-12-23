@@ -42,15 +42,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@talvy/core": "workspace:^",
-    "zod": "^4.6.7"
+    "@talvy/core": "workspace:^"
   },
   "peerDependencies": {
-    "drizzle-orm": ">=0.40.0"
+    "drizzle-orm": ">=0.40.0",
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
     "@libsql/client": "^0.18.0",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "zod": "^4.6.7"
   }
 }

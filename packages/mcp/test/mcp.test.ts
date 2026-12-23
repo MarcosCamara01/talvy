@@ -14,7 +14,7 @@ import {
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   createTalvyMcpHttpHandler,
@@ -283,7 +283,7 @@ async function createSqliteFixture() {
     store,
   });
 
-  return { db, runtime };
+  return { client: libsql, db, runtime };
 }
 
 function makeMcpPostRequest(
@@ -637,6 +637,56 @@ describe("@talvy/mcp", () => {
 
     expect(acmeData.ids).toEqual([1, 2, 3]);
     expect(globexData.ids).toEqual([4]);
+  });
+
+  it("gives the agent a link to pass on when an action waits for a person", async () => {
+    const { runtime } = await createSqliteFixture();
+    const handler = createTalvyMcpHttpHandler({
+      name: "talvy-http-mcp",
+      version: "0.1.0",
+      runtime,
+      getContext: () => acmeAdminCtx,
+      approvalUrl: (confirmationId) => `https://shop.test/approvals/${confirmationId}`,
+    });
+    const commit = async (args: Readonly<Record<string, unknown>>) => {
+      const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "products_commit", arguments: args } };
+      const response: unknown = await (await handler(makeMcpPostRequest(request))).json();
+      const { content, structuredContent } = toolCallEnvelopeSchema.parse(jsonRpcSuccessSchema.parse(response).result);
+      return { text: JSON.parse(content[0]?.text ?? "") as unknown, structuredContent };
+    };
+
+    const staged = await commit({ ids: [1], action: "discontinue" });
+    const { confirmation } = awaitingConfirmationSchema.parse(staged.text);
+    const link = { approvalUrl: `https://shop.test/approvals/${confirmation.confirmationId}` };
+    expect(staged.text).toMatchObject(link);
+    expect(staged.structuredContent).toMatchObject(link);
+
+    const executed = await commit({ ids: [1], action: "restock", params: { stock: 3 } });
+    expect(executed.text).toMatchObject({ status: "executed" });
+    expect(executed.text).not.toHaveProperty("approvalUrl");
+  });
+
+  it("hides unexpected errors from the agent and prints them on the server", async () => {
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { runtime, client } = await createSqliteFixture();
+    const options = { name: "talvy-http-mcp", version: "0.1.0", runtime };
+    const select = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "products_select", arguments: {} } };
+
+    const locked = new Error("The session database is locked");
+    const signIn = createTalvyMcpHttpHandler({ ...options, getContext: () => Promise.reject(locked) });
+    const refused = await signIn(makeMcpPostRequest(select));
+    expect(refused.status).toBe(500);
+    expect(await refused.text()).not.toContain("locked");
+    expect(print).toHaveBeenCalledExactlyOnceWith(locked);
+
+    await client.execute("DROP TABLE products");
+    const handler = createTalvyMcpHttpHandler({ ...options, getContext: () => acmeAdminCtx });
+    const answer = await (await handler(makeMcpPostRequest(select))).text();
+    expect(answer).toContain("INTERNAL_ERROR");
+    expect(answer).not.toMatch(/tenant_acme|no such table/);
+    expect(print).toHaveBeenCalledTimes(2);
+    expect(print).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringMatching(/products/) }));
+    print.mockRestore();
   });
 
   it("rejects a misspelled argument and names the valid ones, in a single call and inside a batch", async () => {

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateText, stepCountIs, type LanguageModel, type LanguageModelUsage } from "ai";
 import { z } from "zod";
+import { loadOptionalPackage } from "./optional-package.js";
 import { defaultModelPricing, estimateCostUsd } from "./stats.js";
 import type {
   BenchmarkMcpTarget,
@@ -627,6 +628,10 @@ async function runWithClaudeCli(input: {
   }
 }
 
+function loadProviderPackage<TModule>(name: string, load: () => Promise<TModule>): Promise<TModule> {
+  return loadOptionalPackage(name, "this provider", load);
+}
+
 export async function executeProviderTurn(
   input: ExecuteProviderTurnInput,
 ): Promise<ProviderExecutionResult> {
@@ -635,7 +640,7 @@ export async function executeProviderTurn(
 
   switch (provider.kind) {
     case "anthropic": {
-      const { createAnthropic } = await import("@ai-sdk/anthropic");
+      const { createAnthropic } = await loadProviderPackage("@ai-sdk/anthropic", () => import("@ai-sdk/anthropic"));
       const client = createAnthropic(
         provider.apiKey !== undefined ? { apiKey: provider.apiKey } : {},
       );
@@ -650,7 +655,7 @@ export async function executeProviderTurn(
     }
 
     case "openai": {
-      const { createOpenAI } = await import("@ai-sdk/openai");
+      const { createOpenAI } = await loadProviderPackage("@ai-sdk/openai", () => import("@ai-sdk/openai"));
       const client = createOpenAI(
         provider.apiKey !== undefined ? { apiKey: provider.apiKey } : {},
       );
@@ -665,7 +670,7 @@ export async function executeProviderTurn(
     }
 
     case "openai-compatible": {
-      const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
+      const { createOpenAICompatible } = await loadProviderPackage("@ai-sdk/openai-compatible", () => import("@ai-sdk/openai-compatible"));
       const client = createOpenAICompatible({
         name: provider.providerName ?? "openai-compatible",
         baseURL: provider.baseUrl,

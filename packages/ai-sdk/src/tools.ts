@@ -1,6 +1,6 @@
 import {
-  isTalvyError,
   omitCard,
+  toPublicError,
   type TalvyContext,
   type TalvyPublicErrorJson,
   type TalvyRuntime,
@@ -48,14 +48,8 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       execute: async (args): Promise<TalvyAiToolOutput> => {
         try {
           return await runtime.callTool(ctx, descriptor.name, args);
-        } catch (error: unknown) {
-          if (isTalvyError(error)) {
-            return {
-              isError: true,
-              ...error.toPublicJson(),
-            };
-          }
-          throw error;
+        } catch (error) {
+          return { isError: true, ...toPublicError(error).toPublicJson() };
         }
       },
     });

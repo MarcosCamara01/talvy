@@ -1,11 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
-  isTalvyError,
   omitCard,
-  TalvyError,
+  toPublicError,
   type TalvyContext,
   type TalvyRuntime,
+  type TalvyToolDescriptor,
   type ToolCallOutput,
 } from "@talvy/core";
 import {
@@ -20,26 +20,56 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly runtime: TalvyRuntime<TCtx>;
   readonly resolveContext: () => Promise<TCtx> | TCtx;
   readonly appEndpoint?: string;
+  /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
+  readonly approvalUrl?: (confirmationId: string) => string;
 }
 
-function toStructuredContent(output: ToolCallOutput): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(output));
+function toToolResult(
+  output: ToolCallOutput,
+  approvalUrl: ((confirmationId: string) => string) | undefined,
+): Pick<CallToolResult, "content" | "structuredContent"> {
+  const link =
+    approvalUrl !== undefined && "status" in output && output.status === "awaiting_human_confirmation"
+      ? { approvalUrl: approvalUrl(output.confirmation.confirmationId) }
+      : {};
+  const structuredContent = { ...output, ...link };
+  return {
+    content: [{ type: "text", text: JSON.stringify(omitCard(structuredContent)) }],
+    structuredContent,
+  };
 }
 
 function toToolErrorResult(error: unknown): CallToolResult {
-  const publicError = isTalvyError(error)
-    ? error.toPublicJson()
-    : new TalvyError("INTERNAL_ERROR", "Internal server error").toPublicJson();
-
   return {
     isError: true,
     content: [
       {
         type: "text",
-        text: JSON.stringify(publicError),
+        text: JSON.stringify(toPublicError(error).toPublicJson()),
       },
     ],
   };
+}
+
+/** Clients such as ChatGPT ask the person before they run a tool, unless it says that it only reads. */
+function describeEffects<TCtx extends TalvyContext>(
+  runtime: TalvyRuntime<TCtx>,
+  { entity, kind }: TalvyToolDescriptor,
+): ToolAnnotations {
+  switch (kind) {
+    case "select":
+    case "expand":
+      return { readOnlyHint: true, openWorldHint: false };
+    case "commit":
+    case "apply_selection": {
+      const actions = Object.values(runtime.getEntity(entity)?.actions ?? {});
+      return { readOnlyHint: false, destructiveHint: actions.some((action) => action.risk === "irreversible") };
+    }
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
 }
 
 export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
@@ -96,6 +126,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
         description: descriptor.description,
         // The schema itself, not its shape. From a shape the SDK builds a schema that silently drops unknown arguments.
         inputSchema: descriptor.inputSchema,
+        annotations: describeEffects(config.runtime, descriptor),
         _meta: toolMeta,
       },
       async (args): Promise<CallToolResult> => {
@@ -106,16 +137,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             descriptor.name,
             args,
           );
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(omitCard(result)),
-              },
-            ],
-            structuredContent: toStructuredContent(result),
-            _meta: toolMeta,
-          };
+          return { ...toToolResult(result, config.approvalUrl), _meta: toolMeta };
         } catch (error) {
           return toToolErrorResult(error);
         }

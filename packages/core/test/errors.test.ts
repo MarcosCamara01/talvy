@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   TalvyError,
@@ -6,6 +7,7 @@ import {
   defineAction,
   defineEntity,
   isTalvyError,
+  toPublicError,
   type TalvyContext,
 } from "../src/index.js";
 import { createInMemoryTestStore } from "./helpers/in-memory-store.js";
@@ -147,5 +149,53 @@ describe("TalvyError actionable hints", () => {
         expect(error.hint).toContain("single-use");
       }
     }
+  });
+});
+
+describe("toPublicError", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("hides an unexpected error from the caller and prints it for the developer", () => {
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const cause = new Error("Failed query: select margin from products");
+
+    expect(toPublicError(cause).toPublicJson()).toEqual({
+      error: { code: "INTERNAL_ERROR", message: "Internal server error" },
+    });
+    expect(print).toHaveBeenCalledExactlyOnceWith(cause);
+  });
+
+  it("prints a Talvy error only when the server is at fault", () => {
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const misspelled = new TalvyError("INVALID_INPUT", "Unknown filter");
+    const broken = new TalvyError("INTERNAL_ERROR", "Stored params are not valid JSON", { details: "params" });
+
+    expect(toPublicError(misspelled)).toBe(misspelled);
+    expect(print).not.toHaveBeenCalled();
+    expect(toPublicError(broken)).toBe(broken);
+    expect(print).toHaveBeenCalledExactlyOnceWith(broken);
+  });
+
+  it("blames the server, not the caller, for a row that the schema rejects", async () => {
+    const row = { id: 1, price: "19.99" };
+    const items = defineEntity({
+      name: "items",
+      schema: z.object({ id: z.number().int(), price: z.number() }),
+      expose: ["id", "price"],
+      adapter: {
+        select: async () => ({ rows: [row], ids: [1], total: null, sqlQueries: 1 }),
+        loadByIds: async () => [row],
+        transaction: async (fn) => fn({}),
+      },
+    });
+    const runtime = createTalvyRuntime({ entities: [items], store: createInMemoryTestStore() });
+
+    const error = await runtime.query(ctx, "items").catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject({ code: "INTERNAL_ERROR", details: [{ path: ["price"], expected: "number" }] });
+    // What console.error prints has to name the field.
+    expect(inspect(error)).toContain('"price"');
   });
 });

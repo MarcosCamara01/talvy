@@ -87,4 +87,4 @@ export function Messages({ messages }: { messages: UIMessage[] }) {
 | `verifyAiSdkResult({ steps, expectedWriteTools })` | What the tools really did, whatever the model's text claims |
 | `extractTalvyCards(message)` from `@talvy/ai-sdk/client` | The cards of a message, to place them yourself with `TalvyCard` |
 
-ESM only. Needs Node 22.12 or later, AI SDK 6 or later, and React 18 or 19. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.
+ESM only. Needs Node 22.12 or later, AI SDK 6 or later, React 18 or 19, and Zod 4.5 or later. For the full guide, run `npx @talvy/cli skill print references/nextjs.md`.

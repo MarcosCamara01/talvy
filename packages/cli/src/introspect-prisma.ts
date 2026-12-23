@@ -1,23 +1,22 @@
-import { readFileSync } from "node:fs";
 import type {
   IntrospectedColumn,
   IntrospectedColumnKind,
-  IntrospectedColumnReference,
   IntrospectedRelation,
   IntrospectedTable,
 } from "./types.js";
 
-const PRISMA_SCALAR_KINDS: Readonly<Record<string, IntrospectedColumnKind>> = {
-  String: "string",
-  Int: "integer",
-  BigInt: "integer",
-  Float: "number",
-  Decimal: "number",
-  Boolean: "boolean",
-  DateTime: "string",
-  Json: "string",
-  Bytes: "string",
-};
+const PRISMA_SCALAR_KINDS: ReadonlyMap<string, IntrospectedColumnKind> = new Map([
+  ["String", "string"],
+  ["Int", "integer"],
+  ["BigInt", "bigint"],
+  ["Float", "number"],
+  ["Decimal", "decimal"],
+  ["Boolean", "boolean"],
+  ["DateTime", "timestamp"],
+  ["Json", "opaque"],
+  ["Bytes", "opaque"],
+  // Unsupported("...") columns aren't part of the client.
+]);
 
 interface ParsedPrismaField {
   readonly name: string;
@@ -27,6 +26,8 @@ interface ParsedPrismaField {
   readonly nullable: boolean;
   readonly isId: boolean;
   readonly sqlName: string;
+  /** The database type of `@db.Uuid` and the like. */
+  readonly nativeType: string | null;
   readonly relationName?: string;
   readonly relationFields?: readonly string[];
   readonly relationReferences?: readonly string[];
@@ -218,13 +219,22 @@ function parseRelationAttribute(attributes: string): {
   };
 }
 
+/** Null when a value has another name in the database, because not every Prisma version returns the same one. */
+function parseEnumValues(body: string): readonly string[] | null {
+  const lines = body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("@@"));
+  return lines.some((line) => line.includes("@map")) ? null : lines;
+}
+
 function parsePrismaModels(source: string): {
   readonly models: readonly ParsedPrismaModel[];
-  readonly enumNames: ReadonlySet<string>;
+  readonly enums: ReadonlyMap<string, readonly string[] | null>;
 } {
   const cleaned = stripPrismaComments(source);
-  const enumNames = new Set<string>(
-    extractBraceBlocks(cleaned, "enum").map((block) => block.name),
+  const enums = new Map(
+    extractBraceBlocks(cleaned, "enum").map((block) => [block.name, parseEnumValues(block.body)] as const),
   );
 
   const models: ParsedPrismaModel[] = [];
@@ -276,6 +286,7 @@ function parsePrismaModels(source: string): {
         nullable,
         isId,
         sqlName: mappedSqlName,
+        nativeType: /@db\.(\w+)/.exec(attributes)?.[1] ?? null,
         ...relationInfo,
       });
     }
@@ -287,7 +298,32 @@ function parsePrismaModels(source: string): {
     });
   }
 
-  return { models, enumNames };
+  return { models, enums };
+}
+
+/** Text that PostgreSQL doesn't store as text. */
+const UNSEARCHABLE_NATIVE_TYPES: ReadonlySet<string | null> = new Set(["Inet", "Xml", "Bit", "VarBit"]);
+
+/** Null for a type that isn't part of the client. */
+function readColumnType(
+  field: ParsedPrismaField,
+  enums: ReadonlyMap<string, readonly string[] | null>,
+): Pick<IntrospectedColumn, "kind" | "values"> | null {
+  const kind = PRISMA_SCALAR_KINDS.get(field.baseType);
+  const values = enums.get(field.baseType);
+  if (kind === undefined && values === undefined) {
+    return null;
+  }
+  if (field.isArray) {
+    return { kind: "opaque" };
+  }
+  if (kind === undefined) {
+    return values === undefined || values === null ? { kind: "label" } : { kind: "string", values };
+  }
+  if (kind !== "string") {
+    return { kind };
+  }
+  return { kind: field.nativeType === "Uuid" ? "uuid" : UNSEARCHABLE_NATIVE_TYPES.has(field.nativeType) ? "label" : kind };
 }
 
 interface ResolvedForeignKey {
@@ -295,7 +331,23 @@ interface ResolvedForeignKey {
   readonly parentModel: string;
   readonly childFkField: string;
   readonly parentPkField: string;
+  readonly isComposite: boolean;
   readonly relationName?: string;
+}
+
+function resolveForeignKey(model: ParsedPrismaModel, field: ParsedPrismaField): ResolvedForeignKey | null {
+  const childFkField = field.relationFields?.[0];
+  const parentPkField = field.relationReferences?.[0];
+  return childFkField === undefined || parentPkField === undefined
+    ? null
+    : {
+        childModel: model.name,
+        parentModel: field.baseType,
+        childFkField,
+        parentPkField,
+        isComposite: (field.relationFields?.length ?? 0) > 1,
+        ...(field.relationName !== undefined ? { relationName: field.relationName } : {}),
+      };
 }
 
 export function introspectPrismaSource(
@@ -305,109 +357,71 @@ export function introspectPrismaSource(
   const prismaProvider = extractPrismaDatasourceProvider(
     stripPrismaComments(sourceText),
   );
-  const { models, enumNames } = parsePrismaModels(sourceText);
-  const modelByName = new Map<string, ParsedPrismaModel>();
-  for (const model of models) {
-    modelByName.set(model.name, model);
-  }
+  const { models, enums } = parsePrismaModels(sourceText);
+  const modelNames = new Set(models.map((model) => model.name));
+  const foreignKeys = models.flatMap((model) =>
+    model.fields
+      .filter((field) => modelNames.has(field.baseType) && !field.isArray)
+      .map((field) => resolveForeignKey(model, field))
+      .filter((key) => key !== null),
+  );
 
-  const fkIndex: ResolvedForeignKey[] = [];
-  const columnRefsByModel = new Map<string, Map<string, IntrospectedColumnReference>>();
-
-  for (const model of models) {
-    const colRefs = new Map<string, IntrospectedColumnReference>();
-    columnRefsByModel.set(model.name, colRefs);
-
-    for (const field of model.fields) {
-      if (!modelByName.has(field.baseType) || field.isArray) {
-        continue;
-      }
-      const fkCol = field.relationFields?.[0];
-      const pkCol = field.relationReferences?.[0];
-      if (fkCol !== undefined && pkCol !== undefined) {
-        colRefs.set(fkCol, {
-          table: field.baseType,
-          column: pkCol,
-        });
-        fkIndex.push({
-          childModel: model.name,
-          parentModel: field.baseType,
-          childFkField: fkCol,
-          parentPkField: pkCol,
-          ...(field.relationName !== undefined ? { relationName: field.relationName } : {}),
-        });
-      }
-    }
-  }
-
-  const tables: IntrospectedTable[] = [];
-
-  for (const model of models) {
-    const colRefs = columnRefsByModel.get(model.name);
+  return models.map((model): IntrospectedTable => {
     const columns: IntrospectedColumn[] = [];
     const relations: IntrospectedRelation[] = [];
     const primaryKeyField = model.fields.find((field) => field.isId)?.name ?? "id";
 
     for (const field of model.fields) {
-      if (modelByName.has(field.baseType)) {
+      if (modelNames.has(field.baseType)) {
+        const key = field.isArray
+          ? foreignKeys.find(
+              (item) =>
+                item.childModel === field.baseType &&
+                item.parentModel === model.name &&
+                (field.relationName === undefined || item.relationName === field.relationName),
+            )
+          : resolveForeignKey(model, field);
         if (field.isArray) {
-          const matchedFk = fkIndex.find(
-            (fk) =>
-              fk.childModel === field.baseType &&
-              fk.parentModel === model.name &&
-              (field.relationName === undefined || fk.relationName === field.relationName),
-          );
-
           relations.push({
             name: field.name,
             targetTable: field.baseType,
-            localKey: matchedFk?.parentPkField ?? primaryKeyField,
-            targetKey: matchedFk?.childFkField ?? `${model.name.toLowerCase()}Id`,
+            localKey: key?.parentPkField ?? primaryKeyField,
+            targetKey: key?.childFkField ?? `${model.name.toLowerCase()}Id`,
             cardinality: "many",
             lazy: true,
+            // Without a key, Prisma keeps a many-to-many relation in a table of its own.
+            ...(key === undefined || key?.isComposite === true ? { isUnsupported: true } : {}),
           });
-        } else {
-          const fkCol = field.relationFields?.[0];
-          const pkCol = field.relationReferences?.[0];
-          if (fkCol !== undefined && pkCol !== undefined) {
-            relations.push({
-              name: field.name,
-              targetTable: field.baseType,
-              localKey: fkCol,
-              targetKey: pkCol,
-              cardinality: "one",
-              lazy: false,
-            });
-          }
+        } else if (key !== null && key !== undefined) {
+          relations.push({
+            name: field.name,
+            targetTable: field.baseType,
+            localKey: key.childFkField,
+            targetKey: key.parentPkField,
+            cardinality: "one",
+            lazy: false,
+            ...(key.isComposite ? { isUnsupported: true } : {}),
+          });
         }
         continue;
       }
 
-      const scalarKind = Object.prototype.hasOwnProperty.call(
-        PRISMA_SCALAR_KINDS,
-        field.baseType,
-      )
-        ? PRISMA_SCALAR_KINDS[field.baseType]
-        : enumNames.has(field.baseType)
-          ? "string"
-          : undefined;
-
-      if (scalarKind === undefined) {
+      const type = readColumnType(field, enums);
+      if (type === null) {
         continue;
       }
-
-      const ref = colRefs?.get(field.name);
+      const key = foreignKeys.find((item) => item.childModel === model.name && item.childFkField === field.name);
       columns.push({
         name: field.name,
         sqlName: field.sqlName,
-        kind: scalarKind,
+        ...type,
         isPrimaryKey: field.isId,
         nullable: field.nullable,
-        ...(ref !== undefined ? { references: ref } : {}),
+        ...(key !== undefined ? { references: { table: key.parentModel, column: key.parentPkField } } : {}),
       });
     }
 
-    tables.push({
+    return {
       exportName: model.name,
       sqlName: model.sqlName,
       sourceFile: sourceFilePath,
@@ -416,15 +430,6 @@ export function introspectPrismaSource(
       ...(prismaProvider !== undefined ? { prismaProvider } : {}),
       columns,
       relations,
-    });
-  }
-
-  return tables;
-}
-
-export function introspectPrismaFile(
-  filePath: string,
-): readonly IntrospectedTable[] {
-  const sourceText = readFileSync(filePath, "utf8");
-  return introspectPrismaSource(filePath, sourceText);
+    };
+  });
 }

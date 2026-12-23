@@ -350,9 +350,7 @@ export async function runCli(
           yes: command.yes,
         });
 
-        stdout(
-          `Detected stack: framework=${result.stack.framework}, orm=${result.stack.orm}, schemas=${result.stack.schemaFiles.length}`,
-        );
+        stdout(`Found ${result.tables.length} table(s) in ${result.stack.schemaFiles.join(", ")}`);
         stdout("");
         stdout(result.securityReport);
         stdout("");
@@ -374,6 +372,12 @@ export async function runCli(
           for (const file of result.files) {
             stdout(`  - ${file.relativePath}`);
           }
+        }
+        stdout("");
+        stdout("Next steps");
+        stdout("==========");
+        for (const [position, step] of result.nextSteps.entries()) {
+          stdout(`${position + 1}. ${step.replaceAll("\n", "\n   ")}`);
         }
         return 0;
       } catch (error) {

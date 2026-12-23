@@ -1,5 +1,6 @@
 import type { PageInspection } from "@talvy/benchmark";
-import { classifyColumnRisk, isOwnerColumn } from "../security.js";
+import { findOwners, isOwnerColumn, renderScope, type OwnerCondition, type TableOwners } from "../row-scope.js";
+import { classifyColumnRisk } from "../security.js";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
 import { listExposedColumns, type ScannedAllowlist, type ScannedEntity } from "./entities.js";
 import type { RouteScan } from "./routes.js";
@@ -196,16 +197,9 @@ function canFollowScope({ scope, table }: ScannedEntity): boolean {
   return scope.kind === "filters" ? table !== null && !scope.delegates : scope.kind !== "unreadable";
 }
 
-function scopeExample(table: IntrospectedTable): string {
-  const pairs = ownerColumnsOf(table).map((column) => ({
-    column: column.name,
-    context: /user|owner/i.test(column.name) ? "ctx.userId" : "ctx.tenantId",
-  }));
-  if (table.orm === "prisma") {
-    return `scope: (ctx) => ({ ${pairs.map((pair) => `${pair.column}: ${pair.context}`).join(", ")} }),`;
-  }
-  const conditions = pairs.map((pair) => `eq(table.${pair.column}, ${pair.context})`);
-  return `scope: (ctx, table) => ${conditions.length === 1 ? conditions[0] : `and(${conditions.join(", ")})`},`;
+function scopeExample(table: IntrospectedTable, tableOwners: TableOwners): string {
+  const condition = renderScope(table.orm, tableOwners.get(table) ?? []);
+  return table.orm === "prisma" ? `scope: (ctx) => (${condition}),` : `scope: (ctx, table) => ${condition},`;
 }
 
 function describeMissingScope(
@@ -222,6 +216,7 @@ function describeMissingScope(
 
 function checkScope({ entities, tables }: ProjectScan): CheckResult {
   const check = openCheck("isolation-scope");
+  const tableOwners = findOwners(tables);
   for (const table of tables.filter((item) => item.hasHiddenColumns === true)) {
     check.note(
       `${table.exportName} has columns in code this scan cannot follow. Check them for owners and private data.`,
@@ -236,7 +231,7 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
         check.fail({
           message: `${table.exportName} has rows with an owner (${joinNames(namesOf(owners))}). Without a scope, an agent reads the rows of every owner.`,
           location: tableLocation(table),
-          example: scopeExample(table),
+          example: scopeExample(table, tableOwners),
         });
       }
     }
@@ -245,6 +240,8 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
 
   const judge = (
     { label, location, scope, table }: ScannedAllowlist,
+    /** The table whose readable rows lead to these. */
+    parent: IntrospectedTable | null,
     judgeMissing: (owners: string, failure: Pick<Failure, "location" | "example">) => void,
   ): void => {
     const owners = namesOf(ownerColumnsOf(table));
@@ -254,14 +251,30 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
       check.fail({
         location,
         message: hasNoOwner ? `${message} Remove scope if every caller may read these rows.` : message,
-        ...(table !== null && owners.length > 0 ? { example: scopeExample(table) } : {}),
+        ...(table !== null && owners.length > 0 ? { example: scopeExample(table, tableOwners) } : {}),
       });
       return;
     }
-    if (table === null || owners.length === 0) {
+    if (table === null) {
       return;
     }
-    const failure = { location, example: scopeExample(table) };
+    if (owners.length === 0) {
+      // An order line has no owner of its own. The order that it belongs to has one.
+      const leadsToParent = (owner: OwnerCondition): boolean =>
+        owner.kind === "parent"
+          ? owner.parent === parent
+          : table.relations.some((item) => item.localKey === owner.column.name && item.targetTable === parent?.exportName);
+      const distantOwners = (tableOwners.get(table) ?? []).filter((owner) => !leadsToParent(owner));
+      if (scope.kind === "missing" && distantOwners.length > 0) {
+        const paths = distantOwners.map((owner) => (owner.kind === "column" ? owner.column.name : owner.relation.name));
+        check.note(
+          `${label} has no scope, and its rows seem to belong to someone, through ${joinNames(paths)}. Check that every caller may read them all.`,
+          location,
+        );
+      }
+      return;
+    }
+    const failure = { location, example: scopeExample(table, tableOwners) };
     const cannotFollow = `${label} filters its rows with code this scan cannot follow. Check that it uses ${joinNames(owners)}.`;
 
     switch (scope.kind) {
@@ -311,7 +324,7 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
   };
 
   for (const entity of entities) {
-    judge(entity, (owners, failure) => {
+    judge(entity, null, (owners, failure) => {
       check.fail({ ...failure, ...describeMissingScope(entity, owners) });
     });
     if (entity.scope.kind === "denies") {
@@ -323,7 +336,7 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
     }
 
     for (const relation of entity.relations) {
-      judge(relation, (owners, failure) => {
+      judge(relation, entity.table, (owners, failure) => {
         const parentReads = entity.table === null ? [] : readOwnerColumns(entity.scope, entity.table);
         const sharesOwner = parentReads.some((column) =>
           ownerColumnsOf(relation.table).some((owner) => owner.name === column.name),

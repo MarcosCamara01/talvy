@@ -251,13 +251,15 @@ describe("@talvy/cli", () => {
       ].join("\n"),
       "utf8",
     );
+    await writeFile(
+      join(dir, "src", "db", "index.ts"),
+      'import { drizzle } from "drizzle-orm/libsql";\nexport const db = drizzle("file:app.db");\n',
+      "utf8",
+    );
 
     const dryResult = await runInitCommand({ dir, dryRun: true });
     expect(dryResult.written).toBe(false);
-    expect(dryResult.stack.framework).toBe("nextjs");
-    expect(dryResult.stack.hasNextAppRouter).toBe(true);
-    expect(dryResult.stack.orm).toBe("drizzle");
-    expect(dryResult.stack.schemaFiles).toEqual(["src/db/schema.ts"]);
+    expect(dryResult.stack).toEqual({ framework: "nextjs", orm: "drizzle", schemaFiles: ["src/db/schema.ts"] });
 
     // Verify zero files written on dry run
     for (const file of dryResult.files) {
@@ -282,11 +284,8 @@ describe("@talvy/cli", () => {
       "productId",
       "authorName",
       "rating",
-      "userId",
     ]);
-    expect(reviewsCls?.excluded.map((e) => e.column)).toEqual(["reviewerEmail"]);
-    expect(reviewsCls?.needsScopeTodo).toBe(true);
-    expect(reviewsCls?.scopeColumns).toEqual(["userId"]);
+    expect(reviewsCls?.excluded.map((e) => e.column)).toEqual(["reviewerEmail", "userId"]);
 
     for (const sensitiveCol of [
       "internalMargin",
@@ -320,11 +319,14 @@ describe("@talvy/cli", () => {
     const writeResult = await runInitCommand({ dir, dryRun: false });
     expect(writeResult.written).toBe(true);
     expect(writeResult.files.map((f) => f.relativePath)).toEqual([
-      "talvy.config.ts",
+      "src/db/talvy-schema.ts",
       "src/talvy/entities.ts",
       "src/talvy/runtime.ts",
+      "src/talvy/context.ts",
+      "src/talvy/mcp-context.ts",
       "src/app/api/talvy/[...talvy]/route.ts",
       "src/app/api/mcp/route.ts",
+      "src/app/approvals/[id]/page.tsx",
       "src/components/talvy/StarterCard.tsx",
     ]);
 
@@ -336,8 +338,7 @@ describe("@talvy/cli", () => {
     expect(entitiesSource).toContain('cardinality: "many"');
     expect(entitiesSource).toContain("lazy: true");
     expect(entitiesSource).toContain("maxItemsPerParent: 10");
-    expect(entitiesSource).toContain("TODO: enforce tenant/user scope(ctx, table)");
-    expect(entitiesSource.match(/scope: \(\) => undefined/g)).toHaveLength(1);
+    expect(entitiesSource.match(/scope: reviewsScope,/g)).toHaveLength(2);
 
     // Compile generated TypeScript files with real tsc --noEmit
     await symlink(
@@ -351,7 +352,7 @@ describe("@talvy/cli", () => {
         {
           compilerOptions: {
             target: "ES2023",
-            lib: ["ES2023"],
+            lib: ["ES2023", "DOM"],
             module: "ESNext",
             moduleResolution: "Bundler",
             strict: true,
@@ -362,12 +363,7 @@ describe("@talvy/cli", () => {
             skipLibCheck: true,
             noEmit: true,
           },
-          include: [
-            "talvy.config.ts",
-            "src/db/schema.ts",
-            "src/talvy/entities.ts",
-            "src/talvy/runtime.ts",
-          ],
+          include: ["src/db", "src/talvy"],
         },
         null,
         2,
@@ -396,6 +392,12 @@ describe("@talvy/cli", () => {
   it("introspects Prisma + Astro, excludes sensitive fields, marks 1:N lazy, and generates <talvy-card> registration", async () => {
     const dir = await createTempDir("talvy-cli-prisma-");
     await mkdir(join(dir, "prisma"), { recursive: true });
+    await mkdir(join(dir, "src", "lib"), { recursive: true });
+    await writeFile(
+      join(dir, "src", "lib", "prisma.ts"),
+      'import type { PrismaSessionStoreClient } from "@talvy/prisma";\nexport declare const prisma: PrismaSessionStoreClient;\n',
+      "utf8",
+    );
 
     await writeFile(
       join(dir, "package.json"),
@@ -444,10 +446,7 @@ describe("@talvy/cli", () => {
 
     const result = await runInitCommand({ dir, dryRun: false });
     expect(result.written).toBe(true);
-    expect(result.stack.framework).toBe("astro");
-    expect(result.stack.orm).toBe("prisma");
-    expect(result.stack.hasNextAppRouter).toBe(false);
-    expect(result.stack.schemaFiles).toEqual(["prisma/schema.prisma"]);
+    expect(result.stack).toEqual({ framework: "astro", orm: "prisma", schemaFiles: ["prisma/schema.prisma"] });
 
     const userCls = result.classifications.find((c) => c.table === "User");
     expect(userCls?.exposed).toEqual(["id", "name"]);
@@ -479,7 +478,6 @@ describe("@talvy/cli", () => {
 
     const generatedPaths = result.files.map((f) => f.relativePath);
     expect(generatedPaths).toEqual([
-      "talvy.config.ts",
       "src/talvy/entities.ts",
       "src/talvy/runtime.ts",
       "src/talvy/register-views.ts",
@@ -526,12 +524,7 @@ describe("@talvy/cli", () => {
             skipLibCheck: true,
             noEmit: true,
           },
-          include: [
-            "talvy.config.ts",
-            "src/talvy/entities.ts",
-            "src/talvy/runtime.ts",
-            "src/talvy/register-views.ts",
-          ],
+          include: ["src/talvy"],
         },
         null,
         2,
@@ -729,75 +722,6 @@ describe("@talvy/cli", () => {
     expect(failedStderr).toContain("Benchmark regression check failed");
   });
 
-  it.each([
-    {
-      orm: "drizzle",
-      schemaPath: "src/db/schema.ts",
-      dependency: "drizzle-orm",
-      schema: `
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-export const teams = sqliteTable("teams", { id: integer("id").primaryKey(), organizationId: text("organization_id").notNull() });
-export const countries = sqliteTable("countries", { id: integer("id").primaryKey(), name: text("name").notNull() });
-export const orders = sqliteTable("orders", {
-  id: integer("id").primaryKey(),
-  tenantId: text("tenant_id").notNull(),
-  teamId: integer("team_id").notNull().references(() => teams.id),
-});
-`,
-      example: "eq(table.organizationId, ctx.tenantId)",
-      mapped: "scope: (ctx, table) => eq(table.tenantId, ctx.tenantId)",
-    },
-    {
-      orm: "prisma",
-      schemaPath: "prisma/schema.prisma",
-      dependency: "@prisma/client",
-      schema: `
-model Teams {
-  id             Int      @id
-  organizationId String
-  orders         Orders[]
-}
-model Countries {
-  id   Int    @id
-  name String
-}
-model Orders {
-  id       Int    @id
-  tenantId String
-  teamId   Int
-  team     Teams  @relation(fields: [teamId], references: [id])
-}
-`,
-      example: "({ organizationId: ctx.tenantId })",
-      mapped: "scope: (ctx) => ({ tenantId: ctx.tenantId })",
-    },
-  ])("generates $orm scopes that deny reads it cannot scope", async (fixture) => {
-    const dir = await createTempDir(`talvy-cli-scope-${fixture.orm}-`);
-    await mkdir(dirname(join(dir, fixture.schemaPath)), { recursive: true });
-    await writeFile(join(dir, fixture.schemaPath), fixture.schema);
-    await writeFile(
-      join(dir, "package.json"),
-      JSON.stringify({ name: "scope-fixture", dependencies: { [fixture.dependency]: "*" } }),
-    );
-
-    const { files } = await runInitCommand({ dir, dryRun: true });
-    const source = files.find((file) => file.relativePath === "src/talvy/entities.ts")?.content ?? "";
-    const entityBlock = (name: string) => source.split(`const ${name}Entity = `)[1]?.split("\n  });")[0] ?? "";
-    const deniesReads = "Until it returns a condition, Talvy denies every read.";
-
-    expect(entityBlock("teams")).toContain("scope: () => undefined,");
-    expect(entityBlock("teams")).toContain(deniesReads);
-    expect(entityBlock("teams")).toContain(fixture.example);
-
-    expect(entityBlock("countries")).toContain("TODO: enforce tenant/user scope");
-    expect(entityBlock("countries")).not.toMatch(/^\s*scope:/m);
-
-    expect(entityBlock("orders")).toContain(fixture.mapped);
-    const [relations = ""] = entityBlock("orders").split(fixture.mapped);
-    expect(relations).toContain("scope: () => undefined,");
-    expect(relations).toContain(deniesReads);
-  });
-
   it("scopes tables whose owner column is shared, and warns about columns it cannot read", async () => {
     const dir = await createTempDir("talvy-cli-shared-columns-");
     await mkdir(join(dir, "src/db"), { recursive: true });
@@ -831,15 +755,14 @@ model Orders {
     const { files, securityReport } = await runInitCommand({ dir, dryRun: true });
     const entities = files.find((file) => file.relativePath.endsWith("entities.ts"))?.content ?? "";
 
-    expect(entities).toMatch(/^ *scope: \(ctx, table\) => eq\(table\.tenantId, ctx\.tenantId\),$/m);
-    expect(entities).toContain('expose: ["id", "tenantId", "createdAt"],');
-    expect(securityReport).toContain("Detected scope column(s) [tenantId]");
-    expect(securityReport).toContain(
-      '! "notes" has columns in code that init cannot follow. Check them for owners and private data.',
-    );
-    expect(securityReport).toContain(
-      '! "blobs" has columns in code that init cannot follow. Check them for owners and private data.',
-    );
+    expect(entities).toContain("typeof posts) =>\n  eq(table.tenantId, ctx.tenantId);");
+    expect(entities).toContain('expose: ["id", "createdAt"],');
+    expect(securityReport).toContain("Callers can read the rows where tenantId is their tenantId.");
+    for (const table of ["notes", "blobs"]) {
+      expect(securityReport).toContain(
+        `! ${table} has columns in code that init can't follow. Check them for owners and private data.`,
+      );
+    }
     expect(entities).not.toContain("blobs");
   });
 
@@ -860,6 +783,12 @@ model Orders {
   it("generates a React card whose columns are the exposed fields, without the actions of each row", async () => {
     const dir = await createTempDir("talvy-cli-card-");
     await writeFile(join(dir, "package.json"), JSON.stringify({ dependencies: { react: "^19.0.0" } }), "utf8");
+    await writeFile(
+      join(dir, "schema.ts"),
+      `import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+       export const products = sqliteTable("products", { id: text("id").primaryKey(), name: text("name") });`,
+      "utf8",
+    );
     const { files } = await runInitCommand({ dir, dryRun: true });
     const source = files.find((file) => file.relativePath.endsWith("StarterCard.tsx"))?.content ?? "";
     const { outputText } = ts.transpileModule(source, {
@@ -882,7 +811,7 @@ model Orders {
     }
 
     starterCardView({
-      card: { entity: "products", rows: [{ id: 1, name: "Desk", _actions: [] }], ids: [1], count: 1, total: 1 },
+      card: { entity: "products", rows: [{ id: 1, name: "Desk", _actions: [] }], ids: [1], count: 1, totalCount: 1 },
       busy: false,
       error: null,
     });
@@ -890,7 +819,7 @@ model Orders {
     expect(headers).toEqual(["id", "name"]);
   });
 
-  it("handles sensitive-column edge cases, Prisma brace defaults, fail-closed generated scopes, and skips overwriting existing files without --yes", async () => {
+  it("handles sensitive-column edge cases and Prisma brace defaults, and skips overwriting existing files without --yes", async () => {
     const dir = await createTempDir("talvy-cli-hardening-");
     await mkdir(join(dir, "prisma"), { recursive: true });
 
@@ -923,24 +852,25 @@ model Orders {
 
     const first = await runInitCommand({ dir, dryRun: false });
     const cls = first.classifications.find((c) => c.table === "Account");
-    expect(cls?.exposed).toEqual(["id", "description", "metadata", "zip", "tenantId"]);
+    expect(cls?.exposed).toEqual(["id", "description", "metadata", "zip"]);
     expect(cls?.excluded.map((e) => e.column)).toEqual([
       "apiKey",
       "cvv",
       "iban",
       "passwd",
+      "tenantId",
     ]);
 
-    const configPath = join(dir, "talvy.config.ts");
-    await writeFile(configPath, "// custom user config\n", "utf8");
+    const entitiesPath = join(dir, "talvy", "entities.ts");
+    await writeFile(entitiesPath, "// my own entities\n", "utf8");
 
     const second = await runInitCommand({ dir, dryRun: false, yes: false });
-    expect(second.skippedExisting).toContain("talvy.config.ts");
-    expect(await readFile(configPath, "utf8")).toBe("// custom user config\n");
+    expect(second.skippedExisting).toContain("talvy/entities.ts");
+    expect(await readFile(entitiesPath, "utf8")).toBe("// my own entities\n");
 
     const third = await runInitCommand({ dir, dryRun: false, yes: true });
     expect(third.skippedExisting).toEqual([]);
-    expect(third.writtenFiles).toContain("talvy.config.ts");
-    expect(await readFile(configPath, "utf8")).not.toBe("// custom user config\n");
+    expect(third.writtenFiles).toContain("talvy/entities.ts");
+    expect(await readFile(entitiesPath, "utf8")).not.toBe("// my own entities\n");
   });
 });

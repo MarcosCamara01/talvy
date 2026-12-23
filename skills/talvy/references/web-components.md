@@ -24,7 +24,7 @@ import {
   talvyQueryRequestSchema,
   talvyUiStateRequestSchema,
 } from "@talvy/client/protocol";
-import { isTalvyError, TalvyError, type ActionExecutionResult, type TalvyContext } from "@talvy/core";
+import { TalvyError, toPublicError, type ActionExecutionResult, type TalvyContext } from "@talvy/core";
 import type { z } from "zod";
 import { getTalvyContext } from "./context";
 import { talvyRuntime } from "./runtime";
@@ -33,12 +33,9 @@ export async function handleTalvyRequest(req: Request): Promise<Response> {
   try {
     return Response.json(await dispatch(req));
   } catch (error) {
-    if (isTalvyError(error)) return Response.json(error.toPublicJson(), { status: error.httpStatus });
-    console.error("Talvy request failed", error);
-    return Response.json(
-      { error: { code: "INTERNAL_ERROR", message: "Internal server error" } },
-      { status: 500 },
-    );
+    // Hides an unexpected error from the caller and prints it on the server.
+    const publicError = toPublicError(error);
+    return Response.json(publicError.toPublicJson(), { status: publicError.httpStatus });
   }
 }
 

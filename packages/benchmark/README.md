@@ -56,7 +56,7 @@ This prints a table and writes `talvy-benchmark.json` and `talvy-benchmark.html`
 ## From code
 
 ```ts
-// scripts/benchmark.ts
+// scripts/benchmark.mts
 import { formatTerminalTable, runBenchmark } from "@talvy/benchmark";
 import config from "../talvy.benchmark.mjs";
 

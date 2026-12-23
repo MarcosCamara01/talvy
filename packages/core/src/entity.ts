@@ -585,6 +585,11 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
   };
 }
 
+/** The cause repeats the issues, because printing an error cuts its nested details to "path: [Array]". */
+function rejectedRowError(message: string, error: z.ZodError): TalvyError {
+  return new TalvyError("INTERNAL_ERROR", message, { details: error.issues, cause: error });
+}
+
 function getOwnProperty<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
   if (!Object.prototype.hasOwnProperty.call(record, key)) {
     return undefined;
@@ -1152,11 +1157,7 @@ export function defineEntity<
   const parseRow = (raw: unknown): Record<string, unknown> => {
     const parsed = exposedSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `Row failed exposed schema validation for entity "${config.name}"`,
-        { details: parsed.error.issues },
-      );
+      throw rejectedRowError(`Row failed exposed schema validation for entity "${config.name}"`, parsed.error);
     }
     return parsed.data;
   };
@@ -1184,10 +1185,9 @@ export function defineEntity<
       case "one": {
         const parsed = meta.itemSchema.nullable().safeParse(raw);
         if (!parsed.success) {
-          throw new TalvyError(
-            "INVALID_INPUT",
+          throw rejectedRowError(
             `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
-            { details: parsed.error.issues },
+            parsed.error,
           );
         }
         return parsed.data;
@@ -1195,10 +1195,9 @@ export function defineEntity<
       case "many": {
         const parsed = z.array(meta.itemSchema).safeParse(raw);
         if (!parsed.success) {
-          throw new TalvyError(
-            "INVALID_INPUT",
+          throw rejectedRowError(
             `Expanded relation "${relationName}" failed schema validation for entity "${config.name}"`,
-            { details: parsed.error.issues },
+            parsed.error,
           );
         }
         return parsed.data;

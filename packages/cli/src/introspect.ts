@@ -1,32 +1,37 @@
-import { readFileSync } from "node:fs";
-import { introspectDrizzleFiles } from "./introspect-drizzle.js";
+import { posix } from "node:path";
+import { introspectDrizzle } from "./introspect-drizzle.js";
 import { introspectPrismaSource } from "./introspect-prisma.js";
-import type { ProjectFile } from "./source.js";
+import type { CodeIndex, ProjectFile } from "./source.js";
 import type { IntrospectedTable } from "./types.js";
 
+/** Prisma puts a copy of the schema next to the client that it generates. */
+function dropGeneratedSchemas(files: readonly ProjectFile[]): readonly ProjectFile[] {
+  const isInside = (file: ProjectFile, folder: string): boolean => file.path.startsWith(`${folder}/`);
+  const outputs = files.flatMap((file) =>
+    [...file.text.matchAll(/^\s*output\s*=\s*"([^"]+)"/gm)]
+      .map((match) => posix.join(posix.dirname(file.path), match[1] ?? ""))
+      .filter((folder) => !isInside(file, folder)),
+  );
+  return files.filter((file) => !outputs.some((folder) => isInside(file, folder)));
+}
+
 /** `prisma/schema/user.prisma` and `prisma/schema/order.prisma` describe one schema in two files. */
-function groupPrismaFiles(filePaths: readonly string[]): ReadonlyArray<readonly string[]> {
-  const groups = new Map<string, string[]>();
-  for (const filePath of filePaths) {
-    const folder = filePath.replaceAll("\\", "/").split("/").slice(0, -1);
+function groupPrismaFiles(files: readonly ProjectFile[]): ReadonlyArray<readonly ProjectFile[]> {
+  const groups = new Map<string, ProjectFile[]>();
+  for (const file of files) {
+    const folder = file.path.split("/").slice(0, -1);
     const prismaFolder = folder.lastIndexOf("prisma");
     const key = (prismaFolder === -1 ? folder : folder.slice(0, prismaFolder + 1)).join("/");
-    groups.set(key, [...(groups.get(key) ?? []), filePath]);
+    groups.set(key, [...(groups.get(key) ?? []), file]);
   }
   return [...groups.values()];
 }
 
-function introspectPrismaFiles(filePaths: readonly string[]): readonly IntrospectedTable[] {
-  const files = filePaths.map((path) => ({ path, text: readFileSync(path, "utf8") }));
-  const [first] = files;
-  if (first === undefined) {
-    return [];
-  }
-  return introspectPrismaSource(first.path, files.map((file) => file.text).join("\n")).map((table) => ({
+function introspectPrismaSchema(files: readonly ProjectFile[]): readonly IntrospectedTable[] {
+  return introspectPrismaSource("", files.map((file) => file.text).join("\n")).map((table) => ({
     ...table,
     sourceFile:
-      files.find((file) => new RegExp(`\\bmodel\\s+${table.exportName}\\s*\\{`).test(file.text))?.path ??
-      first.path,
+      files.find((file) => new RegExp(`\\bmodel\\s+${table.exportName}\\s*\\{`).test(file.text))?.path ?? "",
   }));
 }
 
@@ -53,18 +58,13 @@ function isSessionTable({ orm, sqlName, exportName }: IntrospectedTable): boolea
   return SESSION_TABLES.has(sqlName) || (orm === "prisma" && SESSION_MODELS.has(exportName));
 }
 
-/**
- * Reads the tables of an app from its Drizzle and Prisma schema files. Talvy's own session tables live in the same
- * files, but agents never read them as entities. The other files of the app are only read for shared columns.
- */
-export function introspectSchemaFiles(
-  filePaths: readonly string[],
-  otherFiles: readonly ProjectFile[] = [],
+/** Reads the tables of an app from its code and its Prisma schemas. Agents never read Talvy's own session tables. */
+export function introspectProject(
+  index: CodeIndex,
+  prismaFiles: readonly ProjectFile[],
 ): readonly IntrospectedTable[] {
-  const prismaFiles = filePaths.filter((path) => path.endsWith(".prisma"));
-  const drizzleFiles = filePaths.filter((path) => !path.endsWith(".prisma"));
   return [
-    ...introspectDrizzleFiles(drizzleFiles, otherFiles),
-    ...groupPrismaFiles(prismaFiles).flatMap((group) => introspectPrismaFiles(group)),
+    ...introspectDrizzle(index),
+    ...groupPrismaFiles(dropGeneratedSchemas(prismaFiles)).flatMap((group) => introspectPrismaSchema(group)),
   ].filter((table) => !isSessionTable(table));
 }

@@ -11,47 +11,42 @@ Fix the cause, not the symptom. Three shortcuts make an error go away by opening
 
 ## Find the real error
 
-Public errors leave out the details, and Talvy's handlers don't log unexpected ones. A 500 can leave nothing in the server log. Reproduce it in a script:
+When something breaks on the server, the caller only gets a 500 without the cause. Talvy's handlers and tools print it, so read the server log first. It holds the SQL that failed, or the field that didn't fit the schema and what arrived instead.
+
+To try an entity without a page or an agent, query it from a script:
 
 ```ts
-// scripts/debug-talvy.ts
-import { isTalvyError } from "@talvy/core";
+// scripts/debug-talvy.mts
 import { talvyRuntime } from "@/talvy/runtime";
 
 const ctx = { tenantId: "org_a", userId: "alice", sessionId: "debug", roles: ["admin"] };
-
-try {
-  const { card } = await talvyRuntime.query(ctx, "products", {}, { recordUiEvent: false });
-  console.log(card.count, card.rows[0]);
-} catch (error) {
-  console.dir(isTalvyError(error) ? error.toJSON() : error, { depth: 6 });
-}
+const { card } = await talvyRuntime.query(ctx, "products", {}, { recordUiEvent: false });
+console.log(card.count, card.rows[0]);
 process.exit(0);
 ```
 
-Run it with `npx tsx scripts/debug-talvy.ts`. `details` names the exact field and what it received.
+Run it with `npx tsx scripts/debug-talvy.mts`.
 
 ## At startup
 
 | Message | Cause and fix |
 | --- | --- |
 | `must be a scalar string, number, integer, or boolean` | `z.date()`, an array or an object is in `expose`. See the column types in [databases.md](databases.md#column-types) |
-| `schema must be a ZodObject`, `must be a standard Zod schema`, or `exactOptional is not a function` | Zod 3, or the `zod/v4` subpath of Zod 3. Install `zod@^4` |
+| `schema must be a ZodObject`, `must be a standard Zod schema`, or `exactOptional is not a function` | Zod is older than 4.5, or it is the `zod/v4` subpath of Zod 3. Install `zod@latest` |
 | `primary key "id" must be listed in "expose"` | Expose it, or set `key` to the real primary key |
 | `filter path ... is not an exposed field` | Filters only work on exposed fields and eager relations |
 | `must specify an explicit "targetKey"` | A `cardinality: "many"` relation needs the child's foreign key |
 | `Prisma model delegate ... was not found` | `model` is the client property (`invoiceLine`, not `InvoiceLine`). Run `prisma generate` |
 | `ERR_REQUIRE_ESM` from `drizzle-kit` | The schema file imports `@talvy/drizzle`, and Node is older than 22.12. Update Node |
-| `Cannot find module 'next/server'` | `@talvy/next` runs outside Next.js. Use the handler in [web-components.md](web-components.md) |
 
 ## When reading
 
 | Symptom | Cause and fix |
 | --- | --- |
-| 500, and the script says a `talvy_*` table doesn't exist | The session tables are missing, or `drizzle-kit push` dropped them. See [databases.md](databases.md#session-tables) |
-| `Row failed exposed schema validation` | The Zod type isn't what the driver returns. Usually a timestamp, a decimal, or a null in a field that isn't `.nullable()` |
+| 500, and the log says a `talvy_*` table doesn't exist | The session tables are missing, or `drizzle-kit push` dropped them. See [databases.md](databases.md#session-tables) |
+| `Row failed exposed schema validation` | The Zod type isn't what the driver returns. The log names the field. Usually it is a timestamp, a decimal, or a null in a field that isn't `.nullable()` |
 | `Invalid query filter` | A filter that isn't in `filters`, a `limit` above `maxRows`, or an `offset` above 10,000. The `hint` names the ones that exist |
-| `FORBIDDEN: Row-level scope for ... returned undefined` | The `scope` has no condition for this caller. `hint` says what to return for a role that may read every row. A starter file from `talvy init` has such a `scope` on purpose, until you write the real one |
+| `FORBIDDEN: Row-level scope for ... returned undefined` | The `scope` has no condition for this caller. `hint` says what to return for a role that may read every row |
 | Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
 | No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
@@ -109,4 +104,4 @@ Every error is a `TalvyError` with `code`, `message`, and sometimes `hint`. Chec
 | `CONFLICT` | 409 | Show the message. It comes from your own `execute` |
 | `INTERNAL_ERROR` | 500 | Show a generic message and check the server |
 
-To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500, and the transaction rolls back either way.
+To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500 and goes to the server log. The transaction rolls back either way.

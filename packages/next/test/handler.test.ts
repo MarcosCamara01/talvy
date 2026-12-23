@@ -577,8 +577,12 @@ describe("@talvy/next handler", () => {
     );
   });
 
-  it("masks unexpected internal errors in toErrorResponse", async () => {
-    const res = toErrorResponse(new Error("postgres://secret:password@db/prod"));
+  it("masks unexpected internal errors in toErrorResponse and prints them on the server", async () => {
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const cause = new Error("postgres://secret:password@db/prod");
+    const res = toErrorResponse(cause);
+    expect(print).toHaveBeenCalledExactlyOnceWith(cause);
+    print.mockRestore();
     expect(res.status).toBe(500);
     const payload = talvyErrorEnvelopeSchema.parse(await res.json());
     expect(payload.error.code).toBe("INTERNAL_ERROR");

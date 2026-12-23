@@ -13,9 +13,14 @@ npx @talvy/cli skill install   # teach your coding agent to use Talvy
 
 ## init
 
-Reads your Drizzle tables or Prisma models and writes an entity for each one, a runtime, and in Next.js the API and MCP routes. It leaves out columns that look private, such as `passwordHash`, `email` or `costCents`, and prints what it left out and why.
+Reads your Drizzle tables or Prisma models and writes an entity for each one and a runtime. In Next.js you also get the API and MCP routes, a page where people approve what an agent asked for, and a card. At the end it lists what is left to do.
 
-Files that exist stay as they are, unless you pass `--yes`. Review the result before you deploy it. In particular, delete the entities that agents don't need, and check every `scope`.
+- It leaves out columns that look private, such as `passwordHash`, `email` or `costCents`, and prints what it left out and why.
+- Tables with an owner column, such as `orgId`, `workspaceId` or `userId`, only show callers their own rows. So do tables that belong to such a table, for example the lines of an order.
+- Tables of a sign-in library, such as `verification`, and tables without a single key get no entity.
+- Files that exist stay as they are, unless you pass `--yes`.
+
+Read `talvy/entities.ts` before you deploy. `init` finds private columns and owners by their names, and only you know the rest.
 
 ## audit
 
