@@ -1,4 +1,3 @@
-import { appendFile } from "node:fs/promises";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -11,7 +10,6 @@ if (appUrl === undefined || appUrl.trim().length === 0) {
 }
 
 const cookieHeader = process.env["TALVY_BENCHMARK_COOKIE"];
-const toolLogPath = process.env["TALVY_BENCHMARK_TOOL_LOG"];
 
 const toolkit = await createBrowserToolkit({
   appUrl,
@@ -29,53 +27,23 @@ async function shutdown(): Promise<void> {
   await toolkit.close().catch(() => undefined);
 }
 
-async function runTrackedTool(
+async function runTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }> {
-  const startedAt = performance.now();
   try {
     const result = await toolkit.callTool(name, args);
-    const durationMs = performance.now() - startedAt;
     const isToolError =
       typeof result === "object" &&
       result !== null &&
       "error" in result &&
       typeof result.error === "string";
-    const text = JSON.stringify(result);
-    if (toolLogPath !== undefined && toolLogPath.length > 0) {
-      await appendFile(
-        toolLogPath,
-        `${JSON.stringify({
-          name,
-          args,
-          durationMs,
-          isError: isToolError,
-          resultPreview: text.slice(0, 300),
-        })}\n`,
-        "utf8",
-      ).catch(() => undefined);
-    }
     return {
-      content: [{ type: "text", text }],
+      content: [{ type: "text", text: JSON.stringify(result) }],
       ...(isToolError ? { isError: true } : {}),
     };
   } catch (error) {
-    const durationMs = performance.now() - startedAt;
     const message = error instanceof Error ? error.message : String(error);
-    if (toolLogPath !== undefined && toolLogPath.length > 0) {
-      await appendFile(
-        toolLogPath,
-        `${JSON.stringify({
-          name,
-          args,
-          durationMs,
-          isError: true,
-          resultPreview: message.slice(0, 300),
-        })}\n`,
-        "utf8",
-      ).catch(() => undefined);
-    }
     return {
       content: [{ type: "text", text: JSON.stringify({ error: message }) }],
       isError: true,
@@ -92,10 +60,10 @@ server.registerTool(
   "browser_snapshot",
   {
     description:
-      "Capture the current page text, headings, and interactive controls with fresh e1..eN references.",
+      "Capture the current page text, headings, and interactive controls. Each control has a ref such as e1 and keeps it while it stays on the page.",
     inputSchema: {},
   },
-  async () => runTrackedTool("browser_snapshot", {}),
+  async () => runTool("browser_snapshot", {}),
 );
 
 server.registerTool(
@@ -106,9 +74,13 @@ server.registerTool(
     inputSchema: {
       ref: z.string().describe("Control reference from the latest snapshot (e.g. e1)."),
       value: z.string().describe("Text value to enter into the input or textarea."),
+      submit: z
+        .boolean()
+        .optional()
+        .describe("Press Enter afterwards, for example to run a search. Defaults to false."),
     },
   },
-  async ({ ref, value }) => runTrackedTool("browser_fill", { ref, value }),
+  async (args) => runTool("browser_fill", args),
 );
 
 server.registerTool(
@@ -121,7 +93,7 @@ server.registerTool(
       value: z.string().describe("Option value to select."),
     },
   },
-  async ({ ref, value }) => runTrackedTool("browser_select", { ref, value }),
+  async ({ ref, value }) => runTool("browser_select", { ref, value }),
 );
 
 server.registerTool(
@@ -135,7 +107,7 @@ server.registerTool(
     },
   },
   async ({ ref, checked }) =>
-    runTrackedTool(
+    runTool(
       "browser_check",
       checked !== undefined ? { ref, checked } : { ref },
     ),
@@ -150,7 +122,7 @@ server.registerTool(
       ref: z.string().describe("Button or link reference from the latest snapshot (e.g. e4)."),
     },
   },
-  async ({ ref }) => runTrackedTool("browser_click", { ref }),
+  async ({ ref }) => runTool("browser_click", { ref }),
 );
 
 const transport = new StdioServerTransport();

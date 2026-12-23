@@ -32,7 +32,8 @@ export interface BenchmarkToolCallLog {
   readonly args: Readonly<Record<string, unknown>>;
   readonly durationMs: number;
   readonly isError: boolean;
-  readonly resultPreview?: string;
+  /** Everything the tool answered, as text. */
+  readonly result: string;
 }
 
 export interface BenchmarkVerifyContext {
@@ -120,6 +121,7 @@ export interface BenchmarkConfig {
   readonly name?: string;
   readonly appUrl?: string;
   readonly mcpUrl?: string;
+  /** Read again before every run, so `reset` can sign in a new user and put the new cookie here. */
   readonly mcpHeaders?: Readonly<Record<string, string>>;
   readonly talvyMcp?: BenchmarkMcpTarget;
   readonly baselineMcp?: BenchmarkMcpTarget;
@@ -137,19 +139,26 @@ export interface BenchmarkToolkit {
   readonly tools: ToolSet;
   readonly callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
   readonly getToolCalls: () => readonly BenchmarkToolCallLog[];
-  readonly clearToolCalls: () => void;
-  readonly resetPage?: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
-export interface ProviderExecutionResult extends TokenUsage {
+/** What the `claude-cli` provider learns from Claude Code itself. The other providers leave it out. */
+export interface ClientDetails {
+  /** The exact model behind an alias such as `haiku`. */
+  readonly modelId?: string;
+  readonly client?: string;
+  /** Time spent waiting for the model, without tools and startup. */
+  readonly apiDurationMs?: number;
+}
+
+export interface ProviderExecutionResult extends TokenUsage, ClientDetails {
   readonly answer: string;
   readonly costUsd: number;
   readonly error?: string;
   readonly toolCalls?: readonly BenchmarkToolCallLog[];
 }
 
-export interface TaskRunRecord {
+export interface TaskRunRecord extends ClientDetails {
   readonly taskId: string;
   readonly runner: BenchmarkRunnerKind;
   readonly repetition: number;
@@ -202,14 +211,23 @@ export interface RegressionCheckResult {
   readonly violations: readonly RegressionViolation[];
 }
 
+/** What every runner was given. */
+export interface BenchmarkSetup {
+  readonly systemPrompt: string;
+  readonly maxSteps: number;
+  readonly tasks: readonly Pick<BenchmarkTask, "id" | "prompt">[];
+}
+
 export interface BenchmarkReport {
   readonly name: string;
   readonly generatedAt: string;
   readonly repetitions: number;
   readonly providerKind: BenchmarkProviderConfig["kind"];
   readonly model: string;
+  readonly setup: BenchmarkSetup;
   readonly runners: readonly BenchmarkRunnerKind[];
   readonly summaries: readonly RunnerSummary[];
+  /** In the order in which they ran. */
   readonly runs: readonly TaskRunRecord[];
   readonly regression: RegressionCheckResult;
 }

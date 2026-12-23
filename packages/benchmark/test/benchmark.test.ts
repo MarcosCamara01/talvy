@@ -32,6 +32,7 @@ import {
   runBenchmark,
   summarizeRunnerRuns,
   type BenchmarkReport,
+  type BenchmarkSetup,
   type BrowserPageSnapshot,
   type TaskRunRecord,
 } from "../src/index.js";
@@ -94,6 +95,12 @@ const benchmarkCtx: TalvyContext = {
 };
 
 const orderStateArraySchema = z.array(orderSchema);
+
+const sampleSetup: BenchmarkSetup = {
+  systemPrompt: "Help the user.",
+  maxSteps: 12,
+  tasks: [{ id: "task-1", prompt: "Do the first task." }],
+};
 
 function makeSampleRun(overrides: Partial<TaskRunRecord> = {}): TaskRunRecord {
   return {
@@ -264,6 +271,7 @@ describe("stats", () => {
       repetitions: 2,
       providerKind: "mock",
       model: "mock-executor",
+      setup: sampleSetup,
       runners: ["browser", "talvy"],
       summaries: [
         summarizeRunnerRuns("browser", browserRuns),
@@ -358,6 +366,8 @@ describe("defineBenchmark validation & HTML escaping", () => {
       answer: xss,
       reason: xss,
       passed: false,
+      modelId: xss,
+      toolCalls: [{ name: xss, args: { [xss]: xss }, durationMs: 1, isError: true, result: xss }],
     });
     const report: BenchmarkReport = {
       name: `Suite ${xss}`,
@@ -365,6 +375,7 @@ describe("defineBenchmark validation & HTML escaping", () => {
       repetitions: 1,
       providerKind: "mock",
       model: xss,
+      setup: { systemPrompt: xss, maxSteps: 1, tasks: [{ id: xss, prompt: xss }] },
       runners: ["talvy"],
       summaries: [summarizeRunnerRuns("talvy", [run])],
       runs: [run],
@@ -634,8 +645,7 @@ describe("end-to-end benchmark (real Playwright browser + real Talvy MCP HTTP)",
                   value: "102",
                 }),
               );
-              // Monotonic refs guarantee stale refs from earlier snapshots cannot collide with new controls.
-              expect(afterOrder.controls[0]?.ref).not.toBe(orderSelect?.ref);
+              expect(afterOrder.controls.map((c) => c.ref)).toEqual(initial.controls.map((c) => c.ref));
 
               const nextStatusSelect = afterOrder.controls.find((c) => c.name === "status");
               const afterStatus = snapshotSchema.parse(

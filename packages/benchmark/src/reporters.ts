@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { BenchmarkReport, RunnerSummary } from "./types.js";
+import { summarizeRunnerRuns } from "./stats.js";
+import type { BenchmarkReport, BenchmarkRunnerKind, RunnerSummary, TaskRunRecord } from "./types.js";
 
 export interface WriteBenchmarkArtifactsOptions {
   readonly outDir: string;
@@ -12,6 +13,12 @@ export interface BenchmarkArtifactPaths {
   readonly jsonPath: string;
   readonly htmlPath: string;
 }
+
+const RUNNER_NAMES: Readonly<Record<BenchmarkRunnerKind, string>> = {
+  browser: "Browser",
+  "baseline-mcp": "Baseline MCP",
+  talvy: "Talvy",
+};
 
 export function escapeHtml(value: string): string {
   return value
@@ -41,6 +48,12 @@ function formatUsd(value: number): string {
 
 function formatPct(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
+}
+
+/** The configured model, with the exact one and the client when the runs recorded them. */
+function describeModel({ model, runs }: BenchmarkReport): string {
+  const details = new Set(runs.flatMap((run) => [run.modelId, run.client]).filter((item) => item !== undefined));
+  return details.size === 0 ? model : `${model}: ${[...details].join(", ")}`;
 }
 
 function formatDeltaPct(current: number, baseline: number): string {
@@ -92,7 +105,7 @@ export function formatTerminalTable(report: BenchmarkReport): string {
   const lines: string[] = [];
   lines.push(`Talvy Benchmark: ${report.name}`);
   lines.push(
-    `Provider: ${report.providerKind} (${report.model}) | Repetitions: ${report.repetitions} | Generated: ${report.generatedAt}`,
+    `Provider: ${report.providerKind} (${describeModel(report)}) | Repetitions: ${report.repetitions} | Generated: ${report.generatedAt}`,
   );
   lines.push("");
 
@@ -146,25 +159,26 @@ export function formatTerminalTable(report: BenchmarkReport): string {
   lines.push(renderAsciiTable(headers, metricRows));
 
   const talvy = report.summaries.find((summary) => summary.runner === "talvy");
-  const browser = report.summaries.find((summary) => summary.runner === "browser");
-
-  if (talvy !== undefined && browser !== undefined) {
+  for (const other of report.summaries) {
+    if (talvy === undefined || other === talvy) {
+      continue;
+    }
     lines.push("");
-    lines.push("Talvy vs Browser Delta:");
+    lines.push(`Talvy vs ${RUNNER_NAMES[other.runner]} Delta:`);
     lines.push(
-      `  Tokens (median total): ${formatDeltaPct(talvy.medianTotalTokens, browser.medianTotalTokens)}`,
+      `  Tokens (median total): ${formatDeltaPct(talvy.medianTotalTokens, other.medianTotalTokens)}`,
     );
     lines.push(
-      `  Uncached input tokens: ${formatDeltaPct(talvy.medianUncachedInputTokens, browser.medianUncachedInputTokens)}`,
+      `  Uncached input tokens: ${formatDeltaPct(talvy.medianUncachedInputTokens, other.medianUncachedInputTokens)}`,
     );
     lines.push(
-      `  Tool calls (median):   ${formatDeltaPct(talvy.medianToolCalls, browser.medianToolCalls)}`,
+      `  Tool calls (median):   ${formatDeltaPct(talvy.medianToolCalls, other.medianToolCalls)}`,
     );
     lines.push(
-      `  Latency (median ms):   ${formatDeltaPct(talvy.medianLatencyMs, browser.medianLatencyMs)}`,
+      `  Latency (median ms):   ${formatDeltaPct(talvy.medianLatencyMs, other.medianLatencyMs)}`,
     );
     lines.push(
-      `  Estimated USD cost:    ${formatDeltaPct(talvy.totalCostUsd, browser.totalCostUsd)}`,
+      `  Estimated USD cost:    ${formatDeltaPct(talvy.totalCostUsd, other.totalCostUsd)}`,
     );
   }
 
@@ -235,25 +249,13 @@ function renderBarChart(
     </div>`;
 }
 
-export function formatBenchmarkHtml(report: BenchmarkReport): string {
-  const primary =
-    report.summaries.find((summary) => summary.runner === "talvy") ??
-    report.summaries[0];
-
-  const totalCostAll = report.summaries.reduce(
-    (sum, summary) => sum + summary.totalCostUsd,
-    0,
-  );
-  const totalWrongWrites = report.summaries.reduce(
-    (sum, summary) => sum + summary.wrongWrites,
-    0,
-  );
-
-  const summaryRows = report.summaries
-    .map(
-      (summary) => `
+function renderSummaryRow(label: string, summary: RunnerSummary): string {
+  return `
       <tr>
-        <td><strong>${escapeHtml(summary.runner)}</strong></td>
+        <td>${label}</td>
+        <td class="num">${escapeHtml(formatPct(summary.successRate))} (${summary.passedRuns}/${summary.totalRuns})</td>
+        <td class="num">${summary.erroredRuns}</td>
+        <td class="num">${summary.wrongWrites}</td>
         <td class="num">${escapeHtml(formatNumber(summary.medianUncachedInputTokens))}</td>
         <td class="num">${escapeHtml(formatNumber(summary.medianCachedInputTokens))}</td>
         <td class="num">${escapeHtml(formatNumber(summary.medianOutputTokens))}</td>
@@ -262,11 +264,67 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
         <td class="num">${escapeHtml(formatNumber(summary.medianLatencyMs, 1))} ms</td>
         <td class="num">${escapeHtml(formatNumber(summary.p95LatencyMs, 1))} ms</td>
         <td class="num">${escapeHtml(formatUsd(summary.totalCostUsd))}</td>
-        <td class="num">${escapeHtml(formatPct(summary.successRate))} (${summary.passedRuns}/${summary.totalRuns})</td>
-        <td class="num">${summary.failedRuns} (${summary.erroredRuns} err)</td>
-        <td class="num">${summary.wrongWrites}</td>
-      </tr>`,
+      </tr>`;
+}
+
+function renderSummaryTable(firstColumn: string, rows: string): string {
+  return `
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${firstColumn}</th>
+              <th class="num">Success</th>
+              <th class="num">Errored</th>
+              <th class="num">Wrong Writes</th>
+              <th class="num">Uncached In</th>
+              <th class="num">Cached In</th>
+              <th class="num">Output</th>
+              <th class="num">Total Tokens</th>
+              <th class="num">Tool Calls</th>
+              <th class="num">Median Latency</th>
+              <th class="num">p95 Latency</th>
+              <th class="num">Total Cost</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+}
+
+function renderTrace(run: TaskRunRecord): string {
+  const calls = run.toolCalls
+    .map(
+      (call, index) => `
+        <h4>${index + 1}. ${escapeHtml(call.name)}${call.isError ? " (error)" : ""}, ${escapeHtml(formatNumber(call.durationMs))} ms</h4>
+        <pre>${escapeHtml(JSON.stringify(call.args))}</pre>
+        <pre>${escapeHtml(call.result)}</pre>`,
     )
+    .join("");
+  return `
+      <details>
+        <summary><span class="badge ${run.passed ? "badge-pass" : "badge-fail"}">${run.passed ? "PASS" : "FAIL"}</span> ${escapeHtml(run.taskId)}, ${escapeHtml(run.runner)}, repetition ${run.repetition}</summary>
+        <h4>Answer</h4>
+        <pre>${escapeHtml(run.answer)}</pre>${calls}
+      </details>`;
+}
+
+export function formatBenchmarkHtml(report: BenchmarkReport): string {
+  const summaryRows = report.summaries
+    .map((summary) => renderSummaryRow(`<strong>${escapeHtml(summary.runner)}</strong>`, summary))
+    .join("");
+
+  const taskSummaryRows = report.setup.tasks
+    .flatMap((task) => {
+      const runs = report.runs.filter((run) => run.taskId === task.id);
+      return report.runners.map((runner) =>
+        renderSummaryRow(`${escapeHtml(task.id)}<br /><strong>${escapeHtml(runner)}</strong>`, summarizeRunnerRuns(runner, runs)),
+      );
+    })
+    .join("");
+
+  const promptItems = report.setup.tasks
+    .map((task) => `<dt>${escapeHtml(task.id)}</dt><dd>${escapeHtml(task.prompt)}</dd>`)
     .join("");
 
   const taskRows = report.runs
@@ -288,7 +346,7 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
     .join("");
 
   const violationBlock = report.regression.passed
-    ? `<p class="status-pass">All regression thresholds passed.</p>`
+    ? `<p class="status-pass">No regression threshold was missed.</p>`
     : `<ul class="violations">${report.regression.violations
         .map(
           (violation) =>
@@ -333,25 +391,34 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
     h2 { margin: 28px 0 12px; font-size: 18px; }
     h3 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
     .meta { color: var(--muted); font-size: 14px; }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
-      margin-bottom: 24px;
-    }
-    .kpi-card, .chart-card, .panel {
+    .chart-card, .panel {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 16px;
     }
-    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .kpi-value { font-size: 22px; font-weight: 700; margin-top: 6px; }
+    .panel { margin-bottom: 20px; }
+    .panel h2 { margin-top: 0; }
     .charts-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
       gap: 16px;
-      margin-bottom: 24px;
+      margin-bottom: 20px;
+    }
+    dt { font-weight: 600; font-size: 13px; }
+    dd { margin: 2px 0 12px; }
+    details { border-top: 1px solid var(--border); padding: 8px 0; font-size: 13px; }
+    summary { cursor: pointer; }
+    h4 { margin: 12px 0 4px; }
+    pre {
+      margin: 0 0 6px;
+      padding: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
     .bar-row {
       display: grid;
@@ -400,37 +467,15 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
     <header>
       <h1>${escapeHtml(report.name)}</h1>
       <div class="meta">
-        Provider: <strong>${escapeHtml(report.providerKind)}</strong> (${escapeHtml(report.model)})
+        Provider: <strong>${escapeHtml(report.providerKind)}</strong> (${escapeHtml(describeModel(report))})
         &middot; Repetitions: <strong>${report.repetitions}</strong>
         &middot; Generated: <strong>${escapeHtml(report.generatedAt)}</strong>
       </div>
     </header>
 
-    <section class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Primary Success Rate (${escapeHtml(primary?.runner ?? "n/a")})</div>
-        <div class="kpi-value">${escapeHtml(formatPct(primary?.successRate ?? 0))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Primary Median Latency</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(primary?.medianLatencyMs ?? 0, 1))} ms</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Primary Median Tokens</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(primary?.medianTotalTokens ?? 0))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Estimated Cost</div>
-        <div class="kpi-value">${escapeHtml(formatUsd(totalCostAll))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Wrong Writes</div>
-        <div class="kpi-value">${totalWrongWrites}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Regression Status</div>
-        <div class="kpi-value">${report.regression.passed ? "PASS" : "FAIL"}</div>
-      </div>
+    <section class="panel">
+      <h2>Runner comparison</h2>
+      ${renderSummaryTable("Runner", summaryRows)}
     </section>
 
     <section class="charts-grid">
@@ -440,37 +485,23 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
     </section>
 
     <section class="panel">
-      <h2>Regression Check</h2>
+      <h2>By task</h2>
+      ${renderSummaryTable("Task and runner", taskSummaryRows)}
+    </section>
+
+    <section class="panel">
+      <h2>What every runner was given</h2>
+      <p>At most ${report.setup.maxSteps} steps per run. System prompt: ${escapeHtml(report.setup.systemPrompt)}</p>
+      <dl>${promptItems}</dl>
+    </section>
+
+    <section class="panel">
+      <h2>Regression check</h2>
       ${violationBlock}
     </section>
 
-    <section class="panel" style="margin-top: 20px;">
-      <h2>Runner Comparison</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Runner</th>
-              <th class="num">Uncached In</th>
-              <th class="num">Cached In</th>
-              <th class="num">Output</th>
-              <th class="num">Total Tokens</th>
-              <th class="num">Tool Calls</th>
-              <th class="num">Median Latency</th>
-              <th class="num">p95 Latency</th>
-              <th class="num">Est. Cost</th>
-              <th class="num">Success Rate</th>
-              <th class="num">Failed (Err)</th>
-              <th class="num">Wrong Writes</th>
-            </tr>
-          </thead>
-          <tbody>${summaryRows}</tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="panel" style="margin-top: 20px;">
-      <h2>Per-Task Runs</h2>
+    <section class="panel">
+      <h2>Runs, in the order in which they ran</h2>
       <div class="table-wrap">
         <table>
           <thead>
@@ -490,6 +521,11 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
           <tbody>${taskRows}</tbody>
         </table>
       </div>
+    </section>
+
+    <section class="panel">
+      <h2>Traces</h2>
+      ${report.runs.map(renderTrace).join("")}
     </section>
   </div>
 </body>

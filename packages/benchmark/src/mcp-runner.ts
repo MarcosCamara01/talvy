@@ -25,8 +25,6 @@ type SchemaTypeName =
   | "array"
   | "null";
 
-const MAX_RESULT_PREVIEW_CHARS = 300;
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -219,20 +217,6 @@ function normalizeRootInputSchema(raw: unknown): JSONSchema7 {
   return normalized;
 }
 
-function formatPreview(value: unknown): string {
-  try {
-    const raw = typeof value === "string" ? value : JSON.stringify(value);
-    if (raw === undefined) {
-      return "";
-    }
-    return raw.length > MAX_RESULT_PREVIEW_CHARS
-      ? `${raw.slice(0, MAX_RESULT_PREVIEW_CHARS)}...`
-      : raw;
-  } catch {
-    return "[unserializable]";
-  }
-}
-
 function unwrapMcpToolResult(raw: unknown): {
   readonly value: unknown;
   readonly isError: boolean;
@@ -335,24 +319,22 @@ export async function createMcpToolkit(
         arguments: args,
       });
       const durationMs = performance.now() - startedAt;
-      const unwrapped = unwrapMcpToolResult(rawResult);
+      const { value, isError } = unwrapMcpToolResult(rawResult);
       toolCalls.push({
         name,
         args: { ...args },
         durationMs,
-        isError: unwrapped.isError,
-        resultPreview: formatPreview(unwrapped.value),
+        isError,
+        result: typeof value === "string" ? value : JSON.stringify(value),
       });
-      return unwrapped.value;
+      return value;
     } catch (error) {
-      const durationMs = performance.now() - startedAt;
-      const message = error instanceof Error ? error.message : String(error);
       toolCalls.push({
         name,
         args: { ...args },
-        durationMs,
+        durationMs: performance.now() - startedAt,
         isError: true,
-        resultPreview: formatPreview(message),
+        result: error instanceof Error ? error.message : String(error),
       });
       throw error;
     }
@@ -372,9 +354,6 @@ export async function createMcpToolkit(
     tools,
     callTool: callTracked,
     getToolCalls: () => [...toolCalls],
-    clearToolCalls: () => {
-      toolCalls.length = 0;
-    },
     close: async () => {
       await client.close().catch(() => undefined);
       await transport.close().catch(() => undefined);

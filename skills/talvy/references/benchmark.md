@@ -58,7 +58,7 @@ export default defineBenchmark({
 });
 ```
 
-If tasks write, add `reset: async () => { ... }` to restore the data. It runs before every repetition.
+If tasks write, add `reset: async () => { ... }`. It runs before every single run, so it can restore the data, or sign in a new user and put the new cookie in `headers`, which the runners read again each time.
 
 ## Providers
 
@@ -76,12 +76,15 @@ If tasks write, add `reset: async () => { ... }` to restore the data. It runs be
 npx @talvy/cli benchmark --config talvy.benchmark.mjs --repetitions 5 --out benchmark-results --fail-on-regression
 ```
 
-`--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
+`--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`. Both hold the prompts and every tool call with its full answer, so look for private data before you publish them. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
 
 ## Fair results
 
+Every runner gets the same system prompt and step limit, and they take turns, so a slow minute doesn't hit only one of them. The rest is up to you:
+
 - Measure a production build (`next build && next start`). A dev server compiles on the first visit.
 - Use the same prompts for every runner and don't name tools in them.
+- Read the traces before you blame a runner. A failed run can be a bug in the page, the server or `verify`.
 - Check the result against data you know, and set `wrongWrite: true` when a read-only task changed something.
 - Report the model, the number of repetitions and the success rate next to every time or token figure. A fast wrong answer isn't a win.
 - Include the tasks where the browser won.

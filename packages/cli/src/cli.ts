@@ -427,6 +427,11 @@ export async function runCli(
             ? { outDir: resolve(cwd, command.outDir) }
             : {}),
           failOnRegression: command.failOnRegression,
+          onRun: (run, { done, total }) => {
+            stderr(
+              `[${done}/${total}] ${run.passed ? "PASS" : "FAIL"} ${run.runner} ${run.taskId} ${(run.durationMs / 1000).toFixed(1)}s`
+            );
+          },
         });
 
         stdout(result.table);

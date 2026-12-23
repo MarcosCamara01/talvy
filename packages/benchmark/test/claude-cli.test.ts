@@ -30,7 +30,6 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
   it("constructs strict, isolated Claude CLI arguments with MCP config, allowedTools, and max-turns", () => {
     const talvyArgs = buildClaudeCliArgs({
       prompt: "List audio products under $200.",
-      runner: "talvy",
       maxSteps: 6,
       model: "haiku",
       mcpConfigPath: "/tmp/mcp.json",
@@ -46,7 +45,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     expect(talvyArgs).toContain("--max-turns");
     expect(talvyArgs[talvyArgs.indexOf("--max-turns") + 1]).toBe("6");
     expect(talvyArgs[talvyArgs.indexOf("--mcp-config") + 1]).toBe("/tmp/mcp.json");
-    expect(talvyArgs[talvyArgs.indexOf("--allowedTools") + 1]).toBe("mcp__benchmark");
+    expect(talvyArgs[talvyArgs.indexOf("--allowedTools") + 1]).toBe("mcp__app");
     expect(talvyArgs[talvyArgs.indexOf("--model") + 1]).toBe("haiku");
 
     const httpConfig = buildClaudeMcpConfig({
@@ -56,7 +55,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     });
     expect(httpConfig).toEqual({
       mcpServers: {
-        benchmark: {
+        app: {
           type: "http",
           url: "http://127.0.0.1:3199/api/mcp",
           headers: { cookie: "talvy_session=abc" },
@@ -74,7 +73,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
             {
               type: "tool_use",
               id: "tu_1",
-              name: "mcp__benchmark__products_select",
+              name: "mcp__app__products_select",
               input: { category: "audio" },
             },
           ],
@@ -93,7 +92,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
             {
               type: "tool_use",
               id: "tu_2",
-              name: "mcp__benchmark__products_expand",
+              name: "mcp__app__products_expand",
               input: { ref: "ref_1", relations: ["reviews"] },
             },
           ],
@@ -149,7 +148,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
             {
               type: "tool_use",
               id: "tu_1",
-              name: "mcp__benchmark__browser_snapshot",
+              name: "mcp__app__browser_snapshot",
               input: {},
             },
           ],
@@ -228,7 +227,8 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     const server = createServer((_req: IncomingMessage, res: ServerResponse) => {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       res.end(
-        "<!doctype html><html><head><title>Bridge Test</title></head><body><h1>Hello Bridge</h1><button>Click Me</button></body></html>",
+        `<!doctype html><html><head><title>Bridge Test</title></head><body><h1>Hello Bridge</h1><button>Click Me</button>
+          <form onsubmit="event.preventDefault(); out.textContent = 'Searched ' + q.value"><input id="q" /></form><p id="out"></p></body></html>`,
       );
     });
     await new Promise<void>((resolveListen) => {
@@ -268,6 +268,14 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
       });
       expect(JSON.stringify(snap)).toContain("Hello Bridge");
       expect(JSON.stringify(snap)).toContain("Click Me");
+
+      const typed = await client.callTool({ name: "browser_fill", arguments: { ref: "e2", value: "lamp" } });
+      expect(JSON.stringify(typed)).not.toContain("Searched");
+      const submitted = await client.callTool({
+        name: "browser_fill",
+        arguments: { ref: "e2", value: "lamp", submit: true },
+      });
+      expect(JSON.stringify(submitted)).toContain("Searched lamp");
 
       // Stale ref must fail fast (<500ms) with a helpful error and fresh snapshot
       const staleStart = performance.now();

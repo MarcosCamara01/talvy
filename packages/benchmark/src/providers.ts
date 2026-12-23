@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,10 +19,27 @@ import type {
   TokenUsage,
 } from "./types.js";
 
+/** Every runner gets this one, so the tools are the only thing that differs between them. */
+export const BENCHMARK_SYSTEM_PROMPT =
+  "You help a signed-in user of a web app. Use your tools to do what the user asks, and nothing else. Then answer briefly.";
+
 const DEFAULT_CLAUDE_CLI_TIMEOUT_MS = 120_000;
-const CLAUDE_MCP_SERVER_NAME = "benchmark";
+/** The model reads this name in front of every tool, so it says nothing about a test. */
+const CLAUDE_MCP_SERVER_NAME = "app";
 
 const TIMEOUT_KILL_GRACE_MS = 1_500;
+
+/** These decide how Claude Code signs in. */
+const SIGN_IN_VARIABLE = /^CLAUDE_(?:CONFIG_DIR$|CODE_(?:OAUTH_TOKEN$|USE_|SKIP_))/;
+
+/** A benchmark started from Claude Code would pass on that session, and with it the memory of the project. */
+function withoutParentSession(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      ([name]) => !/^(?:CLAUDE|AI_AGENT$)/.test(name) || SIGN_IN_VARIABLE.test(name),
+    ),
+  );
+}
 
 function terminateProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
   const pid = child.pid;
@@ -45,6 +62,7 @@ function terminateProcessTree(child: ReturnType<typeof spawn>, signal: NodeJS.Si
 }
 
 export interface SpawnManagedProcessOptions {
+  readonly cwd?: string;
   readonly signalTarget?: NodeJS.EventEmitter;
   readonly killGraceMs?: number;
 }
@@ -59,6 +77,8 @@ export function spawnClaudeCli(
     const child = spawn(bin, [...args], {
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
+      env: withoutParentSession(process.env),
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
     });
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
@@ -174,8 +194,16 @@ const claudeCliResultSchema = z.object({
   result: z.string().optional(),
   is_error: z.boolean().optional(),
   total_cost_usd: z.number().optional(),
-  num_turns: z.number().int().optional(),
+  duration_api_ms: z.number().optional(),
   usage: claudeUsageSchema.optional(),
+});
+
+const claudeInitEventSchema = z.object({
+  type: z.literal("system"),
+  subtype: z.literal("init"),
+  model: z.string().optional(),
+  claude_code_version: z.string().optional(),
+  mcp_servers: z.array(z.object({ name: z.string(), status: z.string() })).optional(),
 });
 
 const claudeStreamToolUseBlockSchema = z.object({
@@ -189,23 +217,19 @@ const claudeStreamToolResultBlockSchema = z.object({
   type: z.literal("tool_result"),
   tool_use_id: z.string().optional(),
   is_error: z.boolean().optional(),
+  content: z.union([z.string(), z.array(z.unknown())]).optional(),
 });
+
+const claudeTextBlockSchema = z.object({ type: z.literal("text"), text: z.string() });
 
 const claudeStreamMessageEventSchema = z.object({
   type: z.enum(["assistant", "user"]),
+  timestamp: z.string().optional(),
   message: z
     .object({
       content: z.array(z.unknown()).optional(),
     })
     .optional(),
-});
-
-const loggedToolCallSchema = z.object({
-  name: z.string(),
-  args: z.record(z.string(), z.unknown()),
-  durationMs: z.number(),
-  isError: z.boolean(),
-  resultPreview: z.string().optional(),
 });
 
 export function describeProviderModel(provider: BenchmarkProviderConfig): string {
@@ -234,21 +258,6 @@ export function describeProviderModel(provider: BenchmarkProviderConfig): string
   }
 }
 
-function buildSystemPrompt(runner: BenchmarkRunnerKind): string {
-  switch (runner) {
-    case "browser":
-      return "You are completing a benchmark task via browser tools. Start with browser_snapshot to inspect controls, perform only the actions requested by the task, and provide a concise final answer.";
-    case "talvy":
-      return "You are completing a benchmark task via Talvy MCP tools. Use the available structured tools directly to read or modify only what the task requests, and provide a concise final answer.";
-    case "baseline-mcp":
-      return "You are completing a benchmark task via MCP tools. Use the available tools accurately to satisfy the task and provide a concise final answer.";
-    default: {
-      const _exhaustive: never = runner;
-      return _exhaustive;
-    }
-  }
-}
-
 function extractUsageTokens(usage: LanguageModelUsage): TokenUsage {
   const cachedInputTokens = usage.inputTokenDetails.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.inputTokenDetails.cacheWriteTokens ?? 0;
@@ -268,14 +277,13 @@ function extractUsageTokens(usage: LanguageModelUsage): TokenUsage {
 async function runWithLanguageModel(input: {
   readonly model: LanguageModel;
   readonly provider: BenchmarkProviderConfig;
-  readonly runner: BenchmarkRunnerKind;
   readonly task: BenchmarkTask;
   readonly toolkit: BenchmarkToolkit;
   readonly maxSteps: number;
 }): Promise<ProviderExecutionResult> {
   const result = await generateText({
     model: input.model,
-    system: buildSystemPrompt(input.runner),
+    system: BENCHMARK_SYSTEM_PROMPT,
     prompt: input.task.prompt,
     tools: input.toolkit.tools,
     stopWhen: stepCountIs(input.maxSteps),
@@ -343,7 +351,6 @@ export function buildClaudeMcpConfig(
 
 export interface BuildClaudeCliArgsInput {
   readonly prompt: string;
-  readonly runner: BenchmarkRunnerKind;
   readonly maxSteps: number;
   readonly model?: string;
   readonly mcpConfigPath?: string;
@@ -368,7 +375,7 @@ export function buildClaudeCliArgs(input: BuildClaudeCliArgsInput): string[] {
     "--tools",
     "",
     "--system-prompt",
-    buildSystemPrompt(input.runner),
+    BENCHMARK_SYSTEM_PROMPT,
     "--max-turns",
     String(input.maxSteps),
   ];
@@ -390,6 +397,23 @@ function stripMcpToolPrefix(rawName: string, serverName: string): string {
   return rawName.startsWith(prefix) ? rawName.slice(prefix.length) : rawName;
 }
 
+function readResultText(content: string | readonly unknown[] | undefined): string {
+  if (content === undefined || typeof content === "string") {
+    return content ?? "";
+  }
+  return content
+    .map((part) => {
+      const block = claudeTextBlockSchema.safeParse(part);
+      return block.success ? block.data.text : JSON.stringify(part);
+    })
+    .join("\n");
+}
+
+function elapsedMs(from: string | undefined, to: string | undefined): number {
+  const elapsed = Date.parse(to ?? "") - Date.parse(from ?? "");
+  return Number.isFinite(elapsed) ? elapsed : 0;
+}
+
 export function parseClaudeCliStreamOutput(
   stdout: string,
   provider: Extract<BenchmarkProviderConfig, { readonly kind: "claude-cli" }>,
@@ -400,15 +424,22 @@ export function parseClaudeCliStreamOutput(
     .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
+  let init: z.infer<typeof claudeInitEventSchema> | undefined;
   let finalResult: z.infer<typeof claudeCliResultSchema> | undefined;
-  const toolCallsById = new Map<string, BenchmarkToolCallLog>();
-  const orderedToolCalls: BenchmarkToolCallLog[] = [];
+  const toolCalls: BenchmarkToolCallLog[] = [];
+  const callsById = new Map<string, { readonly index: number; readonly startedAt: string | undefined }>();
 
   for (const line of lines) {
     let decoded: unknown;
     try {
       decoded = JSON.parse(line);
     } catch {
+      continue;
+    }
+
+    const initEvent = claudeInitEventSchema.safeParse(decoded);
+    if (initEvent.success) {
+      init = initEvent.data;
       continue;
     }
 
@@ -432,32 +463,29 @@ export function parseClaudeCliStreamOutput(
     for (const block of msgEvent.data.message.content) {
       const toolUse = claudeStreamToolUseBlockSchema.safeParse(block);
       if (toolUse.success) {
-        const entry: BenchmarkToolCallLog = {
+        if (toolUse.data.id !== undefined) {
+          callsById.set(toolUse.data.id, { index: toolCalls.length, startedAt: msgEvent.data.timestamp });
+        }
+        toolCalls.push({
           name: stripMcpToolPrefix(toolUse.data.name, serverName),
           args: toolUse.data.input ?? {},
           durationMs: 0,
           isError: false,
-        };
-        orderedToolCalls.push(entry);
-        if (toolUse.data.id !== undefined) {
-          toolCallsById.set(toolUse.data.id, entry);
-        }
+          result: "",
+        });
         continue;
       }
 
       const toolResult = claudeStreamToolResultBlockSchema.safeParse(block);
-      if (
-        toolResult.success &&
-        toolResult.data.tool_use_id !== undefined &&
-        toolResult.data.is_error === true
-      ) {
-        const existing = toolCallsById.get(toolResult.data.tool_use_id);
-        if (existing !== undefined) {
-          const idx = orderedToolCalls.indexOf(existing);
-          if (idx >= 0) {
-            orderedToolCalls[idx] = { ...existing, isError: true };
-          }
-        }
+      const call = toolResult.success ? callsById.get(toolResult.data.tool_use_id ?? "") : undefined;
+      const started = call === undefined ? undefined : toolCalls[call.index];
+      if (toolResult.success && call !== undefined && started !== undefined) {
+        toolCalls[call.index] = {
+          ...started,
+          durationMs: elapsedMs(call.startedAt, msgEvent.data.timestamp),
+          isError: toolResult.data.is_error === true,
+          result: readResultText(toolResult.data.content),
+        };
       }
     }
   }
@@ -485,11 +513,16 @@ export function parseClaudeCliStreamOutput(
     finalResult.is_error === true ||
     (finalResult.subtype !== undefined && finalResult.subtype.startsWith("error"));
 
-  const errorMessage = isErrorResult
-    ? finalResult.result && finalResult.result.trim().length > 0
-      ? finalResult.result
-      : `Claude CLI returned ${finalResult.subtype ?? "error"} result`
-    : undefined;
+  // Claude Code goes on without the tools of a server it cannot reach, and still reports success.
+  const unreachable = init?.mcp_servers?.find((server) => server.status !== "connected");
+  const errorMessage =
+    unreachable !== undefined
+      ? `The model had no tools. Claude Code reports the MCP server as "${unreachable.status}".`
+      : isErrorResult
+        ? finalResult.result && finalResult.result.trim().length > 0
+          ? finalResult.result
+          : `Claude CLI returned ${finalResult.subtype ?? "error"} result`
+        : undefined;
 
   return {
     answer: finalResult.result ?? "",
@@ -498,39 +531,31 @@ export function parseClaudeCliStreamOutput(
     outputTokens,
     costUsd,
     ...(errorMessage !== undefined ? { error: errorMessage } : {}),
-    toolCalls: orderedToolCalls,
+    toolCalls,
+    ...(init?.model !== undefined ? { modelId: init.model } : {}),
+    ...(init?.claude_code_version !== undefined ? { client: `Claude Code ${init.claude_code_version}` } : {}),
+    ...(finalResult.duration_api_ms !== undefined ? { apiDurationMs: finalResult.duration_api_ms } : {}),
   };
 }
 
-async function readToolLogFile(logPath: string): Promise<BenchmarkToolCallLog[]> {
-  if (!existsSync(logPath)) {
-    return [];
+function browserBridgeTarget(
+  appUrl: string | undefined,
+  cookieHeader: string | undefined,
+): BenchmarkMcpTarget {
+  if (appUrl === undefined || appUrl.trim().length === 0) {
+    throw new Error("Runner 'browser' with provider 'claude-cli' requires 'appUrl' to be configured.");
   }
-  const raw = await readFile(logPath, "utf8");
-  const out: BenchmarkToolCallLog[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
-    }
-    try {
-      const parsed = loggedToolCallSchema.safeParse(JSON.parse(trimmed));
-      if (parsed.success) {
-        out.push({
-          name: parsed.data.name,
-          args: parsed.data.args,
-          durationMs: parsed.data.durationMs,
-          isError: parsed.data.isError,
-          ...(parsed.data.resultPreview !== undefined
-            ? { resultPreview: parsed.data.resultPreview }
-            : {}),
-        });
-      }
-    } catch {
-      // Ignore malformed trailing lines.
-    }
-  }
-  return out;
+  return {
+    transport: "stdio",
+    command: process.execPath,
+    args: [resolveBrowserMcpBridgePath()],
+    env: {
+      TALVY_BENCHMARK_APP_URL: appUrl,
+      ...(cookieHeader !== undefined && cookieHeader.trim().length > 0
+        ? { TALVY_BENCHMARK_COOKIE: cookieHeader }
+        : {}),
+    },
+  };
 }
 
 async function runWithClaudeCli(input: {
@@ -543,63 +568,26 @@ async function runWithClaudeCli(input: {
   readonly mcpTarget?: BenchmarkMcpTarget;
 }): Promise<ProviderExecutionResult> {
   const { provider, runner, task, maxSteps, appUrl, cookieHeader, mcpTarget } = input;
-  let tempDir: string | undefined;
-  let toolLogPath: string | undefined;
-  let effectiveMcpTarget = mcpTarget;
+  const target = runner === "browser" ? browserBridgeTarget(appUrl, cookieHeader) : mcpTarget;
 
+  // Claude Code tells the model where it runs, so it gets an empty folder with a name that gives nothing away.
+  const workDir = await mkdtemp(join(tmpdir(), "session-"));
   try {
-    tempDir = await mkdtemp(join(tmpdir(), "talvy-bench-claude-"));
-
-    if (runner === "browser") {
-      if (appUrl === undefined || appUrl.trim().length === 0) {
-        throw new Error(
-          "Runner 'browser' with provider 'claude-cli' requires 'appUrl' to be configured.",
-        );
-      }
-      const bridgePath = resolveBrowserMcpBridgePath();
-      toolLogPath = join(tempDir, "browser-tool-calls.jsonl");
-      effectiveMcpTarget = {
-        transport: "stdio",
-        command: process.execPath,
-        args: [bridgePath],
-        env: {
-          TALVY_BENCHMARK_APP_URL: appUrl,
-          TALVY_BENCHMARK_TOOL_LOG: toolLogPath,
-          ...(cookieHeader !== undefined && cookieHeader.trim().length > 0
-            ? { TALVY_BENCHMARK_COOKIE: cookieHeader }
-            : {}),
-        },
-      };
+    const configPath = join(workDir, "mcp.json");
+    if (target !== undefined) {
+      await writeFile(configPath, JSON.stringify(buildClaudeMcpConfig(target), null, 2), "utf8");
     }
 
-    let configPath: string | undefined;
-    if (effectiveMcpTarget !== undefined) {
-      configPath = join(tempDir, "mcp-config.json");
-      await writeFile(
-        configPath,
-        JSON.stringify(
-          buildClaudeMcpConfig(effectiveMcpTarget, CLAUDE_MCP_SERVER_NAME),
-          null,
-          2,
-        ),
-        "utf8",
-      );
-    }
-
-    const args = buildClaudeCliArgs({
-      prompt: task.prompt,
-      runner,
-      maxSteps,
-      ...(provider.model !== undefined ? { model: provider.model } : {}),
-      ...(configPath !== undefined ? { mcpConfigPath: configPath } : {}),
-      serverName: CLAUDE_MCP_SERVER_NAME,
-    });
-
-    const claudeBin = provider.claudePath ?? process.env["CLAUDE_CLI_PATH"] ?? "claude";
     const { stdout, stderr, exitCode } = await spawnClaudeCli(
-      claudeBin,
-      args,
+      provider.claudePath ?? process.env["CLAUDE_CLI_PATH"] ?? "claude",
+      buildClaudeCliArgs({
+        prompt: task.prompt,
+        maxSteps,
+        ...(provider.model !== undefined ? { model: provider.model } : {}),
+        ...(target !== undefined ? { mcpConfigPath: configPath } : {}),
+      }),
       provider.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS,
+      { cwd: workDir },
     );
 
     if (exitCode !== 0 && stdout.trim().length === 0) {
@@ -607,24 +595,9 @@ async function runWithClaudeCli(input: {
         `Claude CLI exited with code ${String(exitCode)}: ${stderr.trim() || "no output"}`,
       );
     }
-
-    const parsed = parseClaudeCliStreamOutput(stdout, provider, CLAUDE_MCP_SERVER_NAME);
-
-    if (toolLogPath !== undefined) {
-      const loggedBrowserCalls = await readToolLogFile(toolLogPath);
-      if (loggedBrowserCalls.length > 0) {
-        return {
-          ...parsed,
-          toolCalls: loggedBrowserCalls,
-        };
-      }
-    }
-
-    return parsed;
+    return parseClaudeCliStreamOutput(stdout, provider);
   } finally {
-    if (tempDir !== undefined) {
-      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -647,7 +620,6 @@ export async function executeProviderTurn(
       return runWithLanguageModel({
         model: client(provider.model),
         provider,
-        runner,
         task,
         toolkit,
         maxSteps,
@@ -662,7 +634,6 @@ export async function executeProviderTurn(
       return runWithLanguageModel({
         model: client(provider.model),
         provider,
-        runner,
         task,
         toolkit,
         maxSteps,
@@ -679,7 +650,6 @@ export async function executeProviderTurn(
       return runWithLanguageModel({
         model: client(provider.model),
         provider,
-        runner,
         task,
         toolkit,
         maxSteps,
@@ -723,7 +693,6 @@ export async function executeProviderTurn(
         return runWithLanguageModel({
           model: provider.model,
           provider,
-          runner,
           task,
           toolkit,
           maxSteps,

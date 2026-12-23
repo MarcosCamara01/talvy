@@ -1,6 +1,6 @@
 import { createBrowserToolkit } from "./browser-runner.js";
 import { createMcpToolkit } from "./mcp-runner.js";
-import { describeProviderModel, executeProviderTurn } from "./providers.js";
+import { BENCHMARK_SYSTEM_PROMPT, describeProviderModel, executeProviderTurn } from "./providers.js";
 import { writeBenchmarkArtifacts } from "./reporters.js";
 import { evaluateRegressions, summarizeRunnerRuns } from "./stats.js";
 import type {
@@ -8,8 +8,10 @@ import type {
   BenchmarkMcpTarget,
   BenchmarkReport,
   BenchmarkRunnerKind,
+  BenchmarkTask,
   BenchmarkToolkit,
   BenchmarkVerifyResult,
+  ProviderExecutionResult,
   TaskRunRecord,
 } from "./types.js";
 
@@ -19,6 +21,8 @@ const DEFAULT_MAX_STEPS = 12;
 export interface RunBenchmarkOptions {
   readonly outDir?: string;
   readonly failOnRegression?: boolean;
+  /** Called after every run, for example to show progress. */
+  readonly onRun?: (run: TaskRunRecord, progress: { readonly done: number; readonly total: number }) => void;
 }
 
 export class BenchmarkRegressionError extends Error {
@@ -164,9 +168,12 @@ function createNoopToolkit(): BenchmarkToolkit {
       throw new Error(`No toolkit available for tool '${name}' under claude-cli runner.`);
     },
     getToolCalls: () => [],
-    clearToolCalls: () => undefined,
     close: async () => undefined,
   };
+}
+
+function readCookieHeader(config: BenchmarkConfig): string | undefined {
+  return config.mcpHeaders?.["cookie"] ?? config.mcpHeaders?.["Cookie"];
 }
 
 async function openToolkitForRunner(
@@ -182,7 +189,7 @@ async function openToolkitForRunner(
       if (config.appUrl === undefined) {
         throw new Error("Runner 'browser' requires 'appUrl' to be configured.");
       }
-      const cookieHeader = config.mcpHeaders?.["cookie"] ?? config.mcpHeaders?.["Cookie"];
+      const cookieHeader = readCookieHeader(config);
       return createBrowserToolkit({
         appUrl: config.appUrl,
         ...(cookieHeader !== undefined ? { cookieHeader } : {}),
@@ -212,13 +219,86 @@ async function openToolkitForRunner(
   }
 }
 
-function normalizeVerifyResult(
-  raw: BenchmarkVerifyResult | boolean,
-): BenchmarkVerifyResult {
-  if (typeof raw === "boolean") {
-    return { passed: raw };
+function toMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** One attempt at one task. It gets its own browser page or MCP connection, with the headers that `reset` left. */
+async function runTask(
+  config: BenchmarkConfig,
+  runner: BenchmarkRunnerKind,
+  task: BenchmarkTask,
+  repetition: number,
+  maxSteps: number,
+): Promise<TaskRunRecord> {
+  await config.reset?.({ taskId: task.id, runner, repetition });
+  const toolkit = await openToolkitForRunner(config, runner);
+  try {
+    const mcpTarget = resolveMcpTargetForRunner(config, runner);
+    const cookieHeader = readCookieHeader(config);
+    let turn: ProviderExecutionResult;
+
+    const startedAt = performance.now();
+    try {
+      turn = await executeProviderTurn({
+        provider: config.provider,
+        runner,
+        task,
+        toolkit,
+        maxSteps,
+        ...(config.appUrl !== undefined ? { appUrl: config.appUrl } : {}),
+        ...(cookieHeader !== undefined ? { cookieHeader } : {}),
+        ...(mcpTarget !== undefined ? { mcpTarget } : {}),
+      });
+    } catch (error) {
+      turn = {
+        answer: "",
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 0,
+        costUsd: 0,
+        error: toMessage(error),
+      };
+    }
+    const durationMs = performance.now() - startedAt;
+    const { toolCalls = toolkit.getToolCalls(), error: turnError, ...measured } = turn;
+
+    let error = turnError;
+    let verdict: BenchmarkVerifyResult;
+    try {
+      const state = await config.getState?.();
+      const raw = await task.verify({
+        taskId: task.id,
+        runner,
+        answer: turn.answer,
+        toolCalls,
+        ...(state !== undefined ? { state } : {}),
+      });
+      verdict = typeof raw === "boolean" ? { passed: raw } : raw;
+    } catch (verifyError) {
+      error ??= toMessage(verifyError);
+      verdict = { passed: false };
+    }
+
+    // A run that broke off can still have changed something, so its writes count too.
+    const reason = error ?? verdict.reason;
+    return {
+      taskId: task.id,
+      runner,
+      repetition,
+      passed: error === undefined && verdict.passed,
+      wrongWrite: verdict.wrongWrite ?? false,
+      ...(reason !== undefined ? { reason } : {}),
+      ...(error !== undefined ? { error } : {}),
+      ...measured,
+      totalTokens: turn.uncachedInputTokens + turn.cachedInputTokens + turn.outputTokens,
+      durationMs,
+      toolCallCount: toolCalls.length,
+      toolCalls,
+    };
+  } finally {
+    await toolkit.close();
   }
-  return raw;
 }
 
 export async function runBenchmark(
@@ -230,109 +310,18 @@ export async function runBenchmark(
   const runners = resolveRunners(config);
   const repetitions = config.repetitions ?? DEFAULT_REPETITIONS;
   const maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
+  const totalRuns = repetitions * config.tasks.length * runners.length;
   const runs: TaskRunRecord[] = [];
 
-  for (const runner of runners) {
-    const mcpTarget = resolveMcpTargetForRunner(config, runner);
-    const toolkit = await openToolkitForRunner(config, runner);
-
-    try {
-      for (let repetition = 1; repetition <= repetitions; repetition += 1) {
-        for (const task of config.tasks) {
-          if (config.reset !== undefined) {
-            await config.reset({ taskId: task.id, runner, repetition });
-          }
-          if (toolkit.resetPage !== undefined) {
-            await toolkit.resetPage();
-          }
-          toolkit.clearToolCalls();
-
-          const startedAt = performance.now();
-          let answer = "";
-          let uncachedInputTokens = 0;
-          let cachedInputTokens = 0;
-          let outputTokens = 0;
-          let costUsd = 0;
-          let executionError: string | undefined;
-          let providerToolCalls: readonly import("./types.js").BenchmarkToolCallLog[] | undefined;
-
-          const cookieHeader =
-            config.mcpHeaders?.["cookie"] ?? config.mcpHeaders?.["Cookie"];
-
-          try {
-            const turn = await executeProviderTurn({
-              provider: config.provider,
-              runner,
-              task,
-              toolkit,
-              maxSteps,
-              ...(config.appUrl !== undefined ? { appUrl: config.appUrl } : {}),
-              ...(cookieHeader !== undefined ? { cookieHeader } : {}),
-              ...(mcpTarget !== undefined ? { mcpTarget } : {}),
-            });
-            answer = turn.answer;
-            uncachedInputTokens = turn.uncachedInputTokens;
-            cachedInputTokens = turn.cachedInputTokens;
-            outputTokens = turn.outputTokens;
-            costUsd = turn.costUsd;
-            providerToolCalls = turn.toolCalls;
-            if (turn.error !== undefined) {
-              executionError = turn.error;
-            }
-          } catch (error) {
-            executionError = error instanceof Error ? error.message : String(error);
-          }
-
-          const durationMs = performance.now() - startedAt;
-          const toolCalls = providerToolCalls ?? toolkit.getToolCalls();
-
-          let verifyResult: BenchmarkVerifyResult;
-          if (executionError !== undefined) {
-            verifyResult = { passed: false, reason: executionError };
-          } else {
-            try {
-              const state =
-                config.getState !== undefined ? await config.getState() : undefined;
-              const rawVerify = await task.verify({
-                taskId: task.id,
-                runner,
-                answer,
-                toolCalls,
-                ...(state !== undefined ? { state } : {}),
-              });
-              verifyResult = normalizeVerifyResult(rawVerify);
-            } catch (verifyError) {
-              const verifyMessage =
-                verifyError instanceof Error ? verifyError.message : String(verifyError);
-              executionError = verifyMessage;
-              verifyResult = { passed: false, reason: verifyMessage };
-            }
-          }
-
-          runs.push({
-            taskId: task.id,
-            runner,
-            repetition,
-            passed: verifyResult.passed,
-            wrongWrite: verifyResult.wrongWrite ?? false,
-            ...(verifyResult.reason !== undefined
-              ? { reason: verifyResult.reason }
-              : {}),
-            ...(executionError !== undefined ? { error: executionError } : {}),
-            answer,
-            durationMs,
-            toolCalls,
-            toolCallCount: toolCalls.length,
-            uncachedInputTokens,
-            cachedInputTokens,
-            outputTokens,
-            totalTokens: uncachedInputTokens + cachedInputTokens + outputTokens,
-            costUsd,
-          });
-        }
+  for (let repetition = 1; repetition <= repetitions; repetition += 1) {
+    for (const [taskIndex, task] of config.tasks.entries()) {
+      // The runners take turns and swap places, so a slow minute of the API or a warm cache does not favor one of them.
+      const first = (repetition - 1 + taskIndex) % runners.length;
+      for (const runner of [...runners.slice(first), ...runners.slice(0, first)]) {
+        const run = await runTask(config, runner, task, repetition, maxSteps);
+        runs.push(run);
+        options?.onRun?.(run, { done: runs.length, total: totalRuns });
       }
-    } finally {
-      await toolkit.close();
     }
   }
 
@@ -344,6 +333,11 @@ export async function runBenchmark(
     repetitions,
     providerKind: config.provider.kind,
     model: describeProviderModel(config.provider),
+    setup: {
+      systemPrompt: BENCHMARK_SYSTEM_PROMPT,
+      maxSteps,
+      tasks: config.tasks.map(({ id, prompt }) => ({ id, prompt })),
+    },
     runners,
     summaries,
     runs,

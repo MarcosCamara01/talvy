@@ -1,5 +1,5 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
-import type { Browser, BrowserContext, Page } from "playwright";
+import type { Browser, BrowserContext, Page, Request } from "playwright";
 import { z } from "zod";
 import { loadPlaywright } from "./playwright.js";
 import type { BenchmarkToolCallLog, BenchmarkToolkit } from "./types.js";
@@ -50,9 +50,11 @@ export interface BrowserActionErrorResult {
 
 export type BrowserToolResult = BrowserPageSnapshot | BrowserActionErrorResult;
 
-const MAX_RESULT_PREVIEW_CHARS = 300;
 const MAX_SNAPSHOT_TEXT_CHARS = 8_000;
 const BROWSER_ACTION_TIMEOUT_MS = 3_000;
+/** A page counts as settled after this long without requests. */
+const QUIET_MS = 150;
+const MAX_SETTLE_MS = 5_000;
 
 function isBrowserActionErrorResult(
   value: BrowserToolResult,
@@ -65,6 +67,7 @@ const refPattern = /^e\d+$/;
 const fillArgsSchema = z.object({
   ref: z.string().regex(refPattern, "ref must match e<number>"),
   value: z.string(),
+  submit: z.boolean().optional(),
 });
 
 const selectArgsSchema = z.object({
@@ -81,34 +84,29 @@ const clickArgsSchema = z.object({
   ref: z.string().regex(refPattern, "ref must match e<number>"),
 });
 
-function formatPreview(value: unknown): string {
-  try {
-    const raw = typeof value === "string" ? value : JSON.stringify(value);
-    if (raw === undefined) {
-      return "";
-    }
-    return raw.length > MAX_RESULT_PREVIEW_CHARS
-      ? `${raw.slice(0, MAX_RESULT_PREVIEW_CHARS)}...`
-      : raw;
-  } catch {
-    return "[unserializable]";
-  }
-}
-
+/**
+ * A control keeps its ref from one snapshot to the next while it is the same element with the same name.
+ * Any other control gets a number that was never used before, so an old ref can't reach something else.
+ */
 async function capturePageSnapshot(
   page: Page,
   refStartCounter: number,
+  previousControls: readonly BrowserControlDescriptor[],
 ): Promise<{ readonly snapshot: BrowserPageSnapshot; readonly nextCounter: number }> {
   return page.evaluate(
     ({
       maxTextChars,
       startCounter,
+      previous,
     }: {
       readonly maxTextChars: number;
       readonly startCounter: number;
+      readonly previous: readonly BrowserControlDescriptor[];
     }): { readonly snapshot: BrowserPageSnapshot; readonly nextCounter: number } => {
-      const existing = document.querySelectorAll("[data-agent-ref]");
-      for (const element of existing) {
+      const unclaimed = new Map(previous.map((control) => [control.ref, control]));
+      const oldRefs = new Map<Element, string | null>();
+      for (const element of document.querySelectorAll("[data-agent-ref]")) {
+        oldRefs.set(element, element.getAttribute("data-agent-ref"));
         element.removeAttribute("data-agent-ref");
       }
 
@@ -144,7 +142,8 @@ async function capturePageSnapshot(
           }
         }
         const wrappingLabel = element.closest("label");
-        const wrapText = wrappingLabel?.textContent?.trim();
+        // The text of a label includes the options of a select inside it.
+        const wrapText = wrappingLabel?.textContent?.replace(element.textContent ?? "", "").trim();
         if (wrapText !== undefined && wrapText.length > 0) {
           return wrapText.replace(/\s+/g, " ");
         }
@@ -168,12 +167,23 @@ async function capturePageSnapshot(
         if (!isVisible(element)) {
           continue;
         }
-        counter += 1;
-        const ref = `e${counter}`;
-        element.setAttribute("data-agent-ref", ref);
-
         const tag = element.tagName.toLowerCase();
         const label = resolveLabel(element);
+        const text =
+          element instanceof HTMLButtonElement || element instanceof HTMLAnchorElement
+            ? (element.textContent ?? "").replace(/\s+/g, " ").trim()
+            : "";
+
+        const known = unclaimed.get(oldRefs.get(element) ?? "");
+        let ref: string;
+        if (known !== undefined && known.label === label && (known.text ?? "") === text) {
+          ref = known.ref;
+          unclaimed.delete(ref);
+        } else {
+          counter += 1;
+          ref = `e${counter}`;
+        }
+        element.setAttribute("data-agent-ref", ref);
 
         if (element instanceof HTMLInputElement) {
           const inputType = element.type.toLowerCase();
@@ -217,7 +227,6 @@ async function capturePageSnapshot(
             ...(element.disabled ? { disabled: true } : {}),
           });
         } else if (element instanceof HTMLButtonElement) {
-          const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
           controls.push({
             ref,
             tag,
@@ -228,7 +237,6 @@ async function capturePageSnapshot(
             ...(element.disabled ? { disabled: true } : {}),
           });
         } else if (element instanceof HTMLAnchorElement) {
-          const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
           const href = element.getAttribute("href") ?? element.href;
           controls.push({
             ref,
@@ -270,7 +278,7 @@ async function capturePageSnapshot(
         nextCounter: counter,
       };
     },
-    { maxTextChars: MAX_SNAPSHOT_TEXT_CHARS, startCounter: refStartCounter },
+    { maxTextChars: MAX_SNAPSHOT_TEXT_CHARS, startCounter: refStartCounter, previous: previousControls },
   );
 }
 
@@ -290,6 +298,10 @@ const fillInputSchema: JSONSchema7 = {
     value: {
       type: "string",
       description: "Text value to enter into the input or textarea.",
+    },
+    submit: {
+      type: "boolean",
+      description: "Press Enter afterwards, for example to run a search. Defaults to false.",
     },
   },
   required: ["ref", "value"],
@@ -348,6 +360,7 @@ export async function createBrowserToolkit(
   let browser: Browser | undefined;
   let context: BrowserContext | undefined;
   let page: Page | undefined;
+  const openRequests = new Set<Request>();
 
   try {
     browser = await playwrightModule.chromium.launch({
@@ -375,6 +388,14 @@ export async function createBrowserToolkit(
       }
     }
     page = await context.newPage();
+    page.on("request", (request) => {
+      // An event stream stays open for as long as the page does.
+      if (request.resourceType() !== "eventsource") {
+        openRequests.add(request);
+      }
+    });
+    page.on("requestfinished", (request) => openRequests.delete(request));
+    page.on("requestfailed", (request) => openRequests.delete(request));
     await page.goto(options.appUrl, { waitUntil: "load" });
   } catch (error) {
     await page?.close().catch(() => undefined);
@@ -388,11 +409,26 @@ export async function createBrowserToolkit(
   const activeBrowser = browser;
   const toolCalls: BenchmarkToolCallLog[] = [];
   let nextRefCounter = 0;
+  let latestControls: readonly BrowserControlDescriptor[] = [];
 
   const takeSnapshot = async (): Promise<BrowserPageSnapshot> => {
-    const captured = await capturePageSnapshot(activePage, nextRefCounter);
+    const captured = await capturePageSnapshot(activePage, nextRefCounter, latestControls);
     nextRefCounter = captured.nextCounter;
+    latestControls = captured.snapshot.controls;
     return captured.snapshot;
+  };
+
+  /** Many pages load data after a click or a new filter. A snapshot taken before it arrives shows the old page. */
+  const snapshotWhenSettled = async (): Promise<BrowserPageSnapshot> => {
+    const startedAt = performance.now();
+    let quietSince = startedAt;
+    while (performance.now() - quietSince < QUIET_MS && performance.now() - startedAt < MAX_SETTLE_MS) {
+      await activePage.waitForTimeout(25);
+      if (openRequests.size > 0) {
+        quietSince = performance.now();
+      }
+    }
+    return takeSnapshot();
   };
 
   const locateByRef = (ref: string) => activePage.locator(`[data-agent-ref="${ref}"]`);
@@ -428,7 +464,10 @@ export async function createBrowserToolkit(
         return resolved.result;
       }
       await resolved.locator.fill(parsed.value, { timeout: BROWSER_ACTION_TIMEOUT_MS });
-      return takeSnapshot();
+      if (parsed.submit === true) {
+        await resolved.locator.press("Enter", { timeout: BROWSER_ACTION_TIMEOUT_MS });
+      }
+      return snapshotWhenSettled();
     },
     browser_select: async (args) => {
       const parsed = selectArgsSchema.parse(args);
@@ -439,7 +478,7 @@ export async function createBrowserToolkit(
       await resolved.locator.selectOption(parsed.value, {
         timeout: BROWSER_ACTION_TIMEOUT_MS,
       });
-      return takeSnapshot();
+      return snapshotWhenSettled();
     },
     browser_check: async (args) => {
       const parsed = checkArgsSchema.parse(args);
@@ -450,7 +489,7 @@ export async function createBrowserToolkit(
       await resolved.locator.setChecked(parsed.checked ?? true, {
         timeout: BROWSER_ACTION_TIMEOUT_MS,
       });
-      return takeSnapshot();
+      return snapshotWhenSettled();
     },
     browser_click: async (args) => {
       const parsed = clickArgsSchema.parse(args);
@@ -459,9 +498,7 @@ export async function createBrowserToolkit(
         return resolved.result;
       }
       await resolved.locator.click({ timeout: BROWSER_ACTION_TIMEOUT_MS });
-      await activePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => undefined);
-      await activePage.waitForTimeout(150);
-      return takeSnapshot();
+      return snapshotWhenSettled();
     },
   };
 
@@ -476,25 +513,21 @@ export async function createBrowserToolkit(
     const startedAt = performance.now();
     try {
       const result = await handler(args);
-      const durationMs = performance.now() - startedAt;
-      const errored = isBrowserActionErrorResult(result);
       toolCalls.push({
         name,
         args: { ...args },
-        durationMs,
-        isError: errored,
-        resultPreview: formatPreview(errored ? result.error : result),
+        durationMs: performance.now() - startedAt,
+        isError: isBrowserActionErrorResult(result),
+        result: JSON.stringify(result),
       });
       return result;
     } catch (error) {
-      const durationMs = performance.now() - startedAt;
-      const message = error instanceof Error ? error.message : String(error);
       toolCalls.push({
         name,
         args: { ...args },
-        durationMs,
+        durationMs: performance.now() - startedAt,
         isError: true,
-        resultPreview: formatPreview(message),
+        result: error instanceof Error ? error.message : String(error),
       });
       throw error;
     }
@@ -503,7 +536,7 @@ export async function createBrowserToolkit(
   const tools: ToolSet = {
     browser_snapshot: tool({
       description:
-        "Capture the current page text, headings, and interactive controls with fresh e1..eN references.",
+        "Capture the current page text, headings, and interactive controls. Each control has a ref such as e1 and keeps it while it stays on the page.",
       inputSchema: jsonSchema<Record<string, unknown>>(emptyObjectSchema),
       execute: async (args) => executeTracked("browser_snapshot", args),
     }),
@@ -537,13 +570,6 @@ export async function createBrowserToolkit(
     tools,
     callTool: executeTracked,
     getToolCalls: () => [...toolCalls],
-    clearToolCalls: () => {
-      toolCalls.length = 0;
-    },
-    resetPage: async () => {
-      nextRefCounter = 0;
-      await activePage.goto(options.appUrl, { waitUntil: "load" });
-    },
     close: async () => {
       await activePage.close().catch(() => undefined);
       await activeContext.close().catch(() => undefined);

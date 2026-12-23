@@ -1,8 +1,8 @@
 {
-  "measuredOn": "2026-12-22",
+  "measuredOn": "2026-12-23",
   "definitions": {
-    "browser": 1827,
-    "talvy": 9049
+    "browser": 1989,
+    "talvy": 9623
   },
   "tasks": [
     {
@@ -12,29 +12,24 @@
         {
           "tool": "browser_snapshot",
           "target": "",
-          "chars": 1185
+          "chars": 1275
         },
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 4433
+          "chars": 6954
         },
         {
           "tool": "browser_select",
           "target": "audio",
-          "chars": 4735
-        },
-        {
-          "tool": "browser_snapshot",
-          "target": "",
-          "chars": 2887
+          "chars": 3612
         }
       ],
       "talvy": [
         {
           "tool": "products_select",
           "target": "",
-          "chars": 1183
+          "chars": 1267
         }
       ]
     },
@@ -45,39 +40,34 @@
         {
           "tool": "browser_snapshot",
           "target": "",
-          "chars": 1185
+          "chars": 1275
         },
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 4433
+          "chars": 6954
         },
         {
           "tool": "browser_select",
           "target": "keyboards",
-          "chars": 4735
-        },
-        {
-          "tool": "browser_snapshot",
-          "target": "",
-          "chars": 2914
+          "chars": 3651
         },
         {
           "tool": "browser_click",
           "target": "Add to cart",
-          "chars": 4439
+          "chars": 3651
         }
       ],
       "talvy": [
         {
           "tool": "products_select",
           "target": "",
-          "chars": 830
+          "chars": 912
         },
         {
           "tool": "products_apply_selection",
           "target": "",
-          "chars": 258
+          "chars": 281
         }
       ]
     },
@@ -88,54 +78,49 @@
         {
           "tool": "browser_snapshot",
           "target": "",
-          "chars": 1185
+          "chars": 1275
         },
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 4433
+          "chars": 6954
         },
         {
           "tool": "browser_select",
           "target": "audio",
-          "chars": 4735
-        },
-        {
-          "tool": "browser_snapshot",
-          "target": "",
-          "chars": 2887
+          "chars": 3612
         },
         {
           "tool": "browser_click",
           "target": "Add to cart",
-          "chars": 4439
+          "chars": 3612
         },
         {
           "tool": "browser_click",
           "target": "What is in my cart?",
-          "chars": 5227
+          "chars": 4374
         },
         {
           "tool": "browser_click",
           "target": "Checkout",
-          "chars": 6679
+          "chars": 5817
         }
       ],
       "talvy": [
         {
           "tool": "products_select",
           "target": "",
-          "chars": 800
+          "chars": 882
         },
         {
           "tool": "products_apply_selection",
           "target": "",
-          "chars": 258
+          "chars": 281
         },
         {
           "tool": "cartItems_select",
           "target": "",
-          "chars": 752
+          "chars": 836
         },
         {
           "tool": "cartItems_apply_selection",

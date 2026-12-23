@@ -9,6 +9,7 @@ import {
   type BenchmarkProviderConfig,
   type BenchmarkReport,
   type BenchmarkRunnerKind,
+  type RunBenchmarkOptions,
 } from "@talvy/benchmark";
 
 export interface BenchmarkCommandOptions {
@@ -16,6 +17,7 @@ export interface BenchmarkCommandOptions {
   readonly repetitions?: number;
   readonly outDir?: string;
   readonly failOnRegression?: boolean;
+  readonly onRun?: RunBenchmarkOptions["onRun"];
 }
 
 export interface BenchmarkCommandResult {
@@ -168,6 +170,7 @@ export async function runBenchmarkCommand(
     ...(options.failOnRegression !== undefined
       ? { failOnRegression: options.failOnRegression }
       : {}),
+    ...(options.onRun !== undefined ? { onRun: options.onRun } : {}),
   });
 
   const table = formatTerminalTable(report);
