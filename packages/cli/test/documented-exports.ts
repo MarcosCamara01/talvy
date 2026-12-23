@@ -84,8 +84,14 @@ export interface DocumentLink {
   readonly isBroken: boolean;
 }
 
-/** The links between Markdown files, which are keyed by their path. One to a missing file or heading is broken. */
-export function readLinks(files: Readonly<Record<string, string>>): readonly DocumentLink[] {
+/**
+ * The links in Markdown files, which are keyed by their path. One to a missing file or heading is broken. `isOtherFile`
+ * says which files exist besides the Markdown ones.
+ */
+export function readLinks(
+  files: Readonly<Record<string, string>>,
+  isOtherFile: (path: string) => boolean = () => false,
+): readonly DocumentLink[] {
   const withoutCode = (markdown: string) => markdown.replace(/^```[\s\S]*?^```/gm, "");
   const anchorsOf = (markdown: string) =>
     [...withoutCode(markdown).matchAll(/^#+ (.+)$/gm)].map(([, title = ""]) =>
@@ -96,7 +102,8 @@ export function readLinks(files: Readonly<Record<string, string>>): readonly Doc
     [...withoutCode(markdown).matchAll(/\]\((?!https?:)([^)#]*)(?:#([^)]*))?\)/g)].map(([link, path = "", anchor]) => {
       const target = path === "" ? from : join(dirname(from), path);
       const content = files[target];
-      const isBroken = content === undefined || (anchor !== undefined && !anchorsOf(content).includes(anchor));
+      const isBroken =
+        content === undefined ? !isOtherFile(target) : anchor !== undefined && !anchorsOf(content).includes(anchor);
       return { from, link, target, isBroken };
     }),
   );

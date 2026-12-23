@@ -125,7 +125,7 @@ describe("the guides", () => {
   );
 
   it("are linked from the README and have no broken links", () => {
-    const links = readLinks(guides);
+    const links = readLinks(guides, (path) => existsSync(join(repoRoot, path)));
     expect(links.filter((link) => link.isBroken)).toEqual([]);
     expect(links.filter((link) => link.from === "README.md").map((link) => link.target)).toEqual(
       expect.arrayContaining(Object.keys(guides).filter((file) => file.startsWith("docs/"))),
