@@ -4,6 +4,9 @@ import race from "../src/race/race.json" with { type: "json" };
 
 const count = (n: number): string => n.toLocaleString("en-US");
 const total = (calls: readonly { chars: number }[]): string => count(calls.reduce((sum, call) => sum + call.chars, 0));
+const [task] = race.tasks;
+const longestTask = race.tasks.at(-1);
+if (!task || !longestTask) throw new Error("race.json has no tasks.");
 
 let problems: string[] = [];
 
@@ -27,8 +30,6 @@ async function scrollHero(page: Page, progress: number): Promise<void> {
 
 test("the race ends on the measured totals", async ({ page }) => {
   await page.goto("/");
-  const task = race.tasks[0];
-  if (!task) throw new Error("race.json has no tasks.");
   await boardIs(page, "live");
   await page.getByRole("button", { name: task.label }).click();
   const browser = page.locator('[data-runner="browser"]');
@@ -41,9 +42,9 @@ test("the race ends on the measured totals", async ({ page }) => {
 test("the line still follows the ball down the page once the race is over", async ({ page }) => {
   await page.goto("/");
   await boardIs(page, "live");
-  await page.getByRole("button", { name: "Find the audio gear" }).click();
+  await page.getByRole("button", { name: task.label }).click();
   await expect(page.locator('[data-runner="browser"] [data-chars]')).toHaveText("0");
-  await expect(page.locator('[data-runner="browser"] [data-now]')).toHaveText("4 calls", { timeout: 10_000 });
+  await expect(page.locator('[data-runner="browser"] [data-now]')).toHaveText(`${task.browser.length} calls`, { timeout: 10_000 });
   await page.waitForTimeout(300);
   const { height } = page.viewportSize() ?? { height: 0 };
   // Small steps on a page where nothing else draws. That is when Chrome once left the line out.
@@ -314,7 +315,7 @@ test.describe("without the 3D board", () => {
   const stillWorks = async (page: Page): Promise<void> => {
     await boardIs(page, "off");
     await expect(page.locator(".hero-board img")).toHaveCSS("opacity", "1");
-    await expect(page.locator('[data-runner="browser"]')).toContainText("7 calls");
+    await expect(page.locator('[data-runner="browser"]')).toContainText(`${longestTask.browser.length} calls`);
     const hero = await page.locator(".hero").boundingBox();
     const heading = page.getByRole("heading", { name: "Talvy is the straight line." });
     await heading.scrollIntoViewIfNeeded();
