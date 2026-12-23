@@ -39,6 +39,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     expect(talvyArgs).toContain("--strict-mcp-config");
     expect(talvyArgs).toContain("--no-chrome");
     expect(talvyArgs).toContain("--no-session-persistence");
+    expect(talvyArgs).toContain("--include-partial-messages");
     expect(talvyArgs).toContain("--setting-sources");
     expect(talvyArgs).toContain("--disable-slash-commands");
     expect(talvyArgs).toContain("--tools");
@@ -112,10 +113,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
       }),
     ].join("\n");
 
-    const parsed = parseClaudeCliStreamOutput(streamStdout, {
-      kind: "claude-cli",
-      model: "haiku",
-    });
+    const parsed = parseClaudeCliStreamOutput(streamStdout);
 
     expect(parsed.answer).toContain("Studio Monitor Headphones");
     expect(parsed.uncachedInputTokens).toBe(600);
@@ -133,7 +131,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
       total_cost_usd: 0.001,
       usage: { input_tokens: 100, output_tokens: 20 },
     });
-    const fallback = parseClaudeCliStreamOutput(singleJson, { kind: "claude-cli" });
+    const fallback = parseClaudeCliStreamOutput(singleJson);
     expect(fallback.answer).toBe("Done.");
     expect(fallback.uncachedInputTokens).toBe(100);
     expect(fallback.outputTokens).toBe(20);
@@ -169,10 +167,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
       }),
     ].join("\n");
 
-    const parsed = parseClaudeCliStreamOutput(maxTurnsStdout, {
-      kind: "claude-cli",
-      model: "haiku",
-    });
+    const parsed = parseClaudeCliStreamOutput(maxTurnsStdout);
 
     expect(parsed.error).toContain("error_max_turns");
     expect(parsed.uncachedInputTokens).toBe(6000);

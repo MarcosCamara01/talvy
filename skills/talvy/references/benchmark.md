@@ -58,7 +58,9 @@ export default defineBenchmark({
 });
 ```
 
-If tasks write, add `reset: async () => { ... }`. It runs before every single run, so it can restore the data, or sign in a new user and put the new cookie in `headers`, which the runners read again each time.
+If tasks write, add `reset: async () => { ... }`. It runs before every single run, so it can restore the data, or sign in a new user and put the new cookie in `headers`, which the runners read again each time. When it throws before the first run, the benchmark stops. Later, only that run counts as an error.
+
+The end state hides a write that the model took back, such as something added to a cart and removed again. If that matters, let the database log its writes with triggers and read that log in `getState`.
 
 ## Providers
 
@@ -76,7 +78,7 @@ If tasks write, add `reset: async () => { ... }`. It runs before every single ru
 npx @talvy/cli benchmark --config talvy.benchmark.mjs --repetitions 5 --out benchmark-results --fail-on-regression
 ```
 
-`--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`. Both hold the prompts and every tool call with its full answer, so look for private data before you publish them. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
+`--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`, and updates them after every run, so a benchmark you stop halfway keeps its results. Both hold the prompts and every tool call with its full answer, so look for private data before you publish them. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
 
 ## Fair results
 
@@ -87,4 +89,5 @@ Every runner gets the same system prompt and step limit, and they take turns, so
 - Read the traces before you blame a runner. A failed run can be a bug in the page, the server or `verify`.
 - Check the result against data you know, and set `wrongWrite: true` when a read-only task changed something.
 - Report the model, the number of repetitions and the success rate next to every time or token figure. A fast wrong answer isn't a win.
+- With `claude-cli`, look at `requests` in the JSON before you compare costs. Claude Code caches prompts, so whichever runner ran in the last hour starts with a cheaper first request.
 - Include the tasks where the browser won.

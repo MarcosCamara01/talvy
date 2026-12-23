@@ -1,5 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// `e2e/benchmark-store.spec.ts` loads the benchmark config, which reads where the store is from here.
+process.env["TALVY_BENCHMARK_URL"] = "http://127.0.0.1:3101";
+process.env["TALVY_BENCHMARK_DB"] = new URL("./data/e2e-benchmark.db", import.meta.url).href;
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,

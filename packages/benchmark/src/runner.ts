@@ -223,6 +223,34 @@ function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** The record of a run that `reset` or a missing server kept from starting. The model was never asked. */
+function recordFailedStart(
+  runner: BenchmarkRunnerKind,
+  task: BenchmarkTask,
+  repetition: number,
+  error: unknown,
+): TaskRunRecord {
+  const message = `The run could not start: ${toMessage(error)}`;
+  return {
+    taskId: task.id,
+    runner,
+    repetition,
+    passed: false,
+    wrongWrite: false,
+    reason: message,
+    error: message,
+    answer: "",
+    uncachedInputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    costUsd: 0,
+    durationMs: 0,
+    toolCallCount: 0,
+    toolCalls: [],
+  };
+}
+
 /** One attempt at one task. It gets its own browser page or MCP connection, with the headers that `reset` left. */
 async function runTask(
   config: BenchmarkConfig,
@@ -310,47 +338,53 @@ export async function runBenchmark(
   const runners = resolveRunners(config);
   const repetitions = config.repetitions ?? DEFAULT_REPETITIONS;
   const maxSteps = config.maxSteps ?? DEFAULT_MAX_STEPS;
-  const totalRuns = repetitions * config.tasks.length * runners.length;
+  const plannedRuns = repetitions * config.tasks.length * runners.length;
   const runs: TaskRunRecord[] = [];
+
+  const describeRuns = (): BenchmarkReport => {
+    const report: Omit<BenchmarkReport, "regression"> = {
+      name: config.name ?? "Talvy Benchmark",
+      generatedAt: new Date().toISOString(),
+      repetitions,
+      plannedRuns,
+      providerKind: config.provider.kind,
+      model: describeProviderModel(config.provider),
+      setup: {
+        systemPrompt: BENCHMARK_SYSTEM_PROMPT,
+        maxSteps,
+        tasks: config.tasks.map(({ id, prompt }) => ({ id, prompt })),
+      },
+      runners,
+      summaries: runners.map((runner) => summarizeRunnerRuns(runner, runs)),
+      runs: [...runs],
+    };
+    return { ...report, regression: evaluateRegressions(report, config.thresholds) };
+  };
+  let report = describeRuns();
 
   for (let repetition = 1; repetition <= repetitions; repetition += 1) {
     for (const [taskIndex, task] of config.tasks.entries()) {
       // The runners take turns and swap places, so a slow minute of the API or a warm cache does not favor one of them.
       const first = (repetition - 1 + taskIndex) % runners.length;
       for (const runner of [...runners.slice(first), ...runners.slice(0, first)]) {
-        const run = await runTask(config, runner, task, repetition, maxSteps);
+        let run: TaskRunRecord;
+        try {
+          run = await runTask(config, runner, task, repetition, maxSteps);
+        } catch (error) {
+          // Before the first run nothing has been spent, so a wrong address should stop the benchmark right here.
+          if (runs.length === 0) {
+            throw error;
+          }
+          run = recordFailedStart(runner, task, repetition, error);
+        }
         runs.push(run);
-        options?.onRun?.(run, { done: runs.length, total: totalRuns });
+        report = describeRuns();
+        if (options?.outDir !== undefined) {
+          await writeBenchmarkArtifacts(report, { outDir: options.outDir });
+        }
+        options?.onRun?.(run, { done: runs.length, total: plannedRuns });
       }
     }
-  }
-
-  const summaries = runners.map((runner) => summarizeRunnerRuns(runner, runs));
-
-  const partialReport: Omit<BenchmarkReport, "regression"> = {
-    name: config.name ?? "Talvy Benchmark",
-    generatedAt: new Date().toISOString(),
-    repetitions,
-    providerKind: config.provider.kind,
-    model: describeProviderModel(config.provider),
-    setup: {
-      systemPrompt: BENCHMARK_SYSTEM_PROMPT,
-      maxSteps,
-      tasks: config.tasks.map(({ id, prompt }) => ({ id, prompt })),
-    },
-    runners,
-    summaries,
-    runs,
-  };
-
-  const regression = evaluateRegressions(partialReport, config.thresholds);
-  const report: BenchmarkReport = {
-    ...partialReport,
-    regression,
-  };
-
-  if (options?.outDir !== undefined) {
-    await writeBenchmarkArtifacts(report, { outDir: options.outDir });
   }
 
   if (options?.failOnRegression === true && !report.regression.passed) {

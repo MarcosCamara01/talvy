@@ -15,6 +15,7 @@ import type {
   BenchmarkTask,
   BenchmarkToolCallLog,
   BenchmarkToolkit,
+  ModelRequestUsage,
   ProviderExecutionResult,
   TokenUsage,
 } from "./types.js";
@@ -67,12 +68,20 @@ export interface SpawnManagedProcessOptions {
   readonly killGraceMs?: number;
 }
 
+export interface ClaudeCliOutput {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly timedOut: boolean;
+}
+
+/** Stops the process at the time limit, and still returns what it had printed by then. */
 export function spawnClaudeCli(
   bin: string,
   args: readonly string[],
   timeoutMs: number,
   options: SpawnManagedProcessOptions = {},
-): Promise<{ readonly stdout: string; readonly stderr: string; readonly exitCode: number | null }> {
+): Promise<ClaudeCliOutput> {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(bin, [...args], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -85,7 +94,23 @@ export function spawnClaudeCli(
     const signalTarget = options.signalTarget ?? process;
     const killGraceMs = options.killGraceMs ?? TIMEOUT_KILL_GRACE_MS;
     let settled = false;
+    let timedOut = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (exitCode: number | null): void => {
+      detachSignalHandlers();
+      if (killTimer !== undefined) clearTimeout(killTimer);
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolveRun({
+          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+          stderr: Buffer.concat(stderrChunks).toString("utf8"),
+          exitCode,
+          timedOut,
+        });
+      }
+    };
 
     const scheduleForceKill = (): void => {
       if (killTimer !== undefined) {
@@ -93,6 +118,13 @@ export function spawnClaudeCli(
       }
       killTimer = setTimeout(() => {
         terminateProcessTree(child, "SIGKILL");
+        // A process that left the group can hold on to the output, and then the child never closes.
+        killTimer = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish(null);
+        }, killGraceMs);
+        killTimer.unref();
       }, killGraceMs);
       killTimer.unref();
     };
@@ -130,13 +162,9 @@ export function spawnClaudeCli(
     signalTarget.on("exit", onParentExit);
 
     const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        detachSignalHandlers();
-        terminateProcessTree(child, "SIGTERM");
-        scheduleForceKill();
-        rejectRun(new Error(`Claude CLI timed out after ${timeoutMs}ms`));
-      }
+      timedOut = true;
+      terminateProcessTree(child, "SIGTERM");
+      scheduleForceKill();
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer | string) => {
@@ -154,19 +182,7 @@ export function spawnClaudeCli(
         rejectRun(error);
       }
     });
-    child.on("close", (exitCode) => {
-      detachSignalHandlers();
-      if (killTimer !== undefined) clearTimeout(killTimer);
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        resolveRun({
-          stdout: Buffer.concat(stdoutChunks).toString("utf8"),
-          stderr: Buffer.concat(stderrChunks).toString("utf8"),
-          exitCode,
-        });
-      }
-    });
+    child.on("close", finish);
   });
 }
 
@@ -182,10 +198,10 @@ export interface ExecuteProviderTurnInput {
 }
 
 const claudeUsageSchema = z.object({
-  input_tokens: z.number().optional(),
-  cache_read_input_tokens: z.number().optional(),
-  cache_creation_input_tokens: z.number().optional(),
-  output_tokens: z.number().optional(),
+  input_tokens: z.number().nullish(),
+  cache_read_input_tokens: z.number().nullish(),
+  cache_creation_input_tokens: z.number().nullish(),
+  output_tokens: z.number().nullish(),
 });
 
 const claudeCliResultSchema = z.object({
@@ -232,6 +248,15 @@ const claudeStreamMessageEventSchema = z.object({
     .optional(),
 });
 
+/** The first event of a request has its exact input, and one of the last its exact output. */
+const claudeRequestEventSchema = z.object({
+  type: z.literal("stream_event"),
+  event: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("message_start"), message: z.object({ usage: claudeUsageSchema }) }),
+    z.object({ type: z.literal("message_delta"), usage: claudeUsageSchema }),
+  ]),
+});
+
 export function describeProviderModel(provider: BenchmarkProviderConfig): string {
   switch (provider.kind) {
     case "anthropic":
@@ -276,7 +301,7 @@ function extractUsageTokens(usage: LanguageModelUsage): TokenUsage {
 
 async function runWithLanguageModel(input: {
   readonly model: LanguageModel;
-  readonly provider: BenchmarkProviderConfig;
+  readonly provider: Exclude<BenchmarkProviderConfig, { readonly kind: "claude-cli" }>;
   readonly task: BenchmarkTask;
   readonly toolkit: BenchmarkToolkit;
   readonly maxSteps: number;
@@ -365,6 +390,8 @@ export function buildClaudeCliArgs(input: BuildClaudeCliArgsInput): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
+    // Without these, the output of a single request is unknown.
+    "--include-partial-messages",
     "--no-session-persistence",
     "--strict-mcp-config",
     // The strict config keeps built-in servers, and Claude in Chrome would act in the person's own browser.
@@ -414,9 +441,19 @@ function elapsedMs(from: string | undefined, to: string | undefined): number {
   return Number.isFinite(elapsed) ? elapsed : 0;
 }
 
+function readUsage(usage: z.infer<typeof claudeUsageSchema>): ModelRequestUsage {
+  const cacheWriteTokens = usage.cache_creation_input_tokens ?? 0;
+  return {
+    uncachedInputTokens: (usage.input_tokens ?? 0) + cacheWriteTokens,
+    cacheWriteTokens,
+    cachedInputTokens: usage.cache_read_input_tokens ?? 0,
+    outputTokens: usage.output_tokens ?? 0,
+  };
+}
+
+/** Reads what Claude Code printed. When it was stopped halfway, the tool calls and tokens until then remain. */
 export function parseClaudeCliStreamOutput(
   stdout: string,
-  provider: Extract<BenchmarkProviderConfig, { readonly kind: "claude-cli" }>,
   serverName = CLAUDE_MCP_SERVER_NAME,
 ): ProviderExecutionResult {
   const lines = stdout
@@ -428,6 +465,7 @@ export function parseClaudeCliStreamOutput(
   let finalResult: z.infer<typeof claudeCliResultSchema> | undefined;
   const toolCalls: BenchmarkToolCallLog[] = [];
   const callsById = new Map<string, { readonly index: number; readonly startedAt: string | undefined }>();
+  const requests: ModelRequestUsage[] = [];
 
   for (const line of lines) {
     let decoded: unknown;
@@ -453,6 +491,18 @@ export function parseClaudeCliStreamOutput(
         finalResult = parsedResult.data;
         continue;
       }
+    }
+
+    const requestEvent = claudeRequestEventSchema.safeParse(decoded);
+    if (requestEvent.success) {
+      const { event } = requestEvent.data;
+      const current = requests.at(-1);
+      if (event.type === "message_start") {
+        requests.push(readUsage(event.message.usage));
+      } else if (current !== undefined) {
+        requests[requests.length - 1] = { ...current, outputTokens: event.usage.output_tokens ?? 0 };
+      }
+      continue;
     }
 
     const msgEvent = claudeStreamMessageEventSchema.safeParse(decoded);
@@ -490,52 +540,51 @@ export function parseClaudeCliStreamOutput(
     }
   }
 
-  if (finalResult === undefined) {
-    throw new Error("Claude CLI output did not contain a valid JSON result payload.");
-  }
-
-  const cachedInputTokens = finalResult.usage?.cache_read_input_tokens ?? 0;
-  const uncachedInputTokens =
-    (finalResult.usage?.input_tokens ?? 0) +
-    (finalResult.usage?.cache_creation_input_tokens ?? 0);
-  const outputTokens = finalResult.usage?.output_tokens ?? 0;
-
-  const tokens: TokenUsage = {
-    uncachedInputTokens,
-    cachedInputTokens,
-    outputTokens,
-  };
-
-  const costUsd =
-    finalResult.total_cost_usd ?? estimateCostUsd(tokens, defaultModelPricing(provider));
-
-  const isErrorResult =
-    finalResult.is_error === true ||
-    (finalResult.subtype !== undefined && finalResult.subtype.startsWith("error"));
-
-  // Claude Code goes on without the tools of a server it cannot reach, and still reports success.
-  const unreachable = init?.mcp_servers?.find((server) => server.status !== "connected");
-  const errorMessage =
-    unreachable !== undefined
-      ? `The model had no tools. Claude Code reports the MCP server as "${unreachable.status}".`
-      : isErrorResult
-        ? finalResult.result && finalResult.result.trim().length > 0
-          ? finalResult.result
-          : `Claude CLI returned ${finalResult.subtype ?? "error"} result`
-        : undefined;
+  const sum = (key: keyof TokenUsage): number => requests.reduce((total, request) => total + request[key], 0);
+  const tokens: TokenUsage =
+    finalResult?.usage !== undefined
+      ? readUsage(finalResult.usage)
+      : {
+          uncachedInputTokens: sum("uncachedInputTokens"),
+          cachedInputTokens: sum("cachedInputTokens"),
+          outputTokens: sum("outputTokens"),
+        };
+  const costUsd = finalResult?.total_cost_usd;
 
   return {
-    answer: finalResult.result ?? "",
-    uncachedInputTokens,
-    cachedInputTokens,
-    outputTokens,
-    costUsd,
-    ...(errorMessage !== undefined ? { error: errorMessage } : {}),
+    answer: finalResult?.result ?? "",
+    uncachedInputTokens: tokens.uncachedInputTokens,
+    cachedInputTokens: tokens.cachedInputTokens,
+    outputTokens: tokens.outputTokens,
+    costUsd: costUsd ?? 0,
+    ...(costUsd === undefined ? { costUnknown: true } : {}),
+    ...describeCliError(init, finalResult, serverName),
     toolCalls,
+    ...(requests.length > 0 ? { requests } : {}),
     ...(init?.model !== undefined ? { modelId: init.model } : {}),
     ...(init?.claude_code_version !== undefined ? { client: `Claude Code ${init.claude_code_version}` } : {}),
-    ...(finalResult.duration_api_ms !== undefined ? { apiDurationMs: finalResult.duration_api_ms } : {}),
+    ...(finalResult?.duration_api_ms !== undefined ? { apiDurationMs: finalResult.duration_api_ms } : {}),
   };
+}
+
+function describeCliError(
+  init: z.infer<typeof claudeInitEventSchema> | undefined,
+  finalResult: z.infer<typeof claudeCliResultSchema> | undefined,
+  serverName: string,
+): { readonly error?: string } {
+  // Claude Code goes on without the tools of a server it cannot reach, and still reports success.
+  const status = init?.mcp_servers?.find((server) => server.name === serverName)?.status ?? "missing";
+  if (init?.mcp_servers !== undefined && status !== "connected") {
+    return { error: `The model had no tools. Claude Code reports the MCP server as "${status}".` };
+  }
+  if (finalResult === undefined) {
+    return { error: "Claude Code ended without a result." };
+  }
+  if (finalResult.is_error !== true && finalResult.subtype?.startsWith("error") !== true) {
+    return {};
+  }
+  const message = finalResult.result?.trim() ?? "";
+  return { error: message.length > 0 ? message : `Claude CLI returned ${finalResult.subtype ?? "error"} result` };
 }
 
 function browserBridgeTarget(
@@ -578,7 +627,8 @@ async function runWithClaudeCli(input: {
       await writeFile(configPath, JSON.stringify(buildClaudeMcpConfig(target), null, 2), "utf8");
     }
 
-    const { stdout, stderr, exitCode } = await spawnClaudeCli(
+    const timeoutMs = provider.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS;
+    const { stdout, stderr, exitCode, timedOut } = await spawnClaudeCli(
       provider.claudePath ?? process.env["CLAUDE_CLI_PATH"] ?? "claude",
       buildClaudeCliArgs({
         prompt: task.prompt,
@@ -586,16 +636,23 @@ async function runWithClaudeCli(input: {
         ...(provider.model !== undefined ? { model: provider.model } : {}),
         ...(target !== undefined ? { mcpConfigPath: configPath } : {}),
       }),
-      provider.timeoutMs ?? DEFAULT_CLAUDE_CLI_TIMEOUT_MS,
+      timeoutMs,
       { cwd: workDir },
     );
 
+    if (timedOut) {
+      return {
+        ...parseClaudeCliStreamOutput(stdout),
+        error: `Claude CLI timed out after ${timeoutMs}ms`,
+        timedOut,
+      };
+    }
     if (exitCode !== 0 && stdout.trim().length === 0) {
       throw new Error(
         `Claude CLI exited with code ${String(exitCode)}: ${stderr.trim() || "no output"}`,
       );
     }
-    return parseClaudeCliStreamOutput(stdout, provider);
+    return parseClaudeCliStreamOutput(stdout);
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }

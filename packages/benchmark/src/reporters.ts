@@ -46,6 +46,16 @@ function formatUsd(value: number): string {
   return `$${value.toFixed(4)}`;
 }
 
+function formatTotalCost(summary: RunnerSummary): string {
+  const known = formatUsd(summary.totalCostUsd);
+  return summary.unknownCostRuns === 0 ? known : `${known} + ${summary.unknownCostRuns} unknown`;
+}
+
+/** Empty for a finished benchmark. */
+function describeProgress({ runs, plannedRuns }: BenchmarkReport): string {
+  return runs.length === plannedRuns ? "" : `only ${runs.length} of ${plannedRuns} runs`;
+}
+
 function formatPct(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
@@ -104,8 +114,9 @@ function renderAsciiTable(
 export function formatTerminalTable(report: BenchmarkReport): string {
   const lines: string[] = [];
   lines.push(`Talvy Benchmark: ${report.name}`);
+  const progress = describeProgress(report);
   lines.push(
-    `Provider: ${report.providerKind} (${describeModel(report)}) | Repetitions: ${report.repetitions} | Generated: ${report.generatedAt}`,
+    `Provider: ${report.providerKind} (${describeModel(report)}) | Repetitions: ${report.repetitions}${progress === "" ? "" : `, ${progress}`} | Generated: ${report.generatedAt}`,
   );
   lines.push("");
 
@@ -141,7 +152,7 @@ export function formatTerminalTable(report: BenchmarkReport): string {
     ],
     [
       "Estimated USD cost (total)",
-      ...report.summaries.map((s) => formatUsd(s.totalCostUsd)),
+      ...report.summaries.map(formatTotalCost),
     ],
     [
       "Success rate",
@@ -263,7 +274,7 @@ function renderSummaryRow(label: string, summary: RunnerSummary): string {
         <td class="num">${escapeHtml(formatNumber(summary.medianToolCalls, 1))}</td>
         <td class="num">${escapeHtml(formatNumber(summary.medianLatencyMs, 1))} ms</td>
         <td class="num">${escapeHtml(formatNumber(summary.p95LatencyMs, 1))} ms</td>
-        <td class="num">${escapeHtml(formatUsd(summary.totalCostUsd))}</td>
+        <td class="num">${escapeHtml(formatTotalCost(summary))}</td>
       </tr>`;
 }
 
@@ -310,6 +321,7 @@ function renderTrace(run: TaskRunRecord): string {
 }
 
 export function formatBenchmarkHtml(report: BenchmarkReport): string {
+  const progress = describeProgress(report);
   const summaryRows = report.summaries
     .map((summary) => renderSummaryRow(`<strong>${escapeHtml(summary.runner)}</strong>`, summary))
     .join("");
@@ -339,7 +351,7 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
         <td class="num">${run.toolCallCount}</td>
         <td class="num">${escapeHtml(formatNumber(run.totalTokens))}</td>
         <td class="num">${escapeHtml(formatNumber(run.durationMs, 1))} ms</td>
-        <td class="num">${escapeHtml(formatUsd(run.costUsd))}</td>
+        <td class="num">${run.costUnknown === true ? "unknown" : escapeHtml(formatUsd(run.costUsd))}</td>
         <td>${escapeHtml(run.error ?? run.reason ?? run.answer)}</td>
       </tr>`,
     )
@@ -468,7 +480,7 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
       <h1>${escapeHtml(report.name)}</h1>
       <div class="meta">
         Provider: <strong>${escapeHtml(report.providerKind)}</strong> (${escapeHtml(describeModel(report))})
-        &middot; Repetitions: <strong>${report.repetitions}</strong>
+        &middot; Repetitions: <strong>${report.repetitions}</strong>${progress === "" ? "" : ` (${progress})`}
         &middot; Generated: <strong>${escapeHtml(report.generatedAt)}</strong>
       </div>
     </header>

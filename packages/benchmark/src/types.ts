@@ -142,6 +142,12 @@ export interface BenchmarkToolkit {
   readonly close: () => Promise<void>;
 }
 
+/** One request to the model. A run takes one for every round of tool calls, and one for the answer. */
+export interface ModelRequestUsage extends TokenUsage {
+  /** The part of `uncachedInputTokens` that was stored for later requests. It costs more than other input. */
+  readonly cacheWriteTokens: number;
+}
+
 /** What the `claude-cli` provider learns from Claude Code itself. The other providers leave it out. */
 export interface ClientDetails {
   /** The exact model behind an alias such as `haiku`. */
@@ -149,6 +155,10 @@ export interface ClientDetails {
   readonly client?: string;
   /** Time spent waiting for the model, without tools and startup. */
   readonly apiDurationMs?: number;
+  readonly requests?: readonly ModelRequestUsage[];
+  readonly timedOut?: boolean;
+  /** Claude Code never said what the run cost, so `costUsd` is 0. */
+  readonly costUnknown?: boolean;
 }
 
 export interface ProviderExecutionResult extends TokenUsage, ClientDetails {
@@ -194,6 +204,8 @@ export interface RunnerSummary {
   readonly medianTotalTokens: number;
   readonly totalCostUsd: number;
   readonly medianCostUsd: number;
+  /** Runs that `totalCostUsd` and `medianCostUsd` leave out. */
+  readonly unknownCostRuns: number;
 }
 
 export type RegressionMetric = "successRate" | "wrongWrites" | "latency" | "tokens";
@@ -222,6 +234,8 @@ export interface BenchmarkReport {
   readonly name: string;
   readonly generatedAt: string;
   readonly repetitions: number;
+  /** More than `runs` holds when the benchmark was stopped, or is still going. */
+  readonly plannedRuns: number;
   readonly providerKind: BenchmarkProviderConfig["kind"];
   readonly model: string;
   readonly setup: BenchmarkSetup;

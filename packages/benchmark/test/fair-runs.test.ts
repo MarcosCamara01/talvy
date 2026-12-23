@@ -1,12 +1,21 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createBrowserToolkit, runBenchmark, type BenchmarkConfig, type TaskRunRecord } from "../src/index.js";
+import {
+  createBrowserToolkit,
+  formatBenchmarkHtml,
+  formatTerminalTable,
+  runBenchmark,
+  summarizeRunnerRuns,
+  type BenchmarkConfig,
+  type TaskRunRecord,
+} from "../src/index.js";
 
-/** Stands in for Claude Code: writes down how it was started, then plays one tool call and an answer. */
+/** Stands in for Claude Code: writes down how it was started, then plays one tool call and an answer, or hangs. */
 const FAKE_CLAUDE = `#!/usr/bin/env node
 import { appendFileSync, readFileSync, readdirSync } from "node:fs";
 const args = process.argv.slice(2);
@@ -19,13 +28,21 @@ appendFileSync(process.env.FAKE_LOG, JSON.stringify({
   systemPrompt: option("--system-prompt"),
   server: JSON.parse(readFileSync(option("--mcp-config"), "utf8")).mcpServers.app,
 }) + "\\n");
+const { FAKE_SERVERS, FAKE_RESULT, FAKE_COST, FAKE_HANG } = process.env;
+const started = (written, read) => ({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 2, cache_creation_input_tokens: written, cache_read_input_tokens: read, output_tokens: 1 } } } });
+const ended = (output) => ({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: output } } });
 const events = [
-  { type: "system", subtype: "init", model: "claude-haiku-5-5", claude_code_version: "2.1.0", mcp_servers: [{ name: "app", status: process.env.FAKE_SERVER_STATUS ?? "connected" }] },
+  { type: "system", subtype: "init", model: "claude-haiku-5-5", claude_code_version: "2.1.0", mcp_servers: JSON.parse(FAKE_SERVERS ?? '[{ "name": "app", "status": "connected" }]') },
+  started(100, 50),
   { type: "assistant", timestamp: "2026-01-01T00:00:00.000Z", message: { content: [{ type: "tool_use", id: "t1", name: "mcp__app__look", input: { page: 2 } }] } },
+  ended(20),
   { type: "user", timestamp: "2026-01-01T00:00:00.250Z", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "x".repeat(2000) }] }] } },
-  { type: "result", subtype: process.env.FAKE_RESULT ?? "success", result: "Done.", duration_api_ms: 90, total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 5 } },
+  started(30, 150),
+  ended(5),
+  { type: "result", subtype: FAKE_RESULT ?? "success", result: "Done.", duration_api_ms: 90, ...(FAKE_COST === "" ? {} : { total_cost_usd: 0.01 }), usage: { input_tokens: 4, cache_creation_input_tokens: 130, cache_read_input_tokens: 200, output_tokens: 25 } },
 ];
-for (const event of events) console.log(JSON.stringify(event));
+for (const event of FAKE_HANG ? events.slice(0, 5) : events) console.log(JSON.stringify(event));
+if (FAKE_HANG) setInterval(() => {}, 1000);
 `;
 
 const startSchema = z.object({
@@ -140,24 +157,116 @@ describe("runs that treat every runner alike", () => {
     expect(report.runs.map((run) => run.runner)).toEqual(seen.map((line) => line.split(" ")[2]));
   });
 
-  it("records what each tool answered, the exact model and the time spent on the model", async () => {
-    const { runs } = await runBenchmark(makeConfig({ runners: ["talvy"] }));
+  it("records what each tool answered, the exact model, and the time and tokens spent on it", async () => {
+    const { runs, summaries } = await runBenchmark(makeConfig({ runners: ["talvy"] }));
 
     expect(runs[0]).toMatchObject({
       modelId: "claude-haiku-5-5",
       client: "Claude Code 2.1.0",
       apiDurationMs: 90,
       costUsd: 0.01,
+      uncachedInputTokens: 134,
+      cachedInputTokens: 200,
+      outputTokens: 25,
+      requests: [
+        { uncachedInputTokens: 102, cacheWriteTokens: 100, cachedInputTokens: 50, outputTokens: 20 },
+        { uncachedInputTokens: 32, cacheWriteTokens: 30, cachedInputTokens: 150, outputTokens: 5 },
+      ],
       toolCalls: [{ name: "look", args: { page: 2 }, durationMs: 250, isError: false, result: "x".repeat(2000) }],
     } satisfies Partial<TaskRunRecord>);
+    expect(runs[0]).not.toHaveProperty("costUnknown");
+    expect(summaries[0]).toMatchObject({ totalCostUsd: 0.02, unknownCostRuns: 0 });
   });
 
-  it("does not blame the model when its tools never arrived", async () => {
-    vi.stubEnv("FAKE_SERVER_STATUS", "failed");
+  it.each([
+    ["failed", '[{ "name": "app", "status": "failed" }]'],
+    ["missing", '[{ "name": "other", "status": "connected" }]'],
+    ["missing", "[]"],
+  ])("does not blame the model when its tools never arrived (%s in %s)", async (status, servers) => {
+    vi.stubEnv("FAKE_SERVERS", servers);
     const { runs, summaries } = await runBenchmark(makeConfig({ runners: ["talvy"] }));
 
-    expect(runs[0]).toMatchObject({ passed: false, error: expect.stringContaining('MCP server as "failed"') });
+    expect(runs[0]).toMatchObject({ passed: false, error: expect.stringContaining(`MCP server as "${status}"`) });
     expect(summaries[0]).toMatchObject({ erroredRuns: 2, passedRuns: 0 });
+  });
+
+  it("keeps the calls, tokens and time of a run that hits the time limit", async () => {
+    vi.stubEnv("FAKE_HANG", "1");
+    const timeoutMs = 2_000;
+    const report = await runBenchmark(
+      makeConfig({
+        runners: ["talvy"],
+        provider: { kind: "claude-cli", claudePath, timeoutMs },
+        tasks: [{ id: "slow", prompt: "Take your time.", verify: () => true }],
+      }),
+    );
+
+    expect(report.runs[0]).toMatchObject({
+      passed: false,
+      timedOut: true,
+      error: "Claude CLI timed out after 2000ms",
+      uncachedInputTokens: 102,
+      cachedInputTokens: 50,
+      outputTokens: 20,
+      costUnknown: true,
+      toolCalls: [{ name: "look", result: "x".repeat(2000) }],
+    });
+    expect(report.summaries[0]).toMatchObject({ erroredRuns: 1, medianTotalTokens: 172, unknownCostRuns: 1 });
+    expect(report.summaries[0]?.medianLatencyMs).toBeGreaterThanOrEqual(timeoutMs);
+    expect(formatTerminalTable(report)).toContain("$0.0000 + 1 unknown");
+    expect(formatBenchmarkHtml(report)).toContain("$0.0000 + 1 unknown");
+  });
+
+  it("never makes up a cost that Claude Code did not report", async () => {
+    vi.stubEnv("FAKE_COST", "");
+    const { runs, summaries } = await runBenchmark(makeConfig({ runners: ["talvy"] }));
+
+    expect(runs[0]).toMatchObject({ passed: true, costUsd: 0, costUnknown: true });
+    expect(summaries[0]).toMatchObject({ passedRuns: 2, totalCostUsd: 0, medianCostUsd: 0, unknownCostRuns: 2 });
+  });
+
+  it("goes on after a run that could not start, and does not judge it by what the last user left behind", async () => {
+    let resets = 0;
+    const config = makeConfig({
+      reset: () => {
+        resets += 1;
+        if (resets === 2) {
+          throw new Error("The shop is closed");
+        }
+      },
+      tasks: [{ id: "read-only", prompt: "Only look.", verify: () => ({ passed: false, wrongWrite: true }) }],
+    });
+    const { runs, summaries } = await runBenchmark(config);
+
+    expect(runs.map((run) => run.runner)).toEqual(["browser", "baseline-mcp", "talvy"]);
+    expect(runs.map((run) => run.wrongWrite)).toEqual([true, false, true]);
+    expect(runs[1]).toMatchObject({ passed: false, error: "The run could not start: The shop is closed" });
+    expect(summaries[1]).toMatchObject({ totalRuns: 1, erroredRuns: 1, successRate: 0 });
+  });
+
+  it("stops at once when not even the first run can start", async () => {
+    const reset = vi.fn(() => Promise.reject(new Error("The shop is closed")));
+    await expect(runBenchmark(makeConfig({ reset }))).rejects.toThrow("The shop is closed");
+    expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it("saves the results after every run, so stopping halfway loses nothing", async () => {
+    const outDir = join(dir, "out");
+    const saved: string[] = [];
+    const savedSchema = z.object({ plannedRuns: z.number(), runs: z.array(z.unknown()) });
+    await runBenchmark(makeConfig(), {
+      outDir,
+      onRun: () => {
+        const { plannedRuns, runs } = savedSchema.parse(JSON.parse(readFileSync(join(outDir, "talvy-benchmark.json"), "utf8")));
+        const note = /only \d+ of \d+ runs/.exec(readFileSync(join(outDir, "talvy-benchmark.html"), "utf8"));
+        saved.push(`${runs.length}/${plannedRuns} ${note?.[0] ?? "complete"}`);
+      },
+    });
+
+    expect(saved).toEqual([
+      ...[1, 2, 3, 4, 5].map((done) => `${done}/6 only ${done} of 6 runs`),
+      "6/6 complete",
+    ]);
   });
 
   it("counts a wrong write even when the run breaks off", async () => {
@@ -181,6 +290,46 @@ describe("runs that treat every runner alike", () => {
   });
 });
 
+describe("the summary of runs that broke off", () => {
+  const base: TaskRunRecord = {
+    taskId: "t",
+    runner: "talvy",
+    repetition: 1,
+    passed: true,
+    wrongWrite: false,
+    answer: "",
+    durationMs: 1_000,
+    toolCalls: [],
+    toolCallCount: 1,
+    uncachedInputTokens: 100,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 100,
+    costUsd: 0.01,
+  };
+  const silent = { ...base, passed: false, error: "broke off", uncachedInputTokens: 0, totalTokens: 0, costUsd: 0 };
+
+  it("counts the time of a silent timeout, but not that of a crash at the start", () => {
+    const timeout: TaskRunRecord = { ...silent, durationMs: 300_000, timedOut: true, costUnknown: true };
+    const crash: TaskRunRecord = { ...silent, durationMs: 5 };
+
+    expect(summarizeRunnerRuns("talvy", [base, timeout, crash])).toMatchObject({
+      medianLatencyMs: 150_500,
+      medianTotalTokens: 100,
+    });
+  });
+
+  it("does not let an unknown cost pull the median down", () => {
+    const unpriced: TaskRunRecord = { ...base, costUsd: 0, costUnknown: true };
+
+    expect(summarizeRunnerRuns("talvy", [base, unpriced])).toMatchObject({
+      medianCostUsd: 0.01,
+      totalCostUsd: 0.01,
+      unknownCostRuns: 1,
+    });
+  });
+});
+
 describe("browser snapshots", () => {
   let server: Server | undefined;
 
@@ -199,6 +348,16 @@ describe("browser snapshots", () => {
     }
     return `http://127.0.0.1:${address.port}/`;
   }
+
+  it("need a first page that works", async () => {
+    const appUrl = await serve((_req, res) => {
+      res.statusCode = 500;
+      res.end("Something went wrong");
+    });
+    await expect(createBrowserToolkit({ appUrl: `${appUrl}store?key=secret` })).rejects.toThrow(
+      `${appUrl}store answered with HTTP 500.`,
+    );
+  });
 
   it("show what an action led to, also when the data takes a while", async () => {
     const appUrl = await serve((req, res) => {

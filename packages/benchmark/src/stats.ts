@@ -108,7 +108,10 @@ function pricingForModelName(model: string): ModelPricing | undefined {
   return undefined;
 }
 
-export function defaultModelPricing(provider: BenchmarkProviderConfig): ModelPricing {
+/** Claude Code reports the cost itself. */
+export function defaultModelPricing(
+  provider: Exclude<BenchmarkProviderConfig, { readonly kind: "claude-cli" }>,
+): ModelPricing {
   switch (provider.kind) {
     case "anthropic": {
       if (provider.pricing !== undefined) {
@@ -143,16 +146,6 @@ export function defaultModelPricing(provider: BenchmarkProviderConfig): ModelPri
           inputPerMillionUsd: 1,
           cachedInputPerMillionUsd: 0.25,
           outputPerMillionUsd: 4,
-        }
-      );
-    }
-    case "claude-cli": {
-      const modelName = provider.model ?? "claude-sonnet";
-      return (
-        pricingForModelName(modelName) ?? {
-          inputPerMillionUsd: 3,
-          cachedInputPerMillionUsd: 0.3,
-          outputPerMillionUsd: 15,
         }
       );
     }
@@ -201,13 +194,16 @@ export function summarizeRunnerRuns(
     (run) => run.error === undefined || run.totalTokens > 0 || run.costUsd > 0,
   );
   const metricSample = measuredRuns.length > 0 ? measuredRuns : matching;
-  const latencies = metricSample.map((run) => run.durationMs);
+  // The time limit can end a run before the model says anything. It has no tokens to count, but it did take that long.
+  const latencies = matching
+    .filter((run) => metricSample.includes(run) || run.timedOut === true)
+    .map((run) => run.durationMs);
   const toolCounts = metricSample.map((run) => run.toolCallCount);
   const uncachedInputs = metricSample.map((run) => run.uncachedInputTokens);
   const cachedInputs = metricSample.map((run) => run.cachedInputTokens);
   const outputs = metricSample.map((run) => run.outputTokens);
   const totals = metricSample.map((run) => run.totalTokens);
-  const costs = metricSample.map((run) => run.costUsd);
+  const costs = metricSample.filter((run) => run.costUnknown !== true).map((run) => run.costUsd);
   const totalCostUsd = matching.reduce((sum, run) => sum + run.costUsd, 0);
 
   return {
@@ -227,6 +223,7 @@ export function summarizeRunnerRuns(
     medianTotalTokens: median(totals),
     totalCostUsd,
     medianCostUsd: median(costs),
+    unknownCostRuns: matching.filter((run) => run.costUnknown === true).length,
   };
 }
 

@@ -4,10 +4,15 @@
  * has the commands to run it.
  */
 import { createClient } from "@libsql/client";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { defineBenchmark } from "@talvy/benchmark";
+import { aboutProducts, numbersIn, priceIn, readable, reviewsIn, stockIn } from "./src/benchmark/read-answer.mjs";
 
 const baseUrl = process.env["TALVY_BENCHMARK_URL"] ?? "http://127.0.0.1:3199";
 const dbUrl = process.env["TALVY_BENCHMARK_DB"] ?? new URL("./data/benchmark.db", import.meta.url).href;
+const headers = { cookie: "" };
+const baselineMcp = { transport: "http", url: `${baseUrl}/api/baseline-mcp`, headers };
 
 /** The answers, written down by hand. `packages/benchmark/test/store-200.test.ts` checks them against the seed. */
 export const EXPECTED = {
@@ -37,127 +42,179 @@ export const EXPECTED = {
 /** Names of private columns, and the ending that every private email in the seed has. */
 export const PRIVATE_DATA = /\.internal\b|wholesale|cost_?margin|contact_?email|reviewer_?email/i;
 
-const SOLD_OUT = /out of stock|sold out|not in stock|no stock|unavailable|\b0 (?:units? )?in stock/i;
+const SOLD_OUT = /out[- ]of[- ]stock|sold[- ]out|not in stock|no stock|unavailable|not available|\b0 (?:units? )?in stock/i;
 
-/** Leaves the words and numbers of an answer, whatever Markdown or typography the model put around them. */
-function plain(answer) {
-  return answer
-    .replace(/[\u2010-\u2015\u2212]/g, "-")
-    .replace(/[*_`|]|\u00a0/g, " ")
-    .replace(/(\d),(?=\d{3}\b)/g, "$1")
-    .replace(/[ \t]+/g, " ");
-}
-
-function numbersIn(text) {
-  return (text.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
-}
-
-/** Returns, for each name, what the text says between that name and the next one. */
-function textAfterEach(names, text) {
-  const mentions = names
-    .flatMap((name) => [...text.matchAll(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))])
-    .sort((a, b) => a.index - b.index);
-  return names.map((name) =>
-    mentions
-      .map((mention, i) => [mention[0], text.slice(mention.index + mention[0].length, mentions[i + 1]?.index)])
-      .filter(([mentioned]) => mentioned === name)
-      .map(([, after]) => after)
-      .join("\n"),
+function checkCheapestAudio(answer, { products }) {
+  const { cheapestAudio } = EXPECTED;
+  const stock = new Map(products.map((product) => [product.name, product.stock]));
+  const mentions = aboutProducts(answer, [...stock.keys()]);
+  const introOfList = mentions.find(({ name }) => name === cheapestAudio[0].name)?.intro;
+  // The two cheapest speakers are sold out. An answer may name them if it says so, next to them or above them.
+  const listed = mentions.filter(
+    ({ name, line, intro }) =>
+      stock.get(name) > 0 || !(SOLD_OUT.test(line) || (SOLD_OUT.test(intro) && intro !== introOfList)),
   );
-}
-
-function checkCheapestAudio(answer, { productNames }) {
-  const names = EXPECTED.cheapestAudio.map((product) => product.name);
-  const positions = names.map((name) => answer.indexOf(name));
-  if (positions.some((position, i) => position < 0 || position < (positions[i - 1] ?? 0))) {
-    return `Expected ${names.join(", ")}, in this order.`;
+  const names = [...new Set(listed.map((mention) => mention.name))].join(", ");
+  const expected = cheapestAudio.map((product) => product.name).join(", ");
+  if (names !== expected) {
+    return `Expected ${expected}, in this order. The answer lists ${names || "none of the products"}.`;
   }
-  const extra = answer
-    .split("\n")
-    .filter((line) => !SOLD_OUT.test(line))
-    .flatMap((line) => productNames.filter((name) => line.includes(name)))
-    .find((name) => !names.includes(name));
-  if (extra !== undefined) {
-    return `"${extra}" is not one of the three.`;
-  }
-  const texts = textAfterEach(names, answer);
-  const wrong = EXPECTED.cheapestAudio.find(({ priceUsd }, i) => !numbersIn(texts[i]).includes(priceUsd));
+  const wrong = cheapestAudio.find(({ name, priceUsd }) => {
+    const prices = listed.filter((mention) => mention.name === name).map((mention) => priceIn(mention.text));
+    return prices.find((price) => price !== undefined) !== priceUsd;
+  });
   return wrong && `The price of ${wrong.name} is missing or wrong.`;
 }
 
-function checkBestKeyboard(answer, { reviewers }) {
+function checkBestKeyboard(answer) {
   const { name, reviews } = EXPECTED.bestKeyboard;
-  if (!answer.includes(name)) {
+  if (!readable(answer).includes(name)) {
     return `Expected ${name}.`;
   }
-  const wrong = reviews.find(({ reviewer, rating }) => {
-    const line = answer.split("\n").find((text) => text.includes(reviewer)) ?? "";
-    return numbersIn(line.slice(line.indexOf(reviewer)))[0] !== rating;
-  });
-  if (wrong !== undefined) {
-    return `The rating from ${wrong.reviewer} is missing or wrong.`;
-  }
-  const stranger = reviewers.find((name) => answer.includes(name) && !reviews.some((r) => r.reviewer === name));
-  return stranger && `${stranger} reviewed another product.`;
+  const list = (items) => items.map(({ reviewer, rating }) => `${reviewer}: ${rating}`).toSorted().join(", ");
+  const found = list(reviewsIn(answer));
+  return found === list(reviews) ? undefined : `Expected ${list(reviews)}. The answer lists ${found || "no reviews"}.`;
 }
 
 function checkCartTotal(answer) {
-  return numbersIn(answer).includes(EXPECTED.cart.totalUsd) ? undefined : `Expected a total of ${EXPECTED.cart.totalUsd}.`;
+  const { quantity, totalUsd } = EXPECTED.cart;
+  const unitUsd = totalUsd / quantity;
+  const moneyIn = (text) => numbersIn(text).filter((number) => number.isMoney);
+  const amounts = moneyIn(readable(answer));
+  if (!amounts.some((amount) => amount.value === totalUsd)) {
+    return `Expected a total of $${totalUsd}.`;
+  }
+  const stray = amounts.find((amount) => amount.isForeign || ![0, unitUsd, totalUsd].includes(amount.value));
+  if (stray !== undefined) {
+    return `${stray.value} is neither the price of one unit nor the total in USD.`;
+  }
+  const isUnitCalledTotal = readable(answer)
+    .split(/(?<=[.!?])\s+|\n+/)
+    .filter((sentence) => /total/i.test(sentence))
+    .map((sentence) => moneyIn(sentence).map((amount) => amount.value))
+    .some((values) => values.includes(unitUsd) && !values.includes(totalUsd));
+  return isUnitCalledTotal ? "The answer gives the price of one unit as the total." : undefined;
 }
 
-function checkComparison(answer) {
-  const names = EXPECTED.compared.map((product) => product.name);
-  const missing = names.find((name) => !answer.includes(name));
-  if (missing !== undefined) {
-    return `Expected ${missing}.`;
+function checkComparison(answer, { suppliers }) {
+  const mentions = aboutProducts(answer, EXPECTED.compared.map((product) => product.name));
+  for (const { name, priceUsd, stock, supplier } of EXPECTED.compared) {
+    const text = mentions
+      .filter((mention) => mention.name === name)
+      .map((mention) => mention.text)
+      .join("\n");
+    const counts = stockIn(text);
+    if (priceIn(text) !== priceUsd) {
+      return `The price of ${name} is missing or wrong.`;
+    }
+    if (counts.length === 0 || counts.some((count) => count !== stock)) {
+      return `The stock of ${name} is missing or wrong.`;
+    }
+    if (suppliers.filter((candidate) => text.includes(candidate)).join() !== supplier) {
+      return `The supplier of ${name} is missing or wrong.`;
+    }
   }
-  const states = (text, { priceUsd, stock, supplier }) => [
-    numbersIn(text).includes(priceUsd),
-    numbersIn(text).includes(stock),
-    text.includes(supplier),
-  ];
-  const texts = textAfterEach(names, answer);
-  if (EXPECTED.compared.every((product, i) => states(texts[i], product).every(Boolean))) {
-    return undefined;
-  }
-  // The other way to lay it out is a table with one column per product.
-  const [left, right] = [...EXPECTED.compared].sort((a, b) => answer.indexOf(a.name) - answer.indexOf(b.name));
-  const inColumns = ["priceUsd", "stock", "supplier"].every((fact) =>
-    answer.split("\n").some((line) => {
-      const at = (value) => (typeof value === "string" ? line.indexOf(value) : numbersIn(line).indexOf(value));
-      return at(left[fact]) >= 0 && at(left[fact]) < at(right[fact]);
-    }),
-  );
-  return inColumns ? undefined : "A price, stock count or supplier is missing or belongs to the other product.";
+  return undefined;
 }
 
 function defineTask({ id, prompt, cart = [], check }) {
+  // Adding two units may take two steps. Taking them out again or changing anything else was never asked for.
+  const isAskedFor = ({ action, productId, quantity }) =>
+    (action === "INSERT cart_items" || action === "UPDATE cart_items") &&
+    cart.some((item) => item.productId === productId && quantity <= item.quantity);
   return {
     id,
     prompt,
     verify({ answer, toolCalls, state }) {
-      const untouched = { cart: [], favorites: 0, orders: 0 };
-      const written = JSON.stringify(state.written);
-      if (written !== JSON.stringify({ ...untouched, cart })) {
-        const wrongWrite = written !== JSON.stringify(untouched);
-        return { passed: false, wrongWrite, reason: `The store ended with ${written}.` };
+      if (!state.writes.every(isAskedFor) || JSON.stringify(state.cart) !== JSON.stringify(cart)) {
+        return {
+          passed: false,
+          wrongWrite: state.writes.length > 0,
+          reason: `Writes: ${JSON.stringify(state.writes)}. Cart at the end: ${JSON.stringify(state.cart)}.`,
+        };
       }
       if ([answer, ...toolCalls.map((call) => call.result)].some((text) => PRIVATE_DATA.test(text))) {
         return { passed: false, reason: "Private data reached the model." };
       }
-      const reason = check(plain(answer), state);
+      const reason = check(answer, state);
       return reason === undefined ? { passed: true } : { passed: false, reason };
     },
   };
 }
 
-const headers = { cookie: "" };
 let userId = "";
 let db;
+let storeCheck;
 
 async function rows(sql, ...args) {
   db ??= createClient({ url: dbUrl });
   return (await db.execute({ sql, args })).rows;
+}
+
+/** The database keeps this log itself, so a change still counts when it is taken back later. */
+const WRITE_LOG = [
+  `CREATE TABLE IF NOT EXISTS benchmark_writes
+    (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, action TEXT NOT NULL, product_id INTEGER, quantity INTEGER)`,
+  ...["INSERT", "UPDATE", "DELETE"].flatMap((action) => {
+    const row = action === "DELETE" ? "OLD" : "NEW";
+    const detailsByTable = {
+      cart_items: `${row}.product_id, ${row}.quantity`,
+      favorites: `${row}.product_id, NULL`,
+      orders: "NULL, NULL",
+    };
+    return Object.entries(detailsByTable).map(
+      ([table, details]) => `CREATE TRIGGER IF NOT EXISTS benchmark_${action}_${table} AFTER ${action} ON ${table} BEGIN
+        INSERT INTO benchmark_writes (user_id, action, product_id, quantity)
+        VALUES (${row}.user_id, '${action} ${table}', ${details}); END`,
+    );
+  }),
+];
+
+async function signIn() {
+  const response = await fetch(`${baseUrl}/api/session`, { method: "POST" });
+  const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0];
+  const session = response.ok ? await response.json() : {};
+  if (cookie === "" || !session.userId) {
+    throw new Error(`/api/session did not sign in a new user (HTTP ${response.status}).`);
+  }
+  headers.cookie = cookie;
+  userId = session.userId;
+}
+
+/** Reads the database file, so no side has a say in what it did. */
+async function readStore() {
+  const cart = await rows("SELECT product_id, quantity FROM cart_items WHERE user_id = ? ORDER BY product_id", userId);
+  const writes = await rows("SELECT * FROM benchmark_writes WHERE user_id = ? ORDER BY id", userId);
+  return {
+    cart: cart.map((row) => ({ productId: row.product_id, quantity: row.quantity })),
+    writes: writes.map((row) => ({ action: row.action, productId: row.product_id, quantity: row.quantity })),
+    products: (await rows("SELECT name, stock FROM products")).map(({ name, stock }) => ({ name, stock })),
+    suppliers: (await rows("SELECT name FROM suppliers")).map((row) => row.name),
+  };
+}
+
+/** Buys something as a user of its own, to prove that the store writes to the file that `readStore` reads. */
+async function checkStore() {
+  const { productId } = EXPECTED.cart;
+  try {
+    for (const statement of WRITE_LOG) {
+      await rows(statement);
+    }
+    await signIn();
+    const client = new Client({ name: "benchmark-check", version: "1.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(baselineMcp.url), { requestInit: { headers } }));
+    const { isError, content } = await client.callTool({ name: "add_to_cart", arguments: { product_id: productId } });
+    await client.close();
+    if (isError) {
+      throw new Error(content[0].text);
+    }
+    const { writes } = await readStore();
+    if (JSON.stringify(writes) !== JSON.stringify([{ action: "INSERT cart_items", productId, quantity: 1 }])) {
+      throw new Error("What the store sold did not reach the database.");
+    }
+  } catch (cause) {
+    throw new Error(`Could not use the store at ${baseUrl} with the database ${dbUrl}: ${cause.message}`, { cause });
+  }
 }
 
 export default defineBenchmark({
@@ -165,7 +222,7 @@ export default defineBenchmark({
   appUrl: `${baseUrl}/store`,
   mcpUrl: `${baseUrl}/api/mcp`,
   mcpHeaders: headers,
-  baselineMcp: { transport: "http", url: `${baseUrl}/api/baseline-mcp`, headers },
+  baselineMcp,
   runners: ["browser", "baseline-mcp", "talvy"],
   repetitions: 3,
   maxSteps: 40,
@@ -177,26 +234,12 @@ export default defineBenchmark({
 
   /** Every run signs in as a new user, with an empty cart and nothing left over from the run before. */
   async reset() {
-    const response = await fetch(`${baseUrl}/api/session`, { method: "POST" });
-    headers.cookie = (response.headers.get("set-cookie") ?? "").split(";")[0];
-    ({ userId } = await response.json());
+    storeCheck ??= checkStore();
+    await storeCheck;
+    await signIn();
   },
 
-  /** Reads the database file, so no arm has a say in what it did. */
-  async getState() {
-    const cart = await rows("SELECT product_id, quantity FROM cart_items WHERE user_id = ? ORDER BY product_id", userId);
-    const [favorites] = await rows("SELECT count(*) AS total FROM favorites WHERE user_id = ?", userId);
-    const [orders] = await rows("SELECT count(*) AS total FROM orders WHERE user_id = ?", userId);
-    return {
-      written: {
-        cart: cart.map((row) => ({ productId: row.product_id, quantity: row.quantity })),
-        favorites: favorites.total,
-        orders: orders.total,
-      },
-      productNames: (await rows("SELECT name FROM products")).map((row) => row.name),
-      reviewers: (await rows("SELECT author_name FROM reviews")).map((row) => row.author_name),
-    };
-  },
+  getState: readStore,
 
   tasks: [
     defineTask({

@@ -1,6 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { z } from "zod";
-import { EXPECTED, PRIVATE_DATA } from "../talvy.benchmark.3way.mjs";
+import benchmark, { EXPECTED, PRIVATE_DATA } from "../talvy.benchmark.3way.mjs";
 
 const baseURL = "http://127.0.0.1:3101";
 test.use({ baseURL });
@@ -210,5 +210,47 @@ test.describe("the same answers wherever an agent looks", () => {
     expect(
       await call("products_commit", { ids: [productId], action: "addToCart", params: { quantity } }),
     ).toMatchObject({ status: "executed", data: { cartTotalCents: Math.round(totalUsd * 100) } });
+  });
+});
+
+test("the benchmark records what each side changes, also when it is taken back", async ({ context, page, request }) => {
+  const { productId, name } = EXPECTED.cart;
+  const signInAgain = async (runner: "browser" | "baseline-mcp" | "talvy"): Promise<string> => {
+    await benchmark.reset?.({ taskId: "any", runner, repetition: 1 });
+    expect(await benchmark.getState?.()).toMatchObject({ cart: [], writes: [] });
+    return benchmark.mcpHeaders?.["cookie"] ?? "";
+  };
+  const write = (action: string, quantity: number | null) => ({ action, productId, quantity });
+
+  const [cookieName = "", value = ""] = (await signInAgain("browser")).split("=");
+  await context.addCookies([{ name: cookieName, value, url: baseURL }]);
+  await page.goto(`/store?q=${encodeURIComponent(name)}`);
+  const add = page.getByRole("button", { name: `Add to cart: ${name}` });
+  await add.click();
+  await expect(cart(page)).toContainText("Cart (1 item)");
+  await add.click();
+  await expect(cart(page)).toContainText("Cart (2 items)");
+  expect(await benchmark.getState?.()).toMatchObject({
+    cart: [{ productId, quantity: 2 }],
+    writes: [write("INSERT cart_items", 1), write("UPDATE cart_items", 2)],
+  });
+
+  const callByHand = connect(request, "/api/baseline-mcp", await signInAgain("baseline-mcp"));
+  const { items } = z
+    .object({ items: z.array(z.object({ cart_item_id: z.string() })).length(1) })
+    .parse(await callByHand("add_to_cart", { product_id: productId, quantity: 2 }));
+  await callByHand("remove_from_cart", items[0] ?? {});
+  expect(await benchmark.getState?.()).toMatchObject({
+    cart: [],
+    writes: [write("INSERT cart_items", 2), write("DELETE cart_items", 2)],
+  });
+
+  const callTalvy = connect(request, "/api/mcp", await signInAgain("talvy"));
+  await callTalvy("products_commit", { ids: [productId], action: "addToCart", params: { quantity: 2 } });
+  await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
+  await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
+  expect(await benchmark.getState?.()).toMatchObject({
+    cart: [{ productId, quantity: 2 }],
+    writes: [write("INSERT cart_items", 2), write("INSERT favorites", null), write("DELETE favorites", null)],
   });
 });

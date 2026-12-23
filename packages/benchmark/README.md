@@ -51,6 +51,9 @@ This prints a table and writes `talvy-benchmark.json` and `talvy-benchmark.html`
 | `mock` | Nothing. It returns numbers you typed in, so use it only to try a config |
 
 - For tasks that write, add `reset` to restore the data before every run and `getState` to read what really changed. `verify` gets that as `state`, and can return `{ passed: false, wrongWrite: true }`.
+- A `reset` that fails before the first run stops the benchmark. After that, it only fails the run it was for.
+- The files are written again after every run, so a benchmark you stop halfway keeps its results.
+- `claude-cli` also records the tokens of every single request, and the cost is what Claude Code reports. A run that hits the time limit keeps its tool calls and tokens, and its cost counts as unknown.
 - Every runner gets the same system prompt and step limit, and they take turns.
 - The JSON and HTML hold the prompts and every tool call with its full answer. Look for private data before you publish them.
 - Measure a production build. A dev server compiles on the first visit.

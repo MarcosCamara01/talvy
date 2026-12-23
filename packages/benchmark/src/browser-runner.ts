@@ -396,7 +396,11 @@ export async function createBrowserToolkit(
     });
     page.on("requestfinished", (request) => openRequests.delete(request));
     page.on("requestfailed", (request) => openRequests.delete(request));
-    await page.goto(options.appUrl, { waitUntil: "load" });
+    const response = await page.goto(options.appUrl, { waitUntil: "load" });
+    if (response !== null && !response.ok()) {
+      const { origin, pathname } = new URL(options.appUrl);
+      throw new Error(`${origin}${pathname} answered with HTTP ${response.status()}.`);
+    }
   } catch (error) {
     await page?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
