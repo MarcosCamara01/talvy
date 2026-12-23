@@ -1,4 +1,4 @@
-# Talvy v0.3
+# Talvy v0.4
 
 Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract:
 
@@ -18,8 +18,8 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 - `@talvy/next` (`packages/next`): Next.js App Router RPC handler (`createTalvyHandler`), discovery manifest route handler (`createTalvyWellKnownHandler` for `GET /.well-known/talvy.json`), and client helper (`@talvy/next/client`) with server-only `getContext` auth and Origin validation.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
 - `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), plus `ui://talvy/entity/{name}` resources for MCP Apps.
-- `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers.
-- `@talvy/cli` (`packages/cli`): `talvy init` (Drizzle TS AST and Prisma introspection wiring `@talvy/drizzle` or `@talvy/prisma`), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
+- `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. `inspectPage` measures one live page for `talvy audit`.
+- `@talvy/cli` (`packages/cli`): `talvy init` (Drizzle TS AST and Prisma introspection wiring `@talvy/drizzle` or `@talvy/prisma`), `talvy audit` (a 0 to 100 score of how ready an app is for agents), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
 - `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests.
 - `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
@@ -66,6 +66,32 @@ TALVY_BENCHMARK_MODEL=haiku \
     --repetitions 2 \
     --out benchmarks-out
 ```
+
+## Audit an app
+
+`talvy audit` scores from 0 to 100 how ready an app is for agents, and lists what to fix first. It reads the code and never runs it.
+
+```bash
+npx @talvy/cli audit                                  # the current folder
+npx @talvy/cli audit --dir apps/shop --fail-under 80  # exits with 1 below 80, for CI
+npx @talvy/cli audit --json audit.json --html audit.html
+npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
+```
+
+| Category | Points | What it checks |
+| --- | ---: | --- |
+| Exposure hygiene | 30 | `expose` lists, queries in API routes and the public manifest leave private columns out |
+| Row-level isolation | 30 | Rows with a `tenantId`, `orgId`, `userId` or `ownerId` are filtered by it in `scope` |
+| Context efficiency | 20 | One-to-many relations are lazy and set `maxItemsPerParent`, rows stay under 150 tokens, and a live page is short or offers typed tools |
+| Discovery and actions | 20 | There are entities, actions, `/.well-known/talvy.json` and an MCP endpoint, and a live page registers WebMCP tools |
+
+Each check earns the share of its cases that pass. A category with nothing to check is left out, and the others share its points. A critical finding keeps the score at 49 or less. It means that any caller can read a credential, such as `apiKey`, or the rows of another owner.
+
+- The audit reads Drizzle tables, Prisma models, Talvy entities, and the routes of Next.js and Express apps. Without entities it judges the raw tables.
+- It follows constants, helpers and imports inside the folder. Code it cannot follow, such as a policy from a package, does not change the score. The report lists it under "Worth knowing", so you can check it by hand.
+- It recognizes private columns by their names, and it looks at queries in route files, not in the modules they call. A full score is not a security review.
+- Token figures are estimates from column names and types. For `examples/next-store` they are within 15% of what the model receives.
+- `--url` opens one `http://` or `https://` page in headless Chromium and stops after 45 seconds. It measures the page as an agent sees it, reads the site's manifest, and asks the browser which WebMCP tools the page offers.
 
 ## Paging
 
@@ -171,6 +197,7 @@ pnpm install
 pnpm verify
 pnpm verify --e2e
 node packages/cli/dist/cli.js init --dir examples/next-store --dry-run
+node packages/cli/dist/cli.js audit --dir examples/next-store
 node packages/cli/dist/cli.js skill print
 node packages/cli/dist/cli.js benchmark --config examples/next-store/talvy.benchmark.mjs --repetitions 2 --out .bench-out
 ```

@@ -78,6 +78,7 @@ if (hasPackages) {
   if (existsSync(join(ROOT, "packages", "cli", "dist", "cli.js"))) {
     run("node packages/cli/dist/cli.js --version");
     run("node packages/cli/dist/cli.js init --dir examples/next-store --dry-run");
+    run("node packages/cli/dist/cli.js audit --dir examples/next-store --fail-under 100");
     run("node packages/cli/dist/cli.js skill print >/dev/null");
   }
 } else {

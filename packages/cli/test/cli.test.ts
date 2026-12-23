@@ -17,6 +17,7 @@ import {
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { runBenchmarkCommand, runInitCommand } from "../src/index.js";
@@ -795,6 +796,98 @@ model Orders {
     const [relations = ""] = entityBlock("orders").split(fixture.mapped);
     expect(relations).toContain("scope: () => undefined,");
     expect(relations).toContain(deniesReads);
+  });
+
+  it("scopes tables whose owner column is shared, and warns about columns it cannot read", async () => {
+    const dir = await createTempDir("talvy-cli-shared-columns-");
+    await mkdir(join(dir, "src/db"), { recursive: true });
+    await writeFile(join(dir, "package.json"), JSON.stringify({ dependencies: { "drizzle-orm": "^1.0.0" } }), "utf8");
+    await writeFile(
+      join(dir, "src/db/columns.ts"),
+      `import { text } from "drizzle-orm/sqlite-core";
+       export const owned = { tenantId: text("tenant_id").notNull(), apiSecret: text("api_secret") };`,
+      "utf8",
+    );
+    await writeFile(
+      join(dir, "src/db/schema.ts"),
+      `import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+       import { packageColumns, buildColumns } from "@acme/db";
+       import { owned } from "./columns";
+       import { dated } from "./tenants";
+       export const posts = sqliteTable("posts", { id: text("id").primaryKey(), ...owned, ...dated });
+       export const notes = sqliteTable("notes", { id: text("id").primaryKey(), ...packageColumns });
+       export const blobs = sqliteTable("blobs", buildColumns());`,
+      "utf8",
+    );
+
+    await writeFile(
+      join(dir, "src/db/tenants.ts"),
+      `import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+       export const dated = { createdAt: text("created_at") };
+       export const tenants = sqliteTable("tenants", { id: text("id").primaryKey() });`,
+      "utf8",
+    );
+
+    const { files, securityReport } = await runInitCommand({ dir, dryRun: true });
+    const entities = files.find((file) => file.relativePath.endsWith("entities.ts"))?.content ?? "";
+
+    expect(entities).toMatch(/^ *scope: \(ctx, table\) => eq\(table\.tenantId, ctx\.tenantId\),$/m);
+    expect(entities).toContain('expose: ["id", "tenantId", "createdAt"],');
+    expect(securityReport).toContain("Detected scope column(s) [tenantId]");
+    expect(securityReport).toContain(
+      '! "notes" has columns in code that init cannot follow. Check them for owners and private data.',
+    );
+    expect(securityReport).toContain(
+      '! "blobs" has columns in code that init cannot follow. Check them for owners and private data.',
+    );
+    expect(entities).not.toContain("blobs");
+  });
+
+  it.each([
+    'const createTable = pgTableCreator((name) => name); export const posts = createTable("posts", { id: text("id") });',
+    'const app = pgSchema("app"); export const posts = app.table("posts", { id: text("id") });',
+  ])("finds the tables of a file with %s", async (source) => {
+    const dir = await createTempDir("talvy-cli-creators-");
+    await mkdir(join(dir, "src/data"), { recursive: true });
+    await writeFile(join(dir, "src/data/posts.ts"), source, "utf8");
+
+    const { stack, tables } = await runInitCommand({ dir, dryRun: true });
+
+    expect(stack).toMatchObject({ orm: "drizzle", schemaFiles: ["src/data/posts.ts"] });
+    expect(tables.map((table) => table.exportName)).toEqual(["posts"]);
+  });
+
+  it("generates a React card whose columns are the exposed fields, without the actions of each row", async () => {
+    const dir = await createTempDir("talvy-cli-card-");
+    await writeFile(join(dir, "package.json"), JSON.stringify({ dependencies: { react: "^19.0.0" } }), "utf8");
+    const { files } = await runInitCommand({ dir, dryRun: true });
+    const source = files.find((file) => file.relativePath.endsWith("StarterCard.tsx"))?.content ?? "";
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: "h" },
+    });
+    const headers: unknown[] = [];
+    const generated: Record<string, unknown> = {};
+    new Function("require", "exports", "h", outputText)(
+      () => ({ defineEntityView: (_entity: string, render: unknown) => render }),
+      generated,
+      (tag: string, _props: unknown, ...children: readonly unknown[]) => {
+        if (tag === "th") {
+          headers.push(...children);
+        }
+      },
+    );
+    const { starterCardView } = generated;
+    if (typeof starterCardView !== "function") {
+      throw new Error("Expected the generated file to export starterCardView");
+    }
+
+    starterCardView({
+      card: { entity: "products", rows: [{ id: 1, name: "Desk", _actions: [] }], ids: [1], count: 1, total: 1 },
+      busy: false,
+      error: null,
+    });
+
+    expect(headers).toEqual(["id", "name"]);
   });
 
   it("handles sensitive-column edge cases, Prisma brace defaults, fail-closed generated scopes, and skips overwriting existing files without --yes", async () => {

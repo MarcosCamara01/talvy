@@ -1,5 +1,17 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import {
+  getPropertyNameText,
+  getStringLiteralValue,
+  unwrapExpression,
+} from "./ast.js";
+import {
+  CodeIndex,
+  findOnlyReturnedValue,
+  isFunctionNode,
+  type ConfigObject,
+  type ProjectFile,
+} from "./source.js";
 import type {
   IntrospectedColumn,
   IntrospectedColumnKind,
@@ -10,11 +22,20 @@ import type {
 
 type DrizzleDialect = "sqlite" | "postgresql" | "mysql";
 
-const TABLE_FACTORY_DIALECT: Readonly<Record<string, DrizzleDialect>> = {
-  sqliteTable: "sqlite",
-  pgTable: "postgresql",
-  mysqlTable: "mysql",
-};
+const TABLE_FUNCTIONS: ReadonlyMap<string, DrizzleDialect> = new Map([
+  ["sqliteTable", "sqlite"],
+  ["pgTable", "postgresql"],
+  ["mysqlTable", "mysql"],
+]);
+
+/** Functions that return another `pgTable`, or a schema with a `table` method. */
+const TABLE_FUNCTION_MAKERS: ReadonlyMap<string, DrizzleDialect> = new Map([
+  ["sqliteTableCreator", "sqlite"],
+  ["pgTableCreator", "postgresql"],
+  ["pgSchema", "postgresql"],
+  ["mysqlTableCreator", "mysql"],
+  ["mysqlSchema", "mysql"],
+]);
 
 const INTEGER_COLUMN_HELPERS = new Set([
   "integer",
@@ -50,66 +71,37 @@ interface RawParsedTable {
   readonly sourceFile: string;
   readonly dialect: DrizzleDialect;
   readonly columns: readonly IntrospectedColumn[];
+  readonly hasHiddenColumns: boolean;
 }
 
-function getPropertyNameText(name: ts.PropertyName): string | null {
-  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
-    return name.text;
+function findDialect(index: CodeIndex, tableFunction: ts.Expression): DrizzleDialect | null {
+  const callee = unwrapExpression(tableFunction);
+  const dialect = TABLE_FUNCTIONS.get(index.exportedName(callee)?.name ?? "");
+  if (dialect !== undefined) {
+    return dialect;
   }
-  return null;
+  const isSchemaMethod = ts.isPropertyAccessExpression(callee) && callee.name.text === "table";
+  const maker = index.resolve(isSchemaMethod ? callee.expression : callee);
+  return maker !== null && ts.isCallExpression(maker)
+    ? (TABLE_FUNCTION_MAKERS.get(index.exportedName(maker.expression)?.name ?? "") ?? null)
+    : null;
 }
 
-function getStringLiteralValue(expr: ts.Expression | undefined): string | null {
-  if (expr === undefined) {
-    return null;
-  }
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    return expr.text;
-  }
-  return null;
-}
-
-function unwrapParens(expr: ts.Expression): ts.Expression {
-  let current = expr;
-  while (ts.isParenthesizedExpression(current)) {
-    current = current.expression;
-  }
-  return current;
-}
-
-function extractColumnsObject(expr: ts.Expression): ts.ObjectLiteralExpression | null {
-  const unwrapped = unwrapParens(expr);
-  if (ts.isObjectLiteralExpression(unwrapped)) {
-    return unwrapped;
-  }
-  if (ts.isArrowFunction(unwrapped)) {
-    if (ts.isBlock(unwrapped.body)) {
-      for (const stmt of unwrapped.body.statements) {
-        if (ts.isReturnStatement(stmt) && stmt.expression !== undefined) {
-          const ret = unwrapParens(stmt.expression);
-          if (ts.isObjectLiteralExpression(ret)) {
-            return ret;
-          }
-        }
-      }
-      return null;
-    }
-    const bodyExpr = unwrapParens(unwrapped.body);
-    if (ts.isObjectLiteralExpression(bodyExpr)) {
-      return bodyExpr;
-    }
-  }
-  return null;
+/** The columns of a table are an object, or a callback that returns one. */
+function readColumnsObject(index: CodeIndex, expr: ts.Expression): ConfigObject {
+  const value = index.resolve(expr);
+  const columns = isFunctionNode(value) ? findOnlyReturnedValue(value) : expr;
+  return (columns === null ? null : index.readObject(columns)) ?? { properties: new Map(), complete: false };
 }
 
 function unwrapCallChain(
   expr: ts.Expression,
 ): { readonly baseHelper: string; readonly baseArgs: readonly ts.Expression[]; readonly steps: readonly ParsedCallStep[] } | null {
   const reversedSteps: ParsedCallStep[] = [];
-  let current = unwrapParens(expr);
+  let current = unwrapExpression(expr);
 
   while (ts.isCallExpression(current)) {
-    const callee = unwrapParens(current.expression);
+    const callee = unwrapExpression(current.expression);
     if (ts.isIdentifier(callee)) {
       return {
         baseHelper: callee.text,
@@ -118,7 +110,7 @@ function unwrapCallChain(
       };
     }
     if (ts.isPropertyAccessExpression(callee)) {
-      const target = unwrapParens(callee.expression);
+      const target = unwrapExpression(callee.expression);
       if (ts.isCallExpression(target)) {
         reversedSteps.push({
           methodName: callee.name.text,
@@ -144,7 +136,7 @@ function extractModeOption(expr: ts.Expression | undefined): string | null {
   if (expr === undefined) {
     return null;
   }
-  const unwrapped = unwrapParens(expr);
+  const unwrapped = unwrapExpression(expr);
   if (!ts.isObjectLiteralExpression(unwrapped)) {
     return null;
   }
@@ -189,24 +181,24 @@ function extractReferenceTarget(
   if (expr === undefined) {
     return undefined;
   }
-  const unwrapped = unwrapParens(expr);
+  const unwrapped = unwrapExpression(expr);
   let targetExpr: ts.Expression | undefined;
 
   if (ts.isArrowFunction(unwrapped)) {
     if (ts.isBlock(unwrapped.body)) {
       for (const stmt of unwrapped.body.statements) {
         if (ts.isReturnStatement(stmt) && stmt.expression !== undefined) {
-          targetExpr = unwrapParens(stmt.expression);
+          targetExpr = unwrapExpression(stmt.expression);
           break;
         }
       }
     } else {
-      targetExpr = unwrapParens(unwrapped.body);
+      targetExpr = unwrapExpression(unwrapped.body);
     }
   } else if (ts.isFunctionExpression(unwrapped)) {
     for (const stmt of unwrapped.body.statements) {
       if (ts.isReturnStatement(stmt) && stmt.expression !== undefined) {
-        targetExpr = unwrapParens(stmt.expression);
+        targetExpr = unwrapExpression(stmt.expression);
         break;
       }
     }
@@ -217,7 +209,7 @@ function extractReferenceTarget(
   }
 
   if (ts.isPropertyAccessExpression(targetExpr)) {
-    const tableExpr = unwrapParens(targetExpr.expression);
+    const tableExpr = unwrapExpression(targetExpr.expression);
     if (ts.isIdentifier(tableExpr)) {
       return {
         table: tableExpr.text,
@@ -227,7 +219,7 @@ function extractReferenceTarget(
   }
 
   if (ts.isElementAccessExpression(targetExpr)) {
-    const tableExpr = unwrapParens(targetExpr.expression);
+    const tableExpr = unwrapExpression(targetExpr.expression);
     const colName = getStringLiteralValue(targetExpr.argumentExpression);
     if (ts.isIdentifier(tableExpr) && colName !== null) {
       return {
@@ -240,13 +232,16 @@ function extractReferenceTarget(
   return undefined;
 }
 
-function parseColumnDefinition(
+function readColumn(
+  index: CodeIndex,
   columnName: string,
-  initializer: ts.Expression,
-): IntrospectedColumn | null {
-  const chain = unwrapCallChain(initializer);
+  definition: ts.Expression | ts.MethodDeclaration,
+): IntrospectedColumn {
+  const value = ts.isMethodDeclaration(definition) ? null : index.resolve(definition);
+  const chain = value === null || ts.isFunctionDeclaration(value) ? null : unwrapCallChain(value);
   if (chain === null) {
-    return null;
+    // The name alone is enough to notice an owner or a password.
+    return { name: columnName, sqlName: columnName, kind: "string", isPrimaryKey: false, nullable: true };
   }
 
   const sqlName = getStringLiteralValue(chain.baseArgs[0]) ?? columnName;
@@ -291,21 +286,10 @@ function hasExportModifier(node: ts.VariableStatement): boolean {
   return modifiers.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword);
 }
 
-function parseDrizzleTablesFromSource(
-  sourceFilePath: string,
-  sourceText: string,
-): readonly RawParsedTable[] {
-  const sourceFile = ts.createSourceFile(
-    sourceFilePath,
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
-
+function readTables(index: CodeIndex, file: ProjectFile): readonly RawParsedTable[] {
   const tables: RawParsedTable[] = [];
 
-  for (const stmt of sourceFile.statements) {
+  for (const stmt of index.parse(file).statements) {
     if (!ts.isVariableStatement(stmt) || !hasExportModifier(stmt)) {
       continue;
     }
@@ -314,67 +298,29 @@ function parseDrizzleTablesFromSource(
       if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) {
         continue;
       }
-      const init = unwrapParens(decl.initializer);
+      const init = unwrapExpression(decl.initializer);
       if (!ts.isCallExpression(init)) {
         continue;
       }
 
-      const callee = unwrapParens(init.expression);
-      const factoryName = ts.isIdentifier(callee)
-        ? callee.text
-        : ts.isPropertyAccessExpression(callee)
-          ? callee.name.text
-          : null;
-
-      if (factoryName === null) {
+      const [nameArg, columnsArg] = init.arguments;
+      const dialect = findDialect(index, init.expression);
+      if (dialect === null || nameArg === undefined || columnsArg === undefined) {
         continue;
       }
 
-      const dialect = Object.prototype.hasOwnProperty.call(
-        TABLE_FACTORY_DIALECT,
-        factoryName,
-      )
-        ? TABLE_FACTORY_DIALECT[factoryName]
-        : undefined;
-      if (dialect === undefined) {
-        continue;
-      }
-
-      const sqlName = getStringLiteralValue(init.arguments[0]);
-      const columnsArg = init.arguments[1];
-      if (sqlName === null || columnsArg === undefined) {
-        continue;
-      }
-
-      const columnsObj = extractColumnsObject(columnsArg);
-      if (columnsObj === null) {
-        continue;
-      }
-
-      const columns: IntrospectedColumn[] = [];
-      for (const prop of columnsObj.properties) {
-        if (!ts.isPropertyAssignment(prop)) {
-          continue;
-        }
-        const colName = getPropertyNameText(prop.name);
-        if (colName === null) {
-          continue;
-        }
-        const parsed = parseColumnDefinition(colName, prop.initializer);
-        if (parsed !== null) {
-          columns.push(parsed);
-        }
-      }
-
-      if (columns.length > 0) {
-        tables.push({
-          exportName: decl.name.text,
-          sqlName,
-          sourceFile: sourceFilePath,
-          dialect,
-          columns,
-        });
-      }
+      const sqlName = index.resolve(nameArg);
+      const { properties, complete } = readColumnsObject(index, columnsArg);
+      tables.push({
+        exportName: decl.name.text,
+        sqlName:
+          (sqlName === null || ts.isFunctionDeclaration(sqlName) ? null : getStringLiteralValue(sqlName)) ??
+          decl.name.text,
+        sourceFile: file.path,
+        dialect,
+        columns: [...properties].map(([name, definition]) => readColumn(index, name, definition)),
+        hasHiddenColumns: !complete,
+      });
     }
   }
 
@@ -504,6 +450,7 @@ function attachDrizzleRelations(
     orm: "drizzle",
     dialect: table.dialect,
     columns: table.columns,
+    ...(table.hasHiddenColumns ? { hasHiddenColumns: true } : {}),
     relations: relationsByTable.get(table.exportName) ?? [],
   }));
 }
@@ -512,18 +459,16 @@ export function introspectDrizzleSource(
   sourceFilePath: string,
   sourceText: string,
 ): readonly IntrospectedTable[] {
-  const rawTables = parseDrizzleTablesFromSource(sourceFilePath, sourceText);
-  return attachDrizzleRelations(rawTables);
+  const file = { path: sourceFilePath, text: sourceText };
+  return attachDrizzleRelations(readTables(new CodeIndex([file]), file));
 }
 
+/** Tables often share columns, such as `...timestamps`, that live in one of the other files. */
 export function introspectDrizzleFiles(
   filePaths: readonly string[],
+  otherFiles: readonly ProjectFile[] = [],
 ): readonly IntrospectedTable[] {
-  const allRawTables: RawParsedTable[] = [];
-  for (const filePath of filePaths) {
-    const sourceText = readFileSync(filePath, "utf8");
-    const parsed = parseDrizzleTablesFromSource(filePath, sourceText);
-    allRawTables.push(...parsed);
-  }
-  return attachDrizzleRelations(allRawTables);
+  const schemaFiles = filePaths.map((path) => ({ path, text: readFileSync(path, "utf8") }));
+  const index = new CodeIndex([...schemaFiles, ...otherFiles]);
+  return attachDrizzleRelations(schemaFiles.flatMap((file) => readTables(index, file)));
 }

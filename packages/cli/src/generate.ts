@@ -832,7 +832,7 @@ function generateStarterReactCardFile(primaryEntityName: string): string {
     'import { defineEntityView, type EntityViewProps } from "@talvy/react";',
     "",
     "function StarterCardView({ card, busy, error }: EntityViewProps) {",
-    "  const columns = card.rows[0] !== undefined ? Object.keys(card.rows[0]) : [];",
+    '  const columns = Object.keys(card.rows[0] ?? {}).filter((name) => name !== "_actions");',
     "",
     "  return (",
     '    <section aria-busy={busy} style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>',

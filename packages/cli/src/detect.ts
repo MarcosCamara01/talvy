@@ -20,7 +20,8 @@ const PRISMA_CANDIDATE_PATHS = [
   "schema.prisma",
 ] as const;
 
-const DRIZZLE_TABLE_CALL_PATTERN = /\b(sqliteTable|pgTable|mysqlTable)\s*\(/;
+export const DRIZZLE_TABLE_CALL_PATTERN =
+  /\b(?:(?:sqlite|pg|mysql)Table(?:Creator)?|(?:pg|mysql)Schema)\s*\(/;
 
 const IGNORED_SCAN_DIRS = new Set([
   "node_modules",
@@ -32,7 +33,7 @@ const IGNORED_SCAN_DIRS = new Set([
   "talvy",
 ]);
 
-function toPosixRelative(rootDir: string, absolutePath: string): string {
+export function toPosixRelative(rootDir: string, absolutePath: string): string {
   return relative(rootDir, absolutePath).replaceAll("\\", "/");
 }
 
