@@ -11,10 +11,23 @@ import {
 const RUNNERS = ["browser", "baseline-mcp", "talvy"] as const;
 const LABELS: Readonly<Record<string, string>> = { browser: "browser", "baseline-mcp": "hand-written", talvy: "Talvy" };
 
+const TOKEN_KINDS = ["plain", "written", "cached", "output"] as const;
+type PerKind = Readonly<Record<(typeof TOKEN_KINDS)[number], number>>;
+
 /** USD per million tokens. A cache write lasts one hour here: https://platform.claude.com/docs/en/about-claude/pricing */
 const MODELS = [
-  { model: "Sonnet", file: "store-200-sonnet", modelId: "claude-sonnet-5-6", input: 2, write: 4, cached: 0.1, output: 10 },
-  { model: "Haiku", file: "store-200-haiku", modelId: "claude-haiku-5-5", input: 0.1, write: 0.2, cached: 0.01, output: 0.5 },
+  {
+    model: "Sonnet",
+    file: "store-200-sonnet",
+    modelId: "claude-sonnet-5-6",
+    prices: { plain: 2, written: 4, cached: 0.1, output: 10 },
+  },
+  {
+    model: "Haiku",
+    file: "store-200-haiku",
+    modelId: "claude-haiku-5-5",
+    prices: { plain: 0.1, written: 0.2, cached: 0.01, output: 0.5 },
+  },
 ];
 
 const read = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
@@ -53,7 +66,7 @@ function renderTaskRows(model: string, { runs, runners, setup }: BenchmarkReport
   return rows.join("\n");
 }
 
-function sumOf(requests: readonly ModelRequestUsage[]): Record<"plain" | "written" | "cached" | "output", number> {
+function sumOf(requests: readonly ModelRequestUsage[]): PerKind {
   const sum = (key: keyof ModelRequestUsage): number => requests.reduce((total, request) => total + request[key], 0);
   const written = sum("cacheWriteTokens");
   return {
@@ -62,6 +75,10 @@ function sumOf(requests: readonly ModelRequestUsage[]): Record<"plain" | "writte
     cached: sum("cachedInputTokens"),
     output: sum("outputTokens"),
   };
+}
+
+function costOf(tokens: PerKind, prices: PerKind): number {
+  return TOKEN_KINDS.reduce((total, kind) => total + tokens[kind] * prices[kind], 0) / 1e6;
 }
 
 function renderRequestRows(model: string, { runs, runners }: BenchmarkReport): string {
@@ -76,7 +93,27 @@ function renderRequestRows(model: string, { runs, runners }: BenchmarkReport): s
   return rows.join("\n");
 }
 
-describe.each(MODELS)("the published results of Claude $model", ({ model, file, modelId, ...usd }) => {
+/** Every request in the order it was sent. One token costs a multiple of 0.00000001 USD, so eight decimals are exact. */
+function renderRequestsCsv(): string {
+  const rows = MODELS.flatMap(({ file, modelId, prices }) => {
+    const { runs }: BenchmarkReport = JSON.parse(read(`benchmarks/${file}.json`));
+    return runs.flatMap(({ taskId, runner, repetition, requests = [] }, run) =>
+      requests.map((request, index) => {
+        const tokens = sumOf([request]);
+        return [
+          ...[modelId, run + 1, taskId, runner, repetition, index + 1],
+          ...TOKEN_KINDS.map((kind) => tokens[kind]),
+          costOf(tokens, prices).toFixed(8),
+        ];
+      }),
+    );
+  });
+  const header = ["model", "run", "task", "runner", "repetition", "request"];
+  const tokens = ["plain_input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens"];
+  return `${[[...header, ...tokens, "cost_usd"], ...rows].map((row) => row.join(",")).join("\n")}\n`;
+}
+
+describe.each(MODELS)("the published results of Claude $model", ({ model, file, modelId, prices }) => {
   const raw = read(`benchmarks/${file}.json`);
   const report: BenchmarkReport = JSON.parse(raw);
 
@@ -95,12 +132,13 @@ describe.each(MODELS)("the published results of Claude $model", ({ model, file, 
 
   it("follow from the single requests and the list prices", () => {
     for (const { requests = [], ...run } of report.runs) {
-      const { plain, written, cached, output } = sumOf(requests);
-      expect([run.uncachedInputTokens, run.cachedInputTokens, run.outputTokens]).toEqual([plain + written, cached, output]);
-      expect(run.costUsd * 1e6).toBeCloseTo(
-        plain * usd.input + written * usd.write + cached * usd.cached + output * usd.output,
-        2,
-      );
+      const tokens = sumOf(requests);
+      expect([run.uncachedInputTokens, run.cachedInputTokens, run.outputTokens]).toEqual([
+        tokens.plain + tokens.written,
+        tokens.cached,
+        tokens.output,
+      ]);
+      expect(run.costUsd).toBeCloseTo(costOf(tokens, prices), 8);
     }
   });
 
@@ -116,4 +154,8 @@ describe.each(MODELS)("the published results of Claude $model", ({ model, file, 
       expect(text).not.toMatch(/\/Users\/|\/home\/|\/private\/|talvy_session|bearer |sk-ant-|\w@[\w-]+\.\w/i);
     }
   });
+});
+
+it("the CSV file lists every request of both models with its tokens and its cost", async () => {
+  await expect(renderRequestsCsv()).toMatchFileSnapshot("../../../benchmarks/store-200-requests.csv");
 });
