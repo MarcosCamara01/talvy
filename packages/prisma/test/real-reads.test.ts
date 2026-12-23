@@ -240,10 +240,10 @@ describe("fail-closed scope on a real Prisma client", () => {
     const runtime = createRuntime({ rootScope: () => ({ tenantId: undefined }) });
     const restock = { ids: [3], params: { stock: 0 } };
 
-    await expectDenied(() => runtime.callTool(ctx, "items_select", {}));
+    await expectDenied(() => runtime.callTool(ctx, "talvy_query", { entity: "items" }));
     await expectDenied(() => runtime.expand(ctx, "items", { ids: [1], relations: ["notes"] }));
     await expectDenied(() => runtime.executeAction(ctx, "items", "restock", restock));
-    await expectDenied(() => runtime.callTool(ctx, "items_commit", { ...restock, action: "restock" }));
+    await expectDenied(() => runtime.callTool(ctx, "talvy_act", { entity: "items", ...restock, action: "restock" }));
 
     expect(dataSql()).toEqual([]);
     expect(await runtime.store.listLedgerEntries(ctx, {})).toEqual([]);

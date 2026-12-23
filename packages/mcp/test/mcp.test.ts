@@ -106,10 +106,16 @@ const toolCallEnvelopeSchema = z.object({
 const selectOutputSchema = z.object({
   entity: z.string(),
   count: z.number().int(),
-  total: z.number().nullable(),
-  ids: z.array(z.union([z.string(), z.number()])),
+  total: z.number().nullable().optional(),
+  cols: z.array(z.string()),
+  rows: z.array(z.array(z.unknown())),
   ref: z.string().optional(),
 });
+
+function rowIdsOf(parsed: z.infer<typeof selectOutputSchema>): readonly unknown[] {
+  const idIndex = parsed.cols.indexOf("id");
+  return parsed.rows.map((row) => row[idIndex]);
+}
 
 const awaitingConfirmationSchema = z.object({
   status: z.literal("awaiting_human_confirmation"),
@@ -363,19 +369,7 @@ describe("@talvy/mcp", () => {
 
     const toolsResult = await client.listTools();
     const toolNames = toolsResult.tools.map((tool) => tool.name);
-    expect(toolNames).toEqual([
-      "products_select",
-      "products_apply_selection",
-      "products_commit",
-    ]);
-
-    for (const tool of toolsResult.tools) {
-      expect(tool._meta).toEqual({
-        ui: {
-          resourceUri: "ui://talvy/entity/products",
-        },
-      });
-    }
+    expect(toolNames).toEqual(["talvy_query", "talvy_act"]);
 
     const resourcesResult = await client.listResources();
     expect(resourcesResult.resources).toEqual([
@@ -401,9 +395,10 @@ describe("@talvy/mcp", () => {
     }
 
     const selectRaw = await client.callTool({
-      name: "products_select",
+      name: "talvy_query",
       arguments: {
-        category: "apparel",
+        entity: "products",
+        where: { category: "apparel" },
         orderBy: "priceCents:asc",
       },
     });
@@ -419,9 +414,9 @@ describe("@talvy/mcp", () => {
     const firstSelectText = selectEnvelope.content[0]?.text ?? "";
     expect(firstSelectText).not.toContain("_talvyCard");
     const parsedSelect = selectOutputSchema.parse(selectEnvelope.structuredContent);
-    expect(parsedSelect.ids).toEqual([1, 2]);
+    expect(rowIdsOf(parsedSelect)).toEqual([1, 2]);
     expect(parsedSelect.count).toBe(2);
-    expect(parsedSelect.ref).toBeDefined();
+    expect(parsedSelect.ref).toBe("r1");
 
     for (const row of selectEnvelope._meta?.talvyCard?.rows ?? []) {
       expect(row).not.toHaveProperty("wholesaleCostCents");
@@ -430,8 +425,9 @@ describe("@talvy/mcp", () => {
     }
 
     const restockRaw = await client.callTool({
-      name: "products_apply_selection",
+      name: "talvy_act",
       arguments: {
+        entity: "products",
         ref: parsedSelect.ref,
         action: "restock",
         params: { stock: 25 },
@@ -451,8 +447,9 @@ describe("@talvy/mcp", () => {
     expect(afterRestock[0]?.stock).toBe(25);
 
     const discontinueRaw = await client.callTool({
-      name: "products_commit",
+      name: "talvy_act",
       arguments: {
+        entity: "products",
         ids: [1, 2],
         action: "discontinue",
       },
@@ -475,8 +472,9 @@ describe("@talvy/mcp", () => {
 
     currentCtx = acmeReaderOnlyCtx;
     const forbiddenActionRaw = await client.callTool({
-      name: "products_commit",
+      name: "talvy_act",
       arguments: {
+        entity: "products",
         ids: [1],
         action: "restock",
         params: { stock: 99 },
@@ -492,8 +490,8 @@ describe("@talvy/mcp", () => {
 
     currentCtx = unauthorizedCtx;
     const forbiddenReadRaw = await client.callTool({
-      name: "products_select",
-      arguments: {},
+      name: "talvy_query",
+      arguments: { entity: "products" },
     });
     const forbiddenReadEnvelope =
       toolCallEnvelopeSchema.parse(forbiddenReadRaw);
@@ -598,14 +596,7 @@ describe("@talvy/mcp", () => {
         ),
       })
       .parse(listJson.result);
-    expect(listResult.tools.map((t) => t.name)).toEqual([
-      "products_select",
-      "products_apply_selection",
-      "products_commit",
-    ]);
-    expect(listResult.tools[0]?._meta?.ui.resourceUri).toBe(
-      "ui://talvy/entity/products",
-    );
+    expect(listResult.tools.map((t) => t.name)).toEqual(["talvy_query", "talvy_act"]);
 
     const [acmeCallRes, globexCallRes] = await Promise.all([
       handler(
@@ -615,8 +606,8 @@ describe("@talvy/mcp", () => {
             id: 4,
             method: "tools/call",
             params: {
-              name: "products_select",
-              arguments: {},
+              name: "talvy_query",
+              arguments: { entity: "products" },
             },
           },
           { authorization: "Bearer acme-token" },
@@ -629,8 +620,8 @@ describe("@talvy/mcp", () => {
             id: 5,
             method: "tools/call",
             params: {
-              name: "products_select",
-              arguments: {},
+              name: "talvy_query",
+              arguments: { entity: "products" },
             },
           },
           { authorization: "Bearer globex-token" },
@@ -650,8 +641,8 @@ describe("@talvy/mcp", () => {
     const acmeData = selectOutputSchema.parse(acmeToolEnvelope.structuredContent);
     const globexData = selectOutputSchema.parse(globexToolEnvelope.structuredContent);
 
-    expect(acmeData.ids).toEqual([1, 2, 3]);
-    expect(globexData.ids).toEqual([4]);
+    expect(rowIdsOf(acmeData)).toEqual([1, 2, 3]);
+    expect(rowIdsOf(globexData)).toEqual([4]);
     // acme initialized without MCP Apps UI capabilities, so talvyCard is omitted from _meta.
     expect(acmeToolEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
     expect(acmeToolEnvelope._meta?.talvyCard).toBeUndefined();
@@ -682,8 +673,8 @@ describe("@talvy/mcp", () => {
     });
 
     const plainRaw = await plainClient.callTool({
-      name: "products_select",
-      arguments: { category: "apparel" },
+      name: "talvy_query",
+      arguments: { entity: "products", where: { category: "apparel" } },
     });
     const plainEnvelope = toolCallEnvelopeSchema.parse(plainRaw);
     expect(plainEnvelope.structuredContent).not.toHaveProperty("_talvyCard");
@@ -739,13 +730,13 @@ describe("@talvy/mcp", () => {
 
     const appsCall = await handler(
       makeMcpPostRequest(
-        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "products_select", arguments: {} } },
+        { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "talvy_query", arguments: { entity: "products" } } },
         { authorization: "Bearer apps-host" },
       ),
     );
     const cliCall = await handler(
       makeMcpPostRequest(
-        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "products_select", arguments: {} } },
+        { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "talvy_query", arguments: { entity: "products" } } },
         { authorization: "Bearer cli-host" },
       ),
     );
@@ -769,7 +760,12 @@ describe("@talvy/mcp", () => {
       approvalUrl: (confirmationId) => `https://shop.test/approvals/${confirmationId}`,
     });
     const commit = async (args: Readonly<Record<string, unknown>>) => {
-      const request = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "products_commit", arguments: args } };
+      const request = {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "talvy_act", arguments: { entity: "products", ...args } },
+      };
       const response: unknown = await (await handler(makeMcpPostRequest(request))).json();
       const { content, structuredContent } = toolCallEnvelopeSchema.parse(jsonRpcSuccessSchema.parse(response).result);
       return { text: JSON.parse(content[0]?.text ?? "") as unknown, structuredContent };
@@ -790,7 +786,7 @@ describe("@talvy/mcp", () => {
     const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { runtime, client } = await createSqliteFixture();
     const options = { name: "talvy-http-mcp", version: "0.1.0", runtime };
-    const select = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "products_select", arguments: {} } };
+    const select = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "talvy_query", arguments: { entity: "products" } } };
 
     const locked = new Error("The session database is locked");
     const signIn = createTalvyMcpHttpHandler({ ...options, getContext: () => Promise.reject(locked) });
@@ -830,23 +826,23 @@ describe("@talvy/mcp", () => {
       return { id, isError, text: content[0]?.text ?? "", structuredContent };
     };
 
-    const single = read(await send(call(1, "products_select", { categry: "kitchen" })));
+    const single = read(await send(call(1, "talvy_query", { entity: "products", categry: "kitchen" })));
     expect(single.isError).toBe(true);
     expect(single.structuredContent).toBeUndefined();
-    expect(single.text).toMatch(/Unknown: categry\. Allowed: .*\bcategory\b.*\borderBy, limit, offset, aggregate\b/);
+    expect(single.text).toMatch(/Unknown: categry\. Allowed: .*\bwhere\b.*\borderBy, limit, offset, aggregate\b/);
 
     const batch = z.array(z.unknown()).parse(
       await send([
-        call(2, "products_select", { category: "kitchen" }),
-        call(3, "products_select", { categry: "kitchen" }),
-        call(4, "products_commit", { ids: [1], action: "restock", parms: { stock: 99 } }),
-        call(5, "products_commit", { ids: [1], action: "restock", params: { stok: 99 } }),
+        call(2, "talvy_query", { entity: "products", where: { category: "kitchen" } }),
+        call(3, "talvy_query", { entity: "products", categry: "kitchen" }),
+        call(4, "talvy_act", { entity: "products", ids: [1], action: "restock", parms: { stock: 99 } }),
+        call(5, "talvy_act", { entity: "products", ids: [1], action: "restock", params: { stok: 99 } }),
       ]),
     ).map(read);
     expect(batch.map(({ id, isError }) => [id, isError])).toEqual([[2, false], [3, true], [4, true], [5, true]]);
-    expect(selectOutputSchema.parse(batch[0]?.structuredContent).ids).toEqual([3]);
+    expect(rowIdsOf(selectOutputSchema.parse(batch[0]?.structuredContent))).toEqual([3]);
     expect(batch[1]?.text).toContain("Unknown: categry. Allowed: ");
-    expect(batch[2]?.text).toContain("Unknown: parms. Allowed: ids, action, params");
+    expect(batch[2]?.text).toContain("Unknown: parms. Allowed: entity, action, ids, ref, where, expect, params");
     expect(batch[3]?.text).toContain("Unknown: stok. Allowed: stock");
     const [tee] = await db.select().from(productsTable).where(eq(productsTable.id, 1));
     expect(tee?.stock).toBe(10);
@@ -856,6 +852,38 @@ describe("@talvy/mcp", () => {
       .parse(jsonRpcSuccessSchema.parse(await send({ jsonrpc: "2.0", id: 6, method: "tools/list" })).result);
     for (const { inputSchema } of listed.tools) {
       expect(inputSchema).toMatchObject({ type: "object", additionalProperties: false });
+    }
+  });
+
+  it("supports toolMode entity with static MCP App resourceUri metadata on tools/list", async () => {
+    const { db, runtime: compactRuntime } = await createSqliteFixture();
+    const entityRuntime = createTalvyRuntime({
+      entities: [...compactRuntime.entities.values()],
+      store: createDrizzleSessionStore(db),
+      toolMode: "entity",
+    });
+    const handler = createTalvyMcpHttpHandler({
+      name: "talvy-entity-mode",
+      version: "0.5.0",
+      runtime: entityRuntime,
+      getContext: () => acmeAdminCtx,
+    });
+    const listRes = await handler(
+      makeMcpPostRequest({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    );
+    const listResult = z
+      .object({
+        tools: z.array(
+          z.object({
+            name: z.string(),
+            _meta: z.object({ ui: z.object({ resourceUri: z.string() }) }).optional(),
+          }),
+        ),
+      })
+      .parse(jsonRpcSuccessSchema.parse(await listRes.json()).result);
+    expect(listResult.tools.map((t) => t.name)).toEqual(["products_select", "products_act"]);
+    for (const tool of listResult.tools) {
+      expect(tool._meta?.ui.resourceUri).toBe("ui://talvy/entity/products");
     }
   });
 });

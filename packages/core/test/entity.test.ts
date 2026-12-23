@@ -580,55 +580,41 @@ describe("action parameter schemas and tool descriptors", () => {
     const tools = buildEntityToolDescriptors(productsWithActions);
     expect(tools.map((t) => t.name)).toEqual([
       "products_select",
-      "products_apply_selection",
-      "products_commit",
+      "products_act",
     ]);
-    expect(tools.map((t) => t.kind)).toEqual(["select", "apply_selection", "commit"]);
+    expect(tools.map((t) => t.kind)).toEqual(["select", "act"]);
 
     const selectTool = tools[0];
     expect(selectTool).toBeDefined();
     if (selectTool !== undefined) {
       expect(selectTool.jsonSchema["type"]).toBe("object");
       expect(selectTool.jsonSchema["additionalProperties"]).toBe(false);
-      const serialized = JSON.stringify(selectTool.jsonSchema);
-      expect(serialized).toContain("price_gte");
-      expect(serialized).toContain("supplier_name_contains");
-      expect(serialized).toContain("sum_price");
+      const serialized = JSON.stringify(selectTool.jsonSchema) + "\n" + selectTool.description;
+      expect(serialized).toContain("price");
+      expect(serialized).toContain("supplier.name");
       expect(serialized).not.toContain("costPrice");
       expect(serialized).not.toContain("internalNotes");
       expect(serialized).not.toContain("bankAccount");
       expect(serialized).not.toContain("secretMargin");
     }
 
-    const applyTool = tools[1];
-    expect(applyTool).toBeDefined();
-    if (applyTool !== undefined) {
-      expect(applyTool.jsonSchema["additionalProperties"]).toBe(false);
+    const actTool = tools[1];
+    expect(actTool).toBeDefined();
+    if (actTool !== undefined) {
+      expect(actTool.jsonSchema["additionalProperties"]).toBe(false);
       expect(
-        applyTool.inputSchema.parse({
-          ref: "sel_123",
+        actTool.inputSchema.parse({
+          ref: "r1",
           action: "addToCart",
           params: { quantity: 2 },
         }),
       ).toEqual({
-        ref: "sel_123",
+        ref: "r1",
         action: "addToCart",
         params: { quantity: 2 },
       });
-      expect(() =>
-        applyTool.inputSchema.parse({
-          ref: "sel_123",
-          action: "deleteAll",
-        }),
-      ).toThrow();
-    }
-
-    const commitTool = tools[2];
-    expect(commitTool).toBeDefined();
-    if (commitTool !== undefined) {
-      expect(commitTool.jsonSchema["additionalProperties"]).toBe(false);
       expect(
-        commitTool.inputSchema.parse({
+        actTool.inputSchema.parse({
           ids: [1, 2],
           action: "checkout",
         }),
@@ -636,8 +622,27 @@ describe("action parameter schemas and tool descriptors", () => {
         ids: [1, 2],
         action: "checkout",
       });
+      expect(
+        actTool.inputSchema.parse({
+          where: { name: "Keyboard" },
+          expect: "unique",
+          action: "addToCart",
+          params: { quantity: 1 },
+        }),
+      ).toEqual({
+        where: { name: "Keyboard" },
+        expect: "unique",
+        action: "addToCart",
+        params: { quantity: 1 },
+      });
       expect(() =>
-        commitTool.inputSchema.parse({
+        actTool.inputSchema.parse({
+          ref: "r1",
+          action: "deleteAll",
+        }),
+      ).toThrow();
+      expect(() =>
+        actTool.inputSchema.parse({
           ids: [],
           action: "checkout",
         }),
@@ -645,10 +650,7 @@ describe("action parameter schemas and tool descriptors", () => {
     }
   });
 
-  it("omits apply_selection when compose is false, and omits action tools for read-only entities", () => {
-    const noComposeTools = buildEntityToolDescriptors(productsWithActions, { compose: false });
-    expect(noComposeTools.map((t) => t.name)).toEqual(["products_select", "products_commit"]);
-
+  it("omits action tools for read-only entities", () => {
     const readOnly = defineEntity({
       name: "catalog",
       schema: productSchema,
@@ -922,7 +924,7 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
     ).toThrow(TalvyError);
   });
 
-  it("emits {entity}_expand descriptor only when lazy relations are declared", () => {
+  it("adds include/limitPerParent/ref to select descriptor only when lazy relations are declared", () => {
     const eagerOnly = defineEntity({
       name: "products",
       schema: productWithLazySchema,
@@ -932,9 +934,9 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
       },
       adapter: createStubAdapter(),
     });
-    expect(buildEntityToolDescriptors(eagerOnly).map((t) => t.name)).toEqual([
-      "products_select",
-    ]);
+    const eagerDescriptors = buildEntityToolDescriptors(eagerOnly);
+    expect(eagerDescriptors.map((t) => t.name)).toEqual(["products_select"]);
+    expect(eagerDescriptors[0]?.jsonSchema["properties"]).not.toHaveProperty("include");
 
     const withLazy = defineEntity({
       name: "products",
@@ -948,41 +950,27 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
     });
 
     const descriptors = buildEntityToolDescriptors(withLazy);
-    expect(descriptors.map((t) => t.name)).toEqual(["products_select", "products_expand"]);
-    expect(descriptors.map((t) => t.kind)).toEqual(["select", "expand"]);
-
-    const expandTool = descriptors[1];
-    expect(expandTool).toBeDefined();
-    if (expandTool !== undefined) {
-      expect(expandTool.description).toContain("reviews");
-      expect(expandTool.description).toContain("ref");
-      expect(expandTool.description).toContain("ids");
-      expect(expandTool.jsonSchema["additionalProperties"]).toBe(false);
-
+    expect(descriptors.map((t) => t.name)).toEqual(["products_select"]);
+    const selectTool = descriptors[0];
+    expect(selectTool).toBeDefined();
+    if (selectTool !== undefined) {
+      expect(selectTool.description).toContain("reviews(id,rating)");
+      expect(selectTool.jsonSchema["additionalProperties"]).toBe(false);
+      expect(selectTool.jsonSchema["properties"]).toHaveProperty("include");
+      expect(selectTool.jsonSchema["properties"]).toHaveProperty("limitPerParent");
+      expect(selectTool.jsonSchema["properties"]).toHaveProperty("ref");
       expect(
-        expandTool.inputSchema.parse({
-          ref: "ref_1",
-          relations: ["reviews"],
+        selectTool.inputSchema.parse({
+          include: ["reviews"],
           limitPerParent: 5,
         }),
       ).toEqual({
-        ref: "ref_1",
-        relations: ["reviews"],
+        include: ["reviews"],
         limitPerParent: 5,
       });
-
-      // Eager relation must not be allowed in expand tool input schema.
       expect(() =>
-        expandTool.inputSchema.parse({
-          ids: [1],
-          relations: ["supplier"],
-        }),
-      ).toThrow();
-
-      expect(() =>
-        expandTool.inputSchema.parse({
-          ids: [1],
-          relations: ["reviews"],
+        selectTool.inputSchema.parse({
+          include: ["reviews"],
           limitPerParent: 101,
         }),
       ).toThrow();

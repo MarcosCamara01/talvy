@@ -2,11 +2,15 @@ import { z } from "zod";
 import {
   TalvyError,
   createUiStateMethods,
+  decodeScopedRefId,
+  encodeScopedRefId,
   entityIdSchema,
+  formatShortRef,
   ledgerMessageEntrySchema,
   ledgerMutationEntrySchema,
   ledgerSelectionEntrySchema,
   ledgerSnapshotSchema,
+  nextShortRefSequence,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
@@ -176,6 +180,15 @@ function toSessionRecord(raw: unknown): SessionRecord {
   };
 }
 
+const MAX_SHORT_REF_RETRIES = 16;
+
+function isPrismaUniqueError(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "P2002" || /Unique constraint failed|UNIQUE constraint failed|duplicate key/i.test(message);
+}
+
 function toRefRecord(raw: unknown): SelectionRefRecord {
   const parsed = storedRefRowSchema.safeParse(raw);
   if (!parsed.success) {
@@ -185,7 +198,7 @@ function toRefRecord(raw: unknown): SelectionRefRecord {
   }
   const row = parsed.data;
   return {
-    refId: row.refId,
+    refId: decodeScopedRefId(row.refId),
     entity: row.entity,
     ids: parseJsonColumn(row.idsJson, entityIdsSchema, "selection ref ids"),
     query: parseJsonColumn(row.queryJson, recordSchema, "selection ref query"),
@@ -430,41 +443,66 @@ export function createPrismaSessionStore(
     },
 
     async saveRef(key: SessionKey, input: SaveRefInput) {
-      const refId = nextId("ref");
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-
-      await invokeCreate(prisma.talvyRef, {
-        data: {
-          refId,
+      const existingRows = await invokeFindMany(prisma.talvyRef, {
+        where: {
           tenantId: key.tenantId,
           userId: key.userId,
           sessionId: key.sessionId,
-          entity: input.entity,
-          idsJson: JSON.stringify(input.ids),
-          queryJson: JSON.stringify(input.query),
-          stale: false,
-          createdTurn: input.createdTurn,
-          expiresAt,
-          createdAt,
         },
+        select: { refId: true },
       });
+      const existingIds = existingRows
+        .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
+        .filter((id) => id.length > 0);
+      let seq = nextShortRefSequence(existingIds);
 
-      return {
-        refId,
-        entity: input.entity,
-        ids: [...input.ids],
-        query: { ...input.query },
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-      };
+      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
+        const shortRef = formatShortRef(seq);
+        const storedRefId = await encodeScopedRefId(key, shortRef);
+        try {
+          await invokeCreate(prisma.talvyRef, {
+            data: {
+              refId: storedRefId,
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              entity: input.entity,
+              idsJson: JSON.stringify(input.ids),
+              queryJson: JSON.stringify(input.query),
+              stale: false,
+              createdTurn: input.createdTurn,
+              expiresAt,
+              createdAt,
+            },
+          });
+          return {
+            refId: shortRef,
+            entity: input.entity,
+            ids: [...input.ids],
+            query: { ...input.query },
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+          };
+        } catch (error) {
+          if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
+            seq += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
     },
 
     async getRef(key: SessionKey, refId: string) {
+      const scopedId = await encodeScopedRefId(key, refId);
       const row = await invokeFindFirst(prisma.talvyRef, {
         where: {
-          refId,
+          refId: { in: [scopedId, refId] },
           tenantId: key.tenantId,
           userId: key.userId,
           sessionId: key.sessionId,

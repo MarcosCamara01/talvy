@@ -226,45 +226,71 @@ const zeroUsage = {
 };
 
 describe("talvyToAiTools", () => {
-  it("converts registered entities in deterministic order and supports entity subset filtering", async () => {
-    const { runtime } = await createFixture();
+  it("converts registered entities in compact and entity modes and enforces entity subset filtering", async () => {
+    const { runtime, db } = await createFixture();
 
     const allTools = talvyToAiTools({ runtime, ctx: adminCtx });
-    expect(Object.keys(allTools)).toEqual([
-      "products_select",
-      "products_apply_selection",
-      "products_commit",
-      "suppliers_select",
-    ]);
+    expect(Object.keys(allTools)).toEqual(["talvy_query", "talvy_act"]);
 
     const filteredTools = talvyToAiTools({
       runtime,
       ctx: adminCtx,
       entities: ["suppliers"],
     });
-    expect(Object.keys(filteredTools)).toEqual(["suppliers_select"]);
+    expect(Object.keys(filteredTools)).toEqual(["talvy_query", "talvy_act"]);
+
+    // Entity subset filtering must reject disallowed entities inside global tools.
+    const blockedQuery = await filteredTools["talvy_query"]?.execute?.(
+      { entity: "products" },
+      { toolCallId: "tc_blocked_q", messages: [], context: {} },
+    );
+    expect(blockedQuery).toMatchObject({ isError: true, error: { code: "FORBIDDEN" } });
+
+    const allowedQuery = await filteredTools["talvy_query"]?.execute?.(
+      { entity: "suppliers" },
+      { toolCallId: "tc_ok_q", messages: [], context: {} },
+    );
+    expect(allowedQuery).toMatchObject({ entity: "suppliers", count: 1 });
+
+    // Entity mode exposes per-entity select + unified act and filters tool names directly.
+    const entityRuntime = createTalvyRuntime({
+      entities: [...runtime.entities.values()],
+      store: createDrizzleSessionStore(db),
+      toolMode: "entity",
+    });
+    expect(Object.keys(talvyToAiTools({ runtime: entityRuntime, ctx: adminCtx }))).toEqual([
+      "products_select",
+      "products_act",
+      "suppliers_select",
+    ]);
+    expect(
+      Object.keys(
+        talvyToAiTools({ runtime: entityRuntime, ctx: adminCtx, entities: ["suppliers"] }),
+      ),
+    ).toEqual(["suppliers_select"]);
   });
 
-  it("executes select tool returning _talvyCard with tenant isolation and zero unexposed columns", async () => {
+  it("executes query tool returning columnar rows and _talvyCard with tenant isolation and zero unexposed columns", async () => {
     const { runtime } = await createFixture();
     const tools = talvyToAiTools({ runtime, ctx: adminCtx });
 
-    const selectTool = tools["products_select"];
-    expect(selectTool?.execute).toBeDefined();
+    const queryTool = tools["talvy_query"];
+    expect(queryTool?.execute).toBeDefined();
 
-    const output = await selectTool?.execute?.(
-      { orderBy: "id:asc" },
+    const output = await queryTool?.execute?.(
+      { entity: "products", orderBy: "id:asc" },
       { toolCallId: "tc_1", messages: [], context: {} },
     );
 
     expect(output).toBeDefined();
-    if (output === undefined || !("aggregate" in output)) {
+    if (output === undefined || !("cols" in output)) {
       throw new Error("Expected select tool output");
     }
 
     expect(output.entity).toBe("products");
-    expect(output.ids).toEqual([1, 2]);
-    expect(output.ref).toBeDefined();
+    expect(output.cols).toEqual(["id", "name", "category", "priceCents", "stock", "active"]);
+    expect(output.rows.map((r) => r[0])).toEqual([1, 2]);
+    expect(output.ref).toBe("r1");
     expect(output._talvyCard.kind).toBe("talvy_card");
     expect(output._talvyCard.rows).toHaveLength(2);
 
@@ -273,26 +299,25 @@ describe("talvyToAiTools", () => {
       expect(row).not.toHaveProperty("internalCostMargin");
       expect(row).not.toHaveProperty("tenantId");
     }
-    for (const row of output.preview ?? []) {
-      expect(row).not.toHaveProperty("wholesaleCostCents");
-      expect(row).not.toHaveProperty("internalCostMargin");
-    }
+    expect(output.cols).not.toContain("wholesaleCostCents");
+    expect(output.cols).not.toContain("internalCostMargin");
   });
 
   it("executes reversible actions directly and stages human confirmation for irreversible actions", async () => {
     const { db, runtime } = await createFixture();
     const tools = talvyToAiTools({ runtime, ctx: adminCtx });
 
-    const selectOut = await tools["products_select"]?.execute?.(
-      { category: "kitchen", orderBy: "id:asc" },
+    const selectOut = await tools["talvy_query"]?.execute?.(
+      { entity: "products", where: { category: "kitchen" }, orderBy: "id:asc" },
       { toolCallId: "tc_sel", messages: [], context: {} },
     );
     if (selectOut === undefined || !("ref" in selectOut) || selectOut.ref === undefined) {
       throw new Error("Expected selection ref");
     }
 
-    const restockOut = await tools["products_apply_selection"]?.execute?.(
+    const restockOut = await tools["talvy_act"]?.execute?.(
       {
+        entity: "products",
         ref: selectOut.ref,
         action: "restock",
         params: { stock: 40 },
@@ -314,8 +339,9 @@ describe("talvyToAiTools", () => {
       .where(eq(productsTable.id, 1));
     expect(updatedRows[0]?.stock).toBe(40);
 
-    const archiveOut = await tools["products_commit"]?.execute?.(
+    const archiveOut = await tools["talvy_act"]?.execute?.(
       {
+        entity: "products",
         ids: [1],
         action: "archive",
         params: { reason: "Seasonal clearance" },
@@ -347,8 +373,9 @@ describe("talvyToAiTools", () => {
     const { runtime } = await createFixture();
     const viewerTools = talvyToAiTools({ runtime, ctx: viewerCtx });
 
-    const forbiddenOut = await viewerTools["products_commit"]?.execute?.(
+    const forbiddenOut = await viewerTools["talvy_act"]?.execute?.(
       {
+        entity: "products",
         ids: [1],
         action: "restock",
         params: { stock: 99 },
@@ -364,8 +391,9 @@ describe("talvyToAiTools", () => {
       },
     });
 
-    const unknownRefOut = await viewerTools["products_apply_selection"]?.execute?.(
+    const unknownRefOut = await viewerTools["talvy_act"]?.execute?.(
       {
+        entity: "products",
         ref: "ref_does_not_exist",
         action: "restock",
         params: { stock: 10 },
@@ -388,7 +416,14 @@ describe("talvyToAiTools", () => {
     const model = new MockLanguageModelV4({
       doGenerate: [
         {
-          content: [{ type: "tool-call", toolCallId: "call_1", toolName: "products_select", input: "{}" }],
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "call_1",
+              toolName: "talvy_query",
+              input: JSON.stringify({ entity: "products" }),
+            },
+          ],
           finishReason: { unified: "tool-calls", raw: "tool_calls" },
           usage: zeroUsage,
           warnings: [],
@@ -427,8 +462,8 @@ describe("talvyToAiTools", () => {
             {
               type: "tool-call",
               toolCallId: "call_select_1",
-              toolName: "products_select",
-              input: JSON.stringify({ orderBy: "id:asc" }),
+              toolName: "talvy_query",
+              input: JSON.stringify({ entity: "products", orderBy: "id:asc" }),
             },
           ],
           finishReason: { unified: "tool-calls", raw: "tool_calls" },
@@ -463,7 +498,7 @@ describe("talvyToAiTools", () => {
     expect(result.steps[0]?.toolResults[0]?.output).toMatchObject({
       entity: "products",
       count: 2,
-      ids: [1, 2],
+      cols: ["id", "name", "category", "priceCents", "stock", "active"],
       _talvyCard: {
         kind: "talvy_card",
         entity: "products",

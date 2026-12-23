@@ -149,6 +149,8 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
         }
         break;
       case "guard_rejected":
+      case "no_match":
+      case "ambiguous_match":
         if (rejectedOutcome === undefined) {
           rejectedOutcome = {
             kind: "rejected",

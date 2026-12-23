@@ -367,6 +367,7 @@ function createInMemoryPrismaMock() {
     talvyRef: {
       create: makeModelDelegate("talvyRef").create!,
       findFirst: makeModelDelegate("talvyRef").findFirst!,
+      findMany: makeModelDelegate("talvyRef").findMany!,
       updateMany: makeModelDelegate("talvyRef").updateMany!,
     },
     talvyLedgerEntry: {

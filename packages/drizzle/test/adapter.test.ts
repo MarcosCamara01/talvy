@@ -1156,17 +1156,17 @@ describe("drizzleEntity v0.2 lazy relations, per-relation scope, and batched exp
 
     const runtime = createTalvyRuntime({ entities: [products], store });
 
-    // select tool returns expandable: ["reviews"] with 1 SQL query and omits reviews from rows
+    // query tool returns columnar rows with 1 SQL query and omits reviews from rows
     sqlLog.length = 0;
-    const selectOut = await runtime.callTool(acmeCtx, "products_select", {
+    const selectOut = await runtime.callTool(acmeCtx, "talvy_query", {
+      entity: "products",
       orderBy: "id:asc",
     });
-    if (!("expandable" in selectOut)) {
-      throw new Error("Expected SelectToolResult with expandable field");
+    if (!("cols" in selectOut)) {
+      throw new Error("Expected SelectToolResult with columnar rows");
     }
-    expect(selectOut.expandable).toEqual(["reviews"]);
-    expect(selectOut.ids).toEqual([1, 2, 3, 4]);
-    expect(selectOut.ref).toBeDefined();
+    expect(selectOut._talvyCard.ids).toEqual([1, 2, 3, 4]);
+    expect(selectOut.ref).toBe("r1");
     for (const row of selectOut._talvyCard.rows) {
       expect(row["reviews"]).toBeUndefined();
     }

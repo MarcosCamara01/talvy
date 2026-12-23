@@ -152,7 +152,9 @@ function createCardControllerInternal<TRow>(
         finishRequest(nextCard, null);
         return;
       }
-      case "guard_rejected": {
+      case "guard_rejected":
+      case "no_match":
+      case "ambiguous_match": {
         let nextCard =
           responseCard !== undefined
             ? mapCardRows(responseCard, parseRow)

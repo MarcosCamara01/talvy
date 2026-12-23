@@ -1,10 +1,28 @@
 import { z } from "zod";
 import { strictArguments } from "./arguments.js";
-import type { CompiledEntity } from "./entity.js";
+import type { CompiledEntity, FieldMetadata } from "./entity.js";
+import { MAX_QUERY_OFFSET } from "./pagination.js";
 import { reportsRowActions } from "./row-actions.js";
-import { ROW_ACTIONS_KEY, type TalvyContext } from "./types.js";
+import {
+  ROW_ACTIONS_KEY,
+  entityIdSchema,
+  type TalvyContext,
+} from "./types.js";
 
-export type TalvyToolKind = "select" | "apply_selection" | "commit" | "expand";
+export type TalvyToolMode = "compact" | "entity";
+
+export type TalvyToolKind =
+  | "query"
+  | "act"
+  | "describe"
+  | "select"
+  | "expand"
+  | "apply_selection"
+  | "commit";
+
+export const DEFAULT_DESCRIBE_THRESHOLD = 8;
+export const MAX_BATCH_QUERIES = 10;
+const MAX_INLINE_ENUM_VALUES = 12;
 
 export interface TalvyToolDescriptor {
   readonly name: string;
@@ -19,112 +37,400 @@ export interface BuildToolDescriptorOptions {
   readonly compose?: boolean;
 }
 
+export interface BuildCompactToolDescriptorOptions {
+  readonly describeThreshold?: number;
+}
+
 function toCleanJsonSchema(schema: z.ZodObject<z.ZodRawShape>): Record<string, unknown> {
   return z.toJSONSchema(schema);
 }
 
-function describeActions<
+function formatEnumSuffix(values: readonly (string | number | boolean)[] | undefined): string {
+  if (values === undefined || values.length === 0) {
+    return "";
+  }
+  const shown = values.slice(0, MAX_INLINE_ENUM_VALUES).map(String);
+  const extra = values.length > MAX_INLINE_ENUM_VALUES ? `|+${values.length - MAX_INLINE_ENUM_VALUES}` : "";
+  return `[${shown.join("|")}${extra}]`;
+}
+
+function formatSingleFieldDsl(field: FieldMetadata): string {
+  const enumSuffix = formatEnumSuffix(field.enumValues);
+  const roSuffix = field.computed === true && field.whereOps.length === 0 ? "(ro)" : "";
+  return `${field.column}${enumSuffix}${roSuffix}`;
+}
+
+function formatEntityFieldsDsl<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
 >(entity: CompiledEntity<TRow, TCtx, TTx>): string {
   const parts: string[] = [];
+  const relationGroups = new Map<string, FieldMetadata[]>();
+  const relationOrder: string[] = [];
+
+  for (const field of entity.fieldList) {
+    if (field.relationName === null) {
+      parts.push(formatSingleFieldDsl(field));
+    } else {
+      let group = relationGroups.get(field.relationName);
+      if (group === undefined) {
+        group = [];
+        relationGroups.set(field.relationName, group);
+        relationOrder.push(field.relationName);
+      }
+      group.push(field);
+    }
+  }
+
+  for (const relName of relationOrder) {
+    const relMeta = entity.relationMeta[relName];
+    if (relMeta?.lazy === true) {
+      continue;
+    }
+    const group = relationGroups.get(relName) ?? [];
+    if (group.length === 1 && group[0] !== undefined) {
+      parts.push(`${relName}.${formatSingleFieldDsl(group[0])}`);
+    } else if (group.length > 1) {
+      parts.push(`${relName}.{${group.map(formatSingleFieldDsl).join(",")}}`);
+    }
+  }
+
+  return parts.join(",");
+}
+
+function formatLazyRelationsDsl<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+  if (entity.lazyRelationNames.length === 0) {
+    return "";
+  }
+  const relParts = entity.lazyRelationNames.map((relName) => {
+    const meta = entity.relationMeta[relName];
+    if (meta === undefined) {
+      return relName;
+    }
+    return `${relName}(${meta.expose.join(",")})`;
+  });
+  return `; lazy: ${relParts.join(", ")}`;
+}
+
+function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function formatCompactParamType(rawSchema: unknown): string {
+  if (!isPlainObject(rawSchema)) {
+    return "any";
+  }
+  if (Array.isArray(rawSchema["enum"]) && rawSchema["enum"].length > 0) {
+    return rawSchema["enum"].slice(0, 6).map(String).join("|");
+  }
+  const type = typeof rawSchema["type"] === "string" ? rawSchema["type"] : "any";
+  const shortType =
+    type === "integer" ? "int" : type === "number" ? "num" : type === "string" ? "str" : type === "boolean" ? "bool" : type;
+  const min = typeof rawSchema["minimum"] === "number" ? rawSchema["minimum"] : undefined;
+  const max = typeof rawSchema["maximum"] === "number" ? rawSchema["maximum"] : undefined;
+  if (min !== undefined && max !== undefined) {
+    return `${shortType} ${min}..${max}`;
+  }
+  if (min !== undefined) {
+    return `${shortType}>=${min}`;
+  }
+  if (max !== undefined) {
+    return `${shortType}<=${max}`;
+  }
+  return shortType;
+}
+
+function formatActionSignature(
+  name: string,
+  risk: "reversible" | "irreversible",
+  paramSchema: z.ZodObject<z.ZodRawShape>,
+  includeParams: boolean,
+): string {
+  const riskTag = risk === "irreversible" ? "[confirm]" : "";
+  if (!includeParams) {
+    return `${name}${riskTag}`;
+  }
+  const json = z.toJSONSchema(paramSchema);
+  const props = isPlainObject(json["properties"]) ? json["properties"] : {};
+  const required = new Set(
+    Array.isArray(json["required"])
+      ? json["required"].filter((v): v is string => typeof v === "string")
+      : [],
+  );
+  const keys = Object.keys(props);
+  if (keys.length === 0) {
+    return `${name}${riskTag}`;
+  }
+  const params = keys.map((key) => {
+    const opt = required.has(key) ? "" : "?";
+    return `${key}${opt}:${formatCompactParamType(props[key])}`;
+  });
+  return `${name}(${params.join(",")})${riskTag}`;
+}
+
+/** Formats one entity's complete terse single-line DSL specification (fields, enums, lazy relations). */
+export function formatEntityCatalogLine<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+  const fieldsDsl = formatEntityFieldsDsl(entity);
+  const lazyDsl = formatLazyRelationsDsl(entity);
+  return `- ${entity.name}(max:${entity.maxRows}): ${fieldsDsl}${lazyDsl}`;
+}
+
+/** Formats one entity's brief summary line used when `entities.length > describeThreshold`. */
+export function formatEntitySummaryLine<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+  const desc = entity.description ?? entity.expose.slice(0, 4).join(",");
+  const lazy = entity.lazyRelationNames.length > 0 ? ` [lazy:${entity.lazyRelationNames.join(",")}]` : "";
+  const acts = entity.actionNames.length > 0 ? ` [act:${entity.actionNames.join(",")}]` : "";
+  return `- ${entity.name}: ${desc}${lazy}${acts}`;
+}
+
+/** Formats one entity's action catalog line. */
+export function formatEntityActionLine<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(entity: CompiledEntity<TRow, TCtx, TTx>, includeParams = true): string {
+  const actions: string[] = [];
   for (const actionName of entity.actionNames) {
     const action = entity.actions[actionName];
     if (action === undefined) {
       continue;
     }
-    const paramKeys = Object.keys(action.paramSchema.shape);
-    const paramsNote = paramKeys.length > 0 ? ` (params: ${paramKeys.join(", ")})` : "";
-    const detail = action.description !== undefined ? `: ${action.description}` : "";
-    parts.push(`${actionName} [${action.risk}]${paramsNote}${detail}`);
+    actions.push(formatActionSignature(actionName, action.risk, action.paramSchema, includeParams));
   }
-  return parts.join("; ");
+  return `- ${entity.name}: ${actions.join(", ")}`;
 }
 
+/** Builds a detailed on-demand description block returned by `talvy_describe`. */
+export function formatEntityDescribeDetail<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(entity: CompiledEntity<TRow, TCtx, TTx>): Record<string, unknown> {
+  const line = formatEntityCatalogLine(entity);
+  const actions = entity.actionNames.length > 0 ? formatEntityActionLine(entity, true) : undefined;
+  return {
+    entity: entity.name,
+    ...(entity.description !== undefined ? { description: entity.description } : {}),
+    schema: line,
+    ...(actions !== undefined ? { actions } : {}),
+  };
+}
+
+function toNonEmptyTuple(values: readonly string[]): [string, ...string[]] {
+  const [first, ...rest] = values;
+  if (first === undefined) {
+    throw new Error("Expected at least one value");
+  }
+  return [first, ...rest];
+}
+
+/**
+ * Builds the compact global tool surface (`talvy_query` + `talvy_act`, plus `talvy_describe` when
+ * `entities.length > describeThreshold`). Keeps tool definitions small and bounded as entity count grows.
+ */
+export function buildCompactToolDescriptors<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(
+  entities: readonly CompiledEntity<TRow, TCtx, TTx>[],
+  options?: BuildCompactToolDescriptorOptions,
+): readonly TalvyToolDescriptor[] {
+  if (entities.length === 0) {
+    return [];
+  }
+
+  const threshold = options?.describeThreshold ?? DEFAULT_DESCRIBE_THRESHOLD;
+  const needsDescribe = entities.length > threshold;
+  const descriptors: TalvyToolDescriptor[] = [];
+
+  const entityNames = toNonEmptyTuple(entities.map((e) => e.name));
+  const entityEnum = z.enum(entityNames);
+  const hasAnyLazy = entities.some((e) => e.lazyRelationNames.length > 0);
+  const hasAnyRowActions = entities.some((e) => reportsRowActions(e));
+
+  const queryShape: z.ZodRawShape = {
+    entity: entityEnum.exactOptional(),
+    where: z.record(z.string(), z.unknown()).exactOptional(),
+    fields: z.array(z.string().min(1)).min(1).exactOptional(),
+    ...(hasAnyLazy
+      ? {
+          include: z.array(z.string().min(1)).min(1).exactOptional(),
+          limitPerParent: z.number().int().min(1).max(100).exactOptional(),
+          ref: z.string().min(1).exactOptional(),
+        }
+      : {}),
+    orderBy: z.string().min(1).exactOptional(),
+    limit: z.number().int().min(1).exactOptional(),
+    offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
+    aggregate: z.string().min(1).exactOptional(),
+    batch: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
+  };
+  const querySchema = strictArguments(queryShape);
+
+  const rowActionsNote = hasAnyRowActions
+    ? ` ${ROW_ACTIONS_KEY} lists allowed actions when restricted.`
+    : "";
+  const catalogLines = needsDescribe
+    ? entities.map((e) => formatEntitySummaryLine(e)).join("\n")
+    : entities.map((e) => formatEntityCatalogLine(e)).join("\n");
+  const describeNote = needsDescribe
+    ? " Call talvy_describe first to inspect exact fields, enums, and action params."
+    : "";
+  const includeHint = hasAnyLazy ? "/include" : "";
+
+  const queryDescription = [
+    `Query entities (or batch:[{entity,...}] for multi-query in 1 call). Use fields:[...] for minimal columns${hasAnyLazy ? " and include:[...] for lazy relations" : ""}. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
+    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} orderBy:"f:asc|desc" aggregate:"count|sum_f|avg_f|min_f|max_f".${includeHint ? ` Pass entity+ref+include to expand a ref.` : ""} Returns {cols,rows}.`,
+    catalogLines,
+  ].join("\n");
+
+  descriptors.push({
+    name: "talvy_query",
+    entity: "*",
+    kind: "query",
+    description: queryDescription,
+    inputSchema: querySchema,
+    jsonSchema: toCleanJsonSchema(querySchema),
+  });
+
+  const entitiesWithActions = entities.filter((e) => e.actionNames.length > 0);
+  if (entitiesWithActions.length > 0) {
+    const actEntityEnum = z.enum(toNonEmptyTuple(entitiesWithActions.map((e) => e.name)));
+    const actSchema = strictArguments({
+      entity: actEntityEnum,
+      action: z.string().min(1),
+      ids: z.array(entityIdSchema).min(1).exactOptional(),
+      ref: z.string().min(1).exactOptional(),
+      where: z.record(z.string(), z.unknown()).exactOptional(),
+      expect: z.literal("unique").exactOptional(),
+      params: z.record(z.string(), z.unknown()).exactOptional(),
+    });
+
+    const actionLines = entitiesWithActions
+      .map((e) => formatEntityActionLine(e, !needsDescribe))
+      .join("\n");
+
+    const actDescription = [
+      `Run an action. Target by ids, ref, or where+expect:"unique" (1-call safe write; aborts with 0 writes if !=1 match). [confirm] actions stage human approval.`,
+      actionLines,
+    ].join("\n");
+
+    descriptors.push({
+      name: "talvy_act",
+      entity: "*",
+      kind: "act",
+      description: actDescription,
+      inputSchema: actSchema,
+      jsonSchema: toCleanJsonSchema(actSchema),
+    });
+  }
+
+  if (needsDescribe) {
+    const describeSchema = strictArguments({
+      entities: z.array(entityEnum).min(1).max(10),
+    });
+    descriptors.push({
+      name: "talvy_describe",
+      entity: "*",
+      kind: "describe",
+      description: "Inspect exact fields, enums, lazy relations, and action params for the named entities.",
+      inputSchema: describeSchema,
+      jsonSchema: toCleanJsonSchema(describeSchema),
+    });
+  }
+
+  return descriptors;
+}
+
+/**
+ * Builds compact per-entity tool descriptors (`{entity}_select` + unified `{entity}_act`),
+ * replacing v0.4's flat filter explosion and duplicate apply_selection/commit tools.
+ */
 export function buildEntityToolDescriptors<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
 >(
   entity: CompiledEntity<TRow, TCtx, TTx>,
-  options?: BuildToolDescriptorOptions,
+  _options?: BuildToolDescriptorOptions,
 ): readonly TalvyToolDescriptor[] {
-  const compose = options?.compose ?? true;
   const descriptors: TalvyToolDescriptor[] = [];
-
-  const entityIntro =
-    entity.description !== undefined ? `${entity.description}. ` : "";
-  const exposedList = entity.fieldList.map((field) => field.path).join(", ");
+  const hasLazy = entity.lazyRelationNames.length > 0;
   const rowActionsNote = reportsRowActions(entity)
-    ? ` A row that lists ${ROW_ACTIONS_KEY} accepts only those actions.`
+    ? ` ${ROW_ACTIONS_KEY} lists allowed actions when restricted.`
     : "";
-  const selectDescription = `${entityIntro}Select, filter, sort, and aggregate "${entity.name}" records. Exposed fields: ${exposedList}. Max rows: ${entity.maxRows}. Page with offset while hasMore is true.${rowActionsNote}`;
+
+  const selectShape: z.ZodRawShape = {
+    where: z.record(z.string(), z.unknown()).exactOptional(),
+    fields: z.array(z.string().min(1)).min(1).exactOptional(),
+    ...(hasLazy
+      ? {
+          include: z.array(z.string().min(1)).min(1).exactOptional(),
+          limitPerParent: z.number().int().min(1).max(100).exactOptional(),
+          ref: z.string().min(1).exactOptional(),
+        }
+      : {}),
+    orderBy: z.string().min(1).exactOptional(),
+    limit: z.number().int().min(1).max(entity.maxRows).exactOptional(),
+    offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
+    aggregate: z.string().min(1).exactOptional(),
+    batch: z.array(z.record(z.string(), z.unknown())).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
+  };
+  const selectSchema = strictArguments(selectShape);
+
+  const selectDescription = [
+    `Query "${entity.name}" (or batch:[{...}]). Use fields:[...] for minimal columns${hasLazy ? " and include:[...] for lazy relations" : ""}. Page with offset if hasMore.${rowActionsNote}`,
+    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} orderBy:"f:asc|desc" aggregate:"count|sum_f|avg_f|min_f|max_f". Returns {cols,rows}.`,
+    formatEntityCatalogLine(entity),
+  ].join("\n");
 
   descriptors.push({
     name: `${entity.name}_select`,
     entity: entity.name,
     kind: "select",
     description: selectDescription,
-    inputSchema: entity.filterSchema,
-    jsonSchema: toCleanJsonSchema(entity.filterSchema),
+    inputSchema: selectSchema,
+    jsonSchema: toCleanJsonSchema(selectSchema),
   });
-
-  const [firstLazyRelation, ...restLazyRelations] = entity.lazyRelationNames;
-  if (firstLazyRelation !== undefined) {
-    const lazyRelationTuple: [string, ...string[]] = [firstLazyRelation, ...restLazyRelations];
-    const expandSchema = strictArguments({
-      ref: z.string().min(1).exactOptional(),
-      ids: entity.idsSchema.exactOptional(),
-      relations: z.array(z.enum(lazyRelationTuple)).min(1),
-      limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-    });
-
-    descriptors.push({
-      name: `${entity.name}_expand`,
-      entity: entity.name,
-      kind: "expand",
-      description: `Expand lazy relations (${entity.lazyRelationNames.join(", ")}) for "${entity.name}" records. Provide exactly one of "ref" or "ids".`,
-      inputSchema: expandSchema,
-      jsonSchema: toCleanJsonSchema(expandSchema),
-    });
-  }
 
   const [firstAction, ...restActions] = entity.actionNames;
   if (firstAction !== undefined) {
     const actionEnum = z.enum([firstAction, ...restActions]);
-    const actionSummary = describeActions(entity);
-
-    if (compose) {
-      const applySelectionSchema = strictArguments({
-        ref: z.string().min(1),
-        action: actionEnum,
-        params: z.record(z.string(), z.unknown()).exactOptional(),
-      });
-
-      descriptors.push({
-        name: `${entity.name}_apply_selection`,
-        entity: entity.name,
-        kind: "apply_selection",
-        description: `Apply an action to a previously selected "${entity.name}" reference handle. Actions: ${actionSummary}.`,
-        inputSchema: applySelectionSchema,
-        jsonSchema: toCleanJsonSchema(applySelectionSchema),
-      });
-    }
-
-    const commitSchema = strictArguments({
-      ids: entity.idsSchema,
+    const actSchema = strictArguments({
       action: actionEnum,
+      ids: entity.idsSchema.exactOptional(),
+      ref: z.string().min(1).exactOptional(),
+      where: z.record(z.string(), z.unknown()).exactOptional(),
+      expect: z.literal("unique").exactOptional(),
       params: z.record(z.string(), z.unknown()).exactOptional(),
     });
 
+    const actDescription = [
+      `Run action on "${entity.name}". Target by ids, ref, or where+expect:"unique" (aborts with 0 writes if !=1 match). [confirm] actions stage approval.`,
+      formatEntityActionLine(entity, true),
+    ].join("\n");
+
     descriptors.push({
-      name: `${entity.name}_commit`,
+      name: `${entity.name}_act`,
       entity: entity.name,
-      kind: "commit",
-      description: `Execute or stage an action on explicit "${entity.name}" record IDs. Actions: ${actionSummary}.`,
-      inputSchema: commitSchema,
-      jsonSchema: toCleanJsonSchema(commitSchema),
+      kind: "act",
+      description: actDescription,
+      inputSchema: actSchema,
+      jsonSchema: toCleanJsonSchema(actSchema),
     });
   }
 

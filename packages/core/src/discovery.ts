@@ -36,9 +36,10 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
   // Resolve tool descriptors to ensure manifest entities align with public runtime contracts.
   const descriptors = runtime.getToolDescriptors();
   const entitiesWithTools = new Set(descriptors.map((descriptor) => descriptor.entity));
+  const hasGlobalTools = entitiesWithTools.has("*");
 
   for (const entity of runtime.entities.values()) {
-    if (!entitiesWithTools.has(entity.name)) {
+    if (!hasGlobalTools && !entitiesWithTools.has(entity.name)) {
       continue;
     }
 

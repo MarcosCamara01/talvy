@@ -235,6 +235,54 @@ export interface CreateConfirmationInput {
   readonly ttlMs: number;
 }
 
+const SCOPED_REF_PREFIX = "s:";
+
+/** Computes a compact, collision-resistant storage prefix binding a short session ref (`r1`) to one SessionKey. */
+export async function sessionRefScopePrefix(key: SessionKey): Promise<string> {
+  const raw = `${key.tenantId.length}:${key.tenantId}|${key.userId.length}:${key.userId}|${key.sessionId.length}:${key.sessionId}`;
+  const encoded = new TextEncoder().encode(raw);
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", encoded);
+  const bytes = new Uint8Array(digest).subarray(0, 16);
+  let hex = "";
+  for (const byte of bytes) {
+    hex += byte.toString(16).padStart(2, "0");
+  }
+  return `${SCOPED_REF_PREFIX}${hex}:`;
+}
+
+/** Encodes a short session handle (`r1`) into a globally unique DB primary key (<= 45 chars, MySQL VARCHAR(191)-safe). */
+export async function encodeScopedRefId(key: SessionKey, shortRef: string): Promise<string> {
+  return `${await sessionRefScopePrefix(key)}${shortRef}`;
+}
+
+/** Extracts the short public ref handle (`r1`) from a stored ref primary key, preserving legacy `ref_<uuid>` values. */
+export function decodeScopedRefId(storedRefId: string): string {
+  if (!storedRefId.startsWith(SCOPED_REF_PREFIX)) {
+    return storedRefId;
+  }
+  const lastColon = storedRefId.lastIndexOf(":");
+  return lastColon >= SCOPED_REF_PREFIX.length ? storedRefId.slice(lastColon + 1) : storedRefId;
+}
+
+/** Picks the next unused short session ref sequence number (`1`, `2`, ...) from existing stored ref IDs for a session. */
+export function nextShortRefSequence(storedRefIds: readonly string[]): number {
+  let maxNum = 0;
+  for (const stored of storedRefIds) {
+    const publicId = decodeScopedRefId(stored);
+    if (/^r\d+$/.test(publicId)) {
+      const parsed = Number(publicId.slice(1));
+      if (Number.isSafeInteger(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return maxNum + 1;
+}
+
+export function formatShortRef(sequence: number): string {
+  return `r${sequence}`;
+}
+
 /** Implement the three UI state methods with createUiStateMethods, which applies the shared limits. */
 export interface SessionStore extends UiStateMethods {
   getOrCreateSession(key: SessionKey): Promise<SessionRecord>;

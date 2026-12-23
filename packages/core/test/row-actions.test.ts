@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
   createTalvyRuntime,
+  decodeColumnarRows,
   defineAction,
   defineEntity,
   isActionAvailable,
@@ -83,8 +84,8 @@ function createShop(options: {
 
   const readCard = async (ctx: TalvyContext = buyer) => (await runtime.query(ctx, "products")).card;
   const callSelect = async (): Promise<SelectToolResult> => {
-    const output = await runtime.callTool(buyer, "products_select", {});
-    if (!("aggregate" in output)) {
+    const output = await runtime.callTool(buyer, "talvy_query", { entity: "products" });
+    if (!("cols" in output)) {
       throw new Error("Expected a select result");
     }
     return output;
@@ -202,14 +203,17 @@ describe("per-row actions", () => {
 });
 
 describe("per-row actions in the model's context", () => {
-  it("adds the list to preview rows after compactPreview, and explains it in the tool description", async () => {
+  it("adds the list to columnar rows after compactPreview, and explains it in the tool description", async () => {
     const compactPreview = vi.fn((row: Readonly<Row>) => ({ id: row["id"] }));
     const { runtime, callSelect } = createShop({ compactPreview });
-    const { preview } = await callSelect();
-    expect(preview).toEqual([{ id: 1 }, { id: 2, _actions: ["viewDetails"] }]);
+    const result = await callSelect();
+    expect(decodeColumnarRows({ cols: result.cols, rows: result.rows })).toEqual([
+      { id: 1 },
+      { id: 2, _actions: ["viewDetails"] },
+    ]);
     expect(compactPreview.mock.calls.every(([row]) => !("_actions" in row))).toBe(true);
     expect(runtime.getToolDescriptors()[0]?.description).toContain(
-      "A row that lists _actions accepts only those actions.",
+      "_actions lists allowed actions when restricted.",
     );
   });
 
@@ -219,14 +223,15 @@ describe("per-row actions in the model's context", () => {
       optimization: { deduplicate: true },
     });
     await callSelect();
-    expect((await callSelect()).preview).toEqual([
-      { id: 1, _seen: true },
-      { id: 2, _seen: true },
-    ]);
+    const second = await callSelect();
+    expect(second.seenIds).toEqual([1, 2]);
+    expect(second.rows).toEqual([]);
+
     setStock(1, 0);
-    expect((await callSelect()).preview).toEqual([
+    const third = await callSelect();
+    expect(third.seenIds).toEqual([2]);
+    expect(decodeColumnarRows({ cols: third.cols, rows: third.rows })).toEqual([
       { id: 1, _actions: ["viewDetails"] },
-      { id: 2, _seen: true },
     ]);
   });
 

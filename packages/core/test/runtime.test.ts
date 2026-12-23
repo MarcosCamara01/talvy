@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   TalvyError,
   createTalvyRuntime,
+  decodeColumnarRows,
   defineAction,
   defineEntity,
   isTalvyError,
@@ -533,12 +534,19 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
     const { runtime } = createFixture();
     const hintOf = async (call: Promise<unknown>) => (await expectTalvyErrorCode(call, "INVALID_INPUT")).hint;
 
-    expect(await hintOf(runtime.callTool(buyerCtx, "products_select", { categry: "hardware", limit: "ten" }))).toMatch(
-      /^limit: .*expected number.*\. Unknown: categry\. Allowed: .*\bcategory\b.*, orderBy, limit, offset, aggregate\.$/,
-    );
     expect(
-      await hintOf(runtime.callTool(buyerCtx, "products_commit", { ids: [1], action: "add_to_cart", parms: {} })),
-    ).toBe("Unknown: parms. Allowed: ids, action, params.");
+      await hintOf(runtime.callTool(buyerCtx, "talvy_query", { entity: "products", categry: "hardware", limit: "ten" })),
+    ).toMatch(/^limit: .*expected number.*\. Unknown: categry\. Allowed: .*\bwhere\b.*\borderBy, limit, offset, aggregate\b/);
+    expect(
+      await hintOf(
+        runtime.callTool(buyerCtx, "talvy_act", {
+          entity: "products",
+          ids: [1],
+          action: "add_to_cart",
+          parms: {},
+        }),
+      ),
+    ).toBe("Unknown: parms. Allowed: entity, action, ids, ref, where, expect, params.");
     expect(
       await hintOf(runtime.executeAction(buyerCtx, "products", "add_to_cart", { ids: [1], params: { qty: 2 } })),
     ).toBe("Unknown: qty. Allowed: quantity.");
@@ -550,30 +558,26 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
     ).toBe("Unknown: loud. Allowed: none.");
   });
 
-  it("exposes deterministic tool descriptors and dispatches select, apply_selection, and commit as agent", async () => {
+  it("exposes deterministic compact tool descriptors and dispatches query and act as agent", async () => {
     const { runtime, checkoutExecuteSpy } = createFixture();
 
     const descriptorsA = runtime.getToolDescriptors();
     const descriptorsB = runtime.getToolDescriptors();
     expect(descriptorsA).toBe(descriptorsB);
-    expect(descriptorsA.map((d) => d.name)).toEqual([
-      "products_select",
-      "products_apply_selection",
-      "products_commit",
-      "warehouses_select",
-      "warehouses_apply_selection",
-      "warehouses_commit",
-    ]);
+    expect(descriptorsA.map((d) => d.name)).toEqual(["talvy_query", "talvy_act"]);
 
-    const selectOut = await runtime.callTool(buyerCtx, "products_select", {
-      category: "hardware",
+    const selectOut = await runtime.callTool(buyerCtx, "talvy_query", {
+      entity: "products",
+      where: { category: "hardware" },
     });
     expect("_talvyCard" in selectOut).toBe(true);
     if (!("ref" in selectOut) || selectOut.ref === undefined) {
       throw new Error("Expected select tool result with ref");
     }
+    expect(selectOut.ref).toBe("r1");
 
-    const applyOut = await runtime.callTool(buyerCtx, "products_apply_selection", {
+    const applyOut = await runtime.callTool(buyerCtx, "talvy_act", {
+      entity: "products",
       ref: selectOut.ref,
       action: "add_to_cart",
       params: { quantity: 1 },
@@ -582,16 +586,17 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
     const verifiedAdd = verifyTurnReceipts({
       calls: [
         {
-          toolName: "products_apply_selection",
-          args: { ref: selectOut.ref, action: "add_to_cart", params: { quantity: 1 } },
+          toolName: "talvy_act",
+          args: { entity: "products", ref: selectOut.ref, action: "add_to_cart", params: { quantity: 1 } },
           result: applyOut,
         },
       ],
-      expectedTools: ["products_apply_selection", "products_commit"],
+      expectedTools: ["talvy_act"],
     });
     expect(verifiedAdd.kind).toBe("confirmed");
 
-    const commitOut = await runtime.callTool(buyerCtx, "products_commit", {
+    const commitOut = await runtime.callTool(buyerCtx, "talvy_act", {
+      entity: "products",
       ids: [1],
       action: "checkout",
     });
@@ -601,12 +606,12 @@ describe("createTalvyRuntime tool dispatch and deterministic descriptors", () =>
     const verifiedStage = verifyTurnReceipts({
       calls: [
         {
-          toolName: "products_commit",
-          args: { ids: [1], action: "checkout" },
+          toolName: "talvy_act",
+          args: { entity: "products", ids: [1], action: "checkout" },
           result: commitOut,
         },
       ],
-      expectedTools: ["products_commit"],
+      expectedTools: ["talvy_act"],
     });
     expect(verifiedStage.kind).toBe("awaiting_human_confirmation");
   });
@@ -771,25 +776,24 @@ describe("createTalvyRuntime lazy relations, expand(), and security", () => {
     return { runtime, store, expandSpy };
   }
 
-  it("advertises expandable relations on select and expands via ref and ids with strict child stripping", async () => {
+  it("advertises lazy relations in catalog and expands via ref and ids with strict child stripping", async () => {
     const { runtime, expandSpy } = createLazyFixture();
 
     expect(runtime.getToolDescriptors().map((d) => d.name)).toEqual([
-      "catalog_select",
-      "catalog_expand",
-      "catalog_apply_selection",
-      "catalog_commit",
+      "talvy_query",
+      "talvy_act",
     ]);
+    expect(runtime.getToolDescriptors()[0]?.description).toContain("reviews(id,rating,comment)");
 
-    const selectOut = await runtime.callTool(buyerCtx, "catalog_select", {});
-    expect("expandable" in selectOut && selectOut.expandable).toEqual(["supplier", "reviews"]);
+    const selectOut = await runtime.callTool(buyerCtx, "talvy_query", { entity: "catalog" });
     if (!("ref" in selectOut) || selectOut.ref === undefined) {
       throw new Error("Expected ref on select output");
     }
 
-    const expandOut = await runtime.callTool(buyerCtx, "catalog_expand", {
+    const expandOut = await runtime.callTool(buyerCtx, "talvy_query", {
+      entity: "catalog",
       ref: selectOut.ref,
-      relations: ["supplier", "reviews"],
+      include: ["supplier", "reviews"],
     });
     expect("items" in expandOut).toBe(true);
     if (!("items" in expandOut)) {
@@ -990,9 +994,9 @@ describe("createTalvyRuntime epoch-scoped deduplication and response budgeting",
       optimization: { deduplicate: true },
     });
 
-    // First select: full preview rows returned.
-    const first = await runtimeA.callTool(buyerCtx, "products_select", {});
-    expect("preview" in first && first.preview).toEqual(dbRows);
+    // First select: full columnar rows returned.
+    const first = await runtimeA.callTool(buyerCtx, "talvy_query", { entity: "products" });
+    expect("cols" in first && decodeColumnarRows({ cols: first.cols, rows: first.rows })).toEqual(dbRows);
 
     // Second select on a brand-new runtime instance backed by the same SessionStore (proves zero in-RAM state).
     const runtimeB = createTalvyRuntime({
@@ -1002,15 +1006,15 @@ describe("createTalvyRuntime epoch-scoped deduplication and response budgeting",
       optimization: { deduplicate: true },
     });
 
-    // Change row 2 price in DB without a Talvy mutation: row 1 should dedup, row 2 should send full updated row.
+    // Change row 2 price in DB without a Talvy mutation: row 1 should dedup into seenIds, row 2 should send full updated row.
     const secondRow = dbRows[1];
     if (secondRow !== undefined) {
       secondRow.price = 99;
     }
 
-    const second = await runtimeB.callTool(buyerCtx, "products_select", {});
-    expect("preview" in second && second.preview).toEqual([
-      { id: 1, _seen: true },
+    const second = await runtimeB.callTool(buyerCtx, "talvy_query", { entity: "products" });
+    expect("seenIds" in second && second.seenIds).toEqual([1]);
+    expect("cols" in second && decodeColumnarRows({ cols: second.cols, rows: second.rows })).toEqual([
       { id: 2, name: "Ergonomic Mouse", category: "hardware", price: 99, stock: 10 },
     ]);
     if ("_talvyCard" in second && second._talvyCard !== undefined) {
@@ -1020,16 +1024,18 @@ describe("createTalvyRuntime epoch-scoped deduplication and response budgeting",
 
     // Mutating a different entity ("notes") must NOT clear "products" seen rows.
     await runtimeB.executeAction(buyerCtx, "notes", "bump", { ids: [1] });
-    const afterOtherMutation = await runtimeB.callTool(buyerCtx, "products_select", {});
-    expect("preview" in afterOtherMutation && afterOtherMutation.preview).toEqual([
-      { id: 1, _seen: true },
-      { id: 2, _seen: true },
-    ]);
+    const afterOtherMutation = await runtimeB.callTool(buyerCtx, "talvy_query", { entity: "products" });
+    expect("seenIds" in afterOtherMutation && afterOtherMutation.seenIds).toEqual([1, 2]);
+    expect("rows" in afterOtherMutation && afterOtherMutation.rows).toEqual([]);
 
     // Mutating "products" MUST reset deduplication for "products".
     await runtimeB.executeAction(buyerCtx, "products", "restock", { ids: [1] });
-    const afterOwnMutation = await runtimeB.callTool(buyerCtx, "products_select", {});
-    expect("preview" in afterOwnMutation && afterOwnMutation.preview).toEqual(dbRows);
+    const afterOwnMutation = await runtimeB.callTool(buyerCtx, "talvy_query", { entity: "products" });
+    expect("seenIds" in afterOwnMutation ? afterOwnMutation.seenIds : undefined).toBeUndefined();
+    expect(
+      "cols" in afterOwnMutation &&
+        decodeColumnarRows({ cols: afterOwnMutation.cols, rows: afterOwnMutation.rows }),
+    ).toEqual(dbRows);
 
     // Record a turn and compact into a new epoch; deduplication MUST reset across epochs.
     await runtimeB.ledger.recordTurn({
@@ -1045,7 +1051,10 @@ describe("createTalvyRuntime epoch-scoped deduplication and response budgeting",
     expect(built.compacted).toBe(true);
     expect(built.epoch).toBe(1);
 
-    const afterCompaction = await runtimeB.callTool(buyerCtx, "products_select", {});
-    expect("preview" in afterCompaction && afterCompaction.preview).toEqual(dbRows);
+    const afterCompaction = await runtimeB.callTool(buyerCtx, "talvy_query", { entity: "products" });
+    expect(
+      "cols" in afterCompaction &&
+        decodeColumnarRows({ cols: afterCompaction.cols, rows: afterCompaction.rows }),
+    ).toEqual(dbRows);
   });
 });

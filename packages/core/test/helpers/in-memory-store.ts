@@ -19,6 +19,7 @@ import {
 interface SessionBucket {
   session: SessionRecord;
   refs: Map<string, SelectionRefRecord>;
+  refSeq: number;
   ledger: LedgerEntryRecord[];
   uiEvents: UiEventRecord[];
   confirmations: Map<string, PendingConfirmationRecord>;
@@ -69,6 +70,7 @@ export function createInMemoryTestStore(
         updatedAt: now(),
       },
       refs: new Map(),
+      refSeq: 0,
       ledger: [],
       uiEvents: [],
       confirmations: new Map(),
@@ -116,8 +118,9 @@ export function createInMemoryTestStore(
 
     async saveRef(key, input: SaveRefInput) {
       const bucket = getOrCreateBucket(key);
+      bucket.refSeq += 1;
       const record: SelectionRefRecord = {
-        refId: nextId("ref"),
+        refId: `r${bucket.refSeq}`,
         entity: input.entity,
         ids: [...input.ids],
         query: { ...input.query },

@@ -1,4 +1,5 @@
 import {
+  TalvyError,
   omitCard,
   toPublicError,
   type TalvyContext,
@@ -34,7 +35,11 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   const tools: TalvyAiToolSet = {};
 
   for (const descriptor of runtime.getToolDescriptors()) {
-    if (allowedEntities !== undefined && !allowedEntities.has(descriptor.entity)) {
+    if (
+      allowedEntities !== undefined &&
+      descriptor.entity !== "*" &&
+      !allowedEntities.has(descriptor.entity)
+    ) {
       continue;
     }
 
@@ -47,6 +52,39 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       }),
       execute: async (args): Promise<TalvyAiToolOutput> => {
         try {
+          if (allowedEntities !== undefined && descriptor.entity === "*") {
+            const requestedEntity = typeof args["entity"] === "string" ? args["entity"] : undefined;
+            if (requestedEntity !== undefined && !allowedEntities.has(requestedEntity)) {
+              throw new TalvyError(
+                "FORBIDDEN",
+                `Entity "${requestedEntity}" is not enabled for this tool set`,
+              );
+            }
+            if (Array.isArray(args["batch"])) {
+              for (const item of args["batch"]) {
+                const subEntity =
+                  typeof item === "object" && item !== null && "entity" in item && typeof item.entity === "string"
+                    ? item.entity
+                    : undefined;
+                if (subEntity !== undefined && !allowedEntities.has(subEntity)) {
+                  throw new TalvyError(
+                    "FORBIDDEN",
+                    `Entity "${subEntity}" is not enabled for this tool set`,
+                  );
+                }
+              }
+            }
+            if (Array.isArray(args["entities"])) {
+              for (const item of args["entities"]) {
+                if (typeof item === "string" && !allowedEntities.has(item)) {
+                  throw new TalvyError(
+                    "FORBIDDEN",
+                    `Entity "${item}" is not enabled for this tool set`,
+                  );
+                }
+              }
+            }
+          }
           return await runtime.callTool(ctx, descriptor.name, args);
         } catch (error) {
           return { isError: true, ...toPublicError(error).toPublicJson() };

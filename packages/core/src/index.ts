@@ -1,6 +1,7 @@
 export * from "./arguments.js";
 export * from "./budget.js";
 export * from "./card.js";
+export * from "./columnar.js";
 export * from "./confirmation.js";
 export * from "./discovery-schema.js";
 export * from "./discovery.js";

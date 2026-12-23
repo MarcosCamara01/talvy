@@ -124,7 +124,7 @@ describe("TalvyError actionable hints", () => {
       expect(isTalvyError(error)).toBe(true);
       if (isTalvyError(error)) {
         expect(error.code).toBe("STALE_REF");
-        expect(error.hint).toContain("items_select");
+        expect(error.hint).toContain('Query "items" again');
       }
     }
 

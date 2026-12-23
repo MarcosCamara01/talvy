@@ -1,13 +1,18 @@
 import { omitCard } from "./card.js";
 import { TalvyError } from "./errors.js";
 import { canonicalizeJson } from "./json.js";
-import type { ExpandToolResult, SelectToolResult } from "./runtime.js";
+import type {
+  BatchSelectItem,
+  BatchSelectToolResult,
+  ExpandToolResult,
+  SelectToolResult,
+} from "./runtime.js";
 import type { EntityId } from "./types.js";
 
 const MAX_STRING_CLIP_CHARS = 120;
 const MAX_CLIP_DEPTH = 6;
 const SELECT_TRUNCATION_HINT =
-  "Use narrower filters or smaller limit to inspect remaining records.";
+  "Use narrower filters, fields projection, or smaller limit to inspect remaining records.";
 const EXPAND_TRUNCATION_HINT =
   "Request fewer parent IDs, fewer relations, or a smaller limitPerParent to inspect remaining records.";
 
@@ -31,10 +36,19 @@ export interface TruncationInfo {
 
 export interface BudgetSelectOutputInput {
   readonly output: SelectToolResult;
+  readonly rowIds?: readonly EntityId[];
+  /** Applied page offset (including `0`) when the entity adapter supports pagination. */
+  readonly paginationOffset?: number;
   readonly maxResponseTokens?: number;
   readonly estimateTokens?: TokenEstimator;
   readonly seenRowFingerprints?: ReadonlyMap<string, string>;
   readonly rowFingerprints?: ReadonlyMap<string, string>;
+}
+
+export interface BudgetBatchOutputInput {
+  readonly output: BatchSelectToolResult;
+  readonly maxResponseTokens?: number;
+  readonly estimateTokens?: TokenEstimator;
 }
 
 export interface BudgetExpandOutputInput {
@@ -95,31 +109,18 @@ function clipRecordStrings(
   return clipped;
 }
 
+function clipColumnarRows(
+  rows: readonly (readonly unknown[])[],
+  maxChars: number,
+): readonly (readonly unknown[])[] {
+  return rows.map((tuple) => tuple.map((cell) => clipUnknownStrings(cell, maxChars, 1)));
+}
+
 function estimateOutputTokens(
-  output: SelectToolResult | ExpandToolResult,
+  output: SelectToolResult | BatchSelectItem | ExpandToolResult | BatchSelectToolResult,
   estimateTokens: TokenEstimator,
 ): number {
   return estimateTokens(JSON.stringify(omitCard(output)));
-}
-
-function resolvePreviewRowId(
-  row: Readonly<Record<string, unknown>>,
-  index: number,
-  ids: readonly EntityId[],
-  rowFingerprints: ReadonlyMap<string, string>,
-): EntityId | undefined {
-  const rawId = Object.prototype.hasOwnProperty.call(row, "id") ? row["id"] : undefined;
-  if (
-    (typeof rawId === "string" || typeof rawId === "number") &&
-    rowFingerprints.has(String(rawId))
-  ) {
-    return rawId;
-  }
-  const positionalId = ids[index];
-  if (positionalId !== undefined && rowFingerprints.has(String(positionalId))) {
-    return positionalId;
-  }
-  return undefined;
 }
 
 /** Points at the first hidden record. With nothing shown, that offset would repeat the same truncated page. */
@@ -129,44 +130,59 @@ function selectTruncationHint(offset: number | undefined, shownIds: number): str
     : `Repeat the query with offset ${offset + shownIds} to get the remaining records.`;
 }
 
-export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolResult {
+function budgetSelectShape<T extends BatchSelectItem>(input: {
+  readonly output: T;
+  readonly rowIds?: readonly EntityId[];
+  readonly paginationOffset?: number;
+  readonly maxResponseTokens?: number;
+  readonly estimateTokens?: TokenEstimator;
+  readonly seenRowFingerprints?: ReadonlyMap<string, string>;
+  readonly rowFingerprints?: ReadonlyMap<string, string>;
+}): T {
   const maxResponseTokens =
     input.maxResponseTokens !== undefined
       ? assertPositiveInt(input.maxResponseTokens, "maxResponseTokens")
       : undefined;
   const estimateTokens = input.estimateTokens ?? defaultEstimateTokens;
 
-  let current: SelectToolResult = input.output;
+  let current: T = input.output;
+  const allRowIds = input.rowIds ?? current.ids;
 
   if (
     input.seenRowFingerprints !== undefined &&
     input.rowFingerprints !== undefined &&
-    current.preview !== undefined &&
-    current.preview.length > 0
+    allRowIds !== undefined &&
+    current.rows.length > 0
   ) {
     const seenMap = input.seenRowFingerprints;
     const currentMap = input.rowFingerprints;
-    let changed = false;
+    const keptRows: (readonly unknown[])[] = [];
+    const seenIds: EntityId[] = [];
 
-    const dedupedPreview = current.preview.map((row, index) => {
-      const resolvedId = resolvePreviewRowId(row, index, current.ids, currentMap);
-      if (resolvedId === undefined) {
-        return row;
+    for (let i = 0; i < current.rows.length; i += 1) {
+      const tuple = current.rows[i];
+      if (tuple === undefined) {
+        continue;
       }
-      const idKey = String(resolvedId);
-      const currentFp = currentMap.get(idKey);
-      const seenFp = seenMap.get(idKey);
-      if (currentFp !== undefined && seenFp !== undefined && currentFp === seenFp) {
-        changed = true;
-        return { id: resolvedId, _seen: true };
+      const id = allRowIds[i];
+      if (id !== undefined) {
+        const idKey = String(id);
+        const currentFp = currentMap.get(idKey);
+        const seenFp = seenMap.get(idKey);
+        if (currentFp !== undefined && seenFp !== undefined && currentFp === seenFp) {
+          seenIds.push(id);
+          continue;
+        }
       }
-      return row;
-    });
+      keptRows.push(tuple);
+    }
 
-    if (changed) {
+    if (seenIds.length > 0) {
       current = {
         ...current,
-        preview: dedupedPreview,
+        cols: keptRows.length === 0 ? [] : current.cols,
+        rows: keptRows,
+        seenIds,
       };
     }
   }
@@ -179,67 +195,157 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
     return current;
   }
 
-  if (current.preview !== undefined && current.preview.length > 0) {
-    const clippedPreview = current.preview.map((row) =>
-      clipRecordStrings(row, MAX_STRING_CLIP_CHARS),
-    );
+  const totalRows = current.rows.length;
+  if (totalRows > 0) {
+    const clippedRows = clipColumnarRows(current.rows, MAX_STRING_CLIP_CHARS);
     current = {
       ...current,
-      preview: clippedPreview,
+      rows: clippedRows,
     };
 
     if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
       return current;
     }
 
-    for (let keep = clippedPreview.length - 1; keep >= 0; keep -= 1) {
-      const candidate: SelectToolResult = {
-        ...current,
-        preview: clippedPreview.slice(0, keep),
-      };
+    const effectiveOffset = input.paginationOffset ?? current.offset;
+    const truncateRowsTo = (keep: number): T => ({
+      ...current,
+      cols: keep === 0 ? [] : current.cols,
+      rows: clippedRows.slice(0, keep),
+      truncated: {
+        shownIds: keep,
+        totalIds: totalRows,
+        hint: selectTruncationHint(effectiveOffset, keep),
+      },
+    });
+
+    let low = 0;
+    let high = totalRows - 1;
+    let best: T | undefined;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = truncateRowsTo(mid);
       if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
-        return candidate;
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
       }
     }
 
-    const { preview: _droppedPreview, ...withoutPreview } = current;
-    current = withoutPreview;
+    if (best !== undefined) {
+      return best;
+    }
+
+    current = truncateRowsTo(0);
     if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
       return current;
     }
   }
 
-  const totalIds = current.ids.length;
-  if (totalIds === 0) {
+  if (current.ids !== undefined && current.ids.length > 0) {
+    const totalIds = current.ids.length;
+    const effectiveOffset = input.paginationOffset ?? current.offset;
+    const truncateIdsTo = (shownIds: number): T => ({
+      ...current,
+      ids: current.ids?.slice(0, shownIds) ?? [],
+      truncated: {
+        shownIds,
+        totalIds,
+        hint: selectTruncationHint(effectiveOffset, shownIds),
+      },
+    });
+
+    let low = 0;
+    let high = totalIds - 1;
+    let best: T | undefined;
+
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2);
+      const candidate = truncateIdsTo(mid);
+      if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
+        best = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+
+    return best ?? truncateIdsTo(0);
+  }
+
+  return current;
+}
+
+export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolResult {
+  return budgetSelectShape({
+    ...input,
+    rowIds: input.rowIds ?? input.output.ids ?? input.output._talvyCard.ids,
+  });
+}
+
+export function budgetBatchOutput(input: BudgetBatchOutputInput): BatchSelectToolResult {
+  const maxResponseTokens =
+    input.maxResponseTokens !== undefined
+      ? assertPositiveInt(input.maxResponseTokens, "maxResponseTokens")
+      : undefined;
+  const estimateTokens = input.estimateTokens ?? defaultEstimateTokens;
+
+  let current = input.output;
+  if (maxResponseTokens === undefined) {
     return current;
   }
 
-  const truncateTo = (shownIds: number): SelectToolResult => ({
+  if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
+    return current;
+  }
+
+  const perItemBudget = Math.max(
+    1,
+    Math.floor(maxResponseTokens / Math.max(1, current.results.length)),
+  );
+  const budgetedResults = current.results.map((item) =>
+    budgetSelectShape({
+      output: item,
+      maxResponseTokens: perItemBudget,
+      estimateTokens,
+    }),
+  );
+  current = {
     ...current,
-    ids: current.ids.slice(0, shownIds),
-    truncated: {
-      shownIds,
-      totalIds,
-      hint: selectTruncationHint(current.offset, shownIds),
-    },
-  });
+    results: budgetedResults,
+  };
 
-  let low = 0;
-  let high = totalIds - 1;
-  let best: SelectToolResult | undefined;
+  if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
+    return current;
+  }
 
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    const candidate = truncateTo(mid);
+  // If still over budget (e.g. many sub-queries), progressively trim remaining rows from the end.
+  const trimmed = [...budgetedResults];
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    const entry = trimmed[i];
+    if (entry === undefined || entry.rows.length === 0) {
+      continue;
+    }
+    const totalIds = entry.truncated?.totalIds ?? entry.rows.length;
+    trimmed[i] = {
+      ...entry,
+      cols: [],
+      rows: [],
+      truncated: {
+        shownIds: 0,
+        totalIds,
+        hint: SELECT_TRUNCATION_HINT,
+      },
+    };
+    const candidate: BatchSelectToolResult = { ...current, results: trimmed };
     if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
-      best = candidate;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
+      return candidate;
     }
   }
 
-  return best ?? truncateTo(0);
+  return { ...current, results: trimmed };
 }
 
 export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolResult {

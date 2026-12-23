@@ -693,13 +693,15 @@ describe("end-to-end benchmark (real Playwright browser + real Talvy MCP HTTP)",
             }
 
             const selected = selectToolResultSchema.parse(
-              await callTool("orders_select", {
-                id: 102,
+              await callTool("talvy_query", {
+                entity: "orders",
+                where: { id: 102 },
               }),
             );
             expect(selected.count).toBe(1);
 
-            await callTool("orders_apply_selection", {
+            await callTool("talvy_act", {
+              entity: "orders",
               ref: selected.ref,
               action: "update_status",
               params: {

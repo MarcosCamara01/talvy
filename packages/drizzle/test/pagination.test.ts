@@ -92,8 +92,8 @@ describe.each(DIALECTS)("offset pagination on $dialect", ({ open }) => {
   it("reads the page back from the persisted ledger", async () => {
     const ctx = { ...acme, sessionId: "ledger-session" };
     const runtime = createTalvyRuntime({ entities: [engine.items()], store: engine.store });
-    await runtime.callTool(ctx, "items_select", { limit: 5 });
-    await runtime.callTool(ctx, "items_select", { limit: 5, offset: 5 });
+    await runtime.callTool(ctx, "talvy_query", { entity: "items", limit: 5 });
+    await runtime.callTool(ctx, "talvy_query", { entity: "items", limit: 5, offset: 5 });
 
     const { recentSelections } = await runtime.ledger.getSnapshot(ctx);
     expect(recentSelections.map(({ offset, totalCount }) => ({ offset, totalCount }))).toEqual([

@@ -637,7 +637,7 @@ describe("the approvals page that talvy init writes", () => {
           jsonrpc: "2.0",
           id: 1,
           method: "tools/call",
-          params: { name: "products_commit", arguments: { action: "remove", ids: [1] } },
+          params: { name: "talvy_act", arguments: { entity: "products", action: "remove", ids: [1] } },
         }),
       }),
     );

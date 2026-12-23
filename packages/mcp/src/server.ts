@@ -108,13 +108,22 @@ function describeEffects<TCtx extends TalvyContext>(
   { entity, kind }: TalvyToolDescriptor,
 ): ToolAnnotations {
   switch (kind) {
+    case "query":
+    case "describe":
     case "select":
     case "expand":
       return { readOnlyHint: true, openWorldHint: false };
+    case "act":
     case "commit":
     case "apply_selection": {
-      const actions = Object.values(runtime.getEntity(entity)?.actions ?? {});
-      return { readOnlyHint: false, destructiveHint: actions.some((action) => action.risk === "irreversible") };
+      const entitiesToCheck =
+        entity === "*"
+          ? [...runtime.entities.values()]
+          : [runtime.getEntity(entity)].filter((e): e is NonNullable<typeof e> => e !== undefined);
+      const destructiveHint = entitiesToCheck.some((e) =>
+        Object.values(e.actions).some((action) => action.risk === "irreversible"),
+      );
+      return { readOnlyHint: false, destructiveHint };
     }
     default: {
       const _exhaustive: never = kind;
@@ -180,12 +189,10 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
   }
 
   for (const descriptor of config.runtime.getToolDescriptors()) {
-    const resourceUri = entityResourceUri(descriptor.entity);
-    const toolMeta: Record<string, unknown> = {
-      ui: {
-        resourceUri,
-      },
-    };
+    const isEntityScoped = descriptor.entity !== "*";
+    const staticToolMeta: Record<string, unknown> = isEntityScoped
+      ? { ui: { resourceUri: entityResourceUri(descriptor.entity) } }
+      : {};
 
     server.registerTool(
       descriptor.name,
@@ -194,7 +201,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
         // The schema itself, not its shape. From a shape the SDK builds a schema that silently drops unknown arguments.
         inputSchema: descriptor.inputSchema,
         annotations: describeEffects(config.runtime, descriptor),
-        _meta: toolMeta,
+        ...(isEntityScoped ? { _meta: staticToolMeta } : {}),
       },
       async (args): Promise<CallToolResult> => {
         try {
@@ -204,11 +211,17 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             descriptor.name,
             args,
           );
+          const includeUiCard = shouldIncludeUiCard(ctx);
+          const card = includeUiCard ? extractCard(result) : undefined;
+          const callMeta: Record<string, unknown> =
+            includeUiCard && !isEntityScoped && card !== undefined
+              ? { ui: { resourceUri: entityResourceUri(card.entity) } }
+              : staticToolMeta;
           return toToolResult(
             result,
             config.approvalUrl,
-            shouldIncludeUiCard(ctx),
-            toolMeta,
+            includeUiCard,
+            callMeta,
           );
         } catch (error) {
           return toToolErrorResult(error);

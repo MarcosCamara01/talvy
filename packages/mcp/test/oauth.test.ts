@@ -114,7 +114,7 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
     await signedOut.finishAuth("anas-code");
     const chat = createChat();
     await chat.connect(open());
-    expect((await chat.listTools()).tools.map((tool) => tool.name)).toContain("products_select");
+    expect((await chat.listTools()).tools.map((tool) => tool.name)).toContain("talvy_query");
     await chat.close();
   });
 
@@ -152,12 +152,35 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
     const reversible = { readOnlyHint: false, destructiveHint: false };
     const irreversible = { readOnlyHint: false, destructiveHint: true };
     expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]))).toEqual({
+      talvy_query: reads,
+      talvy_act: irreversible,
+    });
+
+    const entityRuntime = createTalvyRuntime({
+      entities: [createProducts("drafts", ["reversible"]), createProducts("products", ["reversible", "irreversible"])],
+      store: createDrizzleSessionStore(db),
+      toolMode: "entity",
+    });
+    const entityHandler = createTalvyMcpHttpHandler({
+      name: "shop-entity",
+      version: "1.0.0",
+      runtime: entityRuntime,
+      getContext: () => ana,
+      resourceMetadataUrl: METADATA_URL,
+    });
+    const entityChat = new Client({ name: "chat", version: "1.0.0" });
+    await entityChat.connect(
+      new StreamableHTTPClientTransport(new URL(MCP_URL), {
+        fetch: (input, init) => entityHandler(new Request(input, init)),
+      }),
+    );
+    const { tools: entityTools } = await entityChat.listTools();
+    await entityChat.close();
+    expect(Object.fromEntries(entityTools.map((tool) => [tool.name, tool.annotations]))).toEqual({
       drafts_select: reads,
-      drafts_commit: reversible,
-      drafts_apply_selection: reversible,
+      drafts_act: reversible,
       products_select: reads,
-      products_commit: irreversible,
-      products_apply_selection: irreversible,
+      products_act: irreversible,
     });
   });
 });

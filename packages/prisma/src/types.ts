@@ -96,6 +96,7 @@ export interface PrismaSessionModelDelegate {
 export interface PrismaRefModelDelegate {
   create(args: never): PromiseLike<unknown>;
   findFirst(args?: never): PromiseLike<unknown>;
+  findMany(args?: never): PromiseLike<unknown>;
   updateMany(args: never): PromiseLike<unknown>;
 }
 

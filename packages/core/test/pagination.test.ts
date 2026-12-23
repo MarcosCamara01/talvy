@@ -64,11 +64,16 @@ function createNotesRuntime(options: { adapter?: NoteAdapter; optimization?: Opt
 }
 
 async function selectNotes(runtime: TalvyRuntime, args: Record<string, unknown>): Promise<SelectToolResult> {
-  const output = await runtime.callTool(ctx, "notes_select", args);
-  if (!("aggregate" in output)) {
+  const output = await runtime.callTool(ctx, "talvy_query", { entity: "notes", ...args });
+  if (!("cols" in output)) {
     throw new Error("Expected a select result");
   }
   return output;
+}
+
+function rowIds(page: SelectToolResult): readonly unknown[] {
+  const idIndex = page.cols.indexOf("id");
+  return page.rows.map((row) => row[idIndex]);
 }
 
 describe("resolvePage", () => {
@@ -116,20 +121,22 @@ describe("paged selects through the runtime", () => {
     const runtime = createNotesRuntime();
     const visited: unknown[] = [];
     let page = await selectNotes(runtime, { limit: 25 });
-    visited.push(...page.ids);
+    visited.push(...rowIds(page));
     while (page.hasMore === true) {
       page = await selectNotes(runtime, { limit: 25, offset: (page.offset ?? 0) + page.count });
-      visited.push(...page.ids);
+      visited.push(...rowIds(page));
     }
     expect(visited).toEqual(ALL_IDS);
-    expect(page).toMatchObject({ offset: 50, count: 7, total: 7, totalCount: 57, hasMore: false });
+    expect(page).toMatchObject({ offset: 50, count: 7, totalCount: 57 });
+    expect(page.hasMore).toBeUndefined();
+    expect(page._talvyCard).toMatchObject({ offset: 50, count: 7, total: 7, totalCount: 57, hasMore: false });
   });
 
   it("reports the page on the card, the tool result, the ledger and the UI event", async () => {
     const runtime = createNotesRuntime();
 
     const first = await selectNotes(runtime, { limit: 10 });
-    expect(first).toMatchObject({ offset: 0, totalCount: 57, hasMore: true });
+    expect(first).toMatchObject({ totalCount: 57, hasMore: true });
     expect(first._talvyCard).toMatchObject({ offset: 0, totalCount: 57, hasMore: true });
     expect(first._talvyCard.query).not.toHaveProperty("offset");
 
@@ -171,7 +178,9 @@ describe("paged selects through the runtime", () => {
       },
     });
     expect(await selectNotes(runtime, { limit: 10, offset: 40 })).toMatchObject({ hasMore: true });
-    expect(await selectNotes(runtime, { limit: 10, offset: 47 })).toMatchObject({ hasMore: false });
+    const last = await selectNotes(runtime, { limit: 10, offset: 47 });
+    expect(last.hasMore).toBeUndefined();
+    expect(last._talvyCard.hasMore).toBe(false);
   });
 });
 
@@ -183,7 +192,7 @@ describe("paged selects with response optimization", () => {
     let page = await selectNotes(runtime, { limit: 57 });
 
     for (;;) {
-      visited.push(...page.ids);
+      visited.push(...rowIds(page));
       let offset = page.offset ?? 0;
       if (page.truncated !== undefined) {
         truncatedPages += 1;
@@ -207,18 +216,28 @@ describe("paged selects with response optimization", () => {
     expect(page.truncated).toEqual({
       shownIds: 0,
       totalIds: 30,
-      hint: "Use narrower filters or smaller limit to inspect remaining records.",
+      hint: "Use narrower filters, fields projection, or smaller limit to inspect remaining records.",
     });
   });
 
   it("marks only rows the model already saw, whichever page they came from", async () => {
     const runtime = createNotesRuntime({ optimization: { deduplicate: true } });
-    const isSeen = (page: SelectToolResult) => page.preview?.map((row) => row["_seen"] === true);
 
-    expect(isSeen(await selectNotes(runtime, { limit: 3 }))).toEqual([false, false, false]);
-    expect(isSeen(await selectNotes(runtime, { limit: 3, offset: 3 }))).toEqual([false, false, false]);
-    expect(isSeen(await selectNotes(runtime, { limit: 3, offset: 2 }))).toEqual([true, true, true]);
-    expect(isSeen(await selectNotes(runtime, { limit: 3, offset: 5 }))).toEqual([true, false, false]);
+    const page1 = await selectNotes(runtime, { limit: 3 });
+    expect(page1.seenIds).toBeUndefined();
+    expect(rowIds(page1)).toEqual([1, 2, 3]);
+
+    const page2 = await selectNotes(runtime, { limit: 3, offset: 3 });
+    expect(page2.seenIds).toBeUndefined();
+    expect(rowIds(page2)).toEqual([4, 5, 6]);
+
+    const overlapAll = await selectNotes(runtime, { limit: 3, offset: 2 });
+    expect(overlapAll.seenIds).toEqual([3, 4, 5]);
+    expect(overlapAll.rows).toEqual([]);
+
+    const overlapOne = await selectNotes(runtime, { limit: 3, offset: 5 });
+    expect(overlapOne.seenIds).toEqual([6]);
+    expect(rowIds(overlapOne)).toEqual([7, 8]);
   });
 });
 
@@ -246,7 +265,7 @@ describe("offset input", () => {
     expect(select?.jsonSchema).toMatchObject({
       properties: { offset: { type: "integer", minimum: 0, maximum: 10_000 } },
     });
-    expect(select?.description).toContain("Page with offset while hasMore is true.");
+    expect(select?.description).toContain("Page with offset if hasMore.");
   });
 
   it("rejects an entity whose own filter would shadow it", () => {

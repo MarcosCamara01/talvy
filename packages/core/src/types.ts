@@ -143,6 +143,16 @@ export const cardDescriptorSchema = z.strictObject({
   pendingConfirmation: pendingConfirmationViewSchema.exactOptional(),
 });
 
+export interface ColumnarTable {
+  readonly cols: readonly string[];
+  readonly rows: readonly (readonly unknown[])[];
+}
+
+export const columnarTableSchema = z.strictObject({
+  cols: z.array(z.string()),
+  rows: z.array(z.array(z.unknown())),
+});
+
 export type ActionExecutionResult =
   | {
       readonly status: "executed";
@@ -166,6 +176,22 @@ export type ActionExecutionResult =
       readonly done: false;
       readonly reason: string;
       readonly total: number | null;
+    }
+  | {
+      readonly status: "no_match";
+      readonly done: false;
+      readonly entity: string;
+      readonly action: string;
+      readonly reason: string;
+    }
+  | {
+      readonly status: "ambiguous_match";
+      readonly done: false;
+      readonly entity: string;
+      readonly action: string;
+      readonly matchCount: number;
+      readonly reason: string;
+      readonly candidates: ColumnarTable;
     };
 
 export const actionExecutionResultSchema = z.discriminatedUnion("status", [
@@ -191,6 +217,22 @@ export const actionExecutionResultSchema = z.discriminatedUnion("status", [
     done: z.literal(false),
     reason: z.string().min(1),
     total: z.number().nullable(),
+  }),
+  z.strictObject({
+    status: z.literal("no_match"),
+    done: z.literal(false),
+    entity: z.string().min(1),
+    action: z.string().min(1),
+    reason: z.string().min(1),
+  }),
+  z.strictObject({
+    status: z.literal("ambiguous_match"),
+    done: z.literal(false),
+    entity: z.string().min(1),
+    action: z.string().min(1),
+    matchCount: z.number().int().min(2),
+    reason: z.string().min(1),
+    candidates: columnarTableSchema,
   }),
 ]);
 

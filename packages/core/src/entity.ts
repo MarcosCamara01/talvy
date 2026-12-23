@@ -1710,6 +1710,17 @@ export function defineEntity<
     }
 
     const whereConditions = rawWhere !== undefined ? parseWhere(rawWhere) : [];
+    for (const cond of whereConditions) {
+      const baseName = cond.relationName !== null ? `${cond.relationName}_${cond.column}` : cond.column;
+      if (cond.operator === "eq" && !(baseName in filters)) {
+        filters[baseName] = cond.value;
+      } else if (
+        (cond.operator === "gte" || cond.operator === "lte" || cond.operator === "contains") &&
+        !(`${baseName}_${cond.operator}` in filters)
+      ) {
+        filters[`${baseName}_${cond.operator}`] = cond.value;
+      }
+    }
     const allConditions = [...flatConditions, ...whereConditions];
 
     let parsedFields: readonly string[] | undefined;

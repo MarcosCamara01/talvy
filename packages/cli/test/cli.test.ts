@@ -113,7 +113,7 @@ async function startLiveMcpServer(): Promise<{ readonly mcpUrl: string }> {
     store,
     optimization: {
       maxResponseTokens: 1200,
-      deduplicate: true,
+      deduplicate: false,
     },
   });
 
@@ -557,7 +557,7 @@ describe("@talvy/cli", () => {
         "  provider: {",
         '    kind: "mock",',
         "    async execute({ callTool }) {",
-        '      const res = await callTool("products_select", { orderBy: "id:asc" });',
+        '      const res = await callTool("talvy_query", { entity: "products", orderBy: "id:asc" });',
         "      return {",
         "        answer: JSON.stringify(res),",
         "        uncachedInputTokens: 250,",
@@ -596,7 +596,7 @@ describe("@talvy/cli", () => {
         "  provider: {",
         '    kind: "mock",',
         "    async execute({ callTool }) {",
-        '      await callTool("products_select", { orderBy: "id:asc" });',
+        '      await callTool("talvy_query", { entity: "products", orderBy: "id:asc" });',
         "      return {",
         '        answer: "wrong answer",',
         "        uncachedInputTokens: 250,",

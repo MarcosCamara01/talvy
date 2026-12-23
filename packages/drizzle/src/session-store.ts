@@ -3,11 +3,15 @@ import { z } from "zod";
 import {
   TalvyError,
   createUiStateMethods,
+  decodeScopedRefId,
+  encodeScopedRefId,
   entityIdSchema,
+  formatShortRef,
   ledgerMessageEntrySchema,
   ledgerMutationEntrySchema,
   ledgerSelectionEntrySchema,
   ledgerSnapshotSchema,
+  nextShortRefSequence,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
@@ -199,9 +203,33 @@ function toSessionRecord(row: StoredSessionRow): SessionRecord {
   };
 }
 
+function isUniqueConstraintError(error: unknown): boolean {
+  const causeText =
+    error instanceof Error && error.cause instanceof Error
+      ? error.cause.message
+      : String(error instanceof Error ? (error.cause ?? "") : "");
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String(error.code)
+      : typeof error === "object" &&
+          error !== null &&
+          "cause" in error &&
+          typeof error.cause === "object" &&
+          error.cause !== null &&
+          "code" in error.cause
+        ? String(error.cause.code)
+        : "";
+  const text = error instanceof Error ? `${error.message} ${causeText} ${code}` : String(error);
+  return /UNIQUE constraint failed|SQLITE_CONSTRAINT|duplicate key|23505|Duplicate entry|ER_DUP_ENTRY/i.test(
+    text,
+  );
+}
+
+const MAX_SHORT_REF_RETRIES = 16;
+
 function toRefRecord(row: StoredRefRow): SelectionRefRecord {
   return {
-    refId: row.refId,
+    refId: decodeScopedRefId(row.refId),
     entity: row.entity,
     ids: parseJsonColumn(row.idsJson, entityIdsSchema, "selection ref ids"),
     query: parseJsonColumn(row.queryJson, recordSchema, "selection ref query"),
@@ -523,42 +551,68 @@ function createDrizzleSqliteSessionStore(
     },
 
     async saveRef(key: SessionKey, input: SaveRefInput) {
-      const refId = nextId("ref");
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
+      const existing = await db
+        .select({ refId: talvyRefs.refId })
+        .from(talvyRefs)
+        .where(
+          and(
+            eq(talvyRefs.tenantId, key.tenantId),
+            eq(talvyRefs.userId, key.userId),
+            eq(talvyRefs.sessionId, key.sessionId),
+          ),
+        );
+      let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
-      await db.insert(talvyRefs).values({
-        refId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        idsJson: JSON.stringify(input.ids),
-        queryJson: JSON.stringify(input.query),
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-        createdAt,
-      });
+      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
+        const shortRef = formatShortRef(seq);
+        const storedRefId = await encodeScopedRefId(key, shortRef);
+        try {
+          await withBusyRetry(() =>
+            db.insert(talvyRefs).values({
+              refId: storedRefId,
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              entity: input.entity,
+              idsJson: JSON.stringify(input.ids),
+              queryJson: JSON.stringify(input.query),
+              stale: false,
+              createdTurn: input.createdTurn,
+              expiresAt,
+              createdAt,
+            }),
+          );
+          return {
+            refId: shortRef,
+            entity: input.entity,
+            ids: [...input.ids],
+            query: { ...input.query },
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+          };
+        } catch (error) {
+          if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
+            seq += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
 
-      return {
-        refId,
-        entity: input.entity,
-        ids: [...input.ids],
-        query: { ...input.query },
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-      };
+      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
     },
 
     async getRef(key: SessionKey, refId: string) {
+      const scopedId = await encodeScopedRefId(key, refId);
       const rows = await db
         .select()
         .from(talvyRefs)
         .where(
           and(
-            eq(talvyRefs.refId, refId),
+            inArray(talvyRefs.refId, [scopedId, refId]),
             eq(talvyRefs.tenantId, key.tenantId),
             eq(talvyRefs.userId, key.userId),
             eq(talvyRefs.sessionId, key.sessionId),
@@ -959,42 +1013,66 @@ export function createDrizzlePgSessionStore(
     },
 
     async saveRef(key: SessionKey, input: SaveRefInput) {
-      const refId = nextId("ref");
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
+      const existing = await db
+        .select({ refId: talvyPgRefs.refId })
+        .from(talvyPgRefs)
+        .where(
+          and(
+            eq(talvyPgRefs.tenantId, key.tenantId),
+            eq(talvyPgRefs.userId, key.userId),
+            eq(talvyPgRefs.sessionId, key.sessionId),
+          ),
+        );
+      let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
-      await db.insert(talvyPgRefs).values({
-        refId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        idsJson: JSON.stringify(input.ids),
-        queryJson: JSON.stringify(input.query),
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-        createdAt,
-      });
+      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
+        const shortRef = formatShortRef(seq);
+        const storedRefId = await encodeScopedRefId(key, shortRef);
+        try {
+          await db.insert(talvyPgRefs).values({
+            refId: storedRefId,
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+            entity: input.entity,
+            idsJson: JSON.stringify(input.ids),
+            queryJson: JSON.stringify(input.query),
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+            createdAt,
+          });
+          return {
+            refId: shortRef,
+            entity: input.entity,
+            ids: [...input.ids],
+            query: { ...input.query },
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+          };
+        } catch (error) {
+          if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
+            seq += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
 
-      return {
-        refId,
-        entity: input.entity,
-        ids: [...input.ids],
-        query: { ...input.query },
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-      };
+      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
     },
 
     async getRef(key: SessionKey, refId: string) {
+      const scopedId = await encodeScopedRefId(key, refId);
       const rows = await db
         .select()
         .from(talvyPgRefs)
         .where(
           and(
-            eq(talvyPgRefs.refId, refId),
+            inArray(talvyPgRefs.refId, [scopedId, refId]),
             eq(talvyPgRefs.tenantId, key.tenantId),
             eq(talvyPgRefs.userId, key.userId),
             eq(talvyPgRefs.sessionId, key.sessionId),
@@ -1396,42 +1474,66 @@ export function createDrizzleMysqlSessionStore(
     },
 
     async saveRef(key: SessionKey, input: SaveRefInput) {
-      const refId = nextId("ref");
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
+      const existing = await db
+        .select({ refId: talvyMysqlRefs.refId })
+        .from(talvyMysqlRefs)
+        .where(
+          and(
+            eq(talvyMysqlRefs.tenantId, key.tenantId),
+            eq(talvyMysqlRefs.userId, key.userId),
+            eq(talvyMysqlRefs.sessionId, key.sessionId),
+          ),
+        );
+      let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
-      await db.insert(talvyMysqlRefs).values({
-        refId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        idsJson: JSON.stringify(input.ids),
-        queryJson: JSON.stringify(input.query),
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-        createdAt,
-      });
+      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
+        const shortRef = formatShortRef(seq);
+        const storedRefId = await encodeScopedRefId(key, shortRef);
+        try {
+          await db.insert(talvyMysqlRefs).values({
+            refId: storedRefId,
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+            entity: input.entity,
+            idsJson: JSON.stringify(input.ids),
+            queryJson: JSON.stringify(input.query),
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+            createdAt,
+          });
+          return {
+            refId: shortRef,
+            entity: input.entity,
+            ids: [...input.ids],
+            query: { ...input.query },
+            stale: false,
+            createdTurn: input.createdTurn,
+            expiresAt,
+          };
+        } catch (error) {
+          if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
+            seq += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
 
-      return {
-        refId,
-        entity: input.entity,
-        ids: [...input.ids],
-        query: { ...input.query },
-        stale: false,
-        createdTurn: input.createdTurn,
-        expiresAt,
-      };
+      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
     },
 
     async getRef(key: SessionKey, refId: string) {
+      const scopedId = await encodeScopedRefId(key, refId);
       const rows = await db
         .select()
         .from(talvyMysqlRefs)
         .where(
           and(
-            eq(talvyMysqlRefs.refId, refId),
+            inArray(talvyMysqlRefs.refId, [scopedId, refId]),
             eq(talvyMysqlRefs.tenantId, key.tenantId),
             eq(talvyMysqlRefs.userId, key.userId),
             eq(talvyMysqlRefs.sessionId, key.sessionId),

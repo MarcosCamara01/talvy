@@ -1,7 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type TalvyContext } from "@talvy/core";
-import { createPrismaEntity } from "../src/index.js";
+import {
+  createTalvyRuntime,
+  decodeColumnarRows,
+  defineAction,
+  type TalvyContext,
+} from "@talvy/core";
+import { createPrismaEntity, createPrismaSessionStore } from "../src/index.js";
 import { openRealPrisma, type RealPrisma } from "./helpers/real-client.js";
 
 const acme: TalvyContext = {
@@ -187,5 +192,83 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
         supplier: { id: 1, name: "Nordlys", country: "Norway" },
       },
     ]);
+  });
+
+  it("allocates session-scoped short refs and executes inline include and unique compound act on real Prisma 6", async () => {
+    const store = createPrismaSessionStore(real.client);
+    const updatedIds: number[] = [];
+    const products = createPrismaEntity({
+      name: "products",
+      prisma: real.client,
+      model: "product",
+      schema: productSchema,
+      expose: ["id", "name", "category", "stock"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      relations: {
+        reviews: {
+          model: "review",
+          localKey: "id",
+          targetKey: "productId",
+          cardinality: "many",
+          lazy: true,
+          expose: ["id", "authorName", "rating", "comment"],
+          scope: (ctx) => ({ tenantId: ctx.tenantId }),
+        },
+      },
+      actions: {
+        reserve: defineAction({
+          risk: "reversible",
+          params: { qty: z.number().int().min(1) },
+          authorize: () => true,
+          execute: async ({ ids }) => {
+            for (const id of ids) {
+              if (typeof id === "number") updatedIds.push(id);
+            }
+            return { reserved: ids };
+          },
+        }),
+      },
+    });
+
+    const runtime = createTalvyRuntime({ entities: [products], store });
+    const sessA: TalvyContext = { ...acme, sessionId: "prisma_ref_a" };
+    const sessB: TalvyContext = { ...acme, sessionId: "prisma_ref_b" };
+
+    const qA = await runtime.callTool(sessA, "talvy_query", {
+      entity: "products",
+      where: { category: "keyboards" },
+      fields: ["id", "name"],
+      include: ["reviews"],
+    });
+    const qB = await runtime.callTool(sessB, "talvy_query", {
+      entity: "products",
+      where: { name: "Aria Speaker" },
+      fields: ["id", "name"],
+    });
+    if (!("cols" in qA) || !("cols" in qB)) {
+      throw new Error("Expected SelectToolResult");
+    }
+    expect(qA.ref).toBe("r1");
+    expect(qB.ref).toBe("r1");
+    expect(decodeColumnarRows({ cols: qA.cols, rows: qA.rows })).toEqual([
+      {
+        id: 3,
+        name: "Ember Keyboard",
+        reviews: [
+          { id: 1, authorName: "Yusuf", rating: 5, comment: "Solid" },
+          { id: 2, authorName: "Amara", rating: 4, comment: "Nice" },
+        ],
+      },
+    ]);
+
+    const actOut = await runtime.callTool(sessA, "talvy_act", {
+      entity: "products",
+      action: "reserve",
+      where: { name: "Ember Keyboard" },
+      expect: "unique",
+      params: { qty: 1 },
+    });
+    expect(actOut).toMatchObject({ status: "executed", done: true, ids: [3] });
+    expect(updatedIds).toEqual([3]);
   });
 });

@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  budgetBatchOutput,
   budgetExpandOutput,
   budgetSelectOutput,
+  decodeColumnarRows,
   defaultEstimateTokens,
+  encodeColumnarRows,
   fingerprintRow,
   isTalvyError,
+  type BatchSelectToolResult,
   type CardDescriptor,
   type ExpandToolResult,
   type SelectToolResult,
@@ -20,26 +24,29 @@ function makeCard(rows: readonly Record<string, unknown>[], ids: readonly number
     total: rows.length,
     aggregate: { kind: "count" },
     count: rows.length,
-    ref: "ref_1",
+    ref: "r1",
   };
 }
 
-function makeSelectOutput(overrides?: Partial<SelectToolResult>): SelectToolResult {
-  const rows = [
+function makeSelectOutput(
+  rowsInput?: readonly Record<string, unknown>[],
+  overrides?: Partial<SelectToolResult>,
+): SelectToolResult {
+  const rows = rowsInput ?? [
     { id: 1, name: "Mechanical Keyboard", description: "Compact tactile keyboard", price: 120 },
     { id: 2, name: "Ergonomic Mouse", description: "Wireless vertical mouse", price: 85 },
     { id: 3, name: "USB-C Dock", description: "12-port aluminum hub", price: 95 },
   ];
-  const ids = [1, 2, 3];
+  const ids = rows.map((row) => Number(row["id"]));
+  const table = encodeColumnarRows(rows);
   return {
     entity: "products",
     count: rows.length,
     total: rows.length,
     aggregate: { kind: "count" },
-    ids,
-    ref: "ref_1",
-    preview: rows,
-    expandable: ["reviews"],
+    ref: "r1",
+    cols: table.cols,
+    rows: table.rows,
     _talvyCard: makeCard(rows, ids),
     ...overrides,
   };
@@ -85,13 +92,16 @@ describe("defaultEstimateTokens and pluggable estimator", () => {
 });
 
 describe("budgetSelectOutput progressive degradation and _talvyCard preservation", () => {
-  it("deduplicates unchanged preview rows without mutating _talvyCard", () => {
-    const output = makeSelectOutput();
-    const row1 = output.preview?.[0];
-    const row2 = output.preview?.[1];
-    const row3 = output.preview?.[2];
+  it("deduplicates unchanged columnar rows into seenIds without mutating _talvyCard", () => {
+    const rows = [
+      { id: 1, name: "Mechanical Keyboard", description: "Compact tactile keyboard", price: 120 },
+      { id: 2, name: "Ergonomic Mouse", description: "Wireless vertical mouse", price: 85 },
+      { id: 3, name: "USB-C Dock", description: "12-port aluminum hub", price: 95 },
+    ];
+    const output = makeSelectOutput(rows);
+    const [row1, row2, row3] = rows;
     if (row1 === undefined || row2 === undefined || row3 === undefined) {
-      throw new Error("Expected preview rows");
+      throw new Error("Expected rows");
     }
 
     const rowFingerprints = new Map<string, string>([
@@ -110,44 +120,39 @@ describe("budgetSelectOutput progressive degradation and _talvyCard preservation
       rowFingerprints,
     });
 
-    expect(result.preview).toEqual([{ id: 1, _seen: true }, row2, row3]);
+    expect(result.seenIds).toEqual([1]);
+    expect(decodeColumnarRows({ cols: result.cols, rows: result.rows })).toEqual([row2, row3]);
     expect(result._talvyCard).toBe(output._talvyCard);
     expect(result._talvyCard.rows).toHaveLength(3);
     expect(result._talvyCard.rows[0]).toEqual(row1);
   });
 
-  it("clips strings longer than 120 chars inside preview before trimming rows", () => {
+  it("clips strings longer than 120 chars inside columnar rows before trimming rows", () => {
     const longDescription = "A".repeat(400);
     const rows = [
       { id: 1, name: "Keyboard", description: longDescription, meta: { note: "B".repeat(250) } },
-      { id: 2, name: "Mouse", description: "Short description" },
+      { id: 2, name: "Mouse", description: "Short description", meta: null },
     ];
-    const output = makeSelectOutput({
-      count: 2,
-      total: 2,
-      ids: [1, 2],
-      preview: rows,
-      _talvyCard: makeCard(rows, [1, 2]),
-    });
+    const output = makeSelectOutput(rows);
 
     const { _talvyCard: _ignored, ...llmBefore } = output;
     const tokensBefore = defaultEstimateTokens(JSON.stringify(llmBefore));
 
-    // Tight enough to require string clipping, large enough to keep both preview rows after clipping.
     const clippedTargetBudget = Math.floor(tokensBefore * 0.65);
     const result = budgetSelectOutput({
       output,
       maxResponseTokens: clippedTargetBudget,
     });
 
-    expect(result.preview).toHaveLength(2);
-    const firstPreview = result.preview?.[0];
-    expect(typeof firstPreview?.["description"]).toBe("string");
-    if (typeof firstPreview?.["description"] === "string") {
-      expect(firstPreview["description"].length).toBeLessThanOrEqual(120);
-      expect(firstPreview["description"].endsWith("…")).toBe(true);
+    const decoded = decodeColumnarRows({ cols: result.cols, rows: result.rows });
+    expect(decoded).toHaveLength(2);
+    const firstRow = decoded[0];
+    expect(typeof firstRow?.["description"]).toBe("string");
+    if (typeof firstRow?.["description"] === "string") {
+      expect(firstRow["description"].length).toBeLessThanOrEqual(120);
+      expect(firstRow["description"].endsWith("…")).toBe(true);
     }
-    const nestedMeta = firstPreview?.["meta"];
+    const nestedMeta = firstRow?.["meta"];
     expect(typeof nestedMeta === "object" && nestedMeta !== null).toBe(true);
     if (typeof nestedMeta === "object" && nestedMeta !== null && "note" in nestedMeta) {
       expect(typeof nestedMeta.note === "string" && nestedMeta.note.length <= 120).toBe(true);
@@ -157,65 +162,50 @@ describe("budgetSelectOutput progressive degradation and _talvyCard preservation
     expect(result._talvyCard.rows[0]?.["description"]).toBe(longDescription);
   });
 
-  it("progressively trims preview rows while keeping ids, total, count, ref, and expandable", () => {
-    const rows = Array.from({ length: 6 }, (_, i) => ({
+  it("progressively trims columnar rows and attaches truncated metadata while preserving _talvyCard", () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
       id: i + 1,
       name: `Product number ${i + 1}`,
-      summary: `Summary payload for item ${i + 1}`,
+      summary: `Summary payload for item ${i + 1} with extra text`,
     }));
-    const ids = rows.map((row) => row.id);
-    const output = makeSelectOutput({
-      count: rows.length,
-      total: rows.length,
-      ids,
-      preview: rows,
-      _talvyCard: makeCard(rows, ids),
-    });
+    const output = makeSelectOutput(rows);
 
-    // Budget large enough for metadata + ids + ~2 preview rows, but not all 6.
     const result = budgetSelectOutput({
       output,
-      maxResponseTokens: 85,
+      maxResponseTokens: 130,
     });
 
-    expect(result.ids).toEqual(ids);
-    expect(result.count).toBe(6);
-    expect(result.total).toBe(6);
-    expect(result.ref).toBe("ref_1");
-    expect(result.expandable).toEqual(["reviews"]);
-    expect(result.truncated).toBeUndefined();
-    expect(result.preview !== undefined && result.preview.length < 6).toBe(true);
+    expect(result.count).toBe(12);
+    expect(result.total).toBe(12);
+    expect(result.ref).toBe("r1");
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(result.rows.length).toBeLessThan(12);
+    expect(result.truncated).toEqual({
+      shownIds: result.rows.length,
+      totalIds: 12,
+      hint: "Use narrower filters, fields projection, or smaller limit to inspect remaining records.",
+    });
     expect(result._talvyCard).toBe(output._talvyCard);
-    expect(result._talvyCard.rows).toHaveLength(6);
+    expect(result._talvyCard.rows).toHaveLength(12);
   });
 
-  it("trims ids and attaches truncated metadata when still over budget after dropping preview", () => {
-    const ids = Array.from({ length: 80 }, (_, i) => i + 1);
-    const rows = ids.map((id) => ({ id, name: `Item ${id}` }));
-    const output = makeSelectOutput({
-      count: ids.length,
-      total: ids.length,
-      ids,
-      preview: rows.slice(0, 5),
-      _talvyCard: makeCard(rows, ids),
-    });
+  it("falls back to zero rows with truncated metadata under an extreme token budget", () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, name: `Item ${i + 1}` }));
+    const output = makeSelectOutput(rows);
 
     const result = budgetSelectOutput({
       output,
-      maxResponseTokens: 80,
+      maxResponseTokens: 10,
     });
 
-    expect(result.preview).toBeUndefined();
-    expect(result.ids.length).toBeGreaterThan(0);
-    expect(result.ids.length).toBeLessThan(80);
+    expect(result.rows).toEqual([]);
     expect(result.truncated).toEqual({
-      shownIds: result.ids.length,
-      totalIds: 80,
-      hint: "Use narrower filters or smaller limit to inspect remaining records.",
+      shownIds: 0,
+      totalIds: 40,
+      hint: "Use narrower filters, fields projection, or smaller limit to inspect remaining records.",
     });
     expect(result._talvyCard).toBe(output._talvyCard);
-    expect(result._talvyCard.ids).toHaveLength(80);
-    expect(result._talvyCard.rows).toHaveLength(80);
+    expect(result._talvyCard.rows).toHaveLength(40);
   });
 
   it("ignores _talvyCard size when calculating token budget", () => {
@@ -224,16 +214,13 @@ describe("budgetSelectOutput progressive degradation and _talvyCard preservation
       name: `Product ${i + 1}`,
       blob: "Z".repeat(500),
     }));
-    const output = makeSelectOutput({
-      count: 2,
-      total: 2,
-      ids: [1, 2],
-      preview: [
+    const output = makeSelectOutput(
+      [
         { id: 1, name: "A" },
         { id: 2, name: "B" },
       ],
-      _talvyCard: makeCard(hugeCardRows, [1, 2]),
-    });
+      { _talvyCard: makeCard(hugeCardRows, [1, 2]) },
+    );
 
     const result = budgetSelectOutput({
       output,
@@ -241,10 +228,37 @@ describe("budgetSelectOutput progressive degradation and _talvyCard preservation
     });
 
     expect(result).toBe(output);
-    expect(result.preview).toHaveLength(2);
+    expect(result.rows).toHaveLength(2);
     expect(result.truncated).toBeUndefined();
     expect(result._talvyCard).toBe(output._talvyCard);
     expect(result._talvyCard.rows).toHaveLength(200);
+  });
+
+  it("enforces a shared maxResponseTokens budget across batch results", () => {
+    const batchRowsA = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      name: `Alpha item ${i + 1}`,
+      note: "Detail payload text for alpha batch entry",
+    }));
+    const batchRowsB = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 101,
+      name: `Beta item ${i + 1}`,
+      note: "Detail payload text for beta batch entry",
+    }));
+    const selectA = makeSelectOutput(batchRowsA);
+    const selectB = makeSelectOutput(batchRowsB, { ref: "r2" });
+    const { _talvyCard: cardA, ...itemA } = selectA;
+    const { _talvyCard: _cardB, ...itemB } = selectB;
+
+    const batch: BatchSelectToolResult = {
+      results: [itemA, itemB],
+      _talvyCard: cardA,
+    };
+
+    const budgeted = budgetBatchOutput({ output: batch, maxResponseTokens: 120 });
+    expect(budgeted._talvyCard).toBe(cardA);
+    const totalShown = budgeted.results.reduce((acc, item) => acc + item.rows.length, 0);
+    expect(totalShown).toBeLessThan(20);
   });
 });
 
