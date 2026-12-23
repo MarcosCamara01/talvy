@@ -36,8 +36,15 @@ export interface WebMcpToolDefinition {
   execute(input: Readonly<Record<string, unknown>>): Promise<unknown>;
 }
 
+/**
+ * The WebMCP members that browsers have shipped. Chrome 147 removed `provideContext` and `clearContext`, and
+ * Chrome 148 replaced `unregisterTool` with the abort signal. Older browsers and polyfills still have them.
+ */
 export interface BrowserModelContext {
-  registerTool?(tool: WebMcpToolDefinition): void;
+  registerTool?(
+    tool: WebMcpToolDefinition,
+    options?: { readonly signal?: AbortSignal },
+  ): void | Promise<void>;
   unregisterTool?(name: string): void;
   provideContext?(context: { readonly tools: readonly WebMcpToolDefinition[] }): void;
   clearContext?(): void;
@@ -99,11 +106,30 @@ function detectBrowserModelContext(
   if (override !== undefined) {
     return override !== null && isBrowserModelContext(override) ? override : null;
   }
-  if (typeof globalThis.navigator !== "object" || globalThis.navigator === null) {
-    return null;
+  // Chrome 150 moved `modelContext` from navigator to document, and Chrome 152 removed the old name.
+  for (const host of [globalThis.document, globalThis.navigator]) {
+    const candidate: unknown =
+      typeof host === "object" && host !== null ? Reflect.get(host, "modelContext") : undefined;
+    if (isBrowserModelContext(candidate)) {
+      return candidate;
+    }
   }
-  const nav = globalThis.navigator as Navigator & { readonly modelContext?: unknown };
-  return isBrowserModelContext(nav.modelContext) ? nav.modelContext : null;
+  return null;
+}
+
+function unregisterTools(
+  modelContext: BrowserModelContext,
+  names: readonly string[],
+  controller: AbortController,
+): void {
+  for (const name of names) {
+    try {
+      modelContext.unregisterTool?.(name);
+    } catch {
+      // The tool is already gone, and the other tools still have to go.
+    }
+  }
+  controller.abort();
 }
 
 function joinUrl(baseUrl: string | undefined, path: string): string {
@@ -427,22 +453,15 @@ export async function registerTalvyWebMcp(
   const registeredNames = tools.map((tool) => tool.name);
 
   if (typeof modelContext.registerTool === "function") {
+    const controller = new AbortController();
     const actuallyRegistered: string[] = [];
     try {
       for (const tool of tools) {
-        modelContext.registerTool(tool);
+        await modelContext.registerTool(tool, { signal: controller.signal });
         actuallyRegistered.push(tool.name);
       }
     } catch (error) {
-      if (typeof modelContext.unregisterTool === "function") {
-        for (const name of [...actuallyRegistered].reverse()) {
-          try {
-            modelContext.unregisterTool(name);
-          } catch {
-            // Best-effort rollback of already-registered tools.
-          }
-        }
-      }
+      unregisterTools(modelContext, actuallyRegistered.reverse(), controller);
       throw error;
     }
 
@@ -455,11 +474,7 @@ export async function registerTalvyWebMcp(
           return;
         }
         disposed = true;
-        if (typeof modelContext.unregisterTool === "function") {
-          for (const name of registeredNames) {
-            modelContext.unregisterTool(name);
-          }
-        }
+        unregisterTools(modelContext, registeredNames, controller);
       },
     };
   }
