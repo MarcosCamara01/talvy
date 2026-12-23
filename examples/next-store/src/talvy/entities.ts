@@ -10,10 +10,13 @@ import {
   cartItems,
   favorites,
   orders,
+  productDetails,
+  productRatings,
   products,
   reviews,
   suppliers,
 } from "../db/schema";
+import { readCart } from "../store/cart";
 
 const supplierRelationSchema = z.object({
   id: z.number().int(),
@@ -38,6 +41,8 @@ const productRowSchema = z.object({
   stock: z.number().int(),
   supplier: supplierRelationSchema,
   reviews: z.array(reviewRelationSchema).optional(),
+  rating: z.object({ average: z.number().nullable(), reviewCount: z.number().int() }).nullable().optional(),
+  details: z.object({ description: z.string() }).nullable().optional(),
 });
 
 const cartItemRowSchema = z.object({
@@ -64,8 +69,14 @@ function formatDollarsFromCents(cents: number): string {
   return (cents / 100).toFixed(2);
 }
 
+export interface StoreEntitiesOptions {
+  /** Shows the average rating of every product, and its description on demand, as `/store` does. */
+  readonly ratingsAndDetails?: boolean;
+}
+
 export function createStoreEntities(
   db: DrizzleSqliteDb,
+  options: StoreEntitiesOptions = {},
 ): readonly AnyCompiledEntity<TalvyContext>[] {
   const productsEntity = drizzleEntity({
     name: "products",
@@ -90,6 +101,23 @@ export function createStoreEntities(
         maxItemsPerParent: 5,
         expose: ["id", "authorName", "rating", "comment"],
       },
+      ...(options.ratingsAndDetails === true
+        ? {
+            rating: {
+              table: productRatings,
+              localKey: "id",
+              targetKey: "productId",
+              expose: ["average", "reviewCount"],
+            },
+            details: {
+              table: productDetails,
+              localKey: "id",
+              targetKey: "productId",
+              lazy: true,
+              expose: ["description"],
+            },
+          }
+        : {}),
     },
     defaultOrderBy: { field: "priceCents", direction: "asc" },
     defaultLimit: 20,
@@ -224,7 +252,8 @@ export function createStoreEntities(
             }
           }
 
-          return { added };
+          const { totalCents } = await readCart(tx, ctx);
+          return { added, cartTotalCents: totalCents };
         },
       }),
     },

@@ -1,5 +1,5 @@
 import type { DrizzleSqliteDb } from "@talvy/drizzle";
-import { products, reviews, suppliers } from "./schema";
+import { productDetails, products, reviews, suppliers } from "./schema";
 
 export interface SeedSupplier {
   readonly id: number;
@@ -14,7 +14,7 @@ export interface SeedProduct {
   readonly id: number;
   readonly sku: string;
   readonly name: string;
-  readonly category: "keyboards" | "audio" | "desks" | "accessories";
+  readonly category: "keyboards" | "audio" | "desks" | "accessories" | "displays" | "storage";
   readonly priceCents: number;
   readonly stock: number;
   readonly supplierId: number;
@@ -29,6 +29,18 @@ export interface SeedReview {
   readonly comment: string;
   readonly reviewerEmail: string;
   readonly createdAt: number;
+}
+
+export interface SeedProductDetails {
+  readonly productId: number;
+  readonly description: string;
+}
+
+export interface StoreSeed {
+  readonly suppliers: readonly SeedSupplier[];
+  readonly products: readonly SeedProduct[];
+  readonly reviews: readonly SeedReview[];
+  readonly details: readonly SeedProductDetails[];
 }
 
 export const SEED_SUPPLIERS: readonly SeedSupplier[] = [
@@ -224,7 +236,14 @@ export const SEED_REVIEWS: readonly SeedReview[] = [
   },
 ];
 
-export async function seedStoreIfEmpty(db: DrizzleSqliteDb): Promise<boolean> {
+const DEMO_SEED: StoreSeed = {
+  suppliers: SEED_SUPPLIERS,
+  products: SEED_PRODUCTS,
+  reviews: SEED_REVIEWS,
+  details: [],
+};
+
+export async function seedStoreIfEmpty(db: DrizzleSqliteDb, seed: StoreSeed = DEMO_SEED): Promise<boolean> {
   let seeded = false;
 
   const existingSuppliers = await db
@@ -233,12 +252,10 @@ export async function seedStoreIfEmpty(db: DrizzleSqliteDb): Promise<boolean> {
     .limit(1);
 
   if (existingSuppliers.length === 0) {
-    for (const supplier of SEED_SUPPLIERS) {
-      await db.insert(suppliers).values(supplier).onConflictDoNothing();
-    }
-
-    for (const product of SEED_PRODUCTS) {
-      await db.insert(products).values(product).onConflictDoNothing();
+    await db.insert(suppliers).values([...seed.suppliers]).onConflictDoNothing();
+    await db.insert(products).values([...seed.products]).onConflictDoNothing();
+    if (seed.details.length > 0) {
+      await db.insert(productDetails).values([...seed.details]).onConflictDoNothing();
     }
 
     seeded = true;
@@ -250,9 +267,7 @@ export async function seedStoreIfEmpty(db: DrizzleSqliteDb): Promise<boolean> {
     .limit(1);
 
   if (existingReviews.length === 0) {
-    for (const review of SEED_REVIEWS) {
-      await db.insert(reviews).values(review).onConflictDoNothing();
-    }
+    await db.insert(reviews).values([...seed.reviews]).onConflictDoNothing();
 
     seeded = true;
   }

@@ -16,10 +16,18 @@ export default defineConfig({
       use: { ...devices["Desktop Chrome"] },
     },
   ],
-  webServer: {
-    command: "TALVY_MOCK_LLM=1 TALVY_DB_URL=file:./data/e2e.db pnpm start",
-    url: "http://127.0.0.1:3100",
-    reuseExistingServer: false,
-    timeout: 60_000,
-  },
+  webServer: [
+    {
+      command: "TALVY_MOCK_LLM=1 TALVY_DB_URL=file:./data/e2e.db pnpm start",
+      url: "http://127.0.0.1:3100",
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+    {
+      command: "TALVY_SEED_PROFILE=benchmark TALVY_DB_URL=file:./data/e2e-benchmark.db pnpm exec next start -p 3101",
+      url: "http://127.0.0.1:3101/store",
+      reuseExistingServer: false,
+      timeout: 60_000,
+    },
+  ],
 });

@@ -62,6 +62,20 @@ export const reviews = sqliteTable(
   (table) => [index("idx_reviews_product").on(table.productId)],
 );
 
+export const productDetails = sqliteTable("product_details", {
+  productId: integer("product_id")
+    .primaryKey()
+    .references(() => products.id),
+  description: text("description").notNull(),
+});
+
+/** A view over `reviews`. Talvy relations and drizzle joins read it like a table. */
+export const productRatings = sqliteTable("product_ratings", {
+  productId: integer("product_id").primaryKey(),
+  average: real("average"),
+  reviewCount: integer("review_count").notNull(),
+});
+
 export const favorites = sqliteTable(
   "favorites",
   {
@@ -156,6 +170,16 @@ export const STORE_DDL: readonly string[] = [
     created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_reviews_product ON reviews (product_id)`,
+  `CREATE TABLE IF NOT EXISTS product_details (
+    product_id INTEGER PRIMARY KEY NOT NULL REFERENCES products(id),
+    description TEXT NOT NULL
+  )`,
+  `CREATE VIEW IF NOT EXISTS product_ratings AS
+    SELECT products.id AS product_id,
+      round(avg(reviews.rating), 2) AS average,
+      count(reviews.id) AS review_count
+    FROM products LEFT JOIN reviews ON reviews.product_id = products.id
+    GROUP BY products.id`,
   `CREATE TABLE IF NOT EXISTS favorites (
     id TEXT PRIMARY KEY NOT NULL,
     tenant_id TEXT NOT NULL,

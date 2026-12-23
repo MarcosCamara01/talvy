@@ -5,7 +5,7 @@ import {
 } from "@talvy/core";
 import { createDrizzleSessionStore, type DrizzleSqliteDb } from "@talvy/drizzle";
 import { and, desc, eq } from "drizzle-orm";
-import { getStoreDb } from "../db/client";
+import { getStoreDb, getStoreDbUrl, isBenchmarkStore } from "../db/client";
 import { cartItems, favorites, orders } from "../db/schema";
 import { createStoreEntities } from "./entities";
 
@@ -87,7 +87,7 @@ async function queryLiveState(
 async function initStoreRuntime(): Promise<StoreRuntimeHandle> {
   const { db } = await getStoreDb();
   const store = createDrizzleSessionStore(db);
-  const entities = createStoreEntities(db);
+  const entities = createStoreEntities(db, { ratingsAndDetails: isBenchmarkStore() });
 
   const runtime = createTalvyRuntime<TalvyContext>({
     entities,
@@ -105,7 +105,7 @@ async function initStoreRuntime(): Promise<StoreRuntimeHandle> {
 }
 
 export async function getStoreRuntime(): Promise<StoreRuntimeHandle> {
-  const url = process.env["TALVY_DB_URL"] ?? "file:./data/store.db";
+  const url = getStoreDbUrl();
   if (runtimePromise === null || runtimeDbUrl !== url) {
     runtimeDbUrl = url;
     runtimePromise = initStoreRuntime();

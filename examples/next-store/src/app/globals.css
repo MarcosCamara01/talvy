@@ -630,6 +630,119 @@ select {
   color: var(--text-muted);
 }
 
+.shop-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.shop-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 280px;
+  align-items: start;
+  gap: 20px;
+}
+
+.shop-results {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.shop-cart {
+  grid-column: 2;
+  position: sticky;
+  top: 84px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.shop-cart p,
+.shop-product p,
+.shop-product h3 {
+  margin: 0;
+}
+
+.shop-cart-items,
+.shop-grid,
+.shop-reviews ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.shop-cart-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shop-cart-items li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.shop-cart-total {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-weight: 700;
+}
+
+.shop-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  align-items: start;
+  gap: 14px;
+}
+
+.shop-product {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px;
+}
+
+.shop-product-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.shop-reviews {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.shop-reviews ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.shop-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.shop-pagination .btn {
+  text-decoration: none;
+}
+
 @media (max-width: 720px) {
   .product-row,
   .cart-row {
@@ -639,5 +752,16 @@ select {
 
   .product-pricing {
     align-items: flex-start;
+  }
+
+  .shop-header,
+  .shop-cart {
+    position: static;
+  }
+
+  .shop-main {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
   }
 }

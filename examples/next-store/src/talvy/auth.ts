@@ -6,7 +6,7 @@ export const SESSION_COOKIE_NAME = "talvy_session";
 // Demo-only cookie signer for examples/next-store. Production apps must replace this with a real server-side auth session provider and a secret from env.
 const DEFAULT_DEMO_SESSION_SECRET = "talvy-demo-only-session-secret-v01";
 const DEFAULT_TENANT_ID = "demo-store";
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24;
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24;
 
 const sessionPayloadSchema = z.strictObject({
   tenantId: z.string().min(1),

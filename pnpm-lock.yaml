@@ -108,6 +108,9 @@ importers:
       '@libsql/client':
         specifier: ^0.18.0
         version: 0.18.0
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.32.3
+        version: 1.32.3(zod@4.6.7)
       '@talvy/ai-sdk':
         specifier: workspace:*
         version: link:../../packages/ai-sdk

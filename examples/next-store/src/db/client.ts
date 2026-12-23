@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { createClient, type Client } from "@libsql/client";
 import { ensureTalvySessionStoreSchema } from "@talvy/drizzle";
 import { drizzle, type LibSQLDatabase } from "drizzle-orm/libsql";
+import { BENCHMARK_SEED } from "./benchmark-seed";
 import { STORE_DDL } from "./schema";
 import { seedStoreIfEmpty } from "./seed-data";
 
@@ -11,7 +12,14 @@ export interface StoreDbHandle {
   readonly db: LibSQLDatabase;
 }
 
-const DEFAULT_DB_URL = "file:./data/store.db";
+/** With `TALVY_SEED_PROFILE=benchmark` the store holds the 200 products of `talvy.benchmark.3way.mjs`. */
+export function isBenchmarkStore(): boolean {
+  return process.env["TALVY_SEED_PROFILE"] === "benchmark";
+}
+
+export function getStoreDbUrl(): string {
+  return process.env["TALVY_DB_URL"] ?? (isBenchmarkStore() ? "file:./data/benchmark.db" : "file:./data/store.db");
+}
 
 let initializedDbPromise: Promise<StoreDbHandle> | null = null;
 let initializedUrl: string | null = null;
@@ -38,13 +46,13 @@ async function initStoreDb(url: string): Promise<StoreDbHandle> {
     await client.execute(statement);
   }
   await ensureTalvySessionStoreSchema(client);
-  await seedStoreIfEmpty(db);
+  await seedStoreIfEmpty(db, isBenchmarkStore() ? BENCHMARK_SEED : undefined);
 
   return { client, db };
 }
 
 export async function getStoreDb(): Promise<StoreDbHandle> {
-  const url = process.env["TALVY_DB_URL"] ?? DEFAULT_DB_URL;
+  const url = getStoreDbUrl();
   if (initializedDbPromise === null || initializedUrl !== url) {
     initializedUrl = url;
     initializedDbPromise = initStoreDb(url);
