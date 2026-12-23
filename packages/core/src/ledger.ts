@@ -185,6 +185,8 @@ function clipSelectionEntry(
     ids: entry.ids.map((id) => (typeof id === "string" ? clipString(id, maxChars) : id)),
     count: entry.count,
     total: entry.total,
+    ...(entry.offset !== undefined ? { offset: entry.offset } : {}),
+    ...(entry.totalCount !== undefined ? { totalCount: entry.totalCount } : {}),
     aggregate: clipString(entry.aggregate, maxChars),
     ...(clippedPreview !== undefined ? { preview: clippedPreview } : {}),
   };

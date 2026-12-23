@@ -4,6 +4,7 @@ import type {
   PrismaAggregateArgs,
   PrismaAggregateResult,
   PrismaBatchPayload,
+  PrismaCountArgs,
   PrismaCreateArgs,
   PrismaFindFirstArgs,
   PrismaFindManyArgs,
@@ -56,6 +57,10 @@ export async function invokeFindMany(
     }
   }
   return rows;
+}
+
+export async function invokeCount(delegate: object, args?: PrismaCountArgs): Promise<unknown> {
+  return callDelegateMethod(delegate, "count", args);
 }
 
 export async function invokeFindFirst(

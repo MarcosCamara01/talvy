@@ -2,6 +2,8 @@ import { z } from "zod";
 import {
   TalvyError,
   defineEntity,
+  requireScope,
+  resolvePage,
   type ActionDefinition,
   type CompiledEntity,
   type EntityAdapter,
@@ -10,11 +12,12 @@ import {
   type FilterOperator,
   type OptimizationConfig,
   type OrderBySpec,
+  type PageInfo,
   type RelationCardinality,
   type RelationExposeConfig,
   type TalvyContext,
 } from "@talvy/core";
-import { invokeAggregate, invokeFindMany, isPlainRecord } from "./invoke.js";
+import { invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
 import type {
   PrismaClientLike,
   PrismaModelDelegate,
@@ -37,6 +40,11 @@ export interface PrismaRelationConfig {
   readonly maxItemsPerParent?: number;
   readonly orderByField?: string;
   readonly expose: readonly string[];
+  /**
+   * Row-level filter. It must return a `where` object for every caller. `undefined`, `null`, a field set to
+   * `undefined` (Prisma ignores those) or a thrown error denies the read with `FORBIDDEN`. Return `{}` to allow
+   * every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
 }
 
@@ -53,6 +61,11 @@ export interface PrismaEntityConfig<
   readonly key?: keyof TShape & string;
   readonly containsMode?: PrismaContainsMode;
   readonly relations?: Readonly<Record<string, PrismaRelationConfig>>;
+  /**
+   * Row-level filter. It must return a `where` object for every caller. `undefined`, `null`, a field set to
+   * `undefined` (Prisma ignores those) or a thrown error denies the read with `FORBIDDEN`. Return `{}` to allow
+   * every row on purpose.
+   */
   readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -79,7 +92,13 @@ interface CompiledPrismaRelation {
   readonly maxItemsPerParent: number;
   readonly orderByField: string | undefined;
   readonly expose: readonly string[];
-  readonly scope: ((ctx: TalvyContext) => PrismaWhereInput | undefined) | undefined;
+  /** Returns the checked scope, or `undefined` when the relation has no scope. */
+  readonly resolveScope: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+}
+
+interface ScopedPrismaRelation {
+  readonly rel: CompiledPrismaRelation;
+  readonly scope: PrismaWhereInput;
 }
 
 interface LiteralContainsCheck {
@@ -92,8 +111,66 @@ function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDele
   return (
     typeof candidate === "object" &&
     candidate !== null &&
-    typeof Reflect.get(candidate, "findMany") === "function"
+    typeof Reflect.get(candidate, "findMany") === "function" &&
+    typeof Reflect.get(candidate, "count") === "function"
   );
+}
+
+/** Works for objects from other realms, where comparing prototypes does not. */
+function isWhereObject(value: unknown): value is PrismaWhereInput {
+  return Object.prototype.toString.call(value) === "[object Object]";
+}
+
+function findUndefinedField(value: unknown, path: string): string | undefined {
+  if (value === undefined) {
+    return path;
+  }
+  if (!Array.isArray(value) && !isWhereObject(value)) {
+    return undefined;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    const found = findUndefinedField(entry, path === "" ? key : `${path}.${key}`);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+function requirePrismaScope(owner: string, evaluate: () => unknown): PrismaWhereInput {
+  return requireScope<PrismaWhereInput>({
+    owner,
+    allowAll: "{}",
+    evaluate,
+    check: (value) => {
+      if (!isWhereObject(value)) {
+        return { ok: false, reason: "a value that is not a Prisma where object" };
+      }
+      // Prisma drops undefined fields, so { tenantId: undefined } would match every tenant.
+      const undefinedField = findUndefinedField(value, "");
+      return undefinedField === undefined
+        ? { ok: true, scope: value }
+        : { ok: false, reason: `undefined for "${undefinedField}"` };
+    },
+  });
+}
+
+/** Separates relations Prisma may load inline from those that need their own scoped query, and checks each scope. */
+function splitByScope(
+  relations: readonly CompiledPrismaRelation[],
+  ctx: TalvyContext,
+): { readonly inline: readonly CompiledPrismaRelation[]; readonly scoped: readonly ScopedPrismaRelation[] } {
+  const inline: CompiledPrismaRelation[] = [];
+  const scoped: ScopedPrismaRelation[] = [];
+  for (const rel of relations) {
+    const scope = rel.resolveScope(ctx);
+    if (scope === undefined) {
+      inline.push(rel);
+    } else {
+      scoped.push({ rel, scope });
+    }
+  }
+  return { inline, scoped };
 }
 
 function resolveModelDelegate(
@@ -109,6 +186,7 @@ function resolveModelDelegate(
     throw new TalvyError(
       "INVALID_ENTITY",
       `Prisma model delegate "${model}" for ${label} was not found on Prisma client`,
+      { hint: "Use the client property, such as \"orderItem\" for prisma.orderItem. It needs findMany() and count()." },
     );
   }
   return candidate;
@@ -271,6 +349,7 @@ function compileRelation(
   const orderByField =
     relConfig.orderByField ??
     (cardinality === "many" && relConfig.expose.includes("id") ? "id" : undefined);
+  const scopeFn = relConfig.scope;
 
   return {
     name: relName,
@@ -282,7 +361,10 @@ function compileRelation(
     maxItemsPerParent,
     orderByField,
     expose: [...relConfig.expose],
-    scope: relConfig.scope,
+    resolveScope: (ctx) =>
+      scopeFn === undefined
+        ? undefined
+        : requirePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => scopeFn(ctx)),
   };
 }
 
@@ -378,12 +460,11 @@ export function createPrismaEntity<
     return compiled;
   };
 
-  const resolveScope = (ctx: TalvyContext): PrismaWhereInput | undefined => {
-    if (config.scope === undefined) {
-      return undefined;
-    }
-    return config.scope(ctx);
-  };
+  const scopeFn = config.scope;
+  const resolveRootScope = (ctx: TalvyContext): readonly PrismaWhereInput[] =>
+    scopeFn === undefined
+      ? []
+      : [requirePrismaScope(`entity "${config.name}"`, () => scopeFn(ctx))];
 
   const buildUnparsedRow = (
     rawRow: Readonly<Record<string, unknown>>,
@@ -401,18 +482,17 @@ export function createPrismaEntity<
 
   const hydrateScopedRelationsAndParse = async (args: {
     readonly client: object;
-    readonly ctx: TalvyContext;
     readonly entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>;
     readonly rawRows: readonly Readonly<Record<string, unknown>>[];
     readonly inlineRelations: readonly CompiledPrismaRelation[];
-    readonly scopedRelations: readonly CompiledPrismaRelation[];
+    readonly scopedRelations: readonly ScopedPrismaRelation[];
   }): Promise<{ readonly rows: Record<string, unknown>[]; readonly extraQueries: number }> => {
-    const { client, ctx, entity, rawRows, inlineRelations, scopedRelations } = args;
+    const { client, entity, rawRows, inlineRelations, scopedRelations } = args;
     const drafts = rawRows.map((rawRow) => buildUnparsedRow(rawRow, inlineRelations));
     let extraQueries = 0;
 
     if (scopedRelations.length > 0 && rawRows.length > 0) {
-      for (const rel of scopedRelations) {
+      for (const { rel, scope } of scopedRelations) {
         const lookupKeySet = new Set<EntityId>();
         for (const rawRow of rawRows) {
           const lk = rawRow[rel.localKey];
@@ -434,15 +514,8 @@ export function createPrismaEntity<
           }
           relSelect[rel.targetKey] = true;
 
-          const relConditions: PrismaWhereInput[] = [
-            { [rel.targetKey]: { in: lookupKeys } },
-          ];
-          const relScope = rel.scope?.(ctx);
-          if (relScope !== undefined) {
-            relConditions.push(relScope);
-          }
           const relRows = await invokeFindMany(relDelegate, {
-            where: mergeWhereConditions(relConditions) ?? {},
+            where: { AND: [{ [rel.targetKey]: { in: lookupKeys } }, scope] },
             select: relSelect,
           });
           extraQueries += 1;
@@ -477,21 +550,17 @@ export function createPrismaEntity<
   };
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, orderBy, limit, aggregate }) {
+    async select({ ctx, filters, orderBy, limit, offset = 0, aggregate }) {
       const entity = requireCompiled();
       const delegate = resolveModelDelegate(
         config.prisma,
         config.model,
         `entity "${entity.name}"`,
       );
-      const conditions: PrismaWhereInput[] = [];
+      const rootScope = resolveRootScope(ctx);
+      const conditions: PrismaWhereInput[] = [...rootScope];
       const referencedRelations = new Set<string>();
       const literalContainsChecks: LiteralContainsCheck[] = [];
-
-      const rootScope = resolveScope(ctx);
-      if (rootScope !== undefined) {
-        conditions.push(rootScope);
-      }
 
       for (const [paramName, rawValue] of Object.entries(filters)) {
         if (rawValue === undefined) {
@@ -531,13 +600,12 @@ export function createPrismaEntity<
             rawValue,
             containsMode,
           );
-          const relDef = relationByName.get(rule.relationName);
-          const relScope = relDef?.scope?.(ctx);
-          const mergedRelCond =
-            relScope !== undefined
-              ? mergeWhereConditions([relScope, relCond])
-              : relCond;
-          conditions.push({ [rule.relationName]: { is: mergedRelCond } });
+          const relScope = relationByName.get(rule.relationName)?.resolveScope(ctx);
+          conditions.push({
+            [rule.relationName]: {
+              is: relScope === undefined ? relCond : { AND: [relScope, relCond] },
+            },
+          });
         } else {
           conditions.push(
             buildFieldCondition(rule.path, rule.operator, rawValue, containsMode),
@@ -570,11 +638,10 @@ export function createPrismaEntity<
       );
 
       // Hydrate scoped to-one relations via batched scoped queries so cross-tenant rows never leak.
-      const inlineRelations = activeRelations.filter((rel) => rel.scope === undefined);
-      const scopedRelations = activeRelations.filter((rel) => rel.scope !== undefined);
+      const { inline: inlineRelations, scoped: scopedRelations } = splitByScope(activeRelations, ctx);
 
       const selectClause = buildBaseSelect(config.expose, inlineRelations);
-      for (const rel of scopedRelations) {
+      for (const { rel } of scopedRelations) {
         if (!config.expose.includes(rel.localKey)) {
           selectClause[rel.localKey] = true;
         }
@@ -583,7 +650,7 @@ export function createPrismaEntity<
       const sortingOnScopedRelation =
         orderField !== undefined &&
         orderField.relationName !== null &&
-        scopedRelations.some((rel) => rel.name === orderField.relationName);
+        scopedRelations.some(({ rel }) => rel.name === orderField.relationName);
 
       const needsPostProcessing =
         sortingOnScopedRelation || literalContainsChecks.length > 0;
@@ -612,12 +679,13 @@ export function createPrismaEntity<
         ...(whereClause !== undefined ? { where: whereClause } : {}),
         select: selectClause,
         orderBy: orderByClause,
-        ...(!needsPostProcessing ? { take: limit } : {}),
+        ...(!needsPostProcessing
+          ? { ...(offset > 0 ? { skip: offset } : {}), take: limit }
+          : {}),
       });
 
       const hydratedResult = await hydrateScopedRelationsAndParse({
         client: config.prisma,
-        ctx,
         entity,
         rawRows,
         inlineRelations,
@@ -649,28 +717,39 @@ export function createPrismaEntity<
         });
       }
 
-      if (needsPostProcessing && finalRows.length > limit) {
-        finalRows = finalRows.slice(0, limit);
+      let page: PageInfo;
+      if (needsPostProcessing) {
+        // Every matching row was read to filter or sort it here, so no count query is needed.
+        const totalCount = finalRows.length;
+        finalRows = finalRows.slice(offset, offset + limit);
+        page = { offset, totalCount, hasMore: offset + finalRows.length < totalCount };
+      } else {
+        const resolved = await resolvePage({
+          offset,
+          limit,
+          rowCount: finalRows.length,
+          countMatching: () =>
+            invokeCount(delegate, whereClause !== undefined ? { where: whereClause } : {}),
+        });
+        page = resolved.page;
+        sqlQueries += resolved.countQueries;
       }
 
       const ids: EntityId[] = finalRows.map((row) => entity.getPrimaryId(row));
+      const toResult = (total: number | null) => ({
+        rows: finalRows,
+        ids,
+        total,
+        sqlQueries,
+        ...page,
+      });
 
       if (aggregate.kind === "count") {
-        return {
-          rows: finalRows,
-          ids,
-          total: finalRows.length,
-          sqlQueries,
-        };
+        return toResult(finalRows.length);
       }
 
       if (ids.length === 0) {
-        return {
-          rows: finalRows,
-          ids,
-          total: null,
-          sqlQueries,
-        };
+        return toResult(null);
       }
 
       const aggFieldMeta = Object.prototype.hasOwnProperty.call(
@@ -685,11 +764,7 @@ export function createPrismaEntity<
         aggFieldMeta.relationName === null &&
         typeof Reflect.get(delegate, "aggregate") === "function"
       ) {
-        const aggConditions: PrismaWhereInput[] = [{ [keyName]: { in: [...ids] } }];
-        if (rootScope !== undefined) {
-          aggConditions.push(rootScope);
-        }
-        const aggWhere = mergeWhereConditions(aggConditions);
+        const aggWhere = mergeWhereConditions([{ [keyName]: { in: [...ids] } }, ...rootScope]);
         const aggOpKey = `_${aggregate.kind}` as const;
         const aggResult = await invokeAggregate(delegate, {
           ...(aggWhere !== undefined ? { where: aggWhere } : {}),
@@ -700,19 +775,9 @@ export function createPrismaEntity<
         const bucket = aggResult[aggOpKey];
         const rawAgg = isPlainRecord(bucket) ? bucket[aggregate.field] : null;
         const parsed = parseNumericValue(rawAgg);
-        const total =
-          parsed === null
-            ? null
-            : aggregate.kind === "avg"
-              ? roundAverage(parsed)
-              : parsed;
-
-        return {
-          rows: finalRows,
-          ids,
-          total,
-          sqlQueries,
-        };
+        return toResult(
+          parsed !== null && aggregate.kind === "avg" ? roundAverage(parsed) : parsed,
+        );
       }
 
       const values: number[] = [];
@@ -732,7 +797,7 @@ export function createPrismaEntity<
       }
 
       if (values.length === 0) {
-        return { rows: finalRows, ids, total: null, sqlQueries };
+        return toResult(null);
       }
 
       let total: number;
@@ -755,12 +820,7 @@ export function createPrismaEntity<
         }
       }
 
-      return {
-        rows: finalRows,
-        ids,
-        total,
-        sqlQueries,
-      };
+      return toResult(total);
     },
 
     async loadByIds({ ctx, ids, tx }) {
@@ -776,16 +836,10 @@ export function createPrismaEntity<
         `entity "${entity.name}"`,
       );
 
-      const conditions: PrismaWhereInput[] = [{ [keyName]: { in: [...ids] } }];
-      const rootScope = resolveScope(ctx);
-      if (rootScope !== undefined) {
-        conditions.push(rootScope);
-      }
-
-      const inlineEager = eagerRelations.filter((rel) => rel.scope === undefined);
-      const scopedEager = eagerRelations.filter((rel) => rel.scope !== undefined);
+      const conditions = [{ [keyName]: { in: [...ids] } }, ...resolveRootScope(ctx)];
+      const { inline: inlineEager, scoped: scopedEager } = splitByScope(eagerRelations, ctx);
       const selectClause = buildBaseSelect(config.expose, inlineEager);
-      for (const rel of scopedEager) {
+      for (const { rel } of scopedEager) {
         if (!config.expose.includes(rel.localKey)) {
           selectClause[rel.localKey] = true;
         }
@@ -798,7 +852,6 @@ export function createPrismaEntity<
 
       const hydrated = await hydrateScopedRelationsAndParse({
         client,
-        ctx,
         entity,
         rawRows,
         inlineRelations: inlineEager,
@@ -813,8 +866,9 @@ export function createPrismaEntity<
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
-      const requestedRelations: CompiledPrismaRelation[] = [];
-      for (const relName of relations) {
+      // Every scope is checked before the first query, including the entity's own when no base row has to be read.
+      const rootScope = resolveRootScope(ctx);
+      const requestedRelations = relations.map((relName) => {
         const rel = relationByName.get(relName);
         if (rel === undefined) {
           throw new TalvyError(
@@ -822,8 +876,8 @@ export function createPrismaEntity<
             `Unknown relation "${relName}" for entity "${config.name}"`,
           );
         }
-        requestedRelations.push(rel);
-      }
+        return { rel, scope: rel.resolveScope(ctx) };
+      });
 
       const expandedByParentId: Record<string, Record<string, unknown>> = {};
       for (const parentId of parentIds) {
@@ -833,7 +887,7 @@ export function createPrismaEntity<
       let sqlQueries = 0;
 
       const neededLocalKeys = new Set<string>();
-      for (const rel of requestedRelations) {
+      for (const { rel } of requestedRelations) {
         if (rel.localKey !== keyName) {
           neededLocalKeys.add(rel.localKey);
         }
@@ -847,12 +901,7 @@ export function createPrismaEntity<
           parentKeyLookup.set(localKey, new Map<string, EntityId | null>());
         }
 
-        const fkConditions: PrismaWhereInput[] = [{ [keyName]: { in: [...parentIds] } }];
-        const rootScope = resolveScope(ctx);
-        if (rootScope !== undefined) {
-          fkConditions.push(rootScope);
-        }
-
+        const fkConditions = [{ [keyName]: { in: [...parentIds] } }, ...rootScope];
         const baseDelegate = resolveModelDelegate(
           config.prisma,
           config.model,
@@ -889,7 +938,7 @@ export function createPrismaEntity<
         return parentKeyLookup.get(rel.localKey)?.get(String(parentId)) ?? null;
       };
 
-      for (const rel of requestedRelations) {
+      for (const { rel, scope } of requestedRelations) {
         const lookupKeySet = new Set<EntityId>();
         for (const parentId of parentIds) {
           const lookupKey = getParentLookupKey(rel, parentId);
@@ -917,11 +966,8 @@ export function createPrismaEntity<
 
         const relConditions: PrismaWhereInput[] = [
           { [rel.targetKey]: { in: lookupKeys } },
+          ...(scope !== undefined ? [scope] : []),
         ];
-        const relScope = rel.scope?.(ctx);
-        if (relScope !== undefined) {
-          relConditions.push(relScope);
-        }
 
         const relDelegate = resolveModelDelegate(
           config.prisma,

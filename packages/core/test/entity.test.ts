@@ -409,6 +409,7 @@ describe("unexposed field stripping, blocking, and relation whitelisting", () =>
       },
       orderBy: { field: "supplier.rating", direction: "desc" },
       limit: 25,
+      offset: 0,
       aggregate: { kind: "sum", field: "price" },
       aggregateName: "sum_price",
     });
@@ -418,6 +419,7 @@ describe("unexposed field stripping, blocking, and relation whitelisting", () =>
       filters: {},
       orderBy: { field: "price", direction: "asc" },
       limit: 10,
+      offset: 0,
       aggregate: { kind: "count" },
       aggregateName: "count",
     });

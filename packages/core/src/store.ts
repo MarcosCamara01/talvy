@@ -1,4 +1,11 @@
-import type { EntityId, ExecutionActor, SessionKey } from "./types.js";
+import { z } from "zod";
+import {
+  entityIdSchema,
+  executionActorSchema,
+  type EntityId,
+  type ExecutionActor,
+  type SessionKey,
+} from "./types.js";
 
 export interface LedgerMessageEntry {
   readonly role: "user" | "assistant" | "tool";
@@ -15,6 +22,9 @@ export interface LedgerSelectionEntry {
   readonly ids: readonly EntityId[];
   readonly count: number;
   readonly total: number | null;
+  /** Present on pages after the first one. */
+  readonly offset?: number;
+  readonly totalCount?: number;
   readonly aggregate: string;
   readonly preview?: readonly Readonly<Record<string, unknown>>[];
 }
@@ -36,6 +46,50 @@ export interface LedgerSnapshot {
   readonly recentMutations: readonly LedgerMutationEntry[];
   readonly recentUiEvents: readonly Readonly<Record<string, unknown>>[];
 }
+
+/** Stores parse persisted JSON with these schemas. A field missing from its schema fails to compile here. */
+type SchemaShape<T> = Readonly<Record<keyof T, z.ZodType>>;
+
+const jsonRecordSchema = z.record(z.string(), z.unknown());
+
+export const ledgerMessageEntrySchema: z.ZodType<LedgerMessageEntry> = z.strictObject({
+  role: z.enum(["user", "assistant", "tool"]),
+  content: z.string(),
+  toolName: z.string().exactOptional(),
+  toolCallId: z.string().exactOptional(),
+} satisfies SchemaShape<LedgerMessageEntry>);
+
+export const ledgerSelectionEntrySchema: z.ZodType<LedgerSelectionEntry> = z.strictObject({
+  turn: z.number().int(),
+  entity: z.string(),
+  refId: z.string().exactOptional(),
+  filters: jsonRecordSchema,
+  ids: z.array(entityIdSchema),
+  count: z.number().int(),
+  total: z.number().nullable(),
+  offset: z.number().int().exactOptional(),
+  totalCount: z.number().int().exactOptional(),
+  aggregate: z.string(),
+  preview: z.array(jsonRecordSchema).exactOptional(),
+} satisfies SchemaShape<LedgerSelectionEntry>);
+
+export const ledgerMutationEntrySchema: z.ZodType<LedgerMutationEntry> = z.strictObject({
+  turn: z.number().int(),
+  receiptId: z.string(),
+  entity: z.string(),
+  action: z.string(),
+  ids: z.array(entityIdSchema),
+  total: z.number().nullable(),
+  actor: executionActorSchema,
+} satisfies SchemaShape<LedgerMutationEntry>);
+
+export const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
+  epoch: z.number().int(),
+  upToTurn: z.number().int(),
+  recentSelections: z.array(ledgerSelectionEntrySchema),
+  recentMutations: z.array(ledgerMutationEntrySchema),
+  recentUiEvents: z.array(jsonRecordSchema),
+} satisfies SchemaShape<LedgerSnapshot>);
 
 export interface SessionRecord {
   readonly tenantId: string;

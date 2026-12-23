@@ -2,17 +2,16 @@ import { z } from "zod";
 import {
   TalvyError,
   entityIdSchema,
-  executionActorSchema,
+  ledgerMessageEntrySchema,
+  ledgerMutationEntrySchema,
+  ledgerSelectionEntrySchema,
+  ledgerSnapshotSchema,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
   type CreateConfirmationInput,
   type LedgerEntryInput,
   type LedgerEntryRecord,
-  type LedgerMessageEntry,
-  type LedgerMutationEntry,
-  type LedgerSelectionEntry,
-  type LedgerSnapshot,
   type ListLedgerEntriesOptions,
   type PendingConfirmationRecord,
   type SaveRefInput,
@@ -101,43 +100,6 @@ const storedConfirmationRowSchema = z.object({
   expiresAt: numericTimestampSchema,
   consumedAt: numericTimestampSchema.nullable(),
   createdAt: numericTimestampSchema,
-});
-
-const ledgerMessageEntrySchema: z.ZodType<LedgerMessageEntry> = z.strictObject({
-  role: z.enum(["user", "assistant", "tool"]),
-  content: z.string(),
-  toolName: z.string().exactOptional(),
-  toolCallId: z.string().exactOptional(),
-});
-
-const ledgerSelectionEntrySchema: z.ZodType<LedgerSelectionEntry> = z.strictObject({
-  turn: z.number().int(),
-  entity: z.string(),
-  refId: z.string().exactOptional(),
-  filters: recordSchema,
-  ids: entityIdsSchema,
-  count: z.number().int(),
-  total: z.number().nullable(),
-  aggregate: z.string(),
-  preview: z.array(recordSchema).exactOptional(),
-});
-
-const ledgerMutationEntrySchema: z.ZodType<LedgerMutationEntry> = z.strictObject({
-  turn: z.number().int(),
-  receiptId: z.string(),
-  entity: z.string(),
-  action: z.string(),
-  ids: entityIdsSchema,
-  total: z.number().nullable(),
-  actor: executionActorSchema,
-});
-
-const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({
-  epoch: z.number().int(),
-  upToTurn: z.number().int(),
-  recentSelections: z.array(ledgerSelectionEntrySchema),
-  recentMutations: z.array(ledgerMutationEntrySchema),
-  recentUiEvents: z.array(recordSchema),
 });
 
 const uiEventTypeSchema = z.enum(["query", "expand", "action", "confirm"]);

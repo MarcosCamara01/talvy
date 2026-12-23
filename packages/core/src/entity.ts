@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
+import { MAX_QUERY_OFFSET } from "./pagination.js";
 import type {
   ActionRisk,
   AggregateSpec,
@@ -11,7 +12,8 @@ import type {
 } from "./types.js";
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
-const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "aggregate"]);
+const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate"]);
+const RESERVED_OPTIONS = [...RESERVED_FILTER_KEYS].join(", ");
 const DEFAULT_MAX_ROWS = 100;
 const DEFAULT_LIMIT_CAP = 20;
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
@@ -48,6 +50,7 @@ export interface ParsedFilterQuery {
   readonly filters: Readonly<Record<string, unknown>>;
   readonly orderBy: OrderBySpec;
   readonly limit: number;
+  readonly offset: number;
   readonly aggregate: AggregateSpec;
   readonly aggregateName: string;
 }
@@ -57,14 +60,23 @@ export interface EntitySelectInput {
   readonly filters: Readonly<Record<string, unknown>>;
   readonly orderBy: OrderBySpec;
   readonly limit: number;
+  /** Matching rows to skip. The runtime always sends it, and a missing value means 0. */
+  readonly offset?: number;
   readonly aggregate: AggregateSpec;
 }
 
 export interface EntitySelectResult<TRow> {
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
+  /** Aggregate over the returned rows. The number of matching rows is `totalCount`. */
   readonly total: number | null;
   readonly sqlQueries: number;
+  /** The offset the adapter applied. The runtime rejects a page request that comes back without it. */
+  readonly offset?: number;
+  /** Rows that match the filters and scope, whatever `limit` and `offset` are. */
+  readonly totalCount?: number;
+  /** Whether matching rows remain after this page. */
+  readonly hasMore?: boolean;
 }
 
 export interface EntityLoadByIdsInput<TTx = unknown> {
@@ -989,6 +1001,7 @@ export function defineEntity<
 
   filterShape["orderBy"] = z.enum(orderByTuple).exactOptional();
   filterShape["limit"] = z.number().int().min(1).max(maxRows).exactOptional();
+  filterShape["offset"] = z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional();
   filterShape["aggregate"] = z.enum(aggregateTuple).exactOptional();
 
   const filterSchema = z.strictObject(filterShape);
@@ -1066,8 +1079,8 @@ export function defineEntity<
       const validFilters = Object.keys(filterRules);
       const filterHint =
         validFilters.length > 0
-          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: orderBy, limit, aggregate.`
-          : "Only reserved options (orderBy, limit, aggregate) are accepted for this entity.";
+          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: ${RESERVED_OPTIONS}.`
+          : `Only reserved options (${RESERVED_OPTIONS}) are accepted for this entity.`;
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
@@ -1093,6 +1106,9 @@ export function defineEntity<
     const rawLimit = data["limit"];
     const limit = typeof rawLimit === "number" ? rawLimit : defaultLimit;
 
+    const rawOffset = data["offset"];
+    const offset = typeof rawOffset === "number" ? rawOffset : 0;
+
     const rawAggregate = data["aggregate"];
     const aggregateName = typeof rawAggregate === "string" ? rawAggregate : "count";
     const aggregate = parseAggregate(aggregateName);
@@ -1101,6 +1117,7 @@ export function defineEntity<
       filters,
       orderBy,
       limit,
+      offset,
       aggregate,
       aggregateName,
     };

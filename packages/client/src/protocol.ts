@@ -34,6 +34,7 @@ export type TalvyRoutePath = (typeof TALVY_ROUTES)[TalvyRouteName];
 
 export const talvyQueryRequestSchema = z.strictObject({
   entity: z.string().min(1),
+  /** Filters plus the reserved options `orderBy`, `limit`, `offset` and `aggregate`. The server validates them. */
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });
 

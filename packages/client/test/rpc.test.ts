@@ -330,6 +330,28 @@ describe("createCardController", () => {
     );
   });
 
+  it.each([
+    { name: "a filter change returns to the first page", patch: { status: "paid" }, sent: { status: "paid", limit: 10 } },
+    { name: "an order change returns to the first page", patch: { orderBy: "id:desc" }, sent: { status: "open", limit: 10, orderBy: "id:desc" } },
+    { name: "an empty patch refreshes the same page", patch: {}, sent: { status: "open", limit: 10, offset: 20 } },
+    { name: "an offset moves to another page", patch: { offset: 30 }, sent: { status: "open", limit: 10, offset: 30 } },
+    { name: "a filter change can choose its page", patch: { status: "paid", offset: 10 }, sent: { status: "paid", limit: 10, offset: 10 } },
+  ])("$name", async ({ patch, sent }) => {
+    const card = makeInvoiceCard({
+      query: { status: "open", limit: 10, offset: 20 },
+      offset: 20,
+      totalCount: 57,
+      hasMore: true,
+    });
+    const fetchMock = vi.fn<typeof globalThis.fetch>().mockResolvedValue(jsonResponse({ card, sqlQueries: 2 }));
+    const controller = createCardController(createTalvyClient({ fetch: fetchMock }), card);
+
+    const next = await controller.patchQuery(patch);
+    expect(next).toMatchObject({ offset: 20, totalCount: 57, hasMore: true });
+    const body: unknown = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body).toEqual({ entity: "invoices", params: sent });
+  });
+
   it("handles runAction awaiting confirmation, confirmAction clearing it, and error states", async () => {
     const confirmation: PendingConfirmationView = {
       confirmationId: "conf-42",

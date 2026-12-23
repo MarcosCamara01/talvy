@@ -1,0 +1,350 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import {
+  createTalvyRuntime,
+  defineAction,
+  isTalvyError,
+  type AnyCompiledEntity,
+  type EntityId,
+  type TalvyContext,
+} from "@talvy/core";
+import {
+  createPrismaEntity,
+  createPrismaSessionStore,
+  type PrismaWhereInput,
+} from "../src/index.js";
+import { openRealPrisma, type RealPrisma } from "./helpers/real-client.js";
+
+const acme: TalvyContext = {
+  tenantId: "acme",
+  userId: "alice",
+  sessionId: "session-1",
+  roles: ["admin"],
+};
+
+interface SeedItem {
+  readonly id: number;
+  readonly tenant: "acme" | "globex";
+  readonly name: string;
+  readonly stock: number;
+  readonly supplier: 1 | 2 | 3 | null;
+}
+
+/** Stock repeats, so ordering by it needs the id tiebreak. Supplier 2 is globex's and out of acme's relation scope. */
+const ITEMS: readonly SeedItem[] = Array.from({ length: 34 }, (_, index) => ({
+  id: index + 1,
+  tenant: index % 3 === 2 ? "globex" : "acme",
+  name: index % 2 === 0 ? `Item_${index + 1}` : `Item ${index + 1}`,
+  stock: index % 5,
+  supplier: ([null, 2, 1, 3] as const)[index % 4] ?? null,
+}));
+
+const SEED = [
+  "INSERT INTO suppliers (id, tenant_id, name) VALUES (1, 'acme', 'Beta Parts'), (2, 'globex', 'AAA Parts'), (3, 'acme', 'Alpha Parts')",
+  `INSERT INTO items (id, tenant_id, name, stock, supplier_id) VALUES ${ITEMS.map(
+    ({ id, tenant, name, stock, supplier }) => `(${id}, '${tenant}', '${name}', ${stock}, ${supplier ?? "NULL"})`,
+  ).join(", ")}`,
+  "INSERT INTO notes (id, tenant_id, item_id, body) VALUES (1, 'acme', 1, 'Sturdy'), (2, 'globex', 1, 'Globex only')",
+];
+
+const MODELS = `
+model Supplier {
+  id       Int    @id
+  tenantId String @map("tenant_id")
+  name     String
+  items    Item[]
+  @@map("suppliers")
+}
+
+model Item {
+  id         Int       @id
+  tenantId   String    @map("tenant_id")
+  name       String
+  stock      Int
+  supplierId Int?      @map("supplier_id")
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+  notes      Note[]
+  @@map("items")
+}
+
+model Note {
+  id       Int    @id
+  tenantId String @map("tenant_id")
+  itemId   Int    @map("item_id")
+  body     String
+  item     Item   @relation(fields: [itemId], references: [id])
+  @@map("notes")
+}
+`;
+
+const itemSchema = z.object({
+  id: z.number().int(),
+  name: z.string(),
+  stock: z.number().int(),
+  supplier: z.object({ id: z.number().int(), name: z.string() }).nullable(),
+  notes: z.array(z.object({ id: z.number().int(), body: z.string() })),
+});
+
+type ScopeCallback = (ctx: TalvyContext) => PrismaWhereInput | undefined;
+
+const byTenant: ScopeCallback = (ctx) => ({ tenantId: ctx.tenantId });
+const count = { kind: "count" } as const;
+
+let real: RealPrisma;
+
+beforeAll(async () => {
+  real = await openRealPrisma(MODELS);
+  for (const statement of SEED) {
+    await real.client.$executeRawUnsafe(statement);
+  }
+}, 30_000);
+
+beforeEach(() => {
+  real.queries.length = 0;
+});
+
+afterAll(() => real?.close());
+
+/** Statements on application tables since the test started. Session bookkeeping is left out. */
+const dataSql = (): readonly string[] =>
+  real.queries.filter((statement) => /`(items|suppliers|notes)`/.test(statement));
+
+function defineItems(
+  options: {
+    readonly rootScope?: ScopeCallback;
+    readonly relationScope?: ScopeCallback;
+    readonly eagerSupplier?: boolean;
+  } = {},
+): AnyCompiledEntity<TalvyContext> {
+  const { rootScope = byTenant, relationScope = byTenant, eagerSupplier = false } = options;
+  return createPrismaEntity({
+    name: "items",
+    prisma: real.client,
+    model: "item",
+    schema: itemSchema,
+    expose: ["id", "name", "stock"],
+    scope: rootScope,
+    relations: {
+      supplier: {
+        model: "supplier",
+        localKey: "supplierId",
+        lazy: !eagerSupplier,
+        expose: ["id", "name"],
+        scope: relationScope,
+      },
+      notes: {
+        model: "note",
+        localKey: "id",
+        targetKey: "itemId",
+        cardinality: "many",
+        expose: ["id", "body"],
+        scope: relationScope,
+      },
+    },
+    actions: {
+      restock: defineAction({
+        risk: "reversible",
+        params: { stock: z.number().int() },
+        authorize: () => true,
+        execute: async () => {
+          throw new Error("No test in this file may write");
+        },
+      }),
+    },
+  });
+}
+
+const createRuntime = (options?: Parameters<typeof defineItems>[0]) =>
+  createTalvyRuntime({ entities: [defineItems(options)], store: createPrismaSessionStore(real.client) });
+
+describe("fail-closed scope on a real Prisma client", () => {
+  /** Values that plain JavaScript callers can return although the types forbid them. */
+  const untyped = (value: unknown): never => value as never;
+
+  const BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCallback }[] = [
+    { label: "returns undefined", scope: () => undefined },
+    { label: "returns null", scope: () => untyped(null) },
+    { label: "returns a boolean", scope: () => untyped(true) },
+    { label: "returns an array", scope: () => untyped([]) },
+    { label: "returns a promise", scope: () => untyped(Promise.resolve({ tenantId: "acme" })) },
+    { label: "leaves the tenant undefined", scope: () => ({ tenantId: undefined }) },
+    { label: "leaves a nested operator undefined", scope: () => ({ tenantId: { equals: undefined } }) },
+    { label: "leaves one OR branch undefined", scope: () => ({ OR: [{ tenantId: "acme" }, { tenantId: undefined }] }) },
+    {
+      label: "throws",
+      scope: () => {
+        throw new Error("connect postgres://admin:hunter2@db");
+      },
+    },
+  ];
+
+  const READS: readonly ((entity: AnyCompiledEntity<TalvyContext>) => Promise<unknown> | undefined)[] = [
+    ({ adapter, defaultOrderBy: orderBy }) =>
+      adapter.select({ ctx: acme, filters: {}, orderBy, limit: 10, aggregate: count }),
+    ({ adapter, defaultOrderBy: orderBy }) =>
+      adapter.select({ ctx: acme, filters: {}, orderBy, limit: 10, offset: 1, aggregate: { kind: "sum", field: "stock" } }),
+    ({ adapter }) => adapter.loadByIds({ ctx: acme, ids: [1, 3] }),
+    ({ adapter }) => adapter.expand?.({ ctx: acme, parentIds: [1, 3], relations: ["supplier"] }),
+    ({ adapter }) => adapter.expand?.({ ctx: acme, parentIds: [1, 3], relations: ["notes"] }),
+  ];
+
+  async function expectDenied(read: () => Promise<unknown> | undefined): Promise<void> {
+    const error: unknown = await Promise.resolve()
+      .then(read)
+      .then(
+        (value) => new Error(`Expected FORBIDDEN but the call returned ${JSON.stringify(value)}`),
+        (reason: unknown) => reason,
+      );
+    if (!isTalvyError(error)) {
+      throw error;
+    }
+    expect(error.code).toBe("FORBIDDEN");
+    expect(JSON.stringify(error.toPublicJson())).not.toContain("hunter2");
+  }
+
+  it.each(BROKEN_SCOPES)("denies every read when the entity scope $label", async ({ scope }) => {
+    const entity = defineItems({ rootScope: scope });
+    for (const read of READS) {
+      await expectDenied(() => read(entity));
+    }
+    expect(dataSql()).toEqual([]);
+  });
+
+  it.each(BROKEN_SCOPES)("denies every read through a relation whose scope $label", async ({ scope }) => {
+    const eager = defineItems({ relationScope: scope, eagerSupplier: true });
+    for (const read of READS) {
+      await expectDenied(() => read(eager));
+    }
+
+    const { adapter, defaultOrderBy: orderBy } = defineItems({ relationScope: scope });
+    await expectDenied(() =>
+      adapter.select({ ctx: acme, filters: { supplier_name: "AAA Parts" }, orderBy, limit: 10, aggregate: count }),
+    );
+    await expectDenied(() => adapter.expand?.({ ctx: acme, parentIds: [1], relations: ["supplier"] }));
+    expect(dataSql()).toEqual([]);
+  });
+
+  it("denies tools, expand and actions before any SQL, and leaves no ledger entry", async () => {
+    const ctx = { ...acme, sessionId: "denied-session" };
+    const runtime = createRuntime({ rootScope: () => ({ tenantId: undefined }) });
+    const restock = { ids: [3], params: { stock: 0 } };
+
+    await expectDenied(() => runtime.callTool(ctx, "items_select", {}));
+    await expectDenied(() => runtime.expand(ctx, "items", { ids: [1], relations: ["notes"] }));
+    await expectDenied(() => runtime.executeAction(ctx, "items", "restock", restock));
+    await expectDenied(() => runtime.callTool(ctx, "items_commit", { ...restock, action: "restock" }));
+
+    expect(dataSql()).toEqual([]);
+    expect(await runtime.store.listLedgerEntries(ctx, {})).toEqual([]);
+  });
+
+  it("names the field that Prisma would have ignored", async () => {
+    const { adapter } = defineItems({ rootScope: () => ({ AND: [{ tenantId: undefined }] }) });
+    await expect(adapter.loadByIds({ ctx: acme, ids: [1] })).rejects.toThrow(
+      'Row-level scope for entity "items" returned undefined for "AND.0.tenantId", so access is denied',
+    );
+  });
+
+  it("allows every row only when the scope says so", async () => {
+    const { card } = await createRuntime({ rootScope: () => ({}) }).query(acme, "items", { limit: 50 });
+    expect(card.ids).toHaveLength(ITEMS.length);
+  });
+});
+
+describe("offset pagination on a real Prisma client", () => {
+  const visible = ITEMS.filter((item) => item.tenant === "acme").sort((a, b) => a.stock - b.stock || a.id - b.id);
+  const idsOf = (items: readonly SeedItem[]): readonly EntityId[] => items.map((item) => item.id);
+
+  const query = async (params: Record<string, unknown>, options?: Parameters<typeof defineItems>[0]) => {
+    const { card } = await createRuntime(options).query(acme, "items", { orderBy: "stock:asc", ...params });
+    return card;
+  };
+
+  it("returns every visible row once, in a stable order", async () => {
+    expect(visible).toHaveLength(23);
+    const pages = [];
+    for (const offset of [0, 10, 20]) {
+      pages.push(await query({ limit: 10, offset }));
+    }
+    expect(pages.flatMap((page) => page.ids)).toEqual(idsOf(visible));
+    expect(pages.map(({ offset, count: rows, totalCount, hasMore }) => ({ offset, rows, totalCount, hasMore }))).toEqual([
+      { offset: 0, rows: 10, totalCount: 23, hasMore: true },
+      { offset: 10, rows: 10, totalCount: 23, hasMore: true },
+      { offset: 20, rows: 3, totalCount: 23, hasMore: false },
+    ]);
+  });
+
+  it("counts what the filters and both scopes match, whatever the page is", async () => {
+    const inStock = visible.filter((item) => item.stock >= 2);
+    expect(await query({ stock_gte: 2, limit: 4, offset: 4 })).toMatchObject({
+      ids: idsOf(inStock.slice(4, 8)),
+      totalCount: inStock.length,
+      hasMore: true,
+    });
+
+    const supplied = visible.filter((item) => item.supplier === 1 || item.supplier === 3);
+    expect(await query({ supplier_name_contains: "Parts", limit: 3 })).toMatchObject({
+      ids: idsOf(supplied.slice(0, 3)),
+      totalCount: supplied.length,
+      hasMore: true,
+    });
+  });
+
+  it("aggregates the rows of the requested page", async () => {
+    const page = visible.slice(10, 20);
+    expect(await query({ limit: 10, offset: 10, aggregate: "sum_stock" })).toMatchObject({
+      ids: idsOf(page),
+      total: page.reduce((sum, item) => sum + item.stock, 0),
+      totalCount: 23,
+    });
+  });
+
+  it("reports the real total for a page past the end", async () => {
+    expect(await query({ limit: 10, offset: 500 })).toMatchObject({
+      ids: [],
+      count: 0,
+      totalCount: 23,
+      hasMore: false,
+    });
+  });
+
+  it("skips rows in SQL, and counts only when the page cannot tell the total", async () => {
+    await query({ limit: 10, offset: 10 });
+    const [pageSql, countSql, ...rest] = dataSql();
+    expect(pageSql).toMatch(/LIMIT \? OFFSET \?/);
+    expect(countSql).toMatch(/COUNT\(\*\)/);
+    expect(rest).toEqual([]);
+
+    real.queries.length = 0;
+    await query({ limit: 10, offset: 20 });
+    expect(dataSql()).toHaveLength(1);
+  });
+
+  it("pages after filtering in memory when a search contains SQL wildcards", async () => {
+    const underscored = visible.filter((item) => item.name.includes("_"));
+    const card = await query({ name_contains: "_", limit: 5, offset: 5 });
+    expect(card).toMatchObject({
+      ids: idsOf(underscored.slice(5, 10)),
+      totalCount: underscored.length,
+      hasMore: underscored.length > 10,
+    });
+  });
+
+  it("pages after sorting in memory by a scoped relation", async () => {
+    const supplierNames: Readonly<Record<number, string>> = { 1: "Beta Parts", 3: "Alpha Parts" };
+    const nameOf = (item: SeedItem) => (item.supplier === null ? undefined : supplierNames[item.supplier]);
+    const sorted = [...visible].sort((a, b) => (nameOf(a) ?? "~").localeCompare(nameOf(b) ?? "~") || a.id - b.id);
+    const pages = [];
+    for (const offset of [0, 9, 18]) {
+      pages.push(await query({ orderBy: "supplier.name:asc", limit: 9, offset }, { eagerSupplier: true }));
+    }
+    const withName = sorted.filter((item) => nameOf(item) !== undefined);
+    expect(pages.flatMap((page) => page.ids).slice(0, withName.length)).toEqual(idsOf(withName));
+    expect(new Set(pages.flatMap((page) => page.ids)).size).toBe(23);
+    expect(pages.map(({ totalCount, hasMore }) => ({ totalCount, hasMore }))).toEqual([
+      { totalCount: 23, hasMore: true },
+      { totalCount: 23, hasMore: true },
+      { totalCount: 23, hasMore: false },
+    ]);
+  });
+});

@@ -4,6 +4,7 @@ import type {
   GeneratedFile,
   IntrospectedColumn,
   IntrospectedColumnKind,
+  IntrospectedOrm,
   IntrospectedRelation,
   IntrospectedTable,
   SecurityClassification,
@@ -158,20 +159,41 @@ function buildExtendedSchemaBlock(
 function buildScopeCommentLines(
   classification: SecurityClassification | undefined,
   indent: string,
+  orm: IntrospectedOrm,
 ): readonly string[] {
   if (classification !== undefined && classification.scopeColumns.length > 0) {
     const primaryScopeCol = classification.scopeColumns[0] ?? "tenantId";
     const ctxField = primaryScopeCol.toLowerCase().includes("user")
       ? "userId"
       : "tenantId";
+    const example =
+      orm === "prisma"
+        ? `(ctx) => ({ ${primaryScopeCol}: ctx.${ctxField} })`
+        : `(ctx, table) => eq(table.${primaryScopeCol}, ctx.${ctxField})`;
     return [
       `${indent}// TODO: enforce tenant/user scope(ctx, table) for detected scope column(s): ${classification.scopeColumns.join(", ")}`,
-      `${indent}// Example: scope: (ctx, table) => eq(table.${primaryScopeCol}, ctx.${ctxField}),`,
+      `${indent}// Example: scope: ${example},`,
     ];
   }
   return [
     `${indent}// TODO: enforce tenant/user scope(ctx, table) if this table stores scoped records`,
   ];
+}
+
+/** Emits a scope that denies every read when a table has an owner column this generator cannot map to the context. */
+function buildUnmappedScopeLines(
+  classification: SecurityClassification | undefined,
+  indent: string,
+  orm: IntrospectedOrm,
+): readonly string[] {
+  const comments = buildScopeCommentLines(classification, indent, orm);
+  return classification === undefined || classification.scopeColumns.length === 0
+    ? comments
+    : [
+        ...comments,
+        `${indent}// Until it returns a condition, Talvy denies every read.`,
+        `${indent}scope: () => undefined,`,
+      ];
 }
 
 function buildDrizzleScopeExpression(
@@ -320,6 +342,8 @@ function generateDrizzleSqliteEntitiesFile(
         }
         if (relScope.expr !== "undefined") {
           lines.push(`        scope: (ctx, relTable) => ${relScope.expr},`);
+        } else if (scopeSet.size > 0) {
+          lines.push(...buildUnmappedScopeLines(targetClass, "        ", "drizzle"));
         }
         lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
         lines.push("      },");
@@ -331,10 +355,7 @@ function generateDrizzleSqliteEntitiesFile(
     if (baseScope.expr !== "undefined") {
       lines.push(`    scope: (ctx, table) => ${baseScope.expr},`);
     } else {
-      for (const commentLine of buildScopeCommentLines(classification, "    ")) {
-        lines.push(commentLine);
-      }
-      lines.push("    scope: (_ctx, _table) => undefined,");
+      lines.push(...buildUnmappedScopeLines(classification, "    ", "drizzle"));
     }
     lines.push("  });");
     lines.push("");
@@ -429,7 +450,7 @@ function generateStubEntitiesFile(
       classificationMap,
     );
 
-    for (const commentLine of buildScopeCommentLines(classification, "  ")) {
+    for (const commentLine of buildScopeCommentLines(classification, "  ", table.orm)) {
       lines.push(commentLine);
     }
     lines.push(`  const ${entityVar} = defineEntity({`);
@@ -582,6 +603,8 @@ function generatePrismaEntitiesFile(
         }
         if (relScopeExpr !== "undefined") {
           lines.push(`        scope: (ctx) => (${relScopeExpr}),`);
+        } else if (scopeSet.size > 0) {
+          lines.push(...buildUnmappedScopeLines(targetClass, "        ", "prisma"));
         }
         lines.push(`        expose: ${formatStringArray(finalRelExposed)},`);
         lines.push("      },");
@@ -593,10 +616,7 @@ function generatePrismaEntitiesFile(
     if (baseScopeExpr !== "undefined") {
       lines.push(`    scope: (ctx) => (${baseScopeExpr}),`);
     } else {
-      for (const commentLine of buildScopeCommentLines(classification, "    ")) {
-        lines.push(commentLine);
-      }
-      lines.push("    scope: (_ctx) => undefined,");
+      lines.push(...buildUnmappedScopeLines(classification, "    ", "prisma"));
     }
     lines.push("  });");
     lines.push("");

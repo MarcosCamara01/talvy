@@ -157,6 +157,13 @@ function resolvePreviewRowId(
   return undefined;
 }
 
+/** Points at the first hidden record. With nothing shown, that offset would repeat the same truncated page. */
+function selectTruncationHint(offset: number | undefined, shownIds: number): string {
+  return offset === undefined || shownIds === 0
+    ? SELECT_TRUNCATION_HINT
+    : `Repeat the query with offset ${offset + shownIds} to get the remaining records.`;
+}
+
 export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolResult {
   const maxResponseTokens =
     input.maxResponseTokens !== undefined
@@ -242,21 +249,23 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
     return current;
   }
 
+  const truncateTo = (shownIds: number): SelectToolResult => ({
+    ...current,
+    ids: current.ids.slice(0, shownIds),
+    truncated: {
+      shownIds,
+      totalIds,
+      hint: selectTruncationHint(current.offset, shownIds),
+    },
+  });
+
   let low = 0;
   let high = totalIds - 1;
   let best: SelectToolResult | undefined;
 
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const candidate: SelectToolResult = {
-      ...current,
-      ids: current.ids.slice(0, mid),
-      truncated: {
-        shownIds: mid,
-        totalIds,
-        hint: SELECT_TRUNCATION_HINT,
-      },
-    };
+    const candidate = truncateTo(mid);
     if (estimateSelectTokens(candidate, estimateTokens) <= maxResponseTokens) {
       best = candidate;
       low = mid + 1;
@@ -265,19 +274,7 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
     }
   }
 
-  if (best !== undefined) {
-    return best;
-  }
-
-  return {
-    ...current,
-    ids: [],
-    truncated: {
-      shownIds: 0,
-      totalIds,
-      hint: SELECT_TRUNCATION_HINT,
-    },
-  };
+  return best ?? truncateTo(0);
 }
 
 export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolResult {

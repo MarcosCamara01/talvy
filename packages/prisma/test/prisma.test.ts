@@ -14,6 +14,7 @@ import {
   type PrismaAggregateArgs,
   type PrismaAggregateResult,
   type PrismaBatchPayload,
+  type PrismaCountArgs,
   type PrismaCreateArgs,
   type PrismaFindFirstArgs,
   type PrismaFindManyArgs,
@@ -24,6 +25,7 @@ import {
 
 interface MockModelDelegate {
   findMany(args?: PrismaFindManyArgs): Promise<readonly Record<string, unknown>[]>;
+  count(args?: PrismaCountArgs): Promise<number>;
   findFirst(args?: PrismaFindFirstArgs): Promise<Record<string, unknown> | null>;
   aggregate(args: PrismaAggregateArgs): Promise<PrismaAggregateResult>;
   create(args: PrismaCreateArgs): Promise<Record<string, unknown>>;
@@ -231,10 +233,13 @@ function createInMemoryPrismaMock() {
       const rows = tables[modelName] ?? [];
       let matched = rows.filter((row) => matchesWhere(row, args?.where));
       matched = applyOrderBy(matched, args?.orderBy);
-      if (args?.take !== undefined) {
-        matched = matched.slice(0, args.take);
-      }
+      const skip = args?.skip ?? 0;
+      matched = matched.slice(skip, args?.take !== undefined ? skip + args.take : undefined);
       return matched.map((row) => projectRow(row, args?.select));
+    },
+    async count(args?: PrismaCountArgs) {
+      calls.push({ model: modelName, op: "count", args });
+      return (tables[modelName] ?? []).filter((row) => matchesWhere(row, args?.where)).length;
     },
     async findFirst(args?: PrismaFindFirstArgs) {
       calls.push({ model: modelName, op: "findFirst", args });

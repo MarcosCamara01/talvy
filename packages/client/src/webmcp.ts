@@ -1,4 +1,5 @@
 import {
+  MAX_QUERY_OFFSET,
   TalvyError,
   entityIdSchema,
   type EntityId,
@@ -212,6 +213,11 @@ function buildSelectInputSchema(entity: TalvyDiscoveryEntity): Record<string, un
     type: "integer",
     minimum: 1,
   };
+  properties["offset"] = {
+    type: "integer",
+    minimum: 0,
+    maximum: MAX_QUERY_OFFSET,
+  };
   if (entity.aggregates.length > 0) {
     properties["aggregate"] = {
       type: "string",
@@ -288,7 +294,7 @@ function buildToolsForManifest(
       entity.description !== undefined ? `${entity.description}. ` : "";
     tools.push({
       name: `${entity.name}_select`,
-      description: `${entityIntro}Query "${entity.name}" records. Exposed fields: ${entity.exposedFields.join(", ")}.`,
+      description: `${entityIntro}Query "${entity.name}" records. Exposed fields: ${entity.exposedFields.join(", ")}. Page with offset while hasMore is true.`,
       inputSchema: buildSelectInputSchema(entity),
       annotations: {
         readOnlyHint: true,

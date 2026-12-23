@@ -12,11 +12,13 @@ import type {
   CompiledActionExecuteInput,
   CompiledEntity,
   EntityAdapter,
+  EntitySelectResult,
   GuardResult,
 } from "./entity.js";
 import { TalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
-import type { SessionStore } from "./store.js";
+import type { PageInfo } from "./pagination.js";
+import type { LedgerSelectionEntry, SessionStore } from "./store.js";
 import { buildEntityToolDescriptors, type TalvyToolDescriptor } from "./tools.js";
 import {
   entityIdSchema,
@@ -122,6 +124,9 @@ export interface SelectToolResult {
   readonly entity: string;
   readonly count: number;
   readonly total: number | null;
+  readonly offset?: number;
+  readonly totalCount?: number;
+  readonly hasMore?: boolean;
   readonly aggregate: AggregateSpec;
   readonly ids: readonly EntityId[];
   readonly ref?: string;
@@ -303,6 +308,42 @@ async function loadAndValidateRows<TCtx extends TalvyContext>(
   return orderedRows;
 }
 
+/** Reads the page fields an adapter reported. Adapters written before pagination report none, and get none. */
+function readPageInfo(
+  entityName: string,
+  requestedOffset: number,
+  result: EntitySelectResult<unknown>,
+): Partial<PageInfo> {
+  if ((result.offset ?? 0) !== requestedOffset) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `The adapter of entity "${entityName}" ignored offset ${requestedOffset}`,
+      { hint: "Query without offset, or make the adapter's select() apply the offset and return it." },
+    );
+  }
+  const hasMore =
+    result.hasMore ??
+    (result.totalCount !== undefined
+      ? requestedOffset + result.rows.length < result.totalCount
+      : undefined);
+  if (hasMore === undefined) {
+    return {};
+  }
+  return {
+    offset: requestedOffset,
+    ...(result.totalCount !== undefined ? { totalCount: result.totalCount } : {}),
+    hasMore,
+  };
+}
+
+/** Page fields for prompt text. The first page is the usual case, so it does not spend tokens on `offset: 0`. */
+function toCompactPage(card: CardDescriptor): Pick<LedgerSelectionEntry, "offset" | "totalCount"> {
+  return {
+    ...(card.offset !== undefined && card.offset > 0 ? { offset: card.offset } : {}),
+    ...(card.totalCount !== undefined ? { totalCount: card.totalCount } : {}),
+  };
+}
+
 type TxExecutionOutcome =
   | { readonly kind: "executed"; readonly data: unknown }
   | { readonly kind: "guard_rejected"; readonly reason: string };
@@ -444,6 +485,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     skipLedgerAppend = false,
   ): Promise<{
     readonly result: QueryResult;
+    readonly pageInfo: Partial<PageInfo>;
     readonly seenRowFingerprints?: ReadonlyMap<string, string>;
     readonly epoch: number;
     readonly turn: number;
@@ -465,8 +507,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       filters: parsedQuery.filters,
       orderBy: parsedQuery.orderBy,
       limit: parsedQuery.limit,
+      offset: parsedQuery.offset,
       aggregate: parsedQuery.aggregate,
     });
+    const pageInfo = readPageInfo(entity.name, parsedQuery.offset, selectResult);
 
     const safeRows = selectResult.rows.map((row) => entity.parseRow(row));
     const ids: readonly EntityId[] =
@@ -478,6 +522,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ...parsedQuery.filters,
       orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
       limit: parsedQuery.limit,
+      ...(parsedQuery.offset > 0 ? { offset: parsedQuery.offset } : {}),
       aggregate: parsedQuery.aggregateName,
     };
 
@@ -522,6 +567,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       total: selectResult.total,
       aggregate: parsedQuery.aggregate,
       count: safeRows.length,
+      ...pageInfo,
       ...(refId !== undefined ? { ref: refId } : {}),
     };
 
@@ -540,6 +586,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           ids,
           count: safeRows.length,
           total: selectResult.total,
+          ...toCompactPage(card),
           aggregate: parsedQuery.aggregateName,
           // Human UI clicks do not enter the LLM context, so omit preview to avoid false _seen dedup hits.
           ...(!isHumanActor && previewRows.length > 0 ? { preview: previewRows } : {}),
@@ -558,6 +605,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           aggregate: parsedQuery.aggregateName,
           count: safeRows.length,
           total: selectResult.total,
+          ...toCompactPage(card),
           ...(refId !== undefined ? { refId } : {}),
         },
       });
@@ -570,6 +618,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         ...(refId !== undefined ? { ref: refId } : {}),
         ...(previewRows.length > 0 ? { preview: previewRows } : {}),
       },
+      pageInfo,
       ...(seenRowFingerprints !== undefined ? { seenRowFingerprints } : {}),
       epoch: session.currentEpoch,
       turn: session.currentTurn,
@@ -1280,6 +1329,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
         const {
           result,
+          pageInfo,
           seenRowFingerprints,
           epoch,
           turn,
@@ -1301,6 +1351,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           entity: result.card.entity,
           count: result.card.count,
           total: result.card.total,
+          ...pageInfo,
           aggregate: result.card.aggregate,
           ids: result.card.ids,
           ...(result.ref !== undefined ? { ref: result.ref } : {}),
@@ -1348,6 +1399,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
             ids: result.card.ids,
             count: result.card.count,
             total: result.card.total,
+            ...toCompactPage(result.card),
             aggregate: aggregateName,
             ...(deliveredOriginalPreview.length > 0
               ? { preview: deliveredOriginalPreview }

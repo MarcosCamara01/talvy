@@ -210,6 +210,9 @@ describe("@talvy/client/webmcp", () => {
       const addTool = toolsByName.get("products_addToCart");
       const deleteTool = toolsByName.get("products_deleteProduct");
 
+      expect(selectTool?.inputSchema).toMatchObject({
+        properties: { offset: { type: "integer", minimum: 0, maximum: 10_000 } },
+      });
       expect(selectTool?.annotations).toEqual({
         readOnlyHint: true,
         destructiveHint: false,

@@ -242,6 +242,11 @@ describe("@talvy/cli", () => {
         '  userId: text("user_id").notNull(),',
         "});",
         "",
+        'export const warehouses = sqliteTable("warehouses", {',
+        '  id: integer("id").primaryKey(),',
+        '  organizationId: text("organization_id").notNull(),',
+        "});",
+        "",
       ].join("\n"),
       "utf8",
     );
@@ -331,6 +336,7 @@ describe("@talvy/cli", () => {
     expect(entitiesSource).toContain("lazy: true");
     expect(entitiesSource).toContain("maxItemsPerParent: 10");
     expect(entitiesSource).toContain("TODO: enforce tenant/user scope(ctx, table)");
+    expect(entitiesSource.match(/scope: \(\) => undefined/g)).toHaveLength(1);
 
     // Compile generated TypeScript files with real tsc --noEmit
     await symlink(
@@ -720,6 +726,75 @@ describe("@talvy/cli", () => {
 
     expect(failedExitCode).toBe(1);
     expect(failedStderr).toContain("Benchmark regression check failed");
+  });
+
+  it.each([
+    {
+      orm: "drizzle",
+      schemaPath: "src/db/schema.ts",
+      dependency: "drizzle-orm",
+      schema: `
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+export const teams = sqliteTable("teams", { id: integer("id").primaryKey(), organizationId: text("organization_id").notNull() });
+export const countries = sqliteTable("countries", { id: integer("id").primaryKey(), name: text("name").notNull() });
+export const orders = sqliteTable("orders", {
+  id: integer("id").primaryKey(),
+  tenantId: text("tenant_id").notNull(),
+  teamId: integer("team_id").notNull().references(() => teams.id),
+});
+`,
+      example: "eq(table.organizationId, ctx.tenantId)",
+      mapped: "scope: (ctx, table) => eq(table.tenantId, ctx.tenantId)",
+    },
+    {
+      orm: "prisma",
+      schemaPath: "prisma/schema.prisma",
+      dependency: "@prisma/client",
+      schema: `
+model Teams {
+  id             Int      @id
+  organizationId String
+  orders         Orders[]
+}
+model Countries {
+  id   Int    @id
+  name String
+}
+model Orders {
+  id       Int    @id
+  tenantId String
+  teamId   Int
+  team     Teams  @relation(fields: [teamId], references: [id])
+}
+`,
+      example: "({ organizationId: ctx.tenantId })",
+      mapped: "scope: (ctx) => ({ tenantId: ctx.tenantId })",
+    },
+  ])("generates $orm scopes that deny reads it cannot scope", async (fixture) => {
+    const dir = await createTempDir(`talvy-cli-scope-${fixture.orm}-`);
+    await mkdir(dirname(join(dir, fixture.schemaPath)), { recursive: true });
+    await writeFile(join(dir, fixture.schemaPath), fixture.schema);
+    await writeFile(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "scope-fixture", dependencies: { [fixture.dependency]: "*" } }),
+    );
+
+    const { files } = await runInitCommand({ dir, dryRun: true });
+    const source = files.find((file) => file.relativePath === "src/talvy/entities.ts")?.content ?? "";
+    const entityBlock = (name: string) => source.split(`const ${name}Entity = `)[1]?.split("\n  });")[0] ?? "";
+    const deniesReads = "Until it returns a condition, Talvy denies every read.";
+
+    expect(entityBlock("teams")).toContain("scope: () => undefined,");
+    expect(entityBlock("teams")).toContain(deniesReads);
+    expect(entityBlock("teams")).toContain(fixture.example);
+
+    expect(entityBlock("countries")).toContain("TODO: enforce tenant/user scope");
+    expect(entityBlock("countries")).not.toMatch(/^\s*scope:/m);
+
+    expect(entityBlock("orders")).toContain(fixture.mapped);
+    const [relations = ""] = entityBlock("orders").split(fixture.mapped);
+    expect(relations).toContain("scope: () => undefined,");
+    expect(relations).toContain(deniesReads);
   });
 
   it("handles sensitive-column edge cases, Prisma brace defaults, fail-closed generated scopes, and skips overwriting existing files without --yes", async () => {

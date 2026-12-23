@@ -67,6 +67,35 @@ TALVY_BENCHMARK_MODEL=haiku \
     --out benchmarks-out
 ```
 
+## Paging
+
+`client.query()` and the `{entity}_select` tool accept `limit` and `offset`, a whole number from 0 to 10,000. The result and its card report the page.
+
+```ts
+const { card } = await client.query("products", { category: "audio", limit: 10, offset: 10 });
+card.totalCount; // 34, every row that matches the filters and the scope
+card.hasMore; // true, because rows 21 to 34 are left
+card.total; // the aggregate over the 10 returned rows
+```
+
+Talvy runs an extra `count(*)` only when the page cannot tell the total, which is when it comes back full or lies past the end.
+
+An entity that exposes a column called `offset` needs a `filters` list that leaves it out, because the name is now an option of every query.
+
+## Row-level scope
+
+`scope` on an entity or a relation limits the rows a caller can reach. Once you configure it, it has to return a condition for every caller. If it returns `undefined` or `null`, or throws, Talvy denies the read with `FORBIDDEN` before it touches a table. The rule covers selects, `{entity}_expand` and actions.
+
+```ts
+// Drizzle
+scope: (ctx, table) => (isAdmin(ctx) ? sql`1 = 1` : eq(table.tenantId, ctx.tenantId)),
+
+// Prisma
+scope: (ctx) => (isAdmin(ctx) ? {} : { tenantId: ctx.tenantId }),
+```
+
+Prisma ignores a field set to `undefined`, so `{ tenantId: undefined }` would match every tenant. Talvy denies that too.
+
 ## Commands
 
 ```bash

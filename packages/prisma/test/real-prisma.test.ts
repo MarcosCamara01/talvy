@@ -1,9 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -14,16 +12,12 @@ import {
 } from "@talvy/core";
 import {
   TALVY_PRISMA_MYSQL_SESSION_SCHEMA,
-  TALVY_PRISMA_SESSION_SCHEMA,
   createPrismaEntity,
   createPrismaSessionStore,
 } from "../src/index.js";
+import { openRealPrisma, prismaPackageDir, type RealPrisma } from "./helpers/real-client.js";
 
-const require = createRequire(import.meta.url);
-const testDir = dirname(fileURLToPath(import.meta.url));
-const prismaPackageDir = resolve(testDir, "..");
-const prismaBin = require.resolve("prisma/build/index.js");
-const tscBin = require.resolve("typescript/bin/tsc");
+const tscBin = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 
 const acmeCtx: TalvyContext = {
   tenantId: "tenant_acme",
@@ -67,39 +61,21 @@ const productSchema = z.object({
   reviews: z.array(reviewSchema),
 });
 
-let tempRoot: string | undefined;
-let disconnectClient: (() => Promise<void>) | undefined;
+interface TestModels {
+  readonly supplier: { createMany(args: unknown): Promise<unknown> };
+  readonly product: { createMany(args: unknown): Promise<unknown> };
+  readonly review: { createMany(args: unknown): Promise<unknown> };
+}
 
-afterAll(async () => {
-  if (disconnectClient !== undefined) {
-    await disconnectClient().catch(() => undefined);
-  }
-  if (tempRoot !== undefined) {
-    await rm(tempRoot, { recursive: true, force: true });
-  }
-});
+let real: RealPrisma | undefined;
+
+afterAll(() => real?.close());
 
 describe("@talvy/prisma real generated Prisma 6 SQLite client", () => {
   it(
     "passes tsc --strict uncast with a real PrismaClient and executes queries, literal wildcards, scoped eager relations, lazy expand, transactions, atomic UI events, and single-use confirmations",
     async () => {
-      tempRoot = await mkdtemp(join(tmpdir(), "talvy-real-prisma-"));
-      const schemaDir = join(tempRoot, "prisma");
-      const generatedDir = join(tempRoot, "generated");
-      const dbPath = join(tempRoot, "test.db");
-      await mkdir(schemaDir, { recursive: true });
-
-      const schemaContent = `
-datasource db {
-  provider = "sqlite"
-  url      = env("DATABASE_URL")
-}
-
-generator client {
-  provider = "prisma-client-js"
-  output   = "../generated"
-}
-
+      real = await openRealPrisma(`
 model Supplier {
   id           Int       @id
   tenantId     String    @map("tenant_id")
@@ -129,41 +105,9 @@ model Review {
   reviewerEmail String  @map("reviewer_email")
   product       Product @relation(fields: [productId], references: [id])
 }
+`);
 
-${TALVY_PRISMA_SESSION_SCHEMA}
-`;
-
-      const schemaPath = join(schemaDir, "schema.prisma");
-      await writeFile(schemaPath, schemaContent, "utf8");
-      await writeFile(
-        join(tempRoot, "package.json"),
-        JSON.stringify({ name: "talvy-real-prisma-probe", type: "module" }),
-        "utf8",
-      );
-      await symlink(
-        join(prismaPackageDir, "node_modules"),
-        join(tempRoot, "node_modules"),
-        "dir",
-      );
-
-      const prismaEnv = {
-        ...process.env,
-        DATABASE_URL: `file:${dbPath}`,
-      };
-
-      execFileSync(
-        process.execPath,
-        [prismaBin, "generate", "--schema", schemaPath],
-        { cwd: prismaPackageDir, env: prismaEnv, stdio: "pipe" },
-      );
-
-      execFileSync(
-        process.execPath,
-        [prismaBin, "db", "push", "--schema", schemaPath, "--skip-generate"],
-        { cwd: prismaPackageDir, env: prismaEnv, stdio: "pipe" },
-      );
-
-      const typecheckEntry = join(tempRoot, "typecheck-probe.ts");
+      const typecheckEntry = join(real.dir, "typecheck-probe.ts");
       await writeFile(
         typecheckEntry,
         [
@@ -207,7 +151,7 @@ ${TALVY_PRISMA_SESSION_SCHEMA}
         "utf8",
       );
 
-      const tsconfigPath = join(tempRoot, "tsconfig.json");
+      const tsconfigPath = join(real.dir, "tsconfig.json");
       await writeFile(
         tsconfigPath,
         JSON.stringify(
@@ -250,32 +194,8 @@ ${TALVY_PRISMA_SESSION_SCHEMA}
         throw new Error(`Real PrismaClient tsc --strict failed:\n${stdout}\n${stderr}`);
       }
 
-      // Import the generated PrismaClient and run real SQLite operations end-to-end
-      const generatedEntryUrl = pathToFileURL(join(generatedDir, "index.js")).href;
-      const prismaModule = (await import(generatedEntryUrl)) as {
-        readonly PrismaClient: new (options: {
-          readonly datasources: { readonly db: { readonly url: string } };
-        }) => {
-          $disconnect(): Promise<void>;
-          $transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T>;
-          supplier: { createMany(args: unknown): Promise<unknown> };
-          product: {
-            createMany(args: unknown): Promise<unknown>;
-            update(args: unknown): Promise<unknown>;
-          };
-          review: { createMany(args: unknown): Promise<unknown> };
-          talvySession: Record<string, (...args: never[]) => PromiseLike<unknown>>;
-          talvyRef: Record<string, (...args: never[]) => PromiseLike<unknown>>;
-          talvyLedgerEntry: Record<string, (...args: never[]) => PromiseLike<unknown>>;
-          talvyUiEvent: Record<string, (...args: never[]) => PromiseLike<unknown>>;
-          talvyConfirmation: Record<string, (...args: never[]) => PromiseLike<unknown>>;
-        };
-      };
-
-      const prisma = new prismaModule.PrismaClient({
-        datasources: { db: { url: `file:${dbPath}` } },
-      });
-      disconnectClient = () => prisma.$disconnect();
+      // Run real SQLite operations end-to-end
+      const prisma = real.client as RealPrisma["client"] & TestModels;
 
       await prisma.supplier.createMany({
         data: [
@@ -363,10 +283,10 @@ ${TALVY_PRISMA_SESSION_SCHEMA}
         ],
       });
 
-      const store = createPrismaSessionStore(prisma as never);
+      const store = createPrismaSessionStore(prisma);
       const productsEntity = createPrismaEntity({
         name: "products",
-        prisma: prisma as never,
+        prisma,
         model: "product",
         schema: productSchema,
         expose: ["id", "name", "priceCents", "stock"],

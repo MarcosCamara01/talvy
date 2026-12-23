@@ -54,7 +54,7 @@ export function buildEntityToolDescriptors<
   const entityIntro =
     entity.description !== undefined ? `${entity.description}. ` : "";
   const exposedList = entity.fieldList.map((field) => field.path).join(", ");
-  const selectDescription = `${entityIntro}Select, filter, sort, and aggregate "${entity.name}" records. Exposed fields: ${exposedList}. Max rows: ${entity.maxRows}.`;
+  const selectDescription = `${entityIntro}Select, filter, sort, and aggregate "${entity.name}" records. Exposed fields: ${exposedList}. Max rows: ${entity.maxRows}. Page with offset while hasMore is true.`;
 
   descriptors.push({
     name: `${entity.name}_select`,

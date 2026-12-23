@@ -8,7 +8,12 @@ export interface PrismaFindManyArgs {
   readonly where?: PrismaWhereInput;
   readonly select?: PrismaSelectInput;
   readonly orderBy?: PrismaOrderByInput;
+  readonly skip?: number;
   readonly take?: number;
+}
+
+export interface PrismaCountArgs {
+  readonly where?: PrismaWhereInput;
 }
 
 export interface PrismaFindFirstArgs {
@@ -66,6 +71,7 @@ export interface PrismaBatchPayload {
 // without `any` or casts. All return values are validated at runtime boundaries.
 export interface PrismaModelDelegate {
   findMany(args?: never): PromiseLike<unknown>;
+  count(args?: never): PromiseLike<unknown>;
   findFirst?(args?: never): PromiseLike<unknown>;
   findUnique?(args: never): PromiseLike<unknown>;
   aggregate?(args: never): PromiseLike<unknown>;

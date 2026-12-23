@@ -92,6 +92,11 @@ export interface CardDescriptor<TRow = Record<string, unknown>> {
   readonly total: number | null;
   readonly aggregate: AggregateSpec;
   readonly count: number;
+  /** Matching rows before this page. Absent, like the next two, when the entity adapter does not paginate. */
+  readonly offset?: number;
+  /** Rows that match the filters and scope, whatever the page size is. `total` only covers this page. */
+  readonly totalCount?: number;
+  readonly hasMore?: boolean;
   readonly ref?: string;
   readonly pendingConfirmation?: PendingConfirmationView;
 }
@@ -105,6 +110,9 @@ export const cardDescriptorSchema = z.strictObject({
   total: z.number().nullable(),
   aggregate: aggregateSpecSchema,
   count: z.number().int().nonnegative(),
+  offset: z.number().int().nonnegative().exactOptional(),
+  totalCount: z.number().int().nonnegative().exactOptional(),
+  hasMore: z.boolean().exactOptional(),
   ref: z.string().min(1).exactOptional(),
   pendingConfirmation: pendingConfirmationViewSchema.exactOptional(),
 });
