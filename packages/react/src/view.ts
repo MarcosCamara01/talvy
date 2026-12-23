@@ -1,6 +1,6 @@
 import type { CardActionInput } from "@talvy/client";
 import type { ActionExecutionResult, CardDescriptor } from "@talvy/core/client";
-import type { ComponentType } from "react";
+import type { ComponentType, JSXElementConstructor } from "react";
 
 export interface EntityViewProps<TRow = Record<string, unknown>> {
   readonly card: CardDescriptor<TRow>;
@@ -23,9 +23,11 @@ export interface EntityViewRegistration<TRow = Record<string, unknown>> {
   readonly Component: ComponentType<EntityViewProps<TRow>>;
 }
 
-export type AnyEntityViewRegistration = EntityViewRegistration<
-  Record<string, unknown>
->;
+/** A view with any row type. The view may only need props that Talvy passes. */
+export interface AnyEntityViewRegistration {
+  readonly entity: string;
+  readonly Component: JSXElementConstructor<EntityViewProps<never>>;
+}
 
 export function defineEntityView<TRow = Record<string, unknown>>(
   entity: string,

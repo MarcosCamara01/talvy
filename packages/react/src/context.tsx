@@ -9,6 +9,7 @@ import {
 import type { TalvyTelemetry } from "@talvy/core/client";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -102,25 +103,36 @@ export function TalvyProvider({
     const map = new Map<string, ComponentType<EntityViewProps>>();
     if (views !== undefined) {
       for (const registration of views) {
-        map.set(registration.entity, registration.Component);
+        // The row type is what the author says about this entity's JSON, so there is nothing here to check it against.
+        map.set(registration.entity, registration.Component as ComponentType<EntityViewProps>);
       }
     }
     return map;
   }, [views]);
 
-  const value = useMemo<TalvyContextValue>(
+  // Every answer changes telemetry. An effect that depends on queryEntity would query forever if that changed the function too.
+  const calls = useMemo<Omit<TalvyContextValue, "telemetry" | "liveState" | "getView">>(
     () => ({
       client,
-      telemetry: snapshot.telemetry,
-      liveState: snapshot.liveState,
       queryEntity: (entity, params) => client.query(entity, params),
       actOnEntity: (input) => client.act(input),
       confirmPendingAction: (confirmationId) => client.confirm(confirmationId),
       recordLlmTurn: (input) => client.recordLlmTurn(input),
       setLiveState: (nextState) => client.setLiveState(nextState),
-      getView: (entity) => viewMap.get(entity),
     }),
-    [client, snapshot.telemetry, snapshot.liveState, viewMap],
+    [client],
+  );
+
+  const getView = useCallback((entity: string) => viewMap.get(entity), [viewMap]);
+
+  const value = useMemo<TalvyContextValue>(
+    () => ({
+      ...calls,
+      getView,
+      telemetry: snapshot.telemetry,
+      liveState: snapshot.liveState,
+    }),
+    [calls, getView, snapshot.telemetry, snapshot.liveState],
   );
 
   return (

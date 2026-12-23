@@ -30,6 +30,29 @@ function introspectPrismaFiles(filePaths: readonly string[]): readonly Introspec
   }));
 }
 
+const SESSION_TABLES: ReadonlySet<string> = new Set([
+  "talvy_sessions",
+  "talvy_refs",
+  "talvy_ledger_entries",
+  "talvy_ui_events",
+  "talvy_confirmations",
+  "talvy_ui_state",
+]);
+
+/** `createPrismaSessionStore` finds its tables by these names, so their `@@map` can say anything. */
+const SESSION_MODELS: ReadonlySet<string> = new Set([
+  "TalvySession",
+  "TalvyRef",
+  "TalvyLedgerEntry",
+  "TalvyUiEvent",
+  "TalvyConfirmation",
+  "TalvyUiState",
+]);
+
+function isSessionTable({ orm, sqlName, exportName }: IntrospectedTable): boolean {
+  return SESSION_TABLES.has(sqlName) || (orm === "prisma" && SESSION_MODELS.has(exportName));
+}
+
 /**
  * Reads the tables of an app from its Drizzle and Prisma schema files. Talvy's own session tables live in the same
  * files, but agents never read them as entities. The other files of the app are only read for shared columns.
@@ -43,5 +66,5 @@ export function introspectSchemaFiles(
   return [
     ...introspectDrizzleFiles(drizzleFiles, otherFiles),
     ...groupPrismaFiles(prismaFiles).flatMap((group) => introspectPrismaFiles(group)),
-  ].filter((table) => !table.sqlName.startsWith("talvy_"));
+  ].filter((table) => !isSessionTable(table));
 }

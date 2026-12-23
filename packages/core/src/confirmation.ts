@@ -1,3 +1,5 @@
+import { omitCard } from "./card.js";
+import { canonicalizeJson } from "./json.js";
 import {
   actionExecutionResultSchema,
   type EntityId,
@@ -65,19 +67,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function stripUiCardEnvelope(result: unknown): unknown {
-  if (!isPlainRecord(result) || !Object.prototype.hasOwnProperty.call(result, "_talvyCard")) {
-    return result;
-  }
-  const stripped: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(result)) {
-    if (key !== "_talvyCard") {
-      stripped[key] = value;
-    }
-  }
-  return stripped;
-}
-
 function extractErrorReason(result: unknown): string {
   if (typeof result === "string" && result.trim().length > 0) {
     return result;
@@ -131,8 +120,7 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
       continue;
     }
 
-    const candidate = stripUiCardEnvelope(call.result);
-    const parsed = actionExecutionResultSchema.safeParse(candidate);
+    const parsed = actionExecutionResultSchema.safeParse(omitCard(call.result));
     if (!parsed.success) {
       continue;
     }
@@ -229,36 +217,6 @@ export async function confirmedAction<TExtra = unknown>(
     outcome: secondOutcome,
     attempts: 2,
   };
-}
-
-function canonicalizeJson(value: unknown): string {
-  if (value === null) {
-    return "null";
-  }
-  if (typeof value === "string" || typeof value === "boolean") {
-    return JSON.stringify(value);
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? JSON.stringify(value) : "null";
-  }
-  if (Array.isArray(value)) {
-    const items = value.map((item) =>
-      item === undefined ? "null" : canonicalizeJson(item),
-    );
-    return `[${items.join(",")}]`;
-  }
-  if (typeof value === "object") {
-    const record: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) {
-        record[key] = entry;
-      }
-    }
-    const keys = Object.keys(record).sort();
-    const entries = keys.map((key) => `${JSON.stringify(key)}:${canonicalizeJson(record[key])}`);
-    return `{${entries.join(",")}}`;
-  }
-  return "null";
 }
 
 function toHex(buffer: ArrayBuffer): string {

@@ -114,6 +114,44 @@ describe("extractToolCallsFromSteps and verifyAiSdkResult", () => {
     });
   });
 
+  it("leaves cards out of the records, because they repeat the rows, but keeps the card field of another tool", () => {
+    const row = { id: 1, name: "Mug" };
+    const card = {
+      kind: "talvy_card",
+      entity: "products",
+      query: {},
+      rows: [row],
+      ids: [1],
+      total: 1,
+      aggregate: { kind: "count" },
+      count: 1,
+    };
+    const confirmation = {
+      confirmationId: "conf_abc",
+      entity: "products",
+      action: "archive",
+      summary: "Archive 1 product",
+      ids: [1],
+      total: null,
+      expiresAt: "2026-12-22T01:00:00.000Z",
+    };
+    const outputs = {
+      products_select: { entity: "products", count: 1, preview: [row], _talvyCard: card },
+      products_commit: { status: "awaiting_human_confirmation", done: false, confirmation, card, _talvyCard: card },
+      payment_method: { card: { brand: "visa", last4: "4242" } },
+    };
+
+    const records = extractToolCallsFromSteps([
+      { toolResults: Object.entries(outputs).map(([toolName, output]) => ({ toolName, input: {}, output })) },
+    ]);
+
+    expect(records.map((record) => record.result)).toEqual([
+      { entity: "products", count: 1, preview: [row] },
+      { status: "awaiting_human_confirmation", done: false, confirmation },
+      outputs.payment_method,
+    ]);
+  });
+
   it("verifies rejected outcome for guard_rejected and TalvyError tool outputs", () => {
     const guardSteps: readonly AiSdkStepLike[] = [
       {

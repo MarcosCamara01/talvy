@@ -5,7 +5,7 @@ import {
   type TalvyCardElementInstance,
   type TalvyClient,
 } from "@talvy/client";
-import type { CardDescriptor } from "@talvy/core/client";
+import { canonicalizeJson, type CardDescriptor } from "@talvy/core/client";
 import {
   useEffect,
   useMemo,
@@ -116,13 +116,12 @@ export function TalvyCard({
   onCardChange,
 }: TalvyCardProps): ReactElement {
   const { client, getView } = useTalvy();
-  const initialCardRef = useRef(card);
-  const lastPropCardRef = useRef(card);
+  const shownCardRef = useRef(card);
   const onCardChangeRef = useRef(onCardChange);
   const isSyncingPropRef = useRef(false);
 
   const controller = useMemo(
-    () => createCardController(client, initialCardRef.current),
+    () => createCardController(client, shownCardRef.current),
     [client],
   );
 
@@ -131,6 +130,10 @@ export function TalvyCard({
     controller.getSnapshot,
     controller.getSnapshot,
   );
+
+  useEffect(() => {
+    shownCardRef.current = snapshot.card;
+  }, [snapshot.card]);
 
   useEffect(() => {
     onCardChangeRef.current = onCardChange;
@@ -149,10 +152,13 @@ export function TalvyCard({
     });
   }, [controller]);
 
+  // A chat parses its messages again with every typed letter and streamed word, so the same card keeps arriving as a new
+  // object. Only different data replaces what the person did here: filters, finished approvals, waiting confirmations.
+  const cardData = useMemo(() => canonicalizeJson(card), [card]);
+  const lastCardDataRef = useRef(cardData);
   useEffect(() => {
-    initialCardRef.current = card;
-    if (card !== lastPropCardRef.current) {
-      lastPropCardRef.current = card;
+    if (cardData !== lastCardDataRef.current) {
+      lastCardDataRef.current = cardData;
       if (card !== controller.getSnapshot().card) {
         isSyncingPropRef.current = true;
         try {
@@ -162,7 +168,7 @@ export function TalvyCard({
         }
       }
     }
-  }, [card, controller]);
+  }, [card, cardData, controller]);
 
   const View = getView(snapshot.card.entity);
 

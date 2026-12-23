@@ -529,6 +529,27 @@ describe("createTalvyRuntime two-tier irreversible confirmation and security", (
 });
 
 describe("createTalvyRuntime tool dispatch and deterministic descriptors", () => {
+  it("tells the caller which arguments are wrong and which ones exist", async () => {
+    const { runtime } = createFixture();
+    const hintOf = async (call: Promise<unknown>) => (await expectTalvyErrorCode(call, "INVALID_INPUT")).hint;
+
+    expect(await hintOf(runtime.callTool(buyerCtx, "products_select", { categry: "hardware", limit: "ten" }))).toMatch(
+      /^limit: .*expected number.*\. Unknown: categry\. Allowed: .*\bcategory\b.*, orderBy, limit, offset, aggregate\.$/,
+    );
+    expect(
+      await hintOf(runtime.callTool(buyerCtx, "products_commit", { ids: [1], action: "add_to_cart", parms: {} })),
+    ).toBe("Unknown: parms. Allowed: ids, action, params.");
+    expect(
+      await hintOf(runtime.executeAction(buyerCtx, "products", "add_to_cart", { ids: [1], params: { qty: 2 } })),
+    ).toBe("Unknown: qty. Allowed: quantity.");
+    expect(
+      await hintOf(runtime.executeAction(buyerCtx, "products", "add_to_cart", { ids: [1], params: { quantity: 0 } })),
+    ).toMatch(/^quantity: .*>=1\.$/);
+    expect(
+      await hintOf(runtime.executeAction(buyerCtx, "warehouses", "ping", { ids: [99], params: { loud: true } })),
+    ).toBe("Unknown: loud. Allowed: none.");
+  });
+
   it("exposes deterministic tool descriptors and dispatches select, apply_selection, and commit as agent", async () => {
     const { runtime, checkoutExecuteSpy } = createFixture();
 

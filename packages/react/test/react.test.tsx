@@ -4,11 +4,13 @@ import {
   type TalvyClientTransport,
   type TalvyQueryResponse,
 } from "@talvy/client";
-import type {
-  CardDescriptor,
-  TalvyTelemetry,
+import {
+  cardDescriptorSchema,
+  type CardDescriptor,
+  type TalvyTelemetry,
 } from "@talvy/core/client";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Component, useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TalvyCard,
@@ -152,6 +154,67 @@ describe("@talvy/react", () => {
     expect(screen.getByTestId("sql-queries").textContent).toBe("3");
     expect(screen.getByTestId("zero-inference").textContent).toBe("1");
     expect(onTelemetry).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads a card once from an effect that depends on queryEntity", async () => {
+    const query = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { card: makeCard(), sqlQueries: 1, state: { openInvoices: 2 } };
+    });
+    const client = createTalvyClient({ transport: makeMockTransport({ query }) });
+
+    function Invoices() {
+      const { queryEntity, telemetry } = useTalvy();
+      const [card, setCard] = useState<CardDescriptor>();
+      useEffect(() => {
+        let current = true;
+        void queryEntity("invoices").then((response) => {
+          if (current) setCard(response.card);
+        });
+        return () => {
+          current = false;
+        };
+      }, [queryEntity]);
+      return <output>{`${card?.count ?? "no"} rows, ${telemetry.sqlQueries} statements`}</output>;
+    }
+
+    render(
+      <TalvyProvider client={client}>
+        <Invoices />
+      </TalvyProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("2 rows, 1 statements"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the same functions while telemetry and live state change", () => {
+    const client = createTalvyClient({ transport: makeMockTransport() });
+    const seen: ReturnType<typeof useTalvy>[] = [];
+
+    function Probe() {
+      seen.push(useTalvy());
+      return null;
+    }
+
+    render(
+      <TalvyProvider client={client}>
+        <Probe />
+      </TalvyProvider>,
+    );
+    act(() => {
+      client.recordLlmTurn({ inferences: 1 });
+      client.setLiveState({ cartCount: 1 });
+    });
+
+    const functionsOf = ({ telemetry: _telemetry, liveState: _liveState, ...functions }: ReturnType<typeof useTalvy>) =>
+      Object.values(functions);
+    const [first, last] = [seen[0], seen.at(-1)];
+    if (first === undefined || last === undefined) throw new Error("The probe never rendered.");
+    expect(last.telemetry.llmInferences).toBe(1);
+    expect(last.liveState).toEqual({ cartCount: 1 });
+    functionsOf(last).forEach((value, index) => expect(value).toBe(functionsOf(first)[index]));
   });
 
   it("executes patchQuery, runAction, and confirmAction via defineEntityView at 0 LLM inferences", async () => {
@@ -339,6 +402,43 @@ describe("@talvy/react", () => {
     });
   });
 
+  it("takes views with their own row type without a cast, written as functions or classes", () => {
+    interface InvoiceRow {
+      readonly vendor: string;
+      readonly amount: number;
+    }
+    type ShipmentRow = { carrier: string | null };
+
+    function InvoicesView({ card }: EntityViewProps<InvoiceRow>) {
+      return <p>{card.rows.map((row) => `${row.vendor} ${row.amount.toFixed(2)}`).join(", ")}</p>;
+    }
+    class ShipmentsView extends Component<EntityViewProps<ShipmentRow>> {
+      override render() {
+        return <p>{this.props.card.rows.map((row) => row.carrier?.toUpperCase() ?? "none").join(", ")}</p>;
+      }
+    }
+    function NeedsMore(_props: EntityViewProps<InvoiceRow> & { readonly onSelect: () => void }) {
+      return null;
+    }
+    // @ts-expect-error Talvy has no onSelect to pass
+    defineEntityView<InvoiceRow>("invoices", NeedsMore);
+
+    render(
+      <TalvyProvider
+        client={createTalvyClient({ transport: makeMockTransport() })}
+        views={[
+          defineEntityView<InvoiceRow>("invoices", InvoicesView),
+          defineEntityView<ShipmentRow>("shipments", ShipmentsView),
+        ]}
+      >
+        <TalvyCard card={makeCard()} />
+        <TalvyCard card={makeCard({ entity: "shipments", rows: [{ carrier: "dhl" }, { carrier: null }] })} />
+      </TalvyProvider>,
+    );
+    expect(screen.getByText("Acme 250.00, Globex 500.00")).toBeTruthy();
+    expect(screen.getByText("DHL, none")).toBeTruthy();
+  });
+
   it("syncs incoming card prop changes without firing onCardChange", () => {
     const transport = makeMockTransport();
     const client = createTalvyClient({ transport });
@@ -373,6 +473,146 @@ describe("@talvy/react", () => {
 
     expect(screen.getByTestId("card-count").textContent).toBe("1");
     expect(onCardChange).not.toHaveBeenCalled();
+  });
+
+  describe("when a parent renders again with the same card", () => {
+    const confirmation: NonNullable<WireCard["pendingConfirmation"]> = {
+      confirmationId: "conf-7",
+      entity: "invoices",
+      action: "approve",
+      summary: "Approve invoice inv-1",
+      ids: ["inv-1"],
+      total: 250,
+      expiresAt: "2026-12-22T03:00:00.000Z",
+    };
+    const filteredCard = makeCard({
+      query: { status: "pending", vendor: "Globex" },
+      rows: [{ id: "inv-2", vendor: "Globex", amount: 500 }],
+      ids: ["inv-2"],
+      total: 500,
+      count: 1,
+    });
+    const approvedCard = makeCard({ rows: [], ids: [], total: 0, count: 0 });
+
+    const transport = () =>
+      makeMockTransport({
+        query: vi.fn(async () => ({ card: filteredCard, sqlQueries: 1 })),
+        act: vi.fn(async () => ({
+          result: { status: "awaiting_human_confirmation" as const, done: false as const, confirmation },
+          sqlQueries: 1,
+        })),
+        confirm: vi.fn(async () => ({
+          result: {
+            status: "executed" as const,
+            done: true as const,
+            receiptId: "rcpt-7",
+            entity: "invoices",
+            action: "approve",
+            ids: ["inv-1"],
+            total: 250,
+          },
+          card: approvedCard,
+          sqlQueries: 1,
+        })),
+      });
+
+    function InvoicesView({ card, patchQuery, runAction, confirmAction }: EntityViewProps) {
+      const pending = card.pendingConfirmation;
+      return (
+        <section>
+          <output>{card.rows.map((row) => String(row["vendor"])).join(",") || "empty"}</output>
+          <button onClick={() => void patchQuery({ vendor: "Globex" })}>Filter</button>
+          <button onClick={() => void runAction("approve", { ids: ["inv-1"] })}>Approve</button>
+          {pending !== undefined && (
+            <button onClick={() => void confirmAction(pending.confirmationId)}>Confirm</button>
+          )}
+        </section>
+      );
+    }
+    const views = [defineEntityView("invoices", InvoicesView)];
+
+    // Chats parse the card again on every render. A history that was loaded from a jsonb column also comes back with
+    // its keys in another order.
+    const reorderKeys = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(reorderKeys);
+      if (typeof value !== "object" || value === null) return value;
+      return Object.fromEntries(
+        Object.entries(value).reverse().map(([key, entry]) => [key, reorderKeys(entry)]),
+      );
+    };
+    const copies: Readonly<Record<string, (card: WireCard) => WireCard>> = {
+      "an equal copy": (card) => structuredClone(card),
+      "a copy with its keys in another order": (card) => cardDescriptorSchema.parse(reorderKeys(card)),
+    };
+
+    const click = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const shown = () => screen.getByRole("status").textContent;
+
+    it.each(Object.entries(copies))("keeps the active filter, given %s", async (_name, copy) => {
+      const client = createTalvyClient({ transport: transport() });
+      const chat = (card: WireCard) => (
+        <TalvyProvider client={client} views={views}>
+          <TalvyCard card={card} />
+        </TalvyProvider>
+      );
+      const { rerender } = render(chat(makeCard()));
+      click("Filter");
+      await waitFor(() => expect(shown()).toBe("Globex"));
+
+      rerender(chat(copy(makeCard())));
+      expect(shown()).toBe("Globex");
+    });
+
+    it("keeps a waiting Confirm button and a finished approval", async () => {
+      const client = createTalvyClient({ transport: transport() });
+      const chat = () => (
+        <TalvyProvider client={client} views={views}>
+          <TalvyCard card={makeCard()} />
+        </TalvyProvider>
+      );
+      const { rerender } = render(chat());
+      click("Approve");
+      await screen.findByRole("button", { name: "Confirm" });
+
+      rerender(chat());
+      click("Confirm");
+      await waitFor(() => expect(shown()).toBe("empty"));
+
+      rerender(chat());
+      expect(shown()).toBe("empty");
+      expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    });
+
+    it("keeps an approval that was finished in the built-in table", async () => {
+      const client = createTalvyClient({ transport: transport() });
+      const chat = () => (
+        <TalvyProvider client={client}>
+          <TalvyCard card={makeCard({ pendingConfirmation: confirmation })} />
+        </TalvyProvider>
+      );
+      const { container, rerender } = render(chat());
+      const table = () => container.querySelector("talvy-card")?.shadowRoot;
+      table()?.querySelector<HTMLButtonElement>("[data-talvy-confirm]")?.click();
+      await waitFor(() => expect(table()?.textContent).toContain("No records found."));
+
+      rerender(chat());
+      expect(table()?.textContent).toContain("No records found.");
+      expect(table()?.querySelector("[data-talvy-confirm]")).toBeNull();
+    });
+
+    it("keeps the active filter when the provider gets a new client", async () => {
+      const chat = () => (
+        <TalvyProvider client={createTalvyClient({ transport: transport() })} views={views}>
+          <TalvyCard card={makeCard()} />
+        </TalvyProvider>
+      );
+      const { rerender } = render(chat());
+      click("Filter");
+      await waitFor(() => expect(shown()).toBe("Globex"));
+
+      rerender(chat());
+      expect(shown()).toBe("Globex");
+    });
   });
 
   it("throws a clear error when useTalvy is called outside TalvyProvider", () => {

@@ -1,5 +1,6 @@
 import {
   isTalvyError,
+  omitCard,
   type TalvyContext,
   type TalvyPublicErrorJson,
   type TalvyRuntime,
@@ -24,18 +25,6 @@ export type TalvyAiToolSet = Record<
   Tool<Record<string, unknown>, TalvyAiToolOutput>
 >;
 
-function toCompactModelJson(output: TalvyAiToolOutput): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(output)) {
-    // Strip UI-only card payloads from model context while preserving them in the UI stream.
-    if (key === "_talvyCard" || key === "card") {
-      continue;
-    }
-    out[key] = value;
-  }
-  return out;
-}
-
 export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   input: TalvyToAiToolsInput<TCtx>,
 ): TalvyAiToolSet {
@@ -54,7 +43,7 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       inputSchema: descriptor.inputSchema,
       toModelOutput: ({ output }) => ({
         type: "json",
-        value: JSON.parse(JSON.stringify(toCompactModelJson(output))),
+        value: JSON.parse(JSON.stringify(omitCard(output))),
       }),
       execute: async (args): Promise<TalvyAiToolOutput> => {
         try {

@@ -638,4 +638,54 @@ describe("@talvy/mcp", () => {
     expect(acmeData.ids).toEqual([1, 2, 3]);
     expect(globexData.ids).toEqual([4]);
   });
+
+  it("rejects a misspelled argument and names the valid ones, in a single call and inside a batch", async () => {
+    const { db, runtime } = await createSqliteFixture();
+    const handler = createTalvyMcpHttpHandler({
+      name: "talvy-http-mcp",
+      version: "0.1.0",
+      runtime,
+      getContext: () => acmeAdminCtx,
+    });
+    const send = async (payload: unknown): Promise<unknown> => (await handler(makeMcpPostRequest(payload))).json();
+    const call = (id: number, name: string, args: Readonly<Record<string, unknown>>) => ({
+      jsonrpc: "2.0",
+      id,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    const read = (response: unknown) => {
+      const { id, result } = jsonRpcSuccessSchema.parse(response);
+      const { isError = false, content, structuredContent } = toolCallEnvelopeSchema.parse(result);
+      return { id, isError, text: content[0]?.text ?? "", structuredContent };
+    };
+
+    const single = read(await send(call(1, "products_select", { categry: "kitchen" })));
+    expect(single.isError).toBe(true);
+    expect(single.structuredContent).toBeUndefined();
+    expect(single.text).toMatch(/Unknown: categry\. Allowed: .*\bcategory\b.*\borderBy, limit, offset, aggregate\b/);
+
+    const batch = z.array(z.unknown()).parse(
+      await send([
+        call(2, "products_select", { category: "kitchen" }),
+        call(3, "products_select", { categry: "kitchen" }),
+        call(4, "products_commit", { ids: [1], action: "restock", parms: { stock: 99 } }),
+        call(5, "products_commit", { ids: [1], action: "restock", params: { stok: 99 } }),
+      ]),
+    ).map(read);
+    expect(batch.map(({ id, isError }) => [id, isError])).toEqual([[2, false], [3, true], [4, true], [5, true]]);
+    expect(selectOutputSchema.parse(batch[0]?.structuredContent).ids).toEqual([3]);
+    expect(batch[1]?.text).toContain("Unknown: categry. Allowed: ");
+    expect(batch[2]?.text).toContain("Unknown: parms. Allowed: ids, action, params");
+    expect(batch[3]?.text).toContain("Unknown: stok. Allowed: stock");
+    const [tee] = await db.select().from(productsTable).where(eq(productsTable.id, 1));
+    expect(tee?.stock).toBe(10);
+
+    const listed = z
+      .object({ tools: z.array(z.object({ inputSchema: z.looseObject({}) })) })
+      .parse(jsonRpcSuccessSchema.parse(await send({ jsonrpc: "2.0", id: 6, method: "tools/list" })).result);
+    for (const { inputSchema } of listed.tools) {
+      expect(inputSchema).toMatchObject({ type: "object", additionalProperties: false });
+    }
+  });
 });

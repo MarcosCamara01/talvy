@@ -345,6 +345,8 @@ describe("the score", () => {
 
 const OWN_ROWS = "and(eq(table.tenantId, ctx.tenantId), eq(table.userId, ctx.userId))";
 const OWNERS = "tenantId and userId";
+const DENIED_WITHOUT_OWNER =
+  "denies every read, because its scope lets no row through. Remove scope if every caller may read these rows.";
 
 describe("row-level isolation", () => {
   it.each<readonly [title: string, scope: string, files: Files]>([
@@ -797,6 +799,30 @@ describe("row-level isolation", () => {
         `warning: products.orders has no scope. Every caller that authorizeRead lets in reads the rows of all owners (${OWNERS}) through products.`,
       ],
     ],
+    [
+      "a scope that denies every read of rows without an owner",
+      `name: "products", table: products, expose: ["id"], scope: (_ctx, _table) => undefined,`,
+      "0/1",
+      [`warning: products ${DENIED_WITHOUT_OWNER}`],
+    ],
+    [
+      "a relation that denies every read of rows without an owner",
+      `name: "orders", table: orders, expose: ["id"], scope: (ctx, table) => ${OWN_ROWS}, ${relation("products", "scope: (_ctx, _table) => undefined")}`,
+      "1/2",
+      [`warning: orders.products ${DENIED_WITHOUT_OWNER}`],
+    ],
+    [
+      "a scope that denies every read of a table it cannot find",
+      `name: "archive", table: pickTable(), expose: ["id"], scope: () => undefined,`,
+      "0/1",
+      ["warning: archive denies every read, because its scope lets no row through."],
+    ],
+    [
+      "a filter on rows without an owner",
+      `name: "products", table: products, expose: ["id"], scope: (_ctx, table) => eq(table.isPublic, true),`,
+      null,
+      [],
+    ],
   ])("judges %s", async (_title, config, units, findings) => {
     expect(readCheck(await auditEntity(config), "isolation-scope")).toEqual({ units, findings });
   });
@@ -925,6 +951,27 @@ describe("exposure hygiene", () => {
     });
     expect(report.project).toMatchObject({ entities: 0, tables: 4 });
     expect(readCheck(report, "exposure-allowlists").units).toBe("3/4");
+  });
+
+  it.each(["schema.ts", "schema-pg.ts", "schema-mysql.ts"])(
+    "skips every session table that @talvy/drizzle defines in %s",
+    async (file) => {
+      const source = await readFile(new URL(`../../drizzle/src/${file}`, import.meta.url), "utf8");
+      expect(introspectDrizzleSource(file, source)).toHaveLength(6);
+
+      const dir = await createProject({ "src/db/schema.ts": source });
+      expect((await runInitCommand({ dir, dryRun: true })).tables).toEqual([]);
+    },
+  );
+
+  it("audits an app's own table even if its name starts with talvy_", async () => {
+    const report = await audit({
+      "src/db/schema.ts": `import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+        export const customers = sqliteTable("talvy_customers", { id: text("id").primaryKey(), password: text("password") });`,
+    });
+    expect(readCheck(report, "exposure-allowlists").findings).toEqual([
+      "warning: Raw rows of customers let agents read password.",
+    ]);
   });
 });
 
@@ -1387,6 +1434,22 @@ describe("Prisma projects", () => {
     });
     const { tables } = await runInitCommand({ dir, dryRun: true });
     expect(tables.map((table) => table.exportName)).toEqual(["Note"]);
+  });
+
+  it("knows Talvy's session models by name when they have no @@map or another one", async () => {
+    const renamed = TALVY_PRISMA_SESSION_SCHEMA.replace('@@map("talvy_sessions")', '@@map("chat_sessions")').replace(
+      /@@map\("talvy_\w+"\)/g,
+      "",
+    );
+    expect(renamed.match(/@@map\(.*\)/g)).toEqual(['@@map("chat_sessions")']);
+    const dir = await createProject({
+      "package.json": PRISMA_APP["package.json"] ?? "",
+      "prisma/schema.prisma": `${renamed}\nmodel Note { id String @id }`,
+    });
+
+    const { tables } = await runInitCommand({ dir, dryRun: true });
+    expect(tables.map((table) => table.exportName)).toEqual(["Note"]);
+    expect((await runAuditCommand({ dir })).report.project?.tables).toBe(1);
   });
 
   it.each<readonly [title: string, scope: string, units: string | null, findings: readonly string[]]>([

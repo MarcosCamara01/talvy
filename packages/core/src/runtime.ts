@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { describeIssues } from "./arguments.js";
 import {
   budgetExpandOutput,
   budgetSelectOutput,
@@ -884,7 +885,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid parameters for action "${actionName}"`,
-        { details: parsedParams.error.issues },
+        { details: parsedParams.error.issues, hint: describeIssues(parsedParams.error) },
       );
     }
     const params = parsedParams.data;
@@ -1322,7 +1323,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid arguments for tool "${toolName}"`,
-        { details: parsed.error.issues },
+        { details: parsed.error.issues, hint: describeIssues(parsed.error) },
       );
     }
 

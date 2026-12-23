@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { strictArguments } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
@@ -522,7 +523,7 @@ function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     );
   }
 
-  const paramSchema = z.strictObject(action.params ?? {});
+  const paramSchema = strictArguments(action.params ?? {});
   const parseParams = (
     rawParams: Readonly<Record<string, unknown>>,
   ): Record<string, unknown> => {
@@ -1029,7 +1030,7 @@ export function defineEntity<
   filterShape["offset"] = z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional();
   filterShape["aggregate"] = z.enum(aggregateTuple).exactOptional();
 
-  const filterSchema = z.strictObject(filterShape);
+  const filterSchema = strictArguments(filterShape);
   const idsSchema = z.array(keyMetadata.schema).min(1).max(maxRows);
 
   const compiledActions: Record<string, CompiledAction<TRow, TCtx, TTx>> = {};

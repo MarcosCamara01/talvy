@@ -1,7 +1,10 @@
 import {
   MAX_QUERY_OFFSET,
   TalvyError,
+  describeIssues,
   entityIdSchema,
+  isTalvyError,
+  strictArguments,
   type EntityId,
   type PendingConfirmationView,
 } from "@talvy/core/client";
@@ -60,10 +63,17 @@ export interface RegisterTalvyWebMcpOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly modelContext?: BrowserModelContext | null;
   readonly onConfirmationRequired?: (confirmation: PendingConfirmationView) => void;
+  /**
+   * Takes the tools back when it aborts, also while the registration still runs. Abort it in the cleanup of an effect
+   * that registers. `dispose` comes too late there, because React strict mode runs the effect again right away and the
+   * browser refuses a second tool with the same name.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface TalvyWebMcpRegistration {
   readonly supported: boolean;
+  /** Empty when `signal` aborted before the registration ended. */
   readonly registeredTools: readonly string[];
   dispose(): void;
 }
@@ -76,14 +86,14 @@ const WEBMCP_REQUEST_OPTIONS: TalvyRequestOptions = {
   },
 };
 
-const expandToolInputSchema = z.strictObject({
+const expandToolInputSchema = strictArguments({
   ids: z.array(entityIdSchema).min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),
   relations: z.array(z.string().min(1)).min(1),
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
 });
 
-const actionToolInputSchema = z.strictObject({
+const actionToolInputSchema = strictArguments({
   ids: z.array(entityIdSchema).min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),
   params: z.record(z.string(), z.unknown()).exactOptional(),
@@ -117,19 +127,40 @@ function detectBrowserModelContext(
   return null;
 }
 
-function unregisterTools(
+/** Adds the name of each tool to `names` as soon as the browser may hold it, so a caller can take back part of them. */
+async function addTools(
   modelContext: BrowserModelContext,
-  names: readonly string[],
-  controller: AbortController,
-): void {
-  for (const name of names) {
-    try {
-      modelContext.unregisterTool?.(name);
-    } catch {
-      // The tool is already gone, and the other tools still have to go.
-    }
+  tools: readonly WebMcpToolDefinition[],
+  names: string[],
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (typeof modelContext.registerTool !== "function") {
+    modelContext.provideContext?.({ tools });
+    names.push(...tools.map((tool) => tool.name));
+    return;
   }
-  controller.abort();
+  for (const tool of tools) {
+    const answer = modelContext.registerTool(tool, { signal });
+    names.push(tool.name);
+    await answer;
+    signal.throwIfAborted();
+  }
+}
+
+function removeTools(modelContext: BrowserModelContext, names: readonly string[]): void {
+  if (typeof modelContext.unregisterTool === "function") {
+    for (const name of names) {
+      try {
+        modelContext.unregisterTool(name);
+      } catch {
+        // The tool is already gone, and the other tools still have to go.
+      }
+    }
+  } else if (typeof modelContext.registerTool !== "function" && names.length > 0) {
+    // clearContext() would also drop what other scripts provided.
+    modelContext.provideContext?.({ tools: [] });
+  }
 }
 
 function joinUrl(baseUrl: string | undefined, path: string): string {
@@ -308,6 +339,23 @@ function buildActionInputSchema(action: TalvyDiscoveryAction): Record<string, un
   };
 }
 
+/** Browsers report a tool that throws as failed and drop the reason, so an agent could not correct its call. */
+function answerErrors(tool: WebMcpToolDefinition): WebMcpToolDefinition {
+  return {
+    ...tool,
+    async execute(input) {
+      try {
+        return await tool.execute(input);
+      } catch (error) {
+        if (isTalvyError(error)) {
+          return { isError: true, ...error.toPublicJson() };
+        }
+        throw error;
+      }
+    },
+  };
+}
+
 function buildToolsForManifest(
   manifest: TalvyDiscoveryManifest,
   client: TalvyClient,
@@ -346,7 +394,7 @@ function buildToolsForManifest(
             throw new TalvyError(
               "INVALID_INPUT",
               `Invalid arguments for "${entity.name}_expand"`,
-              { details: parsed.error.issues },
+              { details: parsed.error.issues, hint: describeIssues(parsed.error) },
             );
           }
           const { ids, ref, relations, limitPerParent } = parsed.data;
@@ -388,7 +436,7 @@ function buildToolsForManifest(
             throw new TalvyError(
               "INVALID_INPUT",
               `Invalid arguments for "${entity.name}_${action.name}"`,
-              { details: parsed.error.issues },
+              { details: parsed.error.issues, hint: describeIssues(parsed.error) },
             );
           }
           const { ids, ref, params } = parsed.data;
@@ -414,7 +462,7 @@ function buildToolsForManifest(
     }
   }
 
-  return tools;
+  return tools.map(answerErrors);
 }
 
 export async function registerTalvyWebMcp(
@@ -429,85 +477,43 @@ export async function registerTalvyWebMcp(
     };
   }
 
-  const manifest = await resolveManifest(options);
-  const rpcEndpoint = joinUrl(
-    options.baseUrl,
-    options.endpoint ?? manifest.endpoints.rpc,
-  );
-  const client =
-    options.client ??
-    createTalvyClient({
-      endpoint: rpcEndpoint,
-      ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
-      headers: {
-        ...options.headers,
-        [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
-      },
-    });
-
-  const tools = buildToolsForManifest(
-    manifest,
-    client,
-    options.onConfirmationRequired,
-  );
-  const registeredNames = tools.map((tool) => tool.name);
-
-  if (typeof modelContext.registerTool === "function") {
-    const controller = new AbortController();
-    const actuallyRegistered: string[] = [];
-    try {
-      for (const tool of tools) {
-        await modelContext.registerTool(tool, { signal: controller.signal });
-        actuallyRegistered.push(tool.name);
-      }
-    } catch (error) {
-      unregisterTools(modelContext, actuallyRegistered.reverse(), controller);
-      throw error;
+  const names: string[] = [];
+  const registration = new AbortController();
+  const dispose = (): void => {
+    if (!registration.signal.aborted) {
+      registration.abort();
+      removeTools(modelContext, names);
     }
-
-    let disposed = false;
-    return {
-      supported: true,
-      registeredTools: registeredNames,
-      dispose() {
-        if (disposed) {
-          return;
-        }
-        disposed = true;
-        unregisterTools(modelContext, registeredNames, controller);
-      },
-    };
-  }
-
-  if (typeof modelContext.provideContext === "function") {
-    const usedProvideContext = true;
-    modelContext.provideContext({ tools });
-
-    let disposed = false;
-    return {
-      supported: true,
-      registeredTools: registeredNames,
-      dispose() {
-        if (disposed) {
-          return;
-        }
-        disposed = true;
-        // Prefer per-tool unregisterTool when available; otherwise clear our provided context
-        // via provideContext({ tools: [] }) without calling clearContext().
-        if (typeof modelContext.unregisterTool === "function") {
-          for (const name of registeredNames) {
-            modelContext.unregisterTool(name);
-          }
-        } else if (usedProvideContext && typeof modelContext.provideContext === "function") {
-          modelContext.provideContext({ tools: [] });
-        }
-      },
-    };
-  }
-
-  return {
-    supported: false,
-    registeredTools: [],
-    dispose() {},
   };
+
+  if (options.signal?.aborted === true) {
+    dispose();
+  } else {
+    options.signal?.addEventListener("abort", dispose, { once: true });
+  }
+
+  try {
+    const manifest = await resolveManifest(options);
+    const client =
+      options.client ??
+      createTalvyClient({
+        endpoint: joinUrl(options.baseUrl, options.endpoint ?? manifest.endpoints.rpc),
+        ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
+        headers: {
+          ...options.headers,
+          [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
+        },
+      });
+    const tools = buildToolsForManifest(manifest, client, options.onConfirmationRequired);
+    await addTools(modelContext, tools, names, registration.signal);
+    return { supported: true, registeredTools: names, dispose };
+  } catch (error) {
+    const wasCancelled = registration.signal.aborted;
+    names.reverse();
+    dispose();
+    if (wasCancelled) {
+      return { supported: true, registeredTools: [], dispose };
+    }
+    throw error;
+  }
 }

@@ -1,3 +1,4 @@
+import { omitCard } from "./card.js";
 import { TalvyError } from "./errors.js";
 import type {
   LedgerEntryRecord,
@@ -292,7 +293,7 @@ function formatToolSummary(toolCall: LedgerToolCallInput, maxChars: number): str
     toolName: toolCall.toolName,
     ...(toolCall.isError === true ? { isError: true } : {}),
     ...(toolCall.result !== undefined
-      ? { result: clipUnknown(toolCall.result, maxChars) }
+      ? { result: clipUnknown(omitCard(toolCall.result), maxChars) }
       : {}),
   };
   return JSON.stringify(summaryPayload);

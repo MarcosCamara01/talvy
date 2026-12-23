@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { strictArguments } from "./arguments.js";
 import type { CompiledEntity } from "./entity.js";
 import { reportsRowActions } from "./row-actions.js";
 import { ROW_ACTIONS_KEY, type TalvyContext } from "./types.js";
@@ -72,7 +73,7 @@ export function buildEntityToolDescriptors<
   const [firstLazyRelation, ...restLazyRelations] = entity.lazyRelationNames;
   if (firstLazyRelation !== undefined) {
     const lazyRelationTuple: [string, ...string[]] = [firstLazyRelation, ...restLazyRelations];
-    const expandSchema = z.strictObject({
+    const expandSchema = strictArguments({
       ref: z.string().min(1).exactOptional(),
       ids: entity.idsSchema.exactOptional(),
       relations: z.array(z.enum(lazyRelationTuple)).min(1),
@@ -95,7 +96,7 @@ export function buildEntityToolDescriptors<
     const actionSummary = describeActions(entity);
 
     if (compose) {
-      const applySelectionSchema = z.strictObject({
+      const applySelectionSchema = strictArguments({
         ref: z.string().min(1),
         action: actionEnum,
         params: z.record(z.string(), z.unknown()).exactOptional(),
@@ -111,7 +112,7 @@ export function buildEntityToolDescriptors<
       });
     }
 
-    const commitSchema = z.strictObject({
+    const commitSchema = strictArguments({
       ids: entity.idsSchema,
       action: actionEnum,
       params: z.record(z.string(), z.unknown()).exactOptional(),

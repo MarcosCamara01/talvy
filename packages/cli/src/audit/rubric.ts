@@ -39,7 +39,7 @@ export const AUDIT_CHECKS = {
     category: "isolation",
     weight: 1,
     title: "Rows with an owner are filtered by that owner",
-    fix: "Filter owned rows with scope",
+    fix: "Set scope to the rows each caller may read",
   },
   "context-relations": {
     category: "context",

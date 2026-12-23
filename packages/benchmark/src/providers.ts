@@ -359,6 +359,8 @@ export function buildClaudeCliArgs(input: BuildClaudeCliArgsInput): string[] {
     "--verbose",
     "--no-session-persistence",
     "--strict-mcp-config",
+    // The strict config keeps built-in servers, and Claude in Chrome would act in the person's own browser.
+    "--no-chrome",
     "--setting-sources",
     "",
     "--disable-slash-commands",

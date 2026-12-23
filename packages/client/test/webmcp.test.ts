@@ -1,3 +1,4 @@
+import { TalvyError } from "@talvy/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTalvyClient, type TalvyClientTransport } from "../src/rpc.js";
 import {
@@ -141,7 +142,10 @@ function createStubTransport() {
   return { transport, queryCalls, expandCalls, actCalls, confirmCalls };
 }
 
-/** What Chrome 152 and later expose: tools leave through an AbortSignal, and registering returns a promise. */
+/**
+ * What Chrome 152 and later expose. Tools leave through an AbortSignal, registering takes a moment, and a second tool
+ * with the same name is refused.
+ */
 function createChromeModelContext(options: { readonly rejectAt?: number } = {}) {
   const tools = new Map<string, WebMcpToolDefinition>();
   const context: BrowserModelContext = {
@@ -149,8 +153,12 @@ function createChromeModelContext(options: { readonly rejectAt?: number } = {}) 
       if (tools.size === options.rejectAt) {
         throw new Error("Simulated asynchronous registration failure");
       }
+      if (tools.has(tool.name)) {
+        throw new DOMException("Duplicate tool name", "InvalidStateError");
+      }
       tools.set(tool.name, tool);
       registerOptions?.signal?.addEventListener("abort", () => tools.delete(tool.name));
+      await new Promise((resolve) => setTimeout(resolve));
     },
   };
   return { context, tools };
@@ -214,6 +222,90 @@ describe("@talvy/client/webmcp", () => {
       }),
     ).rejects.toThrow("Simulated asynchronous registration failure");
     expect(failing.tools.size).toBe(0);
+  });
+
+  it("lets an effect that is cleaned up and runs again keep its tools, as in React strict mode", async () => {
+    const page = createChromeModelContext();
+    const fetchManifest = vi.fn(async () => Response.json(sampleManifest));
+    const register = (signal: AbortSignal) =>
+      registerTalvyWebMcp({
+        fetch: fetchManifest,
+        client: createTalvyClient({ transport: createStubTransport().transport }),
+        modelContext: page.context,
+        signal,
+      });
+
+    const firstMount = new AbortController();
+    const cancelled = register(firstMount.signal);
+    firstMount.abort();
+    const secondMount = new AbortController();
+    const kept = register(secondMount.signal);
+
+    await expect(cancelled).resolves.toMatchObject({ registeredTools: [] });
+    await expect(kept).resolves.toMatchObject({ registeredTools: ALL_TOOL_NAMES });
+    expect([...page.tools.keys()]).toEqual(ALL_TOOL_NAMES);
+
+    secondMount.abort();
+    expect(page.tools.size).toBe(0);
+  });
+
+  it("takes the tools back at once when the signal aborts halfway, so the next registration finds the names free", async () => {
+    const page = createChromeModelContext();
+    const register = (signal?: AbortSignal) =>
+      registerTalvyWebMcp({
+        manifest: sampleManifest,
+        client: createTalvyClient({ transport: createStubTransport().transport }),
+        modelContext: page.context,
+        ...(signal !== undefined ? { signal } : {}),
+      });
+
+    const controller = new AbortController();
+    const cancelled = register(controller.signal);
+    await vi.waitFor(() => expect(page.tools.size).toBe(2), { interval: 1 });
+    controller.abort();
+    expect(page.tools.size).toBe(0);
+    await expect(register()).resolves.toMatchObject({ registeredTools: ALL_TOOL_NAMES });
+
+    await expect(cancelled).resolves.toMatchObject({ registeredTools: [] });
+    expect([...page.tools.keys()]).toEqual(ALL_TOOL_NAMES);
+  });
+
+  it("removes tools one by one on abort in browsers that only have unregisterTool", async () => {
+    const tools = new Set<string>();
+    const controller = new AbortController();
+    const registration = registerTalvyWebMcp({
+      manifest: sampleManifest,
+      client: createTalvyClient({ transport: createStubTransport().transport }),
+      signal: controller.signal,
+      modelContext: {
+        registerTool(tool) {
+          tools.add(tool.name);
+          if (tools.size === 2) {
+            queueMicrotask(() => controller.abort());
+          }
+        },
+        unregisterTool: (name) => void tools.delete(name),
+      },
+    });
+
+    await expect(registration).resolves.toMatchObject({ registeredTools: [] });
+    expect([...tools]).toEqual([]);
+  });
+
+  it("does not report a failure that no longer matters, because the caller cancelled first", async () => {
+    const controller = new AbortController();
+    const provided: number[] = [];
+    const registration = registerTalvyWebMcp({
+      fetch: async () => {
+        controller.abort();
+        throw new TypeError("Failed to fetch");
+      },
+      modelContext: { provideContext: ({ tools }) => void provided.push(tools.length) },
+      signal: controller.signal,
+    });
+
+    await expect(registration).resolves.toMatchObject({ registeredTools: [] });
+    expect(provided.filter((count) => count > 0)).toEqual([]);
   });
 
   it("gracefully returns supported: false when the page has no model context (SSR/unsupported browser)", async () => {
@@ -381,6 +473,45 @@ describe("@talvy/client/webmcp", () => {
         Reflect.deleteProperty(globalThis, "dispatchEvent");
       }
     }
+  });
+
+  it("answers a failed call with the reason, because browsers only report that a tool that throws has failed", async () => {
+    const tools = new Map<string, WebMcpToolDefinition>();
+    const { transport } = createStubTransport();
+    let failure: Error = new TalvyError("INVALID_INPUT", 'Invalid query filter for entity "products"', {
+      hint: "Valid filters: category.",
+    });
+    await registerTalvyWebMcp({
+      manifest: sampleManifest,
+      client: createTalvyClient({ transport: { ...transport, query: () => Promise.reject(failure) } }),
+      modelContext: { registerTool: (tool) => void tools.set(tool.name, tool) },
+    });
+    const run = (name: string, input: Record<string, unknown>) => tools.get(name)?.execute(input);
+
+    await expect(run("products_select", { categry: "audio" })).resolves.toEqual({
+      isError: true,
+      error: {
+        code: "INVALID_INPUT",
+        message: 'Invalid query filter for entity "products"',
+        hint: "Valid filters: category.",
+      },
+    });
+    await expect(run("products_addToCart", { id: 1 })).resolves.toEqual({
+      isError: true,
+      error: {
+        code: "INVALID_INPUT",
+        message: 'Invalid arguments for "products_addToCart"',
+        hint: "Unknown: id. Allowed: ids, ref, params.",
+      },
+    });
+    await expect(run("products_expand", { ids: [1], relation: "reviews" })).resolves.toMatchObject({
+      isError: true,
+      error: { hint: expect.stringContaining("Unknown: relation. Allowed: ids, ref, relations, limitPerParent.") },
+    });
+
+    // Not an answer from Talvy, so its text may hold something private.
+    failure = new Error("connect ECONNREFUSED 10.0.0.7");
+    await expect(run("products_select", {})).rejects.toBe(failure);
   });
 
   it("rolls back already-registered tools if registerTool throws partway and never calls clearContext() on dispose", async () => {

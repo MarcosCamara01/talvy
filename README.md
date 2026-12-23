@@ -87,7 +87,7 @@ npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
 | Category | Points | What it checks |
 | --- | ---: | --- |
 | Exposure hygiene | 30 | `expose` lists, queries in API routes and the public manifest leave private columns out |
-| Row-level isolation | 30 | Rows with a `tenantId`, `orgId`, `userId` or `ownerId` are filtered by it in `scope` |
+| Row-level isolation | 30 | Rows with a `tenantId`, `orgId`, `userId` or `ownerId` are filtered by it in `scope`, and no `scope` denies every read |
 | Context efficiency | 20 | One-to-many relations are lazy and set `maxItemsPerParent`, rows stay under 150 tokens, and a live page is short or offers typed tools |
 | Discovery and actions | 20 | There are entities, actions, `/.well-known/talvy.json` and an MCP endpoint, and a live page registers WebMCP tools |
 
@@ -191,7 +191,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 ## Upgrading from v0.3
 
 - **Create the `talvy_ui_state` table.** Every chat turn reads it. The `ensureTalvy...SessionStoreSchema` functions create it. With drizzle-kit, export `talvyUiState`, `talvyPgUiState` or `talvyMysqlUiState` from your schema. With Prisma, add the `TalvyUiState` model from `TALVY_PRISMA_SESSION_SCHEMA` and migrate.
-- **Replace `scope: () => undefined`.** `talvy init` v0.3 wrote that stub for tables it could not map. Those entities now answer `FORBIDDEN` until the callback returns a condition.
+- **Replace `scope: () => undefined`.** `talvy init` v0.3 wrote that stub, as `(_ctx, _table) => undefined`, for every table without a `tenantId`, `userId` or `ownerId`. Those entities now answer `FORBIDDEN`. Return a condition, or remove `scope` if every caller may read the rows, as in a public catalog. `talvy audit` lists the ones that are left.
 - **Extend your own `SessionStore`.** It needs `getUiState`, `setUiState` and `deleteUiState`. `createUiStateMethods` from `@talvy/core` builds them from three queries.
 - **Rename exposed fields called `offset` or `_actions`.** `defineEntity` rejects `_actions`. It accepts `offset` only when a `filters` list leaves it out.
 - **Deploy the server and the browser bundle together.** Both check messages strictly, so a v0.3 page refuses v0.4 cards. A v0.3 server also refuses sessions that v0.4 wrote, so a rollback needs new sessions.

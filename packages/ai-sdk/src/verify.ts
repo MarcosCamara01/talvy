@@ -1,4 +1,5 @@
 import {
+  omitCard,
   verifyTurnReceipts,
   type ConfirmationOutcome,
   type ToolCallRecord,
@@ -39,10 +40,10 @@ function extractResultPayload(
   entry: Readonly<Record<string, unknown>>,
 ): unknown {
   if (Object.prototype.hasOwnProperty.call(entry, "output")) {
-    return entry["output"];
+    return omitCard(entry["output"]);
   }
   if (Object.prototype.hasOwnProperty.call(entry, "result")) {
-    return entry["result"];
+    return omitCard(entry["result"]);
   }
   return undefined;
 }

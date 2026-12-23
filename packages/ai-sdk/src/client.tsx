@@ -76,23 +76,22 @@ function parseCardFromOutput(output: unknown): CardDescriptor | null {
 
 export type UIMessageLike = UIMessage | { readonly parts: readonly unknown[] };
 
+interface CardPart {
+  readonly partIndex: number;
+  readonly card: CardDescriptor;
+}
+
+function findCardParts(message: UIMessageLike): readonly CardPart[] {
+  return message.parts.flatMap((part, partIndex) => {
+    const card = parseCardFromOutput(extractToolOutputFromPart(part));
+    return card === null ? [] : [{ partIndex, card }];
+  });
+}
+
 export function extractTalvyCards(
   message: UIMessageLike,
 ): readonly CardDescriptor[] {
-  const cards: CardDescriptor[] = [];
-
-  for (const part of message.parts) {
-    const output = extractToolOutputFromPart(part);
-    if (output === undefined) {
-      continue;
-    }
-    const card = parseCardFromOutput(output);
-    if (card !== null) {
-      cards.push(card);
-    }
-  }
-
-  return cards;
+  return findCardParts(message).map(({ card }) => card);
 }
 
 export function TalvyMessageCards({
@@ -100,8 +99,8 @@ export function TalvyMessageCards({
   className,
   onCardChange,
 }: TalvyMessageCardsProps): ReactElement | null {
-  const cards = extractTalvyCards(message);
-  if (cards.length === 0) {
+  const cardParts = findCardParts(message);
+  if (cardParts.length === 0) {
     return null;
   }
 
@@ -110,9 +109,10 @@ export function TalvyMessageCards({
       {...(className !== undefined ? { className } : {})}
       data-talvy-message-cards={message.id}
     >
-      {cards.map((card, index) => (
+      {cardParts.map(({ partIndex, card }, index) => (
         <TalvyCard
-          key={`${message.id}-${index}-${card.entity}`}
+          // Not the card's own position, which changes when a tool that was called earlier finishes later.
+          key={`${message.id}-${partIndex}`}
           card={card}
           {...(onCardChange !== undefined
             ? {

@@ -261,6 +261,42 @@ describe("createLedger KV-cache stability and compaction", () => {
     expect(second.messages[1]?.content).toContain('<talvy_session_ledger untrusted="true">');
   });
 
+  it("stores a tool result without its card, so the history holds each row once", async () => {
+    const ledger = createLedger(createInMemoryTestStore());
+    const row = { id: 1, name: "Walnut desk" };
+    const card = {
+      kind: "talvy_card",
+      entity: "products",
+      query: {},
+      rows: [row],
+      ids: [1],
+      total: 1,
+      aggregate: { kind: "count" },
+      count: 1,
+    };
+
+    await ledger.recordTurn({
+      key: sessionKey,
+      userMessage: "Which desks do you have?",
+      assistantText: "One.",
+      toolCalls: [
+        { toolName: "products_select", result: { entity: "products", ids: [1], preview: [row], _talvyCard: card } },
+      ],
+    });
+
+    const built = await ledger.buildPrompt({
+      key: sessionKey,
+      systemPrompt: STATIC_SYSTEM_PROMPT,
+      userMessage: "Add it to my cart",
+    });
+    expect(built.messages.find((message) => message.role === "tool")?.content).toBe(
+      JSON.stringify({
+        toolName: "products_select",
+        result: { entity: "products", ids: [1], preview: [row] },
+      }),
+    );
+  });
+
   it("keeps prompt-injection content strictly in untrusted user blocks and never in systemPrompt", async () => {
     const store = createInMemoryTestStore();
     const ledger = createLedger(store, {

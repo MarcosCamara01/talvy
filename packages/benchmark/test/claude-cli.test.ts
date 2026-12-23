@@ -38,6 +38,7 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
 
     expect(talvyArgs).toContain("-p");
     expect(talvyArgs).toContain("--strict-mcp-config");
+    expect(talvyArgs).toContain("--no-chrome");
     expect(talvyArgs).toContain("--no-session-persistence");
     expect(talvyArgs).toContain("--setting-sources");
     expect(talvyArgs).toContain("--disable-slash-commands");

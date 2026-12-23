@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useChat } from "@ai-sdk/react";
 import type { CardDescriptor } from "@talvy/core/client";
 import {
   TalvyProvider,
@@ -7,7 +8,8 @@ import {
   type EntityViewProps,
 } from "@talvy/react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import type { UIMessage } from "ai";
+import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TalvyMessageCards, extractTalvyCards } from "../src/client.js";
 
@@ -229,6 +231,75 @@ describe("@talvy/ai-sdk/client", () => {
     expect(screen.getByTestId("llm-inferences").textContent).toBe("0");
     expect(screen.getByTestId("zero-inference-actions").textContent).toBe("1");
     expect(onCardChange).toHaveBeenCalledWith(0, filteredCard);
+  });
+
+  it("keeps what people did on a card while other tools finish, the answer streams in and someone types", async () => {
+    const mugs = makeCard({
+      query: { name_contains: "Mug" },
+      rows: [{ id: 2, name: "Ceramic Mug", stock: 12 }],
+      ids: [2],
+      count: 1,
+      total: 1,
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ card: mugs, sqlQueries: 1 }));
+
+    const { readable, writable } = new TransformStream<UIMessageChunk, UIMessageChunk>();
+    const answer = writable.getWriter();
+    const transport: ChatTransport<UIMessage> = {
+      sendMessages: async () => readable,
+      reconnectToStream: async () => null,
+    };
+
+    function NamesView({ card, patchQuery }: EntityViewProps) {
+      return (
+        <p data-testid={card.entity}>
+          {card.rows.map((row) => String(row["name"])).join(",")}
+          <button onClick={() => void patchQuery({ name_contains: "Mug" })}>Filter {card.entity}</button>
+        </p>
+      );
+    }
+    const views = [defineEntityView("products", NamesView), defineEntityView("suppliers", NamesView)];
+
+    function Chat() {
+      const { messages, sendMessage } = useChat({ transport });
+      const [input, setInput] = useState("");
+      return (
+        <TalvyProvider views={views}>
+          {messages.map((message) => (
+            <article key={message.id}>
+              <TalvyMessageCards message={message} />
+              {message.parts.map((part) => (part.type === "text" ? part.text : ""))}
+            </article>
+          ))}
+          <input value={input} onChange={(event) => setInput(event.target.value)} />
+          <button onClick={() => void sendMessage({ text: "What do we sell?" })}>Send</button>
+        </TalvyProvider>
+      );
+    }
+    render(<Chat />);
+    const names = (entity: string) => screen.getByTestId(entity).firstChild?.textContent;
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await answer.write({ type: "start" });
+    // The model calls both tools at once, and the second one answers first.
+    await answer.write({ type: "tool-input-available", toolCallId: "tc_1", toolName: "suppliers_select", input: {} });
+    await answer.write({ type: "tool-input-available", toolCallId: "tc_2", toolName: "products_select", input: {} });
+    await answer.write({ type: "tool-output-available", toolCallId: "tc_2", output: { _talvyCard: makeCard() } });
+    fireEvent.click(await screen.findByRole("button", { name: "Filter products" }));
+    await waitFor(() => expect(names("products")).toBe("Ceramic Mug"));
+
+    const suppliers = makeCard({ entity: "suppliers", rows: [{ id: 10, name: "Nordic Goods" }], ids: [10], count: 1 });
+    await answer.write({ type: "tool-output-available", toolCallId: "tc_1", output: { _talvyCard: suppliers } });
+    await waitFor(() => expect(names("suppliers")).toBe("Nordic Goods"));
+    expect(names("products")).toBe("Ceramic Mug");
+
+    await answer.write({ type: "text-start", id: "text_1" });
+    await answer.write({ type: "text-delta", id: "text_1", delta: "We sell mugs." });
+    await screen.findByText(/We sell mugs/);
+    expect(names("products")).toBe("Ceramic Mug");
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "T" } });
+    expect(names("products")).toBe("Ceramic Mug");
   });
 
   it("returns null when a message contains no Talvy cards", () => {

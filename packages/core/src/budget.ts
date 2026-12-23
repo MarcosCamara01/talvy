@@ -1,4 +1,6 @@
+import { omitCard } from "./card.js";
 import { TalvyError } from "./errors.js";
+import { canonicalizeJson } from "./json.js";
 import type { ExpandToolResult, SelectToolResult } from "./runtime.js";
 import type { EntityId } from "./types.js";
 
@@ -48,34 +50,6 @@ function assertPositiveInt(value: number, name: string): number {
   return value;
 }
 
-function canonicalizeJson(value: unknown): string {
-  if (value === null) {
-    return "null";
-  }
-  if (typeof value === "string" || typeof value === "boolean") {
-    return JSON.stringify(value);
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? JSON.stringify(value) : "null";
-  }
-  if (Array.isArray(value)) {
-    const items = value.map((item) => (item === undefined ? "null" : canonicalizeJson(item)));
-    return `[${items.join(",")}]`;
-  }
-  if (typeof value === "object") {
-    const record: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) {
-        record[key] = entry;
-      }
-    }
-    const keys = Object.keys(record).sort();
-    const entries = keys.map((key) => `${JSON.stringify(key)}:${canonicalizeJson(record[key])}`);
-    return `{${entries.join(",")}}`;
-  }
-  return "null";
-}
-
 export function fingerprintRow(row: Readonly<Record<string, unknown>>): string {
   return canonicalizeJson(row);
 }
@@ -121,20 +95,11 @@ function clipRecordStrings(
   return clipped;
 }
 
-function estimateSelectTokens(
-  output: SelectToolResult,
+function estimateOutputTokens(
+  output: SelectToolResult | ExpandToolResult,
   estimateTokens: TokenEstimator,
 ): number {
-  const { _talvyCard: _card, ...llmFacing } = output;
-  return estimateTokens(JSON.stringify(llmFacing));
-}
-
-function estimateExpandTokens(
-  output: ExpandToolResult,
-  estimateTokens: TokenEstimator,
-): number {
-  const { _talvyCard: _card, ...llmFacing } = output;
-  return estimateTokens(JSON.stringify(llmFacing));
+  return estimateTokens(JSON.stringify(omitCard(output)));
 }
 
 function resolvePreviewRowId(
@@ -210,7 +175,7 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
     return current;
   }
 
-  if (estimateSelectTokens(current, estimateTokens) <= maxResponseTokens) {
+  if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
     return current;
   }
 
@@ -223,7 +188,7 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
       preview: clippedPreview,
     };
 
-    if (estimateSelectTokens(current, estimateTokens) <= maxResponseTokens) {
+    if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
       return current;
     }
 
@@ -232,14 +197,14 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
         ...current,
         preview: clippedPreview.slice(0, keep),
       };
-      if (estimateSelectTokens(candidate, estimateTokens) <= maxResponseTokens) {
+      if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
         return candidate;
       }
     }
 
     const { preview: _droppedPreview, ...withoutPreview } = current;
     current = withoutPreview;
-    if (estimateSelectTokens(current, estimateTokens) <= maxResponseTokens) {
+    if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
       return current;
     }
   }
@@ -266,7 +231,7 @@ export function budgetSelectOutput(input: BudgetSelectOutputInput): SelectToolRe
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
     const candidate = truncateTo(mid);
-    if (estimateSelectTokens(candidate, estimateTokens) <= maxResponseTokens) {
+    if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
       best = candidate;
       low = mid + 1;
     } else {
@@ -289,7 +254,7 @@ export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolRe
     return current;
   }
 
-  if (estimateExpandTokens(current, estimateTokens) <= maxResponseTokens) {
+  if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
     return current;
   }
 
@@ -302,7 +267,7 @@ export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolRe
     items: clippedItems,
   };
 
-  if (estimateExpandTokens(current, estimateTokens) <= maxResponseTokens) {
+  if (estimateOutputTokens(current, estimateTokens) <= maxResponseTokens) {
     return current;
   }
 
@@ -326,7 +291,7 @@ export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolRe
         hint: EXPAND_TRUNCATION_HINT,
       },
     };
-    if (estimateExpandTokens(candidate, estimateTokens) <= maxResponseTokens) {
+    if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
       best = candidate;
       low = mid + 1;
     } else {

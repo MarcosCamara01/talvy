@@ -499,6 +499,44 @@ test.describe("Talvy Store E2E", () => {
     await expect(page.getByTestId("live-cart-count")).toHaveText("1");
   });
 
+  test("typing and new answers leave a card's filter, waiting confirmation and finished approval alone", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("session-status")).toContainText("Signed in as");
+    const chatInput = page.getByTestId("chat-input");
+
+    await page.getByTestId("quick-prompt-browse").click();
+    const grid = page.getByTestId("product-grid-card").first();
+    const productRows = grid.getByTestId(/^product-row-/);
+    await expect(productRows).toHaveCount(8);
+    await grid.getByTestId("products-category-select").selectOption("keyboards");
+    const keyboards = [/Low-Profile Tactile Keyboard/, /Split Ergonomic Keyboard/];
+    await expect(productRows).toHaveText(keyboards);
+
+    await chatInput.pressSequentially("Hello");
+    await expect(productRows).toHaveText(keyboards);
+
+    await grid.getByTestId("add-to-cart-btn-1").click();
+    await expect(page.getByTestId("live-cart-count")).toHaveText("1");
+    await page.getByTestId("quick-prompt-cart").click();
+    const cart = page.getByTestId("cart-card");
+    await cart.getByTestId("cart-checkout-btn").click();
+    await expect(cart.getByTestId("confirm-order-btn")).toBeVisible();
+    await chatInput.pressSequentially(", what");
+    await expect(cart.getByTestId("confirm-order-btn")).toBeVisible();
+
+    await cart.getByTestId("confirm-order-btn").click();
+    await expect(cart.getByTestId("cart-empty")).toBeVisible();
+    await chatInput.pressSequentially(" is new?");
+    await expect(cart.getByTestId("cart-empty")).toBeVisible();
+
+    await page.getByTestId("chat-send-btn").click();
+    await expect(page.getByTestId("product-grid-card")).toHaveCount(2);
+    await expect(productRows).toHaveText(keyboards);
+    await expect(cart.getByTestId("cart-empty")).toBeVisible();
+  });
+
   test("an out-of-stock product offers no cart action, and the server refuses it anyway", async ({
     page,
     baseURL,

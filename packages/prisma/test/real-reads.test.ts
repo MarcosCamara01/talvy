@@ -47,6 +47,7 @@ const SEED = [
     ({ id, tenant, name, stock, supplier }) => `(${id}, '${tenant}', '${name}', ${stock}, ${supplier ?? "NULL"})`,
   ).join(", ")}`,
   "INSERT INTO notes (id, tenant_id, item_id, body) VALUES (1, 'acme', 1, 'Sturdy'), (2, 'globex', 1, 'Globex only')",
+  "INSERT INTO invoices (id, tenant_id, total, bytes) VALUES (1, 'acme', 19.99, 3), (2, 'acme', 5.01, 5000000000), (3, 'globex', 900, 1)",
 ];
 
 const MODELS = `
@@ -76,6 +77,14 @@ model Note {
   body     String
   item     Item   @relation(fields: [itemId], references: [id])
   @@map("notes")
+}
+
+model Invoice {
+  id       Int     @id
+  tenantId String  @map("tenant_id")
+  total    Decimal
+  bytes    BigInt
+  @@map("invoices")
 }
 `;
 
@@ -348,6 +357,30 @@ describe("offset pagination on a real Prisma client", () => {
       { totalCount: 23, hasMore: true },
       { totalCount: 23, hasMore: false },
     ]);
+  });
+});
+
+describe("totals of Decimal and BigInt columns on a real Prisma client", () => {
+  it.each([
+    ["sum_total", 25],
+    ["avg_total", 12.5],
+    ["min_total", 5.01],
+    ["max_total", 19.99],
+    ["sum_bytes", 5_000_000_003],
+    ["min_bytes", 3],
+    ["max_bytes", 5_000_000_000],
+  ])("answers %s with a number", async (aggregate, expected) => {
+    const invoices = createPrismaEntity({
+      name: "invoices",
+      prisma: real.client,
+      model: "invoice",
+      schema: z.object({ id: z.number().int(), total: z.coerce.number(), bytes: z.coerce.number() }),
+      expose: ["id", "total", "bytes"],
+      scope: byTenant,
+    });
+    const runtime = createTalvyRuntime({ entities: [invoices], store: createPrismaSessionStore(real.client) });
+    const { card } = await runtime.query(acme, "invoices", { aggregate });
+    expect(card.total).toBe(expected);
   });
 });
 

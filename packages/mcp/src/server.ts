@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   isTalvyError,
+  omitCard,
   TalvyError,
   type TalvyContext,
   type TalvyRuntime,
@@ -19,18 +20,6 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly runtime: TalvyRuntime<TCtx>;
   readonly resolveContext: () => Promise<TCtx> | TCtx;
   readonly appEndpoint?: string;
-}
-
-function toCompactModelJson(output: ToolCallOutput): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(output)) {
-    // Strip UI-only card payloads from model text so maxResponseTokens bounds MCP model context.
-    if (key === "_talvyCard" || key === "card") {
-      continue;
-    }
-    out[key] = value;
-  }
-  return out;
 }
 
 function toStructuredContent(output: ToolCallOutput): Record<string, unknown> {
@@ -105,7 +94,8 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
       descriptor.name,
       {
         description: descriptor.description,
-        inputSchema: descriptor.inputSchema.shape,
+        // The schema itself, not its shape. From a shape the SDK builds a schema that silently drops unknown arguments.
+        inputSchema: descriptor.inputSchema,
         _meta: toolMeta,
       },
       async (args): Promise<CallToolResult> => {
@@ -120,7 +110,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             content: [
               {
                 type: "text",
-                text: JSON.stringify(toCompactModelJson(result)),
+                text: JSON.stringify(omitCard(result)),
               },
             ],
             structuredContent: toStructuredContent(result),

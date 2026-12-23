@@ -244,12 +244,23 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
   }
 
   const judge = (
-    allowlist: ScannedAllowlist,
-    table: IntrospectedTable,
+    { label, location, scope, table }: ScannedAllowlist,
     judgeMissing: (owners: string, failure: Pick<Failure, "location" | "example">) => void,
   ): void => {
-    const { label, location, scope } = allowlist;
     const owners = namesOf(ownerColumnsOf(table));
+    if (scope.kind === "denies") {
+      const message = `${label} denies every read, because its scope lets no row through.`;
+      const hasNoOwner = table !== null && owners.length === 0;
+      check.fail({
+        location,
+        message: hasNoOwner ? `${message} Remove scope if every caller may read these rows.` : message,
+        ...(table !== null && owners.length > 0 ? { example: scopeExample(table) } : {}),
+      });
+      return;
+    }
+    if (table === null || owners.length === 0) {
+      return;
+    }
     const failure = { location, example: scopeExample(table) };
     const cannotFollow = `${label} filters its rows with code this scan cannot follow. Check that it uses ${joinNames(owners)}.`;
 
@@ -257,12 +268,6 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
       case "adapter":
       case "unreadable":
         check.note(cannotFollow, location);
-        return;
-      case "denies":
-        check.fail({
-          ...failure,
-          message: `${label} denies every read, because its scope lets no row through.`,
-        });
         return;
       case "missing":
         judgeMissing(joinNames(owners), failure);
@@ -306,24 +311,22 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
   };
 
   for (const entity of entities) {
+    judge(entity, (owners, failure) => {
+      check.fail({ ...failure, ...describeMissingScope(entity, owners) });
+    });
+    if (entity.scope.kind === "denies") {
+      // Nobody reaches the rows of its relations either.
+      continue;
+    }
     if (entity.table === null) {
       check.note(`No table was found for ${entity.label}, so its row-level scope was not checked.`, entity.location);
-    } else if (ownerColumnsOf(entity.table).length > 0) {
-      judge(entity, entity.table, (owners, failure) => {
-        check.fail({ ...failure, ...describeMissingScope(entity, owners) });
-      });
     }
 
     for (const relation of entity.relations) {
-      const { table } = relation;
-      // Nobody reaches the rows behind an entity that denies every read.
-      if (table === null || ownerColumnsOf(table).length === 0 || entity.scope.kind === "denies") {
-        continue;
-      }
-      judge(relation, table, (owners, failure) => {
+      judge(relation, (owners, failure) => {
         const parentReads = entity.table === null ? [] : readOwnerColumns(entity.scope, entity.table);
         const sharesOwner = parentReads.some((column) =>
-          ownerColumnsOf(table).some((owner) => owner.name === column.name),
+          ownerColumnsOf(relation.table).some((owner) => owner.name === column.name),
         );
         if (sharesOwner) {
           check.pass();
