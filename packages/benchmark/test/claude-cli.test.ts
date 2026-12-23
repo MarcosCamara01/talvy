@@ -137,6 +137,23 @@ describe("@talvy/benchmark claude-cli provider helpers", () => {
     expect(fallback.outputTokens).toBe(20);
   });
 
+  it("falls back to the single requests when the result has no tokens, and insists on the MCP server", () => {
+    const parse = (events: readonly unknown[]) =>
+      parseClaudeCliStreamOutput(events.map((event) => JSON.stringify(event)).join("\n"));
+    const input = { input_tokens: 100, cache_creation_input_tokens: 200, cache_read_input_tokens: 300 };
+    const events = [
+      { type: "stream_event", event: { type: "message_start", message: { usage: input } } },
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 30 } } },
+      { type: "result", subtype: "success", result: "I have no tools.", usage: {} },
+    ];
+    const start = { type: "system", subtype: "init" };
+
+    const connected = parse([{ ...start, mcp_servers: [{ name: "app", status: "connected" }] }, ...events]);
+    expect(connected).toMatchObject({ uncachedInputTokens: 300, cachedInputTokens: 300, outputTokens: 30 });
+    expect(connected.error).toBeUndefined();
+    expect(parse([start, ...events]).error).toContain('reports the MCP server as "missing"');
+  });
+
   it("preserves real token usage, USD cost, and tool calls on error_max_turns and is_error results", () => {
     const maxTurnsStdout = [
       JSON.stringify({

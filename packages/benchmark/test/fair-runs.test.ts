@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -11,6 +11,7 @@ import {
   formatTerminalTable,
   runBenchmark,
   summarizeRunnerRuns,
+  writeBenchmarkArtifacts,
   type BenchmarkConfig,
   type TaskRunRecord,
 } from "../src/index.js";
@@ -28,7 +29,8 @@ appendFileSync(process.env.FAKE_LOG, JSON.stringify({
   systemPrompt: option("--system-prompt"),
   server: JSON.parse(readFileSync(option("--mcp-config"), "utf8")).mcpServers.app,
 }) + "\\n");
-const { FAKE_SERVERS, FAKE_RESULT, FAKE_COST, FAKE_HANG } = process.env;
+const { FAKE_SERVERS, FAKE_RESULT, FAKE_COST, FAKE_HANG, FAKE_EXIT } = process.env;
+process.exitCode = Number(FAKE_EXIT ?? 0);
 const started = (written, read) => ({ type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 2, cache_creation_input_tokens: written, cache_read_input_tokens: read, output_tokens: 1 } } } });
 const ended = (output) => ({ type: "stream_event", event: { type: "message_delta", usage: { output_tokens: output } } });
 const events = [
@@ -225,6 +227,18 @@ describe("runs that treat every runner alike", () => {
     expect(summaries[0]).toMatchObject({ passedRuns: 2, totalCostUsd: 0, medianCostUsd: 0, unknownCostRuns: 2 });
   });
 
+  it("does not trust a success that ended with an error code, but keeps what was measured", async () => {
+    vi.stubEnv("FAKE_EXIT", "42");
+    const { runs } = await runBenchmark(makeConfig({ runners: ["talvy"] }));
+
+    expect(runs[0]).toMatchObject({
+      passed: false,
+      error: "Claude CLI exited with code 42",
+      totalTokens: 359,
+      costUsd: 0.01,
+    });
+  });
+
   it("goes on after a run that could not start, and does not judge it by what the last user left behind", async () => {
     let resets = 0;
     const config = makeConfig({
@@ -242,6 +256,17 @@ describe("runs that treat every runner alike", () => {
     expect(runs.map((run) => run.wrongWrite)).toEqual([true, false, true]);
     expect(runs[1]).toMatchObject({ passed: false, error: "The run could not start: The shop is closed" });
     expect(summaries[1]).toMatchObject({ totalRuns: 1, erroredRuns: 1, successRate: 0 });
+  });
+
+  it("compares no costs when one side has a run without a cost", async () => {
+    const report = await runBenchmark(makeConfig());
+    const costDeltas = (runs: readonly TaskRunRecord[]) =>
+      formatTerminalTable({ ...report, runs, summaries: report.runners.map((runner) => summarizeRunnerRuns(runner, runs)) })
+        .match(/Estimated USD cost: .*/g)
+        ?.map((line) => line.split(/\s+/).at(-1));
+
+    expect(costDeltas(report.runs)).toEqual(["0.0%", "0.0%"]);
+    expect(costDeltas(report.runs.map((run) => (run.runner === "talvy" ? { ...run, costUsd: 0 } : run)))).toEqual(["n/a", "n/a"]);
   });
 
   it("stops at once when not even the first run can start", async () => {
@@ -267,6 +292,25 @@ describe("runs that treat every runner alike", () => {
       ...[1, 2, 3, 4, 5].map((done) => `${done}/6 only ${done} of 6 runs`),
       "6/6 complete",
     ]);
+  });
+
+  it("keeps the saved results when new ones cannot be written", async () => {
+    const outDir = join(dir, "out");
+    const report = await runBenchmark(makeConfig(), { outDir });
+    const file = join(outDir, "talvy-benchmark.json");
+    const saved = await readFile(file, "utf8");
+    await mkdir(`${file}.part`);
+
+    await expect(writeBenchmarkArtifacts({ ...report, name: "new" }, { outDir })).rejects.toThrow();
+    expect(await readFile(file, "utf8")).toBe(saved);
+  });
+
+  it("gives both reasons when a run broke off and could not be checked either", async () => {
+    vi.stubEnv("FAKE_RESULT", "error_max_turns");
+    const getState = () => Promise.reject(new Error("database is locked"));
+    const { runs } = await runBenchmark(makeConfig({ runners: ["talvy"], getState }));
+
+    expect(runs[0]?.error).toBe("Done. (and the result could not be checked: database is locked)");
   });
 
   it("counts a wrong write even when the run breaks off", async () => {

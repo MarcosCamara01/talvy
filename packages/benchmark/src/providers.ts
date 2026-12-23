@@ -541,9 +541,10 @@ export function parseClaudeCliStreamOutput(
   }
 
   const sum = (key: keyof TokenUsage): number => requests.reduce((total, request) => total + request[key], 0);
+  const usage = finalResult?.usage;
   const tokens: TokenUsage =
-    finalResult?.usage !== undefined
-      ? readUsage(finalResult.usage)
+    typeof usage?.input_tokens === "number" && typeof usage.output_tokens === "number"
+      ? readUsage(usage)
       : {
           uncachedInputTokens: sum("uncachedInputTokens"),
           cachedInputTokens: sum("cachedInputTokens"),
@@ -574,7 +575,7 @@ function describeCliError(
 ): { readonly error?: string } {
   // Claude Code goes on without the tools of a server it cannot reach, and still reports success.
   const status = init?.mcp_servers?.find((server) => server.name === serverName)?.status ?? "missing";
-  if (init?.mcp_servers !== undefined && status !== "connected") {
+  if (init !== undefined && status !== "connected") {
     return { error: `The model had no tools. Claude Code reports the MCP server as "${status}".` };
   }
   if (finalResult === undefined) {
@@ -652,7 +653,10 @@ async function runWithClaudeCli(input: {
         `Claude CLI exited with code ${String(exitCode)}: ${stderr.trim() || "no output"}`,
       );
     }
-    return parseClaudeCliStreamOutput(stdout);
+    const result = parseClaudeCliStreamOutput(stdout);
+    return exitCode === 0 || result.error !== undefined
+      ? result
+      : { ...result, error: `Claude CLI exited with code ${String(exitCode)}` };
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }

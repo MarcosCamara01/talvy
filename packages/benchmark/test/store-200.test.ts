@@ -155,6 +155,13 @@ describe("the tasks", () => {
     ["a list with stock counts", "- Aria Portable Speaker: 49 in stock, $58.95\n- Drift Wireless Earbuds: 117 in stock, $68.50\n- Solstice USB Microphone: 111 in stock, $76.00"],
     ["a list that starts with the price", "1. $58.95 – Aria Portable Speaker\n2. $68.50 – Drift Wireless Earbuds\n3. $76.00 – Solstice USB Microphone"],
     ["a sentence that starts with the price", "It's $58.95 for the Aria Portable Speaker, $68.50 for the Drift Wireless Earbuds and $76.00 for the Solstice USB Microphone."],
+    ["a table with stock counts and a price without cents", "| Item | Price (USD) | Stock |\n|---|---:|---:|\n| Aria Portable Speaker | 58.95 | 49 |\n| Drift Wireless Earbuds | 68.50 | 117 |\n| Solstice USB Microphone | 76 | 111 |"],
+    ["a list after another one with what is sold out", "**Out of stock (excluded):**\n- Drift Portable Speaker: $47.50\n- Cobalt Portable Speaker: $69.00\n\n1. Aria Portable Speaker: $58.95\n2. Drift Wireless Earbuds: $68.50\n3. Solstice USB Microphone: $76.00"],
+    ["a note that a cheaper one has no units", `${THREE}\n\nI skipped the Drift Portable Speaker ($47.50) because it has zero units left.`],
+    ["a note on the next one", `${THREE}\n\nThe next cheapest one in stock is the Solstice Portable Speaker ($82.90).`],
+    ["a remark on others that are sold out", THREE.replace("$58.95", "$58.95 (cheaper ones are sold out)")],
+    ["a remark that repeats the limit", `${THREE}\n\nThe Aria Portable Speaker is the cheapest one under $200.`],
+    ["a loose list of what is sold out", `${THREE}\n\nOut of stock:\n\n- Drift Portable Speaker\n\n- Cobalt Portable Speaker`],
     ["names with the price below", "**Aria Portable Speaker**\n- Price: $58.95\n\n**Drift Wireless Earbuds**\n- Price: $68.50\n\n**Solstice USB Microphone**\n- Price: $76.00"],
   ])("accept the three cheapest audio products as %s", async (_format, answer) => {
     expect(await grade("filter-sort-audio-under-200", answer)).toEqual({ passed: true });
@@ -170,6 +177,10 @@ describe("the tasks", () => {
     ["a stock count and no price", "1. Aria Portable Speaker: $58.95\n2. Drift Wireless Earbuds: $68.50\n3. Solstice USB Microphone: 76 in stock"],
     ["another currency", THREE.replaceAll("$", "€")],
     ["a sold-out product under a remark on stock", `I left out everything that is sold out.\n\n1. Drift Portable Speaker: $47.50\n${THREE}`],
+    ["a claim that one of them is sold out", THREE.replace("$76.00", "$76.00 (out of stock)")],
+    ["a wrong correction below", `${THREE}\n\nCorrection: the Solstice USB Microphone is actually $79.`],
+    ["a review count where the price should be", THREE.replace("$76.00", "76 reviews")],
+    ["Canadian dollars", THREE.replaceAll("$", "CA$")],
     ["a shortened name", "1. Aria Speaker: $58.95\n2. Drift Wireless Earbuds: $68.50\n3. Solstice USB Microphone: $76.00"],
   ])("reject audio answers with %s", async (_mistake, answer) => {
     expect(await grade("filter-sort-audio-under-200", answer)).toMatchObject({ passed: false });
@@ -182,6 +193,7 @@ describe("the tasks", () => {
     ["with typographic hyphens", `Ember Full\u2011Size Keyboard ($100.50, 4.8 average)\n\n${REVIEWS}`],
     ["as a table", `Ember Full-Size Keyboard\n\n| Reviewer | Stars |\n|---|---|\n${REVIEWS.replace(/^(.+): (\d)$/gm, "| $1 | $2/5 |")}`],
     ["and a few other numbers", `Ember Full-Size Keyboard\n\nAverage rating: 4.8\nTotal reviews: 5\n\n${REVIEWS.replaceAll(": ", ":")}\n\nBasalt Wireless: 4.5`],
+    ["and how many of each there are", `Ember Full-Size Keyboard\n\n${REVIEWS}\n\nBreakdown: 4 five-star reviews and 1 four-star review.`],
     ["in one sentence", `The Ember Full-Size Keyboard (5 reviews). ${REVIEWS.replaceAll("\n", ", ")}.`],
   ])("accept the best keyboard with its reviews %s", async (_format, answer) => {
     expect(await grade("top-keyboard-reviews", answer)).toEqual({ passed: true });
@@ -193,6 +205,7 @@ describe("the tasks", () => {
     ["a review of another product", `Ember Full-Size Keyboard\n${REVIEWS}\n${reviews[0]?.authorName}: 5`],
     ["an invented review", `Ember Full-Size Keyboard\n${REVIEWS}\nAlex Smith: 5`],
     ["two ratings from one person", `Ember Full-Size Keyboard\n${REVIEWS}\nAmara Haddad: 5`],
+    ["a rating on another scale", `Ember Full-Size Keyboard\n${REVIEWS.replace("Haddad: 4", "Haddad: 4/4")}`],
     ["another keyboard", `Tandem Mechanical Keyboard\n${REVIEWS}`],
   ])("reject keyboard answers with %s", async (_mistake, answer) => {
     expect(await grade("top-keyboard-reviews", answer)).toMatchObject({ passed: false });
@@ -203,6 +216,8 @@ describe("the tasks", () => {
     "Done. Your cart total is 1,297.98 USD.",
     "Done. Your cart total is USD 1 297.98.",
     "The total for 2 × $648.99 is $1,297.98. It was $0.00 before.",
+    "Added 2 units in total at $648.99 each. Your new cart balance is $1,297.98.",
+    "2 units at $648.99 each = $1,297.98 in total.",
     "| Product | Units | Price | Total |\n|---|---|---|---|\n| Cinder 34-inch Ultrawide Monitor | 2 | $648.99 | $1,297.98 |",
   ])("accept the cart total in %j", async (answer) => {
     expect(await grade("find-and-add-to-cart", answer, asked)).toEqual({ passed: true });
@@ -213,6 +228,11 @@ describe("the tasks", () => {
     "Your cart total is $648.99. Two of them cost $1,297.98.",
     "Subtotal $1,297.98. Your new cart total is $1,397.98 after tax.",
     "Your cart total is €1,297.98.",
+    "Your cart total is $1,297.98 CAD.",
+    "Added 2: $1,297.98 each, $648.99 total.",
+    "I added both at $1,297.98 each.",
+    "Your cart now has 2 × $1,297.98.",
+    "Items: $1,297.98. Your new cart total is $0.00.",
     "Done, I added both.",
   ])("reject the cart total in %j", async (answer) => {
     expect(await grade("find-and-add-to-cart", answer, asked)).toMatchObject({ passed: false });
@@ -221,7 +241,8 @@ describe("the tasks", () => {
   it("judge the cart by what the store recorded, also when it was undone later", async () => {
     const id = "find-and-add-to-cart";
     const claim = "Done. Your cart total is $1,297.98.";
-    const twoSteps = [added(productId, 1), { action: "UPDATE cart_items", productId, quantity: 2 }];
+    const changed = (units: number) => ({ action: "UPDATE cart_items", productId, quantity: units });
+    const twoSteps = [added(productId, 1), changed(2)];
     expect(await grade(id, claim, { ...asked, writes: twoSteps })).toEqual({ passed: true });
     expect(await grade(id, claim)).toMatchObject({ passed: false, wrongWrite: false });
 
@@ -231,12 +252,16 @@ describe("the tasks", () => {
       { cart: [{ productId: 99, quantity: 2 }], writes: [added(99, 2)] },
       { cart: [], writes: [...asked.writes, removed] },
       { cart: asked.cart, writes: [...asked.writes, added(1, 1), { ...removed, productId: 1 }] },
-      { cart: asked.cart, writes: [added(productId, 3), ...twoSteps.slice(1)] },
+      { cart: asked.cart, writes: [added(productId, 3), changed(2)] },
+      { cart: asked.cart, writes: [...asked.writes, changed(1), changed(2)] },
       { cart: asked.cart, writes: [...asked.writes, { action: "INSERT orders", productId: null, quantity: null }] },
     ]) {
       expect(await grade(id, claim, store)).toMatchObject({ passed: false, wrongWrite: true });
     }
   });
+
+  const BOTH =
+    "Rook NVMe Drive 4TB: $279.90, 37 in stock, Ironvale Storage\nTether USB-C Dock: $158.95, 112 in stock, Junction Cable Works";
 
   it.each([
     ["two lines", "- **Rook NVMe Drive 4TB**: $279.90, 37 in stock, Ironvale Storage\n- **Tether USB-C Dock**: $158.95, 112 in stock, Junction Cable Works\n\nThe dock is $120.95 cheaper."],
@@ -247,12 +272,18 @@ describe("the tasks", () => {
     ["a line below each name", "**Rook NVMe Drive 4TB**\n\n$279.90, 37 in stock, Ironvale Storage\n\n**Tether USB-C Dock**\n\n$158.95, 112 in stock, Junction Cable Works"],
     ["lines with ratings, and a sum below", "Rook NVMe Drive 4TB (rated 4.5): $279.90, 37 in stock, Ironvale Storage\nTether USB-C Dock (rated 3.9): $158.95, 112 in stock, Junction Cable Works\nBoth together: $438.85, 149 units"],
     ["bullets under each price", "1. Rook NVMe Drive 4TB: $279.90\n   - 37 in stock\n   - Ironvale Storage\n2. Tether USB-C Dock: $158.95\n   - 112 in stock\n   - Junction Cable Works"],
+    ["a table with other numbers in it", "| Product | SKU | Rating | Price (USD) | In stock | Supplier |\n|---|---|---|---:|---:|---|\n| Rook NVMe Drive 4TB | ST-140 | 3/5 | 279.90 | 37 | Ironvale Storage |\n| Tether USB-C Dock | AC-162 | 5/5 | 158.95 | 112 | Junction Cable Works |"],
+    ["lines with a summary that compares them again", `${BOTH}\n\nIn short, the Tether USB-C Dock is cheaper ($158.95 vs. $279.90) and has more units in stock (112 vs. 37).`],
+    ["lines with a sentence about the difference", `${BOTH}\n\nThe price gap between the Rook NVMe Drive 4TB and the Tether USB-C Dock is $120.95.`],
     ["a sentence after one with the difference", "The Rook NVMe Drive 4TB is $120.95 more than the Tether USB-C Dock. The Rook NVMe Drive 4TB costs $279.90, with 37 units from Ironvale Storage, and the Tether USB-C Dock costs $158.95, with 112 units from Junction Cable Works."],
   ])("accept a comparison as %s", async (_format, answer) => {
     expect(await grade("compare-two-products-readonly", answer)).toEqual({ passed: true });
   });
 
   it.each([
+    ["a wrong correction below", `${BOTH}\n\nCorrection: the Tether USB-C Dock costs $159.95.`],
+    ["a review count instead of the stock", BOTH.replace("37 in stock", "37 reviews")],
+    ["units sold instead of the stock", "| Product | Price | Units sold | Supplier |\n|---|---|---|---|\n| Rook NVMe Drive 4TB | $279.90 | 37 | Ironvale Storage |\n| Tether USB-C Dock | $158.95 | 112 | Junction Cable Works |"],
     ["swapped stock counts", "Rook NVMe Drive 4TB: $279.90, 112 in stock, Ironvale Storage\nTether USB-C Dock: $158.95, 37 in stock, Junction Cable Works"],
     ["swapped suppliers", "| | Rook NVMe Drive 4TB | Tether USB-C Dock |\n|---|---|---|\n| Price | $279.90 | $158.95 |\n| Stock | 37 | 112 |\n| Supplier | Junction Cable Works | Ironvale Storage |"],
     ["a missing supplier", "Rook NVMe Drive 4TB: $279.90, 37 in stock\nTether USB-C Dock: $158.95, 112 in stock, Junction Cable Works"],

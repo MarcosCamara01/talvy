@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { summarizeRunnerRuns } from "./stats.js";
 import type { BenchmarkReport, BenchmarkRunnerKind, RunnerSummary, TaskRunRecord } from "./types.js";
@@ -188,8 +188,12 @@ export function formatTerminalTable(report: BenchmarkReport): string {
     lines.push(
       `  Latency (median ms):   ${formatDeltaPct(talvy.medianLatencyMs, other.medianLatencyMs)}`,
     );
+    // A run without a cost would look like a saving.
+    const hasEveryCost = report.runs
+      .filter((run) => run.runner === "talvy" || run.runner === other.runner)
+      .every((run) => run.costUsd > 0);
     lines.push(
-      `  Estimated USD cost:    ${formatDeltaPct(talvy.totalCostUsd, other.totalCostUsd)}`,
+      `  Estimated USD cost:    ${hasEveryCost ? formatDeltaPct(talvy.totalCostUsd, other.totalCostUsd) : "n/a"}`,
     );
   }
 
@@ -545,6 +549,13 @@ export function formatBenchmarkHtml(report: BenchmarkReport): string {
 `;
 }
 
+/** Replaces the file in one step, so a full disk cannot destroy the results saved before. */
+async function replaceFile(path: string, content: string): Promise<void> {
+  const draft = `${path}.part`;
+  await writeFile(draft, content, "utf8");
+  await rename(draft, path);
+}
+
 export async function writeBenchmarkArtifacts(
   report: BenchmarkReport,
   options: WriteBenchmarkArtifactsOptions,
@@ -558,8 +569,8 @@ export async function writeBenchmarkArtifacts(
   const htmlPath = join(options.outDir, htmlFileName);
 
   await Promise.all([
-    writeFile(jsonPath, formatBenchmarkJson(report), "utf8"),
-    writeFile(htmlPath, formatBenchmarkHtml(report), "utf8"),
+    replaceFile(jsonPath, formatBenchmarkJson(report)),
+    replaceFile(htmlPath, formatBenchmarkHtml(report)),
   ]);
 
   return { jsonPath, htmlPath };

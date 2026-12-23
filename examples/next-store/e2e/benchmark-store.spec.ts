@@ -247,10 +247,21 @@ test("the benchmark records what each side changes, also when it is taken back",
 
   const callTalvy = connect(request, "/api/mcp", await signInAgain("talvy"));
   await callTalvy("products_commit", { ids: [productId], action: "addToCart", params: { quantity: 2 } });
+  const { preview } = z
+    .object({ preview: z.array(z.object({ id: z.string() })).length(1) })
+    .parse(await callTalvy("cartItems_select", {}));
+  expect(await callTalvy("cartItems_commit", { ids: preview.map(({ id }) => id), action: "checkout" })).toMatchObject({
+    status: "awaiting_human_confirmation",
+  });
   await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
   await callTalvy("products_commit", { ids: [productId], action: "toggleFavorite" });
   expect(await benchmark.getState?.()).toMatchObject({
     cart: [{ productId, quantity: 2 }],
-    writes: [write("INSERT cart_items", 2), write("INSERT favorites", null), write("DELETE favorites", null)],
+    writes: [
+      write("INSERT cart_items", 2),
+      { action: "INSERT talvy_confirmations", productId: null, quantity: null },
+      write("INSERT favorites", null),
+      write("DELETE favorites", null),
+    ],
   });
 });

@@ -304,7 +304,8 @@ async function runTask(
       });
       verdict = typeof raw === "boolean" ? { passed: raw } : raw;
     } catch (verifyError) {
-      error ??= toMessage(verifyError);
+      const message = toMessage(verifyError);
+      error = turnError === undefined ? message : `${turnError} (and the result could not be checked: ${message})`;
       verdict = { passed: false };
     }
 
