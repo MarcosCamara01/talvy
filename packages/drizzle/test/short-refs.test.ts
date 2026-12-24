@@ -1,6 +1,22 @@
+import { PGlite } from "@electric-sql/pglite";
+import { createClient, type InValue } from "@libsql/client";
+import { drizzle as drizzleLibsql } from "drizzle-orm/libsql";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { describe, expect, it } from "vitest";
 import { createTalvyRuntime, decodeColumnarRows, type TalvyContext } from "@talvy/core";
+import {
+  createDrizzleSessionStore,
+  ensureTalvySessionStoreSchema,
+  talvyRefs,
+} from "../src/index.js";
+import { createDrizzleMysqlSessionStore, talvyMysqlRefs } from "../src/mysql.js";
+import {
+  createDrizzlePgSessionStore,
+  ensureTalvyPgSessionStoreSchema,
+  talvyPgRefs,
+} from "../src/pg.js";
 import { DIALECTS, acme, useEngine } from "./helpers/engines.js";
+import { createMockMysqlDb } from "./helpers/mock-mysql.js";
 
 const SEED = [
   "INSERT INTO suppliers (id, tenant_id, name) VALUES (1, 'acme', 'Acme Parts'), (2, 'globex', 'Globex Parts')",
@@ -104,5 +120,138 @@ describe.each(DIALECTS)("short session refs and compound SQL ops on $dialect", (
       done: true,
       ids: [1],
     });
+  });
+});
+
+describe("legacy v0.4 ref_<uuid> upgrade compatibility across all three Drizzle dialects", () => {
+  const legacyRefId = "ref_11111111-2222-3333-4444-555555555555";
+  const upgradedSession: TalvyContext = { ...acme, sessionId: "upgraded_from_v04" };
+
+  it("allocates >16 new short refs alongside a legacy ref_<uuid> on SQLite", async () => {
+    const client = createClient({ url: ":memory:" });
+    await ensureTalvySessionStoreSchema(client);
+    const db = drizzleLibsql(client);
+    const store = createDrizzleSessionStore(db);
+
+    await db.insert(talvyRefs).values({
+      refId: legacyRefId,
+      tenantId: upgradedSession.tenantId,
+      userId: upgradedSession.userId,
+      sessionId: upgradedSession.sessionId,
+      entity: "items",
+      idsJson: "[99]",
+      queryJson: "{}",
+      stale: false,
+      createdTurn: 0,
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+    });
+
+    const allocated: string[] = [];
+    for (let i = 1; i <= 20; i += 1) {
+      const saved = await store.saveRef(upgradedSession, {
+        entity: "items",
+        ids: [i],
+        query: {},
+        createdTurn: i,
+        ttlMs: 60_000,
+      });
+      allocated.push(saved.refId);
+    }
+
+    expect(allocated[0]).toBe("r1");
+    expect(allocated[19]).toBe("r20");
+    expect((await store.getRef(upgradedSession, legacyRefId))?.ids).toEqual([99]);
+    expect((await store.getRef(upgradedSession, "r20"))?.ids).toEqual([20]);
+    client.close();
+  });
+
+  it("allocates >16 new short refs alongside a legacy ref_<uuid> on PostgreSQL", async () => {
+    const pg = new PGlite();
+    await ensureTalvyPgSessionStoreSchema(pg);
+    const db = drizzlePglite(pg);
+    const store = createDrizzlePgSessionStore(db);
+
+    await db.insert(talvyPgRefs).values({
+      refId: legacyRefId,
+      tenantId: upgradedSession.tenantId,
+      userId: upgradedSession.userId,
+      sessionId: upgradedSession.sessionId,
+      entity: "items",
+      idsJson: "[99]",
+      queryJson: "{}",
+      stale: false,
+      createdTurn: 0,
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+    });
+
+    const allocated: string[] = [];
+    for (let i = 1; i <= 20; i += 1) {
+      const saved = await store.saveRef(upgradedSession, {
+        entity: "items",
+        ids: [i],
+        query: {},
+        createdTurn: i,
+        ttlMs: 60_000,
+      });
+      allocated.push(saved.refId);
+    }
+
+    expect(allocated[0]).toBe("r1");
+    expect(allocated[19]).toBe("r20");
+    expect((await store.getRef(upgradedSession, legacyRefId))?.ids).toEqual([99]);
+    expect((await store.getRef(upgradedSession, "r20"))?.ids).toEqual([20]);
+    await pg.close();
+  });
+
+  it("allocates >16 new short refs alongside a legacy ref_<uuid> on MySQL", async () => {
+    const client = createClient({ url: ":memory:" });
+    await ensureTalvySessionStoreSchema(client);
+    const { db } = createMockMysqlDb(async (query, fields) => {
+      const result = await client.execute({
+        sql: query.sql.replaceAll("`", '"'),
+        args: query.params as InValue[],
+      });
+      if (fields === undefined) {
+        return [{ affectedRows: result.rowsAffected }];
+      }
+      return result.rows.map((row) =>
+        Object.fromEntries(fields.map((field, index) => [field.path.join("."), row[index]])),
+      );
+    });
+    const store = createDrizzleMysqlSessionStore(db);
+
+    await db.insert(talvyMysqlRefs).values({
+      refId: legacyRefId,
+      tenantId: upgradedSession.tenantId,
+      userId: upgradedSession.userId,
+      sessionId: upgradedSession.sessionId,
+      entity: "items",
+      idsJson: "[99]",
+      queryJson: "{}",
+      stale: false,
+      createdTurn: 0,
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+    });
+
+    const allocated: string[] = [];
+    for (let i = 1; i <= 20; i += 1) {
+      const saved = await store.saveRef(upgradedSession, {
+        entity: "items",
+        ids: [i],
+        query: {},
+        createdTurn: i,
+        ttlMs: 60_000,
+      });
+      allocated.push(saved.refId);
+    }
+
+    expect(allocated[0]).toBe("r1");
+    expect(allocated[19]).toBe("r20");
+    expect((await store.getRef(upgradedSession, legacyRefId))?.ids).toEqual([99]);
+    expect((await store.getRef(upgradedSession, "r20"))?.ids).toEqual([20]);
+    client.close();
   });
 });

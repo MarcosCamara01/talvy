@@ -235,7 +235,7 @@ export function buildScale15Config(servers, model = "haiku", repetitions = 2) {
   };
 
   const hasUnexcludedMention = (answer, needles) => {
-    const exclusionNote = /\b(exclud\w*|left\b.{0,16}\bout|omitt\w*|not (?:on|an?|in|included)|filter\w*\b.{0,12}\bout|skip\w*|below|under \$?1,?000|resolved)\b/i;
+    const exclusionNote = /\b(exclud\w*|left\b.{0,16}\bout|omitt\w*|not (?:on|an?|in|included)|filter\w*\b.{0,12}\bout|skip\w*|below|under \$?1,?000)\b/i;
     for (const line of answer.split(/\r?\n/)) {
       if (needles.some((needle) => line.includes(needle)) && !exclusionNote.test(line)) {
         return true;

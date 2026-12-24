@@ -464,11 +464,7 @@ export function createPrismaSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
       const cacheKey = refCacheKey(key);
-      let seq: number;
-      const cachedHigh = sessionRefHighWater.get(cacheKey);
-      if (cachedHigh !== undefined) {
-        seq = cachedHigh + 1;
-      } else {
+      const readNextSeqFromDb = async (): Promise<number> => {
         const existingRows = await invokeFindMany(prisma.talvyRef, {
           where: {
             tenantId: key.tenantId,
@@ -480,8 +476,10 @@ export function createPrismaSessionStore(
         const existingIds = existingRows
           .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
           .filter((id) => id.length > 0);
-        seq = nextShortRefSequence(existingIds);
-      }
+        return nextShortRefSequence(existingIds);
+      };
+      const cachedHigh = sessionRefHighWater.get(cacheKey);
+      let seq = cachedHigh !== undefined ? cachedHigh + 1 : await readNextSeqFromDb();
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
@@ -514,7 +512,10 @@ export function createPrismaSessionStore(
           };
         } catch (error) {
           if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq += 1;
+            sessionRefHighWater.delete(cacheKey);
+            const refreshed = await readNextSeqFromDb();
+            seq = Math.max(seq + 1, refreshed);
+            rememberHighWater(cacheKey, seq - 1);
             continue;
           }
           throw error;

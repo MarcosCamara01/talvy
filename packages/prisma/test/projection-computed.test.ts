@@ -271,4 +271,41 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
     expect(actOut).toMatchObject({ status: "executed", done: true, ids: [3] });
     expect(updatedIds).toEqual([3]);
   });
+
+  it("refreshes Prisma short-ref cache on multi-process collisions beyond 16 concurrent advances", async () => {
+    const storeA = createPrismaSessionStore(real.client);
+    const storeB = createPrismaSessionStore(real.client);
+    const sharedSession: TalvyContext = { ...acme, sessionId: "prisma_multi_proc" };
+
+    const first = await storeA.saveRef(sharedSession, {
+      entity: "products",
+      ids: [1],
+      query: {},
+      createdTurn: 0,
+      ttlMs: 60_000,
+    });
+    expect(first.refId).toBe("r1");
+
+    // Process B advances the same session past 20 refs while Process A holds a stale cache of r1.
+    for (let i = 0; i < 20; i += 1) {
+      await storeB.saveRef(sharedSession, {
+        entity: "products",
+        ids: [2],
+        query: {},
+        createdTurn: i + 1,
+        ttlMs: 60_000,
+      });
+    }
+
+    // Process A must refresh from the DB on first collision and allocate r22 cleanly.
+    const nextFromA = await storeA.saveRef(sharedSession, {
+      entity: "products",
+      ids: [3],
+      query: {},
+      createdTurn: 21,
+      ttlMs: 60_000,
+    });
+    expect(nextFromA.refId).toBe("r22");
+    expect((await storeB.getRef(sharedSession, "r22"))?.ids).toEqual([3]);
+  });
 });

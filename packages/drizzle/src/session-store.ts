@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import {
   TalvyError,
@@ -12,6 +12,7 @@ import {
   ledgerSelectionEntrySchema,
   ledgerSnapshotSchema,
   nextShortRefSequence,
+  sessionRefScopePrefix,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
@@ -553,23 +554,29 @@ function createDrizzleSqliteSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-      const existing = await db
-        .select({ refId: talvyRefs.refId })
-        .from(talvyRefs)
-        .where(
-          and(
-            eq(talvyRefs.tenantId, key.tenantId),
-            eq(talvyRefs.userId, key.userId),
-            eq(talvyRefs.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(sql`length(${talvyRefs.refId})`), desc(talvyRefs.refId))
-        .limit(1);
-      let seq = nextShortRefSequence(existing.map((r) => r.refId));
+      const scopePrefix = await sessionRefScopePrefix(key);
+      const readNextSeq = async (): Promise<number> => {
+        const existing = await db
+          .select({ refId: talvyRefs.refId })
+          .from(talvyRefs)
+          .where(
+            and(
+              eq(talvyRefs.tenantId, key.tenantId),
+              eq(talvyRefs.userId, key.userId),
+              eq(talvyRefs.sessionId, key.sessionId),
+              gte(talvyRefs.refId, `${scopePrefix}r`),
+              lt(talvyRefs.refId, `${scopePrefix}s`),
+            ),
+          )
+          .orderBy(desc(sql`length(${talvyRefs.refId})`), desc(talvyRefs.refId))
+          .limit(1);
+        return nextShortRefSequence(existing.map((r) => r.refId));
+      };
+      let seq = await readNextSeq();
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
-        const storedRefId = await encodeScopedRefId(key, shortRef);
+        const storedRefId = `${scopePrefix}${shortRef}`;
         try {
           await withBusyRetry(() =>
             db.insert(talvyRefs).values({
@@ -597,7 +604,7 @@ function createDrizzleSqliteSessionStore(
           };
         } catch (error) {
           if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq += 1;
+            seq = Math.max(seq + 1, await readNextSeq());
             continue;
           }
           throw error;
@@ -1017,23 +1024,29 @@ export function createDrizzlePgSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-      const existing = await db
-        .select({ refId: talvyPgRefs.refId })
-        .from(talvyPgRefs)
-        .where(
-          and(
-            eq(talvyPgRefs.tenantId, key.tenantId),
-            eq(talvyPgRefs.userId, key.userId),
-            eq(talvyPgRefs.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(sql`length(${talvyPgRefs.refId})`), desc(talvyPgRefs.refId))
-        .limit(1);
-      let seq = nextShortRefSequence(existing.map((r) => r.refId));
+      const scopePrefix = await sessionRefScopePrefix(key);
+      const readNextSeq = async (): Promise<number> => {
+        const existing = await db
+          .select({ refId: talvyPgRefs.refId })
+          .from(talvyPgRefs)
+          .where(
+            and(
+              eq(talvyPgRefs.tenantId, key.tenantId),
+              eq(talvyPgRefs.userId, key.userId),
+              eq(talvyPgRefs.sessionId, key.sessionId),
+              gte(talvyPgRefs.refId, `${scopePrefix}r`),
+              lt(talvyPgRefs.refId, `${scopePrefix}s`),
+            ),
+          )
+          .orderBy(desc(sql`length(${talvyPgRefs.refId})`), desc(talvyPgRefs.refId))
+          .limit(1);
+        return nextShortRefSequence(existing.map((r) => r.refId));
+      };
+      let seq = await readNextSeq();
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
-        const storedRefId = await encodeScopedRefId(key, shortRef);
+        const storedRefId = `${scopePrefix}${shortRef}`;
         try {
           await db.insert(talvyPgRefs).values({
             refId: storedRefId,
@@ -1059,7 +1072,7 @@ export function createDrizzlePgSessionStore(
           };
         } catch (error) {
           if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq += 1;
+            seq = Math.max(seq + 1, await readNextSeq());
             continue;
           }
           throw error;
@@ -1480,23 +1493,29 @@ export function createDrizzleMysqlSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-      const existing = await db
-        .select({ refId: talvyMysqlRefs.refId })
-        .from(talvyMysqlRefs)
-        .where(
-          and(
-            eq(talvyMysqlRefs.tenantId, key.tenantId),
-            eq(talvyMysqlRefs.userId, key.userId),
-            eq(talvyMysqlRefs.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(sql`length(${talvyMysqlRefs.refId})`), desc(talvyMysqlRefs.refId))
-        .limit(1);
-      let seq = nextShortRefSequence(existing.map((r) => r.refId));
+      const scopePrefix = await sessionRefScopePrefix(key);
+      const readNextSeq = async (): Promise<number> => {
+        const existing = await db
+          .select({ refId: talvyMysqlRefs.refId })
+          .from(talvyMysqlRefs)
+          .where(
+            and(
+              eq(talvyMysqlRefs.tenantId, key.tenantId),
+              eq(talvyMysqlRefs.userId, key.userId),
+              eq(talvyMysqlRefs.sessionId, key.sessionId),
+              gte(talvyMysqlRefs.refId, `${scopePrefix}r`),
+              lt(talvyMysqlRefs.refId, `${scopePrefix}s`),
+            ),
+          )
+          .orderBy(desc(sql`length(${talvyMysqlRefs.refId})`), desc(talvyMysqlRefs.refId))
+          .limit(1);
+        return nextShortRefSequence(existing.map((r) => r.refId));
+      };
+      let seq = await readNextSeq();
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
-        const storedRefId = await encodeScopedRefId(key, shortRef);
+        const storedRefId = `${scopePrefix}${shortRef}`;
         try {
           await db.insert(talvyMysqlRefs).values({
             refId: storedRefId,
@@ -1522,7 +1541,7 @@ export function createDrizzleMysqlSessionStore(
           };
         } catch (error) {
           if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq += 1;
+            seq = Math.max(seq + 1, await readNextSeq());
             continue;
           }
           throw error;
