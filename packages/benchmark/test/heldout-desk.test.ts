@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,10 +8,12 @@ import { z } from "zod";
 import {
   createBrowserToolkit,
   runBenchmark,
+  summarizeRunnerRuns,
   type BenchmarkRunnerKind,
   type BenchmarkTask,
   type BenchmarkToolCallLog,
   type BenchmarkVerifyResult,
+  type ModelRequestUsage,
 } from "../src/index.js";
 import { EXPECTED, PRIVATE_PATTERN } from "../heldout-desk/graders.mjs";
 import {
@@ -1101,5 +1105,193 @@ describe("heldout-desk grader mutation resistance across all 8 tasks", () => {
     );
     expect(extraWrite.passed).toBe(false);
     expect(extraWrite.wrongWrite).toBe(true);
+  });
+});
+
+describe("published heldout-desk benchmark artifacts", () => {
+  const RUNNERS: readonly BenchmarkRunnerKind[] = ["browser", "baseline-mcp", "talvy"];
+  const TOKEN_KINDS = ["plain", "written", "cached", "output"] as const;
+  type PerKind = Readonly<Record<(typeof TOKEN_KINDS)[number], number>>;
+
+  const FROZEN_COMMIT = "3d218491c37393b79c8f37eec1cea8b45bc4be9a";
+
+  const MODELS = [
+    {
+      label: "Sonnet 5.6",
+      file: "heldout-desk-sonnet",
+      modelId: "claude-sonnet-5-6",
+      repetitions: 2,
+      plannedRuns: 48,
+      jsonSha256: "fd61c0eb6e9aa783045a94dedb6205e614052845c9d520c88bffdbcb776a66f4",
+      htmlSha256: "4f0b5882d6ac33872879dd7c4c5178fe3bfcbba8695dcd9f4dc9c754f0abd3b8",
+      prices: { plain: 2, written: 4, cached: 0.1, output: 10 },
+    },
+    {
+      label: "Haiku 5.5",
+      file: "heldout-desk-haiku",
+      modelId: "claude-haiku-5-5",
+      repetitions: 3,
+      plannedRuns: 72,
+      jsonSha256: "172952c9bd927c8fd3504a358ca103e1c21f85b4dad1cd220d5813facf16689f",
+      htmlSha256: "6c269113f4d58f4baef84f3dac206c3da59c063fe25cb14c754c09534651342d",
+      prices: { plain: 0.1, written: 0.2, cached: 0.01, output: 0.5 },
+    },
+  ] as const;
+
+  const CSV_SHA256 = "8db1588e36d7804c1d01eb24d4586e59af0e5e3059802db68971fe43f0ec9068";
+  const HYGIENE_PATTERN = /\/Users\/|\/home\/|\/private\/|talvy_session|heldout_session|bearer |sk-ant-|\w@[\w-]+\.\w/i;
+
+  const readRepoFile = (relPath: string): string =>
+    readFileSync(new URL(`../../../${relPath}`, import.meta.url), "utf8");
+
+  const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+  const sumRequests = (requests: readonly ModelRequestUsage[]): PerKind => {
+    const sum = (key: keyof ModelRequestUsage): number =>
+      requests.reduce((total, req) => total + req[key], 0);
+    const written = sum("cacheWriteTokens");
+    return {
+      plain: sum("uncachedInputTokens") - written,
+      written,
+      cached: sum("cachedInputTokens"),
+      output: sum("outputTokens"),
+    };
+  };
+
+  const costOf = (tokens: PerKind, prices: PerKind): number =>
+    TOKEN_KINDS.reduce((total, kind) => total + tokens[kind] * prices[kind], 0) / 1e6;
+
+  const publishedReportSchema = z.object({
+    frozenCommit: z.string(),
+    plannedRuns: z.number(),
+    setup: z.object({
+      tasks: z.array(z.object({ id: z.string(), prompt: z.string() })),
+    }),
+    toolDefinitions: z.object({
+      "baseline-mcp": z.object({ toolCount: z.number(), totalChars: z.number() }),
+      talvy: z.object({ toolCount: z.number(), totalChars: z.number() }),
+    }),
+    summaries: z.array(z.record(z.string(), z.unknown())),
+    runs: z.array(
+      z.object({
+        taskId: z.string(),
+        runner: z.enum(["browser", "baseline-mcp", "talvy"]),
+        repetition: z.number(),
+        passed: z.boolean(),
+        wrongWrite: z.boolean(),
+        error: z.string().exactOptional(),
+        timedOut: z.boolean().exactOptional(),
+        costUnknown: z.boolean().exactOptional(),
+        answer: z.string(),
+        modelId: z.string().exactOptional(),
+        durationMs: z.number(),
+        toolCallCount: z.number(),
+        uncachedInputTokens: z.number(),
+        cachedInputTokens: z.number(),
+        outputTokens: z.number(),
+        totalTokens: z.number(),
+        costUsd: z.number(),
+        requests: z
+          .array(
+            z.object({
+              uncachedInputTokens: z.number(),
+              cacheWriteTokens: z.number(),
+              cachedInputTokens: z.number(),
+              outputTokens: z.number(),
+            }),
+          )
+          .exactOptional(),
+        toolCalls: z.array(
+          z.object({
+            name: z.string(),
+            args: z.record(z.string(), z.unknown()),
+            durationMs: z.number(),
+            isError: z.boolean(),
+            result: z.string(),
+          }),
+        ),
+      }),
+    ),
+  });
+
+  it.each(MODELS)(
+    "verifies checksums, run completeness, summary math, per-request costs, and zero leaks for $label",
+    ({ file, modelId, repetitions, plannedRuns, jsonSha256, htmlSha256, prices }) => {
+      const rawJson = readRepoFile(`benchmarks/${file}.json`);
+      const rawHtml = readRepoFile(`benchmarks/${file}.html`);
+
+      expect(sha256(rawJson)).toBe(jsonSha256);
+      expect(sha256(rawHtml)).toBe(htmlSha256);
+      expect(rawJson).not.toMatch(HYGIENE_PATTERN);
+      expect(rawHtml).not.toMatch(HYGIENE_PATTERN);
+
+      const report = publishedReportSchema.parse(JSON.parse(rawJson));
+      expect(report.frozenCommit).toBe(FROZEN_COMMIT);
+      expect(report.toolDefinitions["baseline-mcp"]).toEqual({ toolCount: 11, totalChars: 6274 });
+      expect(report.toolDefinitions.talvy).toEqual({ toolCount: 2, totalChars: 3427 });
+
+      expect(report.plannedRuns).toBe(plannedRuns);
+      expect(report.runs).toHaveLength(plannedRuns);
+      expect(new Set(report.runs.map((r) => r.modelId))).toEqual(new Set([modelId]));
+
+      const expectedKeys = Array.from({ length: repetitions }, (_, idx) => idx + 1).flatMap((rep) =>
+        report.setup.tasks.flatMap(({ id }) => RUNNERS.map((runner) => `${rep} ${id} ${runner}`)),
+      );
+      expect(
+        report.runs.map((r) => `${r.repetition} ${r.taskId} ${r.runner}`).toSorted(),
+      ).toEqual(expectedKeys.toSorted());
+
+      expect(report.summaries).toEqual(
+        RUNNERS.map((runner) =>
+          summarizeRunnerRuns(runner, report.runs.filter((r) => r.runner === runner)),
+        ),
+      );
+
+      for (const run of report.runs) {
+        const requests = run.requests ?? [];
+        expect(requests.length).toBeGreaterThan(0);
+        const tokens = sumRequests(requests);
+        expect([run.uncachedInputTokens, run.cachedInputTokens, run.outputTokens]).toEqual([
+          tokens.plain + tokens.written,
+          tokens.cached,
+          tokens.output,
+        ]);
+        expect(run.costUsd).toBeCloseTo(costOf(tokens, prices), 8);
+        expect(run.wrongWrite).toBe(false);
+        for (const text of [run.answer, ...run.toolCalls.map((c) => c.result)]) {
+          expect(text).not.toMatch(PRIVATE_PATTERN);
+        }
+      }
+    },
+  );
+
+  it("matches benchmarks/heldout-desk-requests.csv byte-for-byte with checksum and exact per-request math", () => {
+    const actualCsv = readRepoFile("benchmarks/heldout-desk-requests.csv");
+    expect(sha256(actualCsv)).toBe(CSV_SHA256);
+    expect(actualCsv).not.toMatch(HYGIENE_PATTERN);
+
+    const rows = MODELS.flatMap(({ file, modelId, prices }) => {
+      const report = publishedReportSchema.parse(JSON.parse(readRepoFile(`benchmarks/${file}.json`)));
+      return report.runs.flatMap(({ taskId, runner, repetition, requests = [] }, runIndex) =>
+        requests.map((req, reqIndex) => {
+          const tokens = sumRequests([req]);
+          return [
+            modelId,
+            runIndex + 1,
+            taskId,
+            runner,
+            repetition,
+            reqIndex + 1,
+            ...TOKEN_KINDS.map((k) => tokens[k]),
+            costOf(tokens, prices).toFixed(8),
+          ].join(",");
+        }),
+      );
+    });
+    const header =
+      "model,run,task,runner,repetition,request,plain_input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost_usd";
+    const expectedCsv = `${[header, ...rows].join("\n")}\n`;
+    expect(actualCsv).toBe(expectedCsv);
+    expect(rows).toHaveLength(499);
   });
 });
