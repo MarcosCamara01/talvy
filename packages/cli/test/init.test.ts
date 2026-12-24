@@ -647,7 +647,7 @@ describe("the approvals page that talvy init writes", () => {
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     const agentContext = await readFile(join(dir, "talvy/mcp-context.ts"), "utf8");
     await writeFiles(dir, {
-      "talvy/entities.ts": `import { defineAction } from "@talvy/core";\n${entities.replace(
+      "talvy/entities.ts": `import { defineAction, TalvyError } from "@talvy/core";\n${entities.replace(
         /\n\}\);\n$/,
         `
           actions: {
@@ -663,6 +663,13 @@ describe("the approvals page that talvy init writes", () => {
               params: {},
               authorize: () => true,
               execute: async () => { throw new Error("The warehouse did not answer"); },
+            }),
+            refund: defineAction({
+              execution: "external",
+              risk: "irreversible",
+              params: {},
+              authorize: () => true,
+              execute: async () => { throw new TalvyError("CONFLICT", "Already refunded"); },
             }),
           },
         });`,
@@ -747,6 +754,10 @@ describe("the approvals page that talvy init writes", () => {
     await expect((await open("session=ana", recall)).props.action()).rejects.toThrow(`/approvals/${recall}?result=UNKNOWN`);
     logged.mockRestore();
     expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether this was done");
+
+    const refund = await ask("refund");
+    await expect((await open("session=ana", refund)).props.action()).rejects.toThrow(`/approvals/${refund}?result=CONFLICT`);
+    expect(JSON.stringify((await open("session=ana", refund, "CONFLICT")).props)).toContain("Not done. The app refused it.");
 
     const form = await open("session=ana");
     await expect(form.props.action()).rejects.toThrow(`/approvals/${link}?result=done`);

@@ -477,6 +477,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
   CONFIRMATION_CONSUMED: "This request was already used.",
   FORBIDDEN: "Not done. You don't have permission to approve this.",
+  CONFLICT: "Not done. The app refused it.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
   UNKNOWN: "Nobody knows whether this was done, because the service failed without a clear answer. Check the record.",
 };
