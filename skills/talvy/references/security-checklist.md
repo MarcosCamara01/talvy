@@ -27,6 +27,7 @@ It gives a score from 0 to 100 and says what to fix first. It finds exposed cred
 - [ ] Every entity on a tenant or user table has a `scope`, and none compares with an optional claim. A condition that is always true, for a role that may read everything, checks the role first.
 - [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column, as a relation of the record that owns it.
 - [ ] Every `where` inside `execute` repeats the tenant condition.
+- [ ] The `source` of a `createSourceEntity` passes `scope` to the API in `list`, `query`, `byIds` and `expand`. Talvy can't check that.
 - [ ] Entities that only some roles may read have `authorizeRead: (ctx) => ctx.roles.includes("admin")`. Without it, everyone in the tenant can read them.
 - [ ] Tables that are public on purpose have a comment that says so.
 
@@ -34,6 +35,7 @@ It gives a score from 0 to 100 and says what to fix first. It finds exposed cred
 
 - [ ] Every `authorize` checks a real role or permission. `() => true` is only right when every signed-in user may do it.
 - [ ] Anything a person couldn't undo from the UI is `irreversible`, including emails and webhooks.
+- [ ] Actions that call another service have `execution: "external"`, a timeout, and throw a `TalvyError` only when nothing happened.
 - [ ] `params` have limits: maximum amounts, enums instead of free strings, text lengths.
 - [ ] Rules about state ("only open invoices") are in `guard`, which runs again at approval time. `available` alone only hides a button.
 

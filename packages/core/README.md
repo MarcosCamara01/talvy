@@ -2,7 +2,7 @@
 
 Say once which fields, rows and actions of a table an AI agent may use. Talvy turns that into typed tools, checks every call on the server, and waits for a person before it does anything irreversible.
 
-This package is the runtime. You also need an adapter for your database, `@talvy/drizzle` or `@talvy/prisma`.
+This package is the runtime. For the rows of a database, add an adapter, `@talvy/drizzle` or `@talvy/prisma`. For the rows of an API, `createSourceEntity` is in here.
 
 ```bash
 npm install @talvy/core @talvy/drizzle drizzle-orm @libsql/client zod
@@ -33,7 +33,6 @@ const invoicesEntity = drizzleEntity({
   name: "invoices",
   db,
   table: invoices,
-  schema: z.object({ id: z.number().int(), customer: z.string(), status: z.enum(["open", "void"]) }),
   // An allowlist. `internalNote` never gets into the SELECT.
   expose: ["id", "customer", "status"],
   // Limits every read and every action to the caller's rows.
@@ -125,7 +124,7 @@ close: defineAction({
 }),
 ```
 
-Throw a `TalvyError` only when you know that nothing happened. After any other error the result is `outcome_unknown`, and the ledger keeps its receipt, which is the same text as the key. Check in the service before anyone runs it again.
+`AbortSignal.timeout` matters, because Talvy sets no limit of its own. Throw a `TalvyError` only when you know that nothing happened. After any other error the result is `outcome_unknown`, and the ledger keeps its receipt, which is the same text as the key. Check in the service before anyone runs it again. The entry is written after the service answered, so a process that dies in between leaves none.
 
 ## Serve it
 

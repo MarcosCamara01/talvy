@@ -15,7 +15,6 @@ import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { createTalvyRuntime } from "talvy";
 import { createDrizzleSessionStore, drizzleEntity, ensureTalvySessionStoreSchema } from "talvy/drizzle";
-import { z } from "zod";
 
 const client = createClient({ url: "file:demo.db" });
 const db = drizzle(client);
@@ -31,7 +30,6 @@ const invoicesEntity = drizzleEntity({
   name: "invoices",
   db,
   table: invoices,
-  schema: z.object({ id: z.number().int(), customer: z.string() }),
   // An allowlist. `internalNote` never gets into the SELECT.
   expose: ["id", "customer"],
   scope: (ctx, table) => eq(table.orgId, ctx.tenantId),

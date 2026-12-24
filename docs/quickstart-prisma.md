@@ -4,7 +4,7 @@ You build a small shop that Claude Code can read. It never sees what the product
 
 Talvy works with Prisma 6 and 7. Prisma 8 has a different client and isn't supported yet, so this guide pins version 7. A plain `npm install prisma` would install 8.
 
-If you already have an app with Prisma, start at [step 2](#2-write-the-entities).
+If you already have an app with Prisma, start at [step 2](#2-write-the-entities), or [try Talvy there without a migration](try-in-memory.md).
 
 ## 1. Create a shop
 
@@ -83,6 +83,7 @@ Talvy needs Zod 4.5 or later. In an app that still uses Zod 3, install Zod 4 any
 | `talvy/mcp-context.ts` | Says who an agent works for |
 | `app/api/talvy/[...talvy]/route.ts` | Serves your pages |
 | `app/api/mcp/route.ts` | Serves agents |
+| `app/.well-known/talvy.json/route.ts` | Tells agents what the shop offers |
 | `app/approvals/[id]/page.tsx` | Lets a person approve what an agent asked for |
 | `components/talvy/StarterCard.tsx` | Shows the rows on a page |
 

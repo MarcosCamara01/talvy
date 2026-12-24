@@ -36,6 +36,7 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `primary key "id" must be listed in "expose"` | Expose it, or set `key` to the real primary key |
 | `filter path ... is not an exposed field` | Filters only work on exposed fields and eager relations |
 | `must specify an explicit "targetKey"` | A `cardinality: "many"` relation needs the child's foreign key |
+| `cannot infer a schema for column` | Talvy can't read the type of that column from the table. Declare the field in `schema`. See [databases.md](databases.md#column-types) |
 | `Prisma model delegate ... was not found` | `model` is the client property (`invoiceLine`, not `InvoiceLine`). Run `prisma generate` |
 | `ERR_REQUIRE_ESM` from `drizzle-kit` | The schema file imports `@talvy/drizzle`, and Node is older than 22.12. Update Node |
 
@@ -47,6 +48,8 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `Row failed exposed schema validation` | The Zod type isn't what the driver returns. The log names the field. Usually it is a timestamp, a decimal, or a null in a field that isn't `.nullable()` |
 | `Invalid query filter` | A filter that isn't in `filters`, a `limit` above `maxRows`, or an `offset` above 10,000. The `hint` names the ones that exist |
 | `FORBIDDEN: Row-level scope for ... returned undefined` | The `scope` has no condition for this caller. `hint` says what to return for a role that may read every row |
+| `FORBIDDEN: Row-level scope for ... failed` | The `scope` threw, often because a permission service didn't answer. The server log has the reason |
+| `INVALID_ENTITY: The source of entity ... returned` | A `query` of `createSourceEntity` returned a page that doesn't fit the request. See [services.md](services.md#reading-from-an-api) |
 | Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
 | No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
@@ -59,27 +62,28 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `UNKNOWN_REF` right after a select | `sessionId` changes between requests. Make it stable |
+| `UNKNOWN_REF` right after a select | `sessionId` changes between requests. Make it stable. With the memory store, the server restarted or a second process answered |
 | `STALE_REF` | The ref is older than 15 minutes, or a write changed that entity. Agents recover by selecting again, so no fix is needed |
 | `NOT_FOUND: Record ...` | The id doesn't exist or belongs to someone else. This is the scope working |
-| `NOT_FOUND: Confirmation ...` | Someone approves with a different tenant, user or `sessionId` than the one that staged it. For MCP, use the approval page in [mcp-webmcp.md](mcp-webmcp.md#approving-actions-staged-over-mcp) |
+| `NOT_FOUND: Confirmation ...` | Someone approves with a different tenant, user or `sessionId` than the one that staged it, or the memory store lost it in a restart. For MCP, use the approval page in [mcp-webmcp.md](mcp-webmcp.md#approving-actions-staged-over-mcp) |
 | `CONFIRMATION_INVALID` | The record changed after staging, so the approval no longer matches. Stage it again. If it happens every time, an exposed field changes on each read |
 | `CONFIRMATION_EXPIRED` | More than 5 minutes passed. Raise `confirmationTtlMs` in `createTalvyRuntime` |
 | `CONFIRMATION_CONSUMED` | A double click or a retry. The action already ran once |
 | `Transaction function cannot return a promise` | `better-sqlite3`. Switch to `@libsql/client` |
 | `guard_rejected` | Not an error. Show `reason` to the person |
+| `outcome_unknown` | An action called another service, which failed without a clear answer. The log has the error. Look for the `receiptId` in that service, where it arrived as the idempotency key. See [services.md](services.md#writing-to-another-service) |
 
 ## HTTP, MCP and cards
 
 | Symptom | Cause and fix |
 | --- | --- |
-| 403 `Cross-origin request rejected` | The page and the API have different origins. Add the exact origin to `allowedOrigins`. In development, check that the proxy keeps the `Host` header |
-| 404 `Unknown Talvy route` | The Next.js folder must be named exactly `[...talvy]`. Only `/state` and `/ui-state` answer to `GET`. A handler of your own needs `/ui-state` too, see [web-components.md](web-components.md#rpc-handler-for-any-server) |
+| 403 `Cross-origin request rejected` | The page and the API have different origins, or a proxy ends TLS, so the server sees `http://` and the browser says `https://`. Add the exact public origin to `allowedOrigins`. In development, check that the proxy keeps the `Host` header |
+| 404 `Unknown Talvy route` | The Next.js folder must be named exactly `[...talvy]`. Only `/state` and `/ui-state` answer to `GET`. Outside Next.js, the handler needs every path below its mount point, see [web-components.md](web-components.md#mounting-the-handler) |
 | 401 from every call | `getContext` returned `null`. MCP clients don't send the browser's cookie and need their own context |
 | 406 from the MCP route | The client must accept both `application/json` and `text/event-stream` |
 | `supported: false` from `registerTalvyWebMcp` | The browser has no `document.modelContext`. Start it with `--enable-features=WebMCP`, or check the origin trial token. See [mcp-webmcp.md](mcp-webmcp.md#webmcp) |
 | `Duplicate tool name`, and the page has no WebMCP tools | An effect registered again before the first registration ended. Pass `signal` and abort it in the cleanup, as in [mcp-webmcp.md](mcp-webmcp.md#webmcp) |
-| Cards keep the old rows after an action | The response has no fresh card. Add `afterActionCard` as in [nextjs.md](nextjs.md#rpc-route), or return `{ result, card }` from your own handler |
+| Cards keep the old rows after an action | The response has no fresh card. Add `afterActionCard` as in [nextjs.md](nextjs.md#rpc-route) |
 | After an action, a card shows only the affected rows or has lost its filters | An action replaces the card, including its query. See [nextjs.md](nextjs.md#card-views) |
 | An irreversible action from a card seems to do nothing | The custom view doesn't render `card.pendingConfirmation` |
 | No cards in the chat | The page renders only the text parts, or the cards are outside `TalvyProvider`. See [nextjs.md](nextjs.md#chat-ui) |

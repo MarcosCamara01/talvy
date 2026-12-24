@@ -17,7 +17,6 @@ npm install @talvy/core @talvy/drizzle drizzle-orm zod
 import { createTalvyRuntime } from "@talvy/core";
 import { createDrizzlePgEntity, createDrizzlePgSessionStore } from "@talvy/drizzle/pg";
 import { eq } from "drizzle-orm";
-import { z } from "zod";
 import { db } from "@/db";
 import { products, reviews, suppliers } from "@/db/schema";
 
@@ -26,13 +25,6 @@ const productsEntity = createDrizzlePgEntity({
   description: "Catalog products with their supplier",
   db,
   table: products,
-  schema: z.object({
-    id: z.number().int(),
-    name: z.string(),
-    priceCents: z.number().int(),
-    supplier: z.object({ id: z.number().int(), name: z.string() }).nullable(),
-    reviews: z.array(z.object({ id: z.number().int(), rating: z.number().int(), body: z.string() })),
-  }),
   expose: ["id", "name", "priceCents"],
   scope: (ctx, table) => eq(table.orgId, ctx.tenantId),
   filters: { name: ["contains"], priceCents: ["gte", "lte"], "supplier.name": ["contains"] },
@@ -45,7 +37,7 @@ const productsEntity = createDrizzlePgEntity({
       expose: ["id", "name"],
       scope: (ctx, table) => eq(table.orgId, ctx.tenantId),
     },
-    // Many per product, read only when the agent calls products_expand.
+    // Many per product, read only when the agent asks for them with `include`.
     reviews: {
       table: reviews,
       localKey: "id",
@@ -66,7 +58,7 @@ export const talvyRuntime = createTalvyRuntime({
 
 - `expose` is an allowlist, so other columns never get into the SQL.
 - A `scope` has to return a condition for every caller. If it returns `undefined`, Talvy denies the read.
-- `filters` become the parameters of the tool. Here they are `name_contains`, `priceCents_gte`, `priceCents_lte` and `supplier_name_contains`.
+- `filters` lists what callers can search by. `client.query` and `runtime.query` take `name_contains` or `supplier_name_contains`. Agents write the same as `where: { name: { contains: "desk" } }`.
 
 ## Session tables
 
@@ -87,6 +79,8 @@ export {
 Without `drizzle-kit`, call `ensureTalvyPgSessionStoreSchema(db)` once from a script. SQLite has `ensureTalvySessionStoreSchema(client)`, which takes the libSQL client, and MySQL has `ensureTalvyMysqlSessionStoreSchema(db)`.
 
 ## Column types
+
+You don't need a Zod schema for text, enums, `uuid`, numbers and booleans. Talvy reads their types from the table, for the names in `expose` and nothing else. For other columns, declare the field in `schema`. It can hold only those, as in `schema: z.object({ createdAt: isoDate })`. A column that is missing there stops the app at startup.
 
 Exposed fields must be strings, numbers, booleans or enums once Zod has parsed them. A type that doesn't match fails when the row is read, not when you compile.
 

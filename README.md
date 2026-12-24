@@ -1,12 +1,12 @@
 # Talvy v0.5
 
-Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract.
+Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, your own APIs, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract.
 
 1. Interactive chat and storefront cards that filter, sort, and mutate at zero extra LLM inferences.
 2. Compact static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`). Compact mode exposes `talvy_query` and `talvy_act` (plus `talvy_describe` above 8 entities), with columnar row output, short session refs, SQL-pushed column projection, `computed` read fields, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes.
 3. Public capability discovery at `/.well-known/talvy.json` (`createDiscoveryManifest`, `createTalvyWellKnownHandler`) without exposing private columns, table names, or session data.
 4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state (and original unique filter predicates) for irreversible actions.
-5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state.
+5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state, or in memory while you try it out.
 
 ## Quickstarts
 
@@ -14,17 +14,19 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 | --- | --- |
 | [Next.js and Drizzle](docs/quickstart-drizzle.md) | A shop on SQLite or PostgreSQL that Claude Code can read, and change after you approve it |
 | [Next.js and Prisma](docs/quickstart-prisma.md) | The same shop with Prisma 7 |
+| [Try it without a migration](docs/try-in-memory.md) | Talvy in a Next.js app that you already have, with nothing to undo |
+| [Without an ORM](docs/without-an-orm.md) | Agents on top of an API or a service |
+| [Outside Next.js](docs/other-servers.md) | The same routes on Hono, Express or any server with standard requests, also behind a proxy |
+| [Permissions and writes in another service](docs/other-services.md) | A permission service that decides who sees what, and orders that go to a supplier |
 | [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a public manifest, and tools for agents in the browser |
-
-Each one takes about five minutes.
 
 Talvy needs Zod 4.5 or later. An app on Zod 3 can install Zod 4 and keep its own code on `zod/v3`, which Zod 4 includes. [Zod 3, Zod 4 and Standard Schema](docs/zod-compatibility.md) says what fails with Zod 3 and what supporting it would take.
 
 ## Packages
 
 - `talvy` (`packages/talvy`): Every library below in one install, under subpaths such as `talvy/drizzle` and `talvy/next/client`, plus the `talvy` command. The subpaths re-export the scoped packages, so both names give the same objects. Only `zod` is a required peer.
-- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, enum propagation, `computed` read fields with SQL pushdown, `fields` column projection, columnar wire format (`{ cols, rows }`), short session refs (`r1`, `r2`), inline lazy `include`, `batch` reads, safe compound `where` + `expect: "unique"` actions, compact `toolMode: "compact"` (`talvy_query`, `talvy_act`, and automatic `talvy_describe`) plus `toolMode: "entity"`, progressive response token budgeting (`maxResponseTokens` and epoch deduplication), per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. It depends on nothing, and `zod` 4.5 or later is its only peer.
-- `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes SQL-pushed column projection that skips unrequested columns and joins, `computed` SQL pushdown, per-relation tenant `scope(ctx, table)`, SQL-bounded zero-N+1 `expand()` (`ROW_NUMBER() OVER (PARTITION BY ...)`), windowed SQL aggregates, and serializable/immediate transactions for compound unique writes.
+- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, enum propagation, `computed` read fields with SQL pushdown, `fields` column projection, columnar wire format (`{ cols, rows }`), short session refs (`r1`, `r2`), inline lazy `include`, `batch` reads, safe compound `where` + `expect: "unique"` actions, compact `toolMode: "compact"` (`talvy_query`, `talvy_act`, and automatic `talvy_describe`) plus `toolMode: "entity"`, progressive response token budgeting (`maxResponseTokens` and epoch deduplication), per-row `available` actions, session UI state, `createDiscoveryManifest`, `createSourceEntity` for rows from an API, async scopes, external and standalone actions, `createMemorySessionStore`, request handlers for any server in `@talvy/core/http`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. It depends on nothing, and `zod` 4.5 or later is its only peer.
+- `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler, entity schemas inferred from the table, and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes SQL-pushed column projection that skips unrequested columns and joins, `computed` SQL pushdown, per-relation tenant `scope(ctx, table)`, SQL-bounded zero-N+1 `expand()` (`ROW_NUMBER() OVER (PARTITION BY ...)`), windowed SQL aggregates, and serializable/immediate transactions for compound unique writes.
 - `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only projected `select`, `computed` SQL pushdown, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()` (with SQL `take` on single-parent expands), `$transaction` actions with `Serializable` isolation for compound unique writes, and atomic `updateMany` confirmation consumption. It depends only on `@talvy/core`, with `zod` as a peer.
 - `@talvy/client` (`packages/client`): Zero-inference RPC client (`query`, `expand`, `act`, `confirm`, `getState`, `setUiState`), canonical wire schemas (`@talvy/client/protocol` including `talvyDiscoveryManifestSchema`), external telemetry store, card controller, MCP Apps iframe bridge, SSR-safe `<talvy-card>` Web Component (`registerTalvyView`), and browser-native WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`).
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper over `@talvy/client` (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
@@ -32,7 +34,7 @@ Talvy needs Zod 4.5 or later. An app on Zod 3 can install Zod 4 and keep its own
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping and entity allowlist catalog scoping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
 - `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), placing UI cards in `_meta.talvyCard` (out of LLM context) and omitting card serialization when the client does not advertise MCP Apps UI support (`mcpApps: "auto" | "always" | "never"`), with approval links, OAuth challenges for ChatGPT, and `ui://talvy/entity/{name}` resources for MCP Apps.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. Includes the 15-entity SaaS/ops scale suite under `packages/benchmark/scale-15/`. `inspectPage` measures one live page for `talvy audit`.
-- `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes and an approvals page), `talvy audit` (a 0 to 100 score of how ready an app is for agents, including `computed` source-column hygiene), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
+- `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes, the manifest and an approvals page, or starts from an API with `--source`), `talvy audit` (a 0 to 100 score of how ready an app is for agents, including `computed` source-column hygiene), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
 - `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests. With `TALVY_SEED_PROFILE=benchmark` it holds 200 products, and `/store` shows them as a plain shop for `talvy.benchmark.3way.mjs`.
 - `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
@@ -331,6 +333,8 @@ scope: (ctx) => (isAdmin(ctx) ? {} : { tenantId: ctx.tenantId }),
 ```
 
 Prisma ignores a field set to `undefined`, so `{ tenantId: undefined }` would match every tenant. Talvy denies that too.
+
+A scope can be async and [ask a permission service](docs/other-services.md#permissions).
 
 ## Per-row actions
 

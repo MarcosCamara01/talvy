@@ -1,6 +1,6 @@
 # @talvy/next
 
-Next.js App Router handlers for [Talvy](https://www.npmjs.com/package/@talvy/core). One serves the API that cards and browser agents call, the other the public `/.well-known/talvy.json`.
+Next.js App Router handlers for [Talvy](https://www.npmjs.com/package/@talvy/core). One serves the API that cards and browser agents call, the other the public `/.well-known/talvy.json`. `npx @talvy/cli init` writes both routes. Outside Next.js, use `@talvy/core/http`.
 
 ```bash
 npm install @talvy/core @talvy/next
@@ -44,7 +44,7 @@ export async function getTalvyContext(req: { headers: Headers }): Promise<TalvyC
 
 | Option | Use |
 | --- | --- |
-| `allowedOrigins` | Other sites that may call the API. Requests from your own origin always work |
+| `allowedOrigins` | Other sites that may call the API. Requests from your own origin work, unless a proxy ends TLS in front of your server. Then list your public `https://` address |
 | `requireOrigin` | `true` also refuses requests without an `Origin` header |
 | `getLiveState(ctx)` | Extra state for the page, such as a cart count. It goes out with every response |
 

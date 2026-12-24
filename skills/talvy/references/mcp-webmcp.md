@@ -9,7 +9,7 @@
 
 ## MCP over HTTP
 
-In Next.js, `npx @talvy/cli init` writes this route, a first `mcp-context.ts` and the approval page.
+In Next.js, `npx @talvy/cli init` writes this route, a first `mcp-context.ts` and the approval page. On another server, the handler is the same function from `Request` to `Response`.
 
 ```ts
 // src/app/api/mcp/route.ts
@@ -157,7 +157,10 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
   CONFIRMATION_CONSUMED: "This request was already used.",
   FORBIDDEN: "Not done. You don't have permission to approve this.",
+  NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
+  CONFLICT: "Not done. The app refused it.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
+  UNKNOWN: "Nobody knows whether this was done, because the service failed without a clear answer. Check the record.",
 };
 
 function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
@@ -192,6 +195,8 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     try {
       const { status } = await talvyRuntime.confirmAction(approver, id);
       if (status === "guard_rejected") outcome = "GUARD";
+      // Only actions that call another service answer this.
+      if (status === "outcome_unknown") outcome = "UNKNOWN";
     } catch (error) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
@@ -252,6 +257,8 @@ claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -- npx tsx s
 stdout carries the protocol. Log with `console.error`, or the client drops the connection.
 
 ## Discovery manifest
+
+In Next.js, `npx @talvy/cli init` writes this route too. Elsewhere, use `createTalvyWellKnownFetchHandler` as in [web-components.md](web-components.md#mounting-the-handler).
 
 ```ts
 // src/app/.well-known/talvy.json/route.ts

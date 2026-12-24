@@ -2,124 +2,49 @@
 
 `<talvy-card>` shows an entity in any page: plain HTML, Vue, Astro, Angular, Svelte. In React, use `TalvyCard` from [nextjs.md](nextjs.md) instead.
 
-- [RPC handler for any server](#rpc-handler-for-any-server)
 - [Mounting the handler](#mounting-the-handler)
 - [Using the element](#using-the-element)
 - [Framework notes](#framework-notes)
 - [Custom views](#custom-views)
 - [WebMCP without React](#webmcp-without-react)
 
-## RPC handler for any server
-
-`@talvy/next` only runs inside Next.js. Everywhere else, this file does the same job on top of the standard `Request` and `Response`.
-
-```ts
-// src/talvy/http.ts
-import {
-  TALVY_SOURCE_HEADER,
-  TALVY_WEBMCP_SOURCE,
-  talvyActionRequestSchema,
-  talvyConfirmRequestSchema,
-  talvyExpandRequestSchema,
-  talvyQueryRequestSchema,
-  talvyUiStateRequestSchema,
-} from "@talvy/client/protocol";
-import { TalvyError, toPublicError, type ActionExecutionResult, type TalvyContext } from "@talvy/core";
-import type { z } from "zod";
-import { getTalvyContext } from "./context";
-import { talvyRuntime } from "./runtime";
-
-export async function handleTalvyRequest(req: Request): Promise<Response> {
-  try {
-    return Response.json(await dispatch(req));
-  } catch (error) {
-    // Hides an unexpected error from the caller and prints it on the server.
-    const publicError = toPublicError(error);
-    return Response.json(publicError.toPublicJson(), { status: publicError.httpStatus });
-  }
-}
-
-async function dispatch(req: Request): Promise<unknown> {
-  const ctx = await getTalvyContext(req);
-  if (ctx === null) throw new TalvyError("UNAUTHORIZED", "Authentication required");
-  const route = new URL(req.url).pathname.split("/").at(-1);
-  if (req.method === "GET" && route === "ui-state") return { uiState: await talvyRuntime.store.getUiState(ctx) };
-  if (req.method !== "POST") throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
-  // Browsers attach the session cookie on their own, so refuse posts from other sites.
-  if (!isSameOrigin(req)) throw new TalvyError("FORBIDDEN", "Cross-origin request rejected");
-
-  // Browser agents mark their calls with this header. Everything else is a person clicking.
-  const actor = req.headers.get(TALVY_SOURCE_HEADER) === TALVY_WEBMCP_SOURCE ? "agent" : "human";
-  const body: unknown = await req.json().catch(() => null);
-
-  switch (route) {
-    case "query": {
-      const { entity, params } = parse(talvyQueryRequestSchema, body);
-      const { card, sqlQueries } = await talvyRuntime.query(ctx, entity, params, { actor });
-      return { card, sqlQueries };
-    }
-    case "expand": {
-      const { entity, ...input } = parse(talvyExpandRequestSchema, body);
-      const { relations, items, sqlQueries, truncated } = await talvyRuntime.expand(ctx, entity, input);
-      return { entity, relations, items, sqlQueries, ...(truncated && { truncated }) };
-    }
-    case "action": {
-      const { entity, action, ...input } = parse(talvyActionRequestSchema, body);
-      return withFreshCard(ctx, await talvyRuntime.executeAction(ctx, entity, action, input, { actor }));
-    }
-    case "confirm": {
-      const { confirmationId } = parse(talvyConfirmRequestSchema, body);
-      return withFreshCard(ctx, await talvyRuntime.confirmAction(ctx, confirmationId));
-    }
-    case "ui-state": {
-      const { key, value } = parse(talvyUiStateRequestSchema, body);
-      const { store } = talvyRuntime;
-      return { uiState: await (value === undefined ? store.deleteUiState(ctx, key) : store.setUiState(ctx, key, value)) };
-    }
-    default:
-      throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
-  }
-}
-
-// Without a card in the response, the page keeps showing the rows from before the action.
-async function withFreshCard(ctx: TalvyContext, result: ActionExecutionResult) {
-  if (result.status !== "executed") return { result };
-  const { card } = await talvyRuntime.query(ctx, result.entity, {}, { actor: "human", recordUiEvent: false });
-  return { result, card };
-}
-
-function isSameOrigin(req: Request): boolean {
-  const origin = req.headers.get("origin");
-  if (origin === null) return true;
-  const host = req.headers.get("host") ?? new URL(req.url).host;
-  return URL.canParse(origin) && new URL(origin).host === host;
-}
-
-function parse<T>(schema: z.ZodType<T>, body: unknown): T {
-  const result = schema.safeParse(body);
-  if (!result.success) throw new TalvyError("INVALID_INPUT", "Invalid request body");
-  return result.data;
-}
-```
-
 ## Mounting the handler
+
+`@talvy/next` only runs inside Next.js. `@talvy/core/http` has the same handlers as functions from a standard `Request` to a `Response`.
 
 ```ts
 // src/server.ts
-import { createDiscoveryManifest } from "@talvy/core";
+import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
 import { Hono } from "hono";
-import { handleTalvyRequest } from "./talvy/http";
+import { getTalvyContext } from "./talvy/context";
 import { talvyRuntime } from "./talvy/runtime";
 
-const manifest = createDiscoveryManifest(talvyRuntime, {
+export const handleTalvyRequest = createTalvyFetchHandler({
+  runtime: talvyRuntime,
+  getContext: getTalvyContext,
+  // Runs after an action. Without it, cards keep showing the old rows.
+  afterActionCard: async (ctx, entity) => {
+    const { card } = await talvyRuntime.query(ctx, entity, {}, { actor: "human", recordUiEvent: false });
+    return card;
+  },
+});
+
+const manifest = createTalvyWellKnownFetchHandler({
+  runtime: talvyRuntime,
   name: "Acme Catalog",
   endpoints: { rpc: "/api/talvy" },
 });
 
 export const app = new Hono();
 app.all("/api/talvy/*", (c) => handleTalvyRequest(c.req.raw));
-app.get("/.well-known/talvy.json", () => Response.json(manifest));
+app.get("/.well-known/talvy.json", () => manifest());
 ```
+
+The last part of the path is the call, such as `query` or `confirm`, so mount it on everything below `/api/talvy`. The bodies are in [nextjs.md](nextjs.md#rpc-route).
+
+- **Behind a proxy that ends TLS, set `allowedOrigins: ["https://app.example.com"]`.** The server sees plain HTTP and would refuse every POST from a browser with a 403. List only origins the team owns.
+- Express has its own request. Mount `getRequestListener(handleTalvyRequest)` from `@hono/node-server` with `app.use("/api/talvy", ...)`, above `express.json()`.
+- `npx @talvy/cli init` writes no context, routes or approval page outside Next.js. For approvals, show `talvyRuntime.store.getConfirmation(ctx, id)` to the signed-in person, and call `talvyRuntime.confirmAction(ctx, id)` when they click. Check that POST with `validateOrigin(req)` from `@talvy/core/http`.
 
 In Astro, add `src/pages/api/talvy/[...path].ts` with `export const prerender = false` and `export const ALL: APIRoute = ({ request }) => handleTalvyRequest(request)`.
 
