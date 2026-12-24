@@ -12,13 +12,14 @@ products
     wholesaleCostCents: matches the sensitive pattern "wholesale"
   Every signed-in caller can read all rows.
 
-Dry run (9 file(s) planned, nothing written):
+Dry run (10 file(s) planned, nothing written):
   - src/demo/talvy-schema.ts
   - src/talvy/entities.ts
   - src/talvy/runtime.ts
   - src/talvy/context.ts
   - src/talvy/mcp-context.ts
   - src/app/api/talvy/[...talvy]/route.ts
+  - src/app/.well-known/talvy.json/route.ts
   - src/app/api/mcp/route.ts
   - src/app/approvals/[id]/page.tsx
   - src/components/talvy/StarterCard.tsx`;
