@@ -9,6 +9,7 @@ export * from "./entity.js";
 export * from "./errors.js";
 export * from "./json.js";
 export * from "./ledger.js";
+export * from "./memory-store.js";
 export * from "./pagination.js";
 export * from "./runtime.js";
 export * from "./scope.js";
