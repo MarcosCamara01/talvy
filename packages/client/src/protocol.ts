@@ -1,4 +1,5 @@
 import {
+  STANDALONE_ENTITY,
   actionExecutionResultSchema,
   cardDescriptorSchema,
   entityIdSchema,
@@ -7,6 +8,7 @@ import { z } from "zod";
 
 export {
   ROW_ACTIONS_KEY,
+  STANDALONE_ENTITY,
   isActionAvailable,
   talvyDiscoveryActionSchema,
   talvyDiscoveryCapabilitiesSchema,
@@ -49,8 +51,9 @@ export const talvyExpandRequestSchema = z.strictObject({
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
 });
 
+/** Body of `POST /action`. Without `entity` it runs a standalone action, which takes only `params`. */
 export const talvyActionRequestSchema = z.strictObject({
-  entity: z.string().min(1),
+  entity: z.string().min(1).default(STANDALONE_ENTITY),
   action: z.string().min(1),
   ids: z.array(entityIdSchema).min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),

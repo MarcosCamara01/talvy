@@ -2,6 +2,7 @@ import { TalvyError } from "@talvy/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTalvyClient, type TalvyClientTransport } from "../src/rpc.js";
 import {
+  STANDALONE_ENTITY,
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
   type TalvyDiscoveryManifest,
@@ -473,6 +474,40 @@ describe("@talvy/client/webmcp", () => {
         Reflect.deleteProperty(globalThis, "dispatchEvent");
       }
     }
+  });
+
+  it("registers a standalone action under its own name, with its params as the arguments", async () => {
+    const { transport, actCalls } = createStubTransport();
+    const { context, tools } = createChromeModelContext();
+    const onConfirmationRequired = vi.fn();
+    await registerTalvyWebMcp({
+      manifest: {
+        ...sampleManifest,
+        entities: [],
+        actions: [
+          {
+            name: "deleteProduct",
+            description: "Delete every discontinued product",
+            risk: "irreversible",
+            paramsSchema: { type: "object", properties: { year: { type: "integer" } } },
+          },
+        ],
+      },
+      modelContext: context,
+      client: createTalvyClient({ transport }),
+      onConfirmationRequired,
+    });
+
+    const tool = tools.get("deleteProduct");
+    expect(tool).toMatchObject({
+      description: "Delete every discontinued product. Irreversible action: stages a server confirmation for human approval.",
+      inputSchema: { properties: { year: { type: "integer" } } },
+      annotations: { destructiveHint: true },
+    });
+    await tool?.execute({ year: 2025 });
+
+    expect(actCalls[0]?.req).toEqual({ entity: STANDALONE_ENTITY, action: "deleteProduct", params: { year: 2025 } });
+    expect(onConfirmationRequired).toHaveBeenCalledOnce();
   });
 
   it("answers a failed call with the reason, because browsers only report that a tool that throws has failed", async () => {

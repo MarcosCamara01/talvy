@@ -8,7 +8,7 @@ import {
   type TalvyDiscoveryManifest,
 } from "./discovery-schema.js";
 import type { RuntimeAction, TalvyRuntime } from "./runtime.js";
-import type { TalvyContext } from "./types.js";
+import { STANDALONE_ENTITY, type TalvyContext } from "./types.js";
 
 export interface CreateDiscoveryManifestOptions<
   TCtx extends TalvyContext = TalvyContext,
@@ -18,6 +18,7 @@ export interface CreateDiscoveryManifestOptions<
   readonly endpoints?: Partial<TalvyDiscoveryEndpoints>;
   readonly capabilities?: Partial<TalvyDiscoveryCapabilities>;
   readonly viewsByEntity?: Readonly<Record<string, readonly string[]>>;
+  /** `entityName` is `STANDALONE_ENTITY` for a standalone action. */
   readonly includeAction?: (
     entityName: string,
     actionName: string,
@@ -32,6 +33,25 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
   const entities: TalvyDiscoveryEntity[] = [];
   let hasLazyRelations = false;
   let hasIrreversibleAction = false;
+
+  const describeActions = (
+    entityName: string,
+    candidates: Iterable<readonly [string, RuntimeAction<TCtx>]>,
+  ): TalvyDiscoveryAction[] =>
+    [...candidates].flatMap(([actionName, action]) => {
+      if (!action.discoverable || options.includeAction?.(entityName, actionName, action) === false) {
+        return [];
+      }
+      hasIrreversibleAction ||= action.risk === "irreversible";
+      return [
+        {
+          name: actionName,
+          ...(action.description !== undefined ? { description: action.description } : {}),
+          risk: action.risk,
+          paramsSchema: z.toJSONSchema(action.paramSchema),
+        },
+      ];
+    });
 
   // Resolve tool descriptors to ensure manifest entities align with public runtime contracts.
   const descriptors = runtime.getToolDescriptors();
@@ -48,31 +68,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
       hasLazyRelations = true;
     }
 
-    const actions: TalvyDiscoveryAction[] = [];
-    for (const actionName of entity.actionNames) {
-      const action = entity.actions[actionName];
-      if (action === undefined) {
-        continue;
-      }
-      if (!action.discoverable) {
-        continue;
-      }
-      if (
-        options.includeAction !== undefined &&
-        !options.includeAction(entity.name, actionName, action)
-      ) {
-        continue;
-      }
-      if (action.risk === "irreversible") {
-        hasIrreversibleAction = true;
-      }
-      actions.push({
-        name: actionName,
-        ...(action.description !== undefined ? { description: action.description } : {}),
-        risk: action.risk,
-        paramsSchema: z.toJSONSchema(action.paramSchema),
-      });
-    }
+    const actions = describeActions(entity.name, Object.entries(entity.actions));
 
     const views =
       options.viewsByEntity !== undefined &&
@@ -97,6 +93,8 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
     });
   }
 
+  const standaloneActions = describeActions(STANDALONE_ENTITY, runtime.actions);
+
   const rpcEndpoint = options.endpoints?.rpc ?? "/api/talvy";
   const mcpEndpoint = options.endpoints?.mcp;
   const manifestEndpoint = options.endpoints?.manifest ?? "/.well-known/talvy.json";
@@ -119,6 +117,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
       mcp: options.capabilities?.mcp ?? mcpEndpoint !== undefined,
     },
     entities,
+    ...(standaloneActions.length > 0 ? { actions: standaloneActions } : {}),
   };
 
   return talvyDiscoveryManifestSchema.parse(candidate);

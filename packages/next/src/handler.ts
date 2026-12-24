@@ -11,6 +11,7 @@ import {
   type TalvyUiStateResponse,
 } from "@talvy/client/protocol";
 import {
+  STANDALONE_ENTITY,
   TalvyError,
   type ActionExecutionResult,
   type CardDescriptor,
@@ -45,6 +46,7 @@ export interface TalvyNextHandlerConfig<TCtx extends TalvyContext> {
   readonly getLiveState?: (
     ctx: TCtx,
   ) => Promise<Readonly<Record<string, unknown>>> | Readonly<Record<string, unknown>>;
+  /** Card to show after an action on an entity ran. Standalone actions have no entity, so they get none. */
   readonly afterActionCard?: (
     ctx: TCtx,
     entity: string,
@@ -167,7 +169,9 @@ async function buildActionResponse<TCtx extends TalvyContext>(
   result: ActionExecutionResult,
 ): Promise<ActionResponsePayload> {
   const card =
-    result.status === "executed" && config.afterActionCard !== undefined
+    result.status === "executed" &&
+    result.entity !== STANDALONE_ENTITY &&
+    config.afterActionCard !== undefined
       ? await config.afterActionCard(ctx, result.entity)
       : undefined;
 

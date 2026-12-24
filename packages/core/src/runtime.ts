@@ -9,6 +9,7 @@ import {
   type TruncationInfo,
 } from "./budget.js";
 import { encodeColumnarRows } from "./columnar.js";
+import { compileAction } from "./compile-action.js";
 import { computePayloadHash } from "./confirmation.js";
 import type {
   ActionAvailabilityInput,
@@ -24,6 +25,7 @@ import { TalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
+import type { StandaloneActionDefinition } from "./standalone-action.js";
 import type {
   CreateConfirmationInput,
   LedgerSelectionEntry,
@@ -33,6 +35,7 @@ import type {
 import {
   buildCompactToolDescriptors,
   buildEntityToolDescriptors,
+  buildStandaloneToolDescriptors,
   DEFAULT_DESCRIBE_THRESHOLD,
   formatEntityDescribeDetail,
   MAX_BATCH_QUERIES,
@@ -40,6 +43,7 @@ import {
   type TalvyToolMode,
 } from "./tools.js";
 import {
+  STANDALONE_ENTITY,
   entityIdSchema,
   type ActionExecutionResult,
   type ActionRisk,
@@ -138,6 +142,8 @@ export interface AnyCompiledEntity<TCtx extends TalvyContext = TalvyContext>
 
 export interface TalvyRuntimeConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly entities: readonly AnyCompiledEntity<TCtx>[];
+  /** Actions of the app itself, by name. See `defineStandaloneAction`. */
+  readonly actions?: Readonly<Record<string, StandaloneActionDefinition<z.ZodRawShape, TCtx>>>;
   readonly store: SessionStore;
   readonly ledger?: LedgerConfig;
   readonly optimization?: OptimizationConfig;
@@ -206,6 +212,7 @@ export interface BatchSelectToolResult {
 }
 
 export interface GetToolDescriptorsOptions {
+  /** Only the tools of these entities. Standalone actions need `STANDALONE_ENTITY` in the list. */
   readonly entities?: readonly string[];
 }
 
@@ -248,6 +255,8 @@ export type ToolCallOutput =
 
 export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
   readonly entities: ReadonlyMap<string, AnyCompiledEntity<TCtx>>;
+  /** Standalone actions by name. Their callbacks receive empty `rows` and `ids`. */
+  readonly actions: ReadonlyMap<string, RuntimeAction<TCtx>>;
   readonly ledger: SessionLedger;
   readonly store: SessionStore;
   readonly toolMode: TalvyToolMode;
@@ -264,6 +273,7 @@ export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
     entityName: string,
     input: ExpandInput,
   ): Promise<ExpandToolResult>;
+  /** Runs a standalone action when `entityName` is `STANDALONE_ENTITY`. Its input holds only `params`. */
   executeAction(
     ctx: TCtx,
     entityName: string,
@@ -498,7 +508,10 @@ async function loadEpochSeenRowFingerprints(
   const entries = await store.listLedgerEntries(key, { epoch });
   const seen = new Map<string, string>();
   for (const entry of entries) {
-    if (entry.kind === "mutation" && entry.payload.entity === entityName) {
+    if (
+      entry.kind === "mutation" &&
+      (entry.payload.entity === entityName || entry.payload.entity === STANDALONE_ENTITY)
+    ) {
       seen.clear();
     } else if (entry.kind === "selection" && entry.payload.entity === entityName) {
       const rowMap = buildPreviewRowFingerprints(
@@ -657,15 +670,25 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     orderedEntities.push(entity);
   }
 
+  const standaloneActions = new Map<string, RuntimeAction<TCtx>>(
+    Object.entries(config.actions ?? {}).map(([name, definition]) => [name, compileAction(name, definition)]),
+  );
+
   const toolDescriptors: TalvyToolDescriptor[] = [];
   const toolRegistry = new Map<string, TalvyToolDescriptor>();
 
-  const compiledDescriptors: readonly TalvyToolDescriptor[] =
+  const buildToolDescriptors = (
+    entities: readonly AnyCompiledEntity<TCtx>[],
+    actions: readonly RuntimeAction<TCtx>[],
+  ): readonly TalvyToolDescriptor[] =>
     toolMode === "compact"
-      ? buildCompactToolDescriptors(orderedEntities, { describeThreshold })
-      : orderedEntities.flatMap((entity) => buildEntityToolDescriptors(entity, { compose }));
+      ? buildCompactToolDescriptors(entities, { describeThreshold, standaloneActions: actions })
+      : [
+          ...entities.flatMap((entity) => buildEntityToolDescriptors(entity, { compose })),
+          ...buildStandaloneToolDescriptors(actions),
+        ];
 
-  for (const descriptor of compiledDescriptors) {
+  for (const descriptor of buildToolDescriptors(orderedEntities, [...standaloneActions.values()])) {
     if (toolRegistry.has(descriptor.name)) {
       throw new TalvyError(
         "INVALID_ENTITY",
@@ -697,13 +720,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       return toolDescriptors;
     }
     const allowed = new Set(options.entities);
-    const filtered = orderedEntities.filter((entity) => allowed.has(entity.name));
-    if (filtered.length === 0) {
-      return [];
-    }
-    return toolMode === "compact"
-      ? buildCompactToolDescriptors(filtered, { describeThreshold })
-      : filtered.flatMap((entity) => buildEntityToolDescriptors(entity, { compose }));
+    return buildToolDescriptors(
+      orderedEntities.filter((entity) => allowed.has(entity.name)),
+      allowed.has(STANDALONE_ENTITY) ? [...standaloneActions.values()] : [],
+    );
   };
 
   const expandRelationsForIds = async (
@@ -1319,7 +1339,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     key: SessionKey,
     { entity, action, ids, data, actor, uiEvent }: ExecutionRecord,
   ): Promise<ActionExecutionResult> => {
-    await store.invalidateRefs(key, entity);
+    // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
+    await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
     const session = await store.getOrCreateSession(key);
     const receiptId = createReceiptId();
 
@@ -1389,7 +1410,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         "CONFIRMATION_EXPIRED",
         `Confirmation "${confirmationId}" has expired`,
         {
-          hint: `Stage a fresh confirmation by invoking "${existing.action}" on "${existing.entity}" again.`,
+          hint: `Stage a fresh confirmation by invoking "${existing.action}"${existing.entity === STANDALONE_ENTITY ? "" : ` on "${existing.entity}"`} again.`,
         },
       );
     }
@@ -1447,6 +1468,103 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return consumed.record;
   };
 
+  const requireStandaloneAction = (actionName: string): RuntimeAction<TCtx> => {
+    const action = standaloneActions.get(actionName);
+    if (action === undefined) {
+      const owners = orderedEntities.filter((entity) => entity.actionNames.includes(actionName));
+      throw new TalvyError("INVALID_INPUT", `Unknown action "${actionName}" without an entity`, {
+        hint:
+          owners.length > 0
+            ? `Set entity to run it: ${owners.map((entity) => entity.name).join(", ")}.`
+            : `Actions without an entity: ${[...standaloneActions.keys()].join(", ") || "none"}.`,
+      });
+    }
+    return action;
+  };
+
+  /** Runs `authorize` and `guard`, and returns the reason of a guard that says no. */
+  const checkStandaloneAction = async (
+    action: RuntimeAction<TCtx>,
+    input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,
+  ): Promise<string | undefined> => {
+    if (!(await action.authorize(input))) {
+      throw new TalvyError("FORBIDDEN", `Not authorized to execute "${action.name}"`);
+    }
+    const guard = await action.guard?.(input);
+    return guard?.ok === false ? guard.reason : undefined;
+  };
+
+  const executeStandaloneAction = async (
+    ctx: TCtx,
+    actionName: string,
+    { params: rawParams, ...target }: ExecuteActionInput,
+    options?: ExecuteActionOptions,
+  ): Promise<ActionExecutionResult> => {
+    const action = requireStandaloneAction(actionName);
+    if (Object.values(target).some((value) => value !== undefined)) {
+      throw new TalvyError("INVALID_INPUT", `Action "${actionName}" takes only "params", because it acts on no records`);
+    }
+
+    const key = toSessionKey(ctx);
+    const params = parseActionParams(action, rawParams);
+    const input = { ctx, rows: [], params };
+    const rejection = await checkStandaloneAction(action, input);
+    if (rejection !== undefined) {
+      return { status: "guard_rejected", done: false, reason: rejection, total: null };
+    }
+
+    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params };
+    if (action.risk === "irreversible") {
+      const confirmation = await stageConfirmation(key, {
+        ...call,
+        payloadHash: await computePayloadHash(call),
+        summary: action.summarize?.(input) ?? `Confirm "${action.name}"`,
+      });
+      return { status: "awaiting_human_confirmation", done: false, confirmation };
+    }
+
+    const actor = options?.actor ?? "agent";
+    return recordExecution(key, {
+      ...call,
+      data: await action.execute({ ...input, ids: [], tx: undefined }),
+      actor,
+      ...(actor === "human" && options?.recordUiEvent !== false ? { uiEvent: { eventType: "action" } } : {}),
+    });
+  };
+
+  const confirmStandaloneAction = async (
+    ctx: TCtx,
+    pending: PendingConfirmationRecord,
+    currentMs: number,
+  ): Promise<ActionExecutionResult> => {
+    const { confirmationId } = pending;
+    const action = requireStandaloneAction(pending.action);
+    const parsed = action.paramSchema.safeParse(pending.params);
+    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: parsed.data ?? {} };
+    if (!parsed.success || (await computePayloadHash(call)) !== pending.payloadHash) {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Confirmation "${confirmationId}" no longer matches the parameters a person was shown`,
+        { hint: "Stage a fresh confirmation by running the action again." },
+      );
+    }
+
+    const input = { ctx, rows: [], params: call.params };
+    const rejection = await checkStandaloneAction(action, input);
+    if (rejection !== undefined) {
+      return { status: "guard_rejected", done: false, reason: rejection, total: null };
+    }
+
+    const key = toSessionKey(ctx);
+    await consumeConfirmation(key, confirmationId, currentMs);
+    return recordExecution(key, {
+      ...call,
+      data: await action.execute({ ...input, ids: [], tx: undefined }),
+      actor: "human",
+      uiEvent: { eventType: "confirm", summary: { confirmationId } },
+    });
+  };
+
   const executeAction = async (
     ctx: TCtx,
     entityName: string,
@@ -1454,6 +1572,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     input: ExecuteActionInput,
     options?: ExecuteActionOptions,
   ): Promise<ActionExecutionResult> => {
+    if (entityName === STANDALONE_ENTITY) {
+      return executeStandaloneAction(ctx, actionName, input, options);
+    }
+
     const entity = requireEntity(entityName);
     const compiledAction = getOwnAction(entity, actionName);
     const key = toSessionKey(ctx);
@@ -1793,6 +1915,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const key = toSessionKey(ctx);
     const currentMs = now();
     const existing = await loadPendingConfirmation(ctx, confirmationId, currentMs);
+    if (existing.entity === STANDALONE_ENTITY) {
+      return confirmStandaloneAction(ctx, existing, currentMs);
+    }
 
     const entity = requireEntity(existing.entity);
     const compiledAction = getOwnAction(entity, existing.action);
@@ -2199,10 +2324,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       case "act": {
         const args = actArgsSchema.parse(parsed.data);
         const targetEntity =
-          descriptor.entity === "*" ? args.entity : descriptor.entity;
-        if (targetEntity === undefined) {
-          throw new TalvyError("INVALID_INPUT", `Tool "${toolName}" requires an "entity" argument`);
-        }
+          descriptor.entity === "*" ? (args.entity ?? STANDALONE_ENTITY) : descriptor.entity;
         const result = await executeAction(
           ctx,
           targetEntity,
@@ -2273,6 +2395,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
   return {
     entities: entityMap,
+    actions: standaloneActions,
     ledger,
     store,
     toolMode,

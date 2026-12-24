@@ -84,6 +84,12 @@ export const aggregateSpecSchema = z.discriminatedUnion("kind", [
  */
 export const ROW_ACTIONS_KEY = "_actions";
 
+/**
+ * Stands where requests, results, confirmations and the ledger name an entity, when the action belongs to none.
+ * No entity can have this name.
+ */
+export const STANDALONE_ENTITY = "$app";
+
 /** Whether a row accepts an action, according to its `_actions` list. */
 export function isActionAvailable(row: object, action: string): boolean {
   const listed: unknown = ROW_ACTIONS_KEY in row ? row[ROW_ACTIONS_KEY] : undefined;

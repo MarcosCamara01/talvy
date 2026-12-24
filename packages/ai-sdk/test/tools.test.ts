@@ -1,8 +1,11 @@
 import { createClient, type Client } from "@libsql/client";
 import {
+  STANDALONE_ENTITY,
   createTalvyRuntime,
   defineAction,
+  defineStandaloneAction,
   type TalvyContext,
+  type TalvyToolMode,
 } from "@talvy/core";
 import {
   createDrizzleSessionStore,
@@ -16,7 +19,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { talvyToAiTools } from "../src/index.js";
+import { talvyToAiTools, verifyAiSdkResult, type TalvyAiToolSet } from "../src/index.js";
 
 const productsTable = sqliteTable("products", {
   id: integer("id").primaryKey(),
@@ -272,6 +275,39 @@ describe("talvyToAiTools", () => {
         talvyToAiTools({ runtime: entityRuntime, ctx: adminCtx, entities: ["suppliers"] }),
       ),
     ).toEqual(["suppliers_select"]);
+  });
+
+  it.each<TalvyToolMode>(["compact", "entity"])("runs standalone actions, unless the entity list leaves them out (%s mode)", async (toolMode) => {
+    const { runtime: catalog, db } = await createFixture();
+    const sendDigest = vi.fn(async () => ({ recipients: 3 }));
+    const runtime = createTalvyRuntime({
+      entities: [...catalog.entities.values()],
+      actions: {
+        sendDigest: defineStandaloneAction({ risk: "reversible", params: {}, authorize: () => true, execute: sendDigest }),
+      },
+      store: createDrizzleSessionStore(db),
+      toolMode,
+    });
+    const act = async (tools: TalvyAiToolSet, args: Record<string, unknown>) =>
+      tools["talvy_act"]?.execute?.(args, { toolCallId: "tc_digest", messages: [], context: {} });
+
+    const productsOnly = talvyToAiTools({ runtime, ctx: adminCtx, entities: ["products"] });
+    expect(productsOnly["talvy_act"]?.description ?? "").not.toContain("sendDigest");
+    for (const args of [{ action: "sendDigest" }, { entity: STANDALONE_ENTITY, action: "sendDigest" }]) {
+      const blocked = await act(productsOnly, args);
+      expect(blocked).toEqual(toolMode === "compact" ? expect.objectContaining({ isError: true }) : undefined);
+    }
+    expect(sendDigest).not.toHaveBeenCalled();
+
+    const withActions = talvyToAiTools({ runtime, ctx: adminCtx, entities: ["products", STANDALONE_ENTITY] });
+    const output = await act(withActions, { action: "sendDigest" });
+
+    expect(output).toMatchObject({ status: "executed", data: { recipients: 3 } });
+    const steps = [{ toolResults: [{ toolName: "talvy_act", toolCallId: "tc_digest", input: { action: "sendDigest" }, output }] }];
+    expect(verifyAiSdkResult({ steps, expectedWriteTools: ["talvy_act"] })).toMatchObject({
+      kind: "confirmed",
+      receipt: { entity: STANDALONE_ENTITY, action: "sendDigest" },
+    });
   });
 
   it("executes query tool returning columnar rows and _talvyCard with tenant isolation and zero unexposed columns", async () => {
