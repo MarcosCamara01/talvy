@@ -173,10 +173,17 @@ export interface EntityExpandResult {
   readonly sqlQueries: number;
 }
 
+export interface EntityTransactionOptions {
+  readonly isolation?: "serializable";
+}
+
 export interface EntityAdapter<TRow, TTx = unknown> {
   select(input: EntitySelectInput<TTx>): Promise<EntitySelectResult<TRow>>;
   loadByIds(input: EntityLoadByIdsInput<TTx>): Promise<readonly TRow[]>;
-  transaction<TResult>(fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
+  transaction<TResult>(
+    fn: (tx: TTx) => Promise<TResult>,
+    options?: EntityTransactionOptions,
+  ): Promise<TResult>;
   expand?(input: EntityExpandInput): Promise<EntityExpandResult>;
 }
 
@@ -1293,6 +1300,13 @@ export function defineEntity<
 
   for (const field of fieldList) {
     if (!isSortableOrAggregatable(field)) {
+      continue;
+    }
+    const computedDef =
+      config.computed !== undefined && Object.prototype.hasOwnProperty.call(config.computed, field.path)
+        ? config.computed[field.path]
+        : undefined;
+    if (computedDef !== undefined && computedDef.mapFilter?.fromAggregate === undefined) {
       continue;
     }
     if (field.kind === "number" || field.kind === "integer") {

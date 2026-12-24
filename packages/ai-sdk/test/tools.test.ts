@@ -237,9 +237,13 @@ describe("talvyToAiTools", () => {
       ctx: adminCtx,
       entities: ["suppliers"],
     });
-    expect(Object.keys(filteredTools)).toEqual(["talvy_query", "talvy_act"]);
+    // Compact mode filters catalog metadata and schemas strictly to allowed entities.
+    expect(Object.keys(filteredTools)).toEqual(["talvy_query"]);
+    expect(filteredTools["talvy_query"]?.description).toContain("suppliers");
+    expect(filteredTools["talvy_query"]?.description).not.toContain("products");
+    expect(Object.keys(talvyToAiTools({ runtime, ctx: adminCtx, entities: [] }))).toEqual([]);
 
-    // Entity subset filtering must reject disallowed entities inside global tools.
+    // Entity subset filtering must also reject disallowed entities at runtime.
     const blockedQuery = await filteredTools["talvy_query"]?.execute?.(
       { entity: "products" },
       { toolCallId: "tc_blocked_q", messages: [], context: {} },

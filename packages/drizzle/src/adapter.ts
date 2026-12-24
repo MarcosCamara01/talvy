@@ -45,6 +45,7 @@ import {
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
+  type EntityTransactionOptions,
   type FilterOperator,
   type OptimizationConfig,
   type OrderBySpec,
@@ -426,7 +427,39 @@ interface DialectDriver<
     readonly offset: number;
     readonly kind: Exclude<AggregateSpec["kind"], "count">;
   }): Promise<number | null>;
-  transaction<TResult>(db: TDb, fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
+  selectBoundedExpand(args: {
+    readonly db: TDb;
+    readonly table: TTable;
+    readonly projection: Record<string, TColumn>;
+    readonly whereClause: SQL;
+    readonly partitionCol: TColumn;
+    readonly orderCol: TColumn | undefined;
+    readonly limitPerParent: number;
+    readonly singleParent: boolean;
+  }): Promise<readonly Record<string, unknown>[]>;
+  transaction<TResult>(
+    db: TDb,
+    fn: (tx: TTx) => Promise<TResult>,
+    options?: EntityTransactionOptions,
+  ): Promise<TResult>;
+}
+
+function isSerializationConflictError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const err = error as { code?: unknown; cause?: unknown; message?: unknown };
+  const code = typeof err.code === "string" || typeof err.code === "number" ? String(err.code) : "";
+  const message = typeof err.message === "string" ? err.message : "";
+  if (
+    code === "40001" ||
+    code === "1213" ||
+    code === "SQLITE_BUSY" ||
+    /SQLITE_BUSY|could not serialize access|deadlock found/i.test(message)
+  ) {
+    return true;
+  }
+  return err.cause !== undefined && err.cause !== error ? isSerializationConflictError(err.cause) : false;
 }
 
 function getOwnColumn<TColumn>(
@@ -671,7 +704,53 @@ const sqliteDriver: DialectDriver<
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
     return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
   },
-  transaction(db, fn) {
+  async selectBoundedExpand({
+    db,
+    table,
+    projection,
+    whereClause,
+    partitionCol,
+    orderCol,
+    limitPerParent,
+    singleParent,
+  }) {
+    if (singleParent) {
+      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      if (orderCol !== undefined) {
+        query = query.orderBy(asc(orderCol));
+      }
+      return query.limit(limitPerParent);
+    }
+    const rnExpr =
+      orderCol !== undefined
+        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
+        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
+    const ranked = db
+      .select({ ...projection, __talvy_rn: rnExpr })
+      .from(table)
+      .where(whereClause)
+      .as("__talvy_exp");
+    const outerProjection: Record<string, unknown> = {};
+    for (const key of Object.keys(projection)) {
+      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
+    }
+    return db
+      .select(outerProjection as Record<string, SQLiteColumn>)
+      .from(ranked)
+      .where(lte(ranked.__talvy_rn, limitPerParent))
+      .orderBy(asc(ranked.__talvy_rn));
+  },
+  async transaction(db, fn, options) {
+    if (options?.isolation === "serializable") {
+      try {
+        return await db.transaction(async (tx) => fn(tx), { behavior: "immediate" });
+      } catch (error) {
+        if (isSerializationConflictError(error)) {
+          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
+        }
+        throw error;
+      }
+    }
     return db.transaction(async (tx) => fn(tx));
   },
 };
@@ -732,7 +811,53 @@ const pgDriver: DialectDriver<
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
     return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
   },
-  transaction(db, fn) {
+  async selectBoundedExpand({
+    db,
+    table,
+    projection,
+    whereClause,
+    partitionCol,
+    orderCol,
+    limitPerParent,
+    singleParent,
+  }) {
+    if (singleParent) {
+      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      if (orderCol !== undefined) {
+        query = query.orderBy(asc(orderCol));
+      }
+      return query.limit(limitPerParent);
+    }
+    const rnExpr =
+      orderCol !== undefined
+        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
+        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
+    const ranked = db
+      .select({ ...projection, __talvy_rn: rnExpr })
+      .from(table)
+      .where(whereClause)
+      .as("__talvy_exp");
+    const outerProjection: Record<string, unknown> = {};
+    for (const key of Object.keys(projection)) {
+      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
+    }
+    return db
+      .select(outerProjection as Record<string, PgColumn>)
+      .from(ranked)
+      .where(lte(ranked.__talvy_rn, limitPerParent))
+      .orderBy(asc(ranked.__talvy_rn));
+  },
+  async transaction(db, fn, options) {
+    if (options?.isolation === "serializable") {
+      try {
+        return await db.transaction(async (tx) => fn(tx), { isolationLevel: "serializable" });
+      } catch (error) {
+        if (isSerializationConflictError(error)) {
+          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
+        }
+        throw error;
+      }
+    }
     return db.transaction(async (tx) => fn(tx));
   },
 };
@@ -793,7 +918,53 @@ const mysqlDriver: DialectDriver<
     const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
     return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
   },
-  transaction(db, fn) {
+  async selectBoundedExpand({
+    db,
+    table,
+    projection,
+    whereClause,
+    partitionCol,
+    orderCol,
+    limitPerParent,
+    singleParent,
+  }) {
+    if (singleParent) {
+      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      if (orderCol !== undefined) {
+        query = query.orderBy(asc(orderCol));
+      }
+      return query.limit(limitPerParent);
+    }
+    const rnExpr =
+      orderCol !== undefined
+        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
+        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
+    const ranked = db
+      .select({ ...projection, __talvy_rn: rnExpr })
+      .from(table)
+      .where(whereClause)
+      .as("__talvy_exp");
+    const outerProjection: Record<string, unknown> = {};
+    for (const key of Object.keys(projection)) {
+      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
+    }
+    return db
+      .select(outerProjection as Record<string, MySqlColumn>)
+      .from(ranked)
+      .where(lte(ranked.__talvy_rn, limitPerParent))
+      .orderBy(asc(ranked.__talvy_rn));
+  },
+  async transaction(db, fn, options) {
+    if (options?.isolation === "serializable") {
+      try {
+        return await db.transaction(async (tx) => fn(tx), { isolationLevel: "serializable" });
+      } catch (error) {
+        if (isSerializationConflictError(error)) {
+          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
+        }
+        throw error;
+      }
+    }
     return db.transaction(async (tx) => fn(tx));
   },
 };
@@ -1434,6 +1605,12 @@ function compileDrizzleEntityWithDriver<
       const aggComputed = Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
         ? computedConfigs[aggregate.field]
         : undefined;
+      if (aggComputed !== undefined && aggComputed.mapFilter?.fromAggregate === undefined) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Aggregate "${aggregate.kind}" on computed field "${aggregate.field}" requires an explicit fromAggregate conversion`,
+        );
+      }
       const effectiveAggKind =
         aggComputed?.mapFilter?.ascending === false
           ? aggregate.kind === "min"
@@ -1600,14 +1777,25 @@ function compileDrizzleEntityWithDriver<
           }
         }
 
-        let expandQuery = driver
-          .selectDynamic(asExecutor(config.db), expandProjection, rel.rawTable)
-          .where(and(inArray(rel.rawTargetCol, lookupKeys), scope));
-        if (rel.cardinality === "many" && rel.rawIdCol !== undefined) {
-          expandQuery = expandQuery.orderBy(asc(rel.rawIdCol));
-        }
+        const expandWhere =
+          scope !== undefined
+            ? and(inArray(rel.rawTargetCol, lookupKeys), scope)!
+            : inArray(rel.rawTargetCol, lookupKeys);
+        const effectiveExpandLimit =
+          rel.cardinality === "many"
+            ? Math.min(limitPerParent ?? rel.maxItemsPerParent, rel.maxItemsPerParent)
+            : 1;
 
-        const rawRows = await expandQuery;
+        const rawRows = await driver.selectBoundedExpand({
+          db: config.db,
+          table: rel.rawTable,
+          projection: expandProjection,
+          whereClause: expandWhere,
+          partitionCol: rel.rawTargetCol,
+          orderCol: rel.cardinality === "many" ? rel.rawIdCol : undefined,
+          limitPerParent: effectiveExpandLimit,
+          singleParent: lookupKeys.length === 1,
+        });
         sqlQueries += 1;
 
         switch (rel.cardinality) {
@@ -1704,8 +1892,11 @@ function compileDrizzleEntityWithDriver<
       };
     },
 
-    async transaction<TResult>(fn: (tx: TTx) => Promise<TResult>) {
-      return driver.transaction(config.db, fn);
+    async transaction<TResult>(
+      fn: (tx: TTx) => Promise<TResult>,
+      options?: EntityTransactionOptions,
+    ) {
+      return driver.transaction(config.db, fn, options);
     },
   };
 

@@ -353,6 +353,24 @@ export function createPrismaSessionStore(
   options?: PrismaSessionStoreOptions,
 ): SessionStore {
   const now = options?.now ?? Date.now;
+  const MAX_REF_CACHE_ENTRIES = 2048;
+  const sessionRefHighWater = new Map<string, number>();
+
+  const refCacheKey = (key: SessionKey): string =>
+    `${key.tenantId.length}:${key.tenantId}|${key.userId.length}:${key.userId}|${key.sessionId.length}:${key.sessionId}`;
+
+  const rememberHighWater = (cacheKey: string, seq: number): void => {
+    if (!sessionRefHighWater.has(cacheKey) && sessionRefHighWater.size >= MAX_REF_CACHE_ENTRIES) {
+      const oldest = sessionRefHighWater.keys().next().value;
+      if (oldest !== undefined) {
+        sessionRefHighWater.delete(oldest);
+      }
+    }
+    const prev = sessionRefHighWater.get(cacheKey) ?? 0;
+    if (seq > prev) {
+      sessionRefHighWater.set(cacheKey, seq);
+    }
+  };
 
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
     const timestamp = now();
@@ -445,18 +463,25 @@ export function createPrismaSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-      const existingRows = await invokeFindMany(prisma.talvyRef, {
-        where: {
-          tenantId: key.tenantId,
-          userId: key.userId,
-          sessionId: key.sessionId,
-        },
-        select: { refId: true },
-      });
-      const existingIds = existingRows
-        .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
-        .filter((id) => id.length > 0);
-      let seq = nextShortRefSequence(existingIds);
+      const cacheKey = refCacheKey(key);
+      let seq: number;
+      const cachedHigh = sessionRefHighWater.get(cacheKey);
+      if (cachedHigh !== undefined) {
+        seq = cachedHigh + 1;
+      } else {
+        const existingRows = await invokeFindMany(prisma.talvyRef, {
+          where: {
+            tenantId: key.tenantId,
+            userId: key.userId,
+            sessionId: key.sessionId,
+          },
+          select: { refId: true },
+        });
+        const existingIds = existingRows
+          .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
+          .filter((id) => id.length > 0);
+        seq = nextShortRefSequence(existingIds);
+      }
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
@@ -477,6 +502,7 @@ export function createPrismaSessionStore(
               createdAt,
             },
           });
+          rememberHighWater(cacheKey, seq);
           return {
             refId: shortRef,
             entity: input.entity,

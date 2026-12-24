@@ -664,4 +664,134 @@ describe("talvy_describe automatic threshold at scale", () => {
       });
     }
   });
+
+  it("revalidates unique filter during human confirmation and aborts with zero writes if another row appears", async () => {
+    const rows = [{ id: 1, name: "Solo Order", status: "open" }];
+    let executed = 0;
+    const txOptionsSeen: Array<{ readonly isolation?: string } | undefined> = [];
+
+    const orders = defineEntity({
+      name: "orders",
+      schema: z.object({ id: z.number().int(), name: z.string(), status: z.enum(["open", "closed"]) }),
+      expose: ["id", "name", "status"],
+      adapter: {
+        async select({ conditions }) {
+          const statusCond = conditions?.find((c) => c.path === "status");
+          const matched = statusCond ? rows.filter((r) => r.status === statusCond.value) : [...rows];
+          return { rows: matched, ids: matched.map((r) => r.id), total: matched.length, sqlQueries: 1 };
+        },
+        async loadByIds({ ids }) {
+          return rows.filter((r) => ids.includes(r.id));
+        },
+        async transaction(fn, opts) {
+          txOptionsSeen.push(opts);
+          return fn({});
+        },
+      },
+      actions: {
+        cancel: defineAction({
+          risk: "irreversible",
+          params: {},
+          authorize: () => true,
+          execute: async () => {
+            executed += 1;
+            return { canceled: true };
+          },
+        }),
+      },
+    });
+
+    const runtime = createTalvyRuntime({
+      entities: [orders],
+      store: createInMemoryTestStore(),
+    });
+
+    const staged = await runtime.executeAction(buyerCtx, "orders", "cancel", {
+      where: { status: "open" },
+      expect: "unique",
+    });
+    expect(staged.status).toBe("awaiting_human_confirmation");
+    if (staged.status !== "awaiting_human_confirmation") {
+      throw new Error("Expected confirmation");
+    }
+
+    // A second matching row appears while approval is pending; row 1 itself is unchanged.
+    rows.push({ id: 2, name: "New Concurrent Order", status: "open" });
+
+    await expect(
+      runtime.confirmAction(buyerCtx, staged.confirmation.confirmationId),
+    ).rejects.toMatchObject({ code: "CONFIRMATION_INVALID" });
+    expect(executed).toBe(0);
+
+    // Removing the extra row allows confirmation to succeed with serializable isolation.
+    rows.pop();
+    const confirmed = await runtime.confirmAction(buyerCtx, staged.confirmation.confirmationId);
+    expect(confirmed.status).toBe("executed");
+    expect(executed).toBe(1);
+    expect(txOptionsSeen).toContainEqual({ isolation: "serializable" });
+  });
+
+  it("defers batch ledger writes until after budgeting and enforces hard cross-batch token ceiling", async () => {
+    const items = [
+      { id: 1, name: "Alpha Item With Long Descriptive Title One" },
+      { id: 2, name: "Beta Item With Long Descriptive Title Two" },
+      { id: 3, name: "Gamma Item With Long Descriptive Title Three" },
+    ];
+    const itemsEntity = defineEntity({
+      name: "items",
+      schema: z.object({ id: z.number().int(), name: z.string() }),
+      expose: ["id", "name"],
+      adapter: {
+        async select() {
+          return { rows: items, ids: items.map((r) => r.id), total: items.length, sqlQueries: 1 };
+        },
+        async loadByIds({ ids }) {
+          return items.filter((r) => ids.includes(r.id));
+        },
+        async transaction(fn) {
+          return fn({});
+        },
+      },
+    });
+
+    const runtime = createTalvyRuntime({
+      entities: [itemsEntity],
+      store: createInMemoryTestStore(),
+      optimization: { maxResponseTokens: 85, deduplicate: true },
+    });
+
+    // Batch with 2 sub-queries where budgeting trims rows from the second sub-query.
+    const batchOut = await runtime.callTool(buyerCtx, "talvy_query", {
+      batch: [{ entity: "items" }, { entity: "items" }],
+    });
+    expect("results" in batchOut).toBe(true);
+    if (!("results" in batchOut)) {
+      throw new Error("Expected batch output");
+    }
+    const deliveredIds = new Set<number>();
+    for (const sub of batchOut.results) {
+      for (const row of sub.rows) {
+        if (typeof row[0] === "number") deliveredIds.add(row[0]);
+      }
+    }
+    expect(deliveredIds.size).toBeLessThan(items.length);
+
+    // Next query must NOT claim undelivered rows as seenIds.
+    const followUp = await runtime.callTool(buyerCtx, "talvy_query", { entity: "items" });
+    if ("seenIds" in followUp && followUp.seenIds !== undefined) {
+      for (const seenId of followUp.seenIds) {
+        expect(deliveredIds.has(Number(seenId))).toBe(true);
+      }
+    }
+
+    // Impossibly tight ceiling rejects rather than exceeding maxResponseTokens.
+    const tinyRuntime = createTalvyRuntime({
+      entities: [itemsEntity],
+      store: createInMemoryTestStore(),
+      optimization: { maxResponseTokens: 3 },
+    });
+    await expect(
+      tinyRuntime.callTool(buyerCtx, "talvy_query", { batch: [{ entity: "items" }] }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
 });

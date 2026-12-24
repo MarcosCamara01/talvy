@@ -192,7 +192,12 @@ export type BatchSelectItem = Omit<SelectToolResult, "_talvyCard">;
 
 export interface BatchSelectToolResult {
   readonly results: readonly BatchSelectItem[];
+  readonly truncated?: TruncationInfo;
   readonly _talvyCard?: CardDescriptor;
+}
+
+export interface GetToolDescriptorsOptions {
+  readonly entities?: readonly string[];
 }
 
 export interface DescribeToolResult {
@@ -238,7 +243,7 @@ export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
   readonly store: SessionStore;
   readonly toolMode: TalvyToolMode;
   getEntity(name: string): AnyCompiledEntity<TCtx> | undefined;
-  getToolDescriptors(): readonly TalvyToolDescriptor[];
+  getToolDescriptors(options?: GetToolDescriptorsOptions): readonly TalvyToolDescriptor[];
   query(
     ctx: TCtx,
     entityName: string,
@@ -512,6 +517,52 @@ function buildCandidatesTable<TCtx extends TalvyContext>(
   });
 }
 
+const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
+
+function packConfirmationParams(
+  params: Readonly<Record<string, unknown>>,
+  uniqueWhere?: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (uniqueWhere === undefined) {
+    return params;
+  }
+  return {
+    [CONFIRMATION_ENVELOPE_MARKER]: true,
+    params,
+    uniqueWhere,
+  };
+}
+
+function unpackConfirmationParams(
+  stored: Readonly<Record<string, unknown>>,
+): {
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly uniqueWhere?: Readonly<Record<string, unknown>>;
+} {
+  if (stored[CONFIRMATION_ENVELOPE_MARKER] !== true) {
+    return { params: stored };
+  }
+  const innerParams = stored["params"];
+  const innerWhere = stored["uniqueWhere"];
+  if (
+    typeof innerParams !== "object" ||
+    innerParams === null ||
+    Array.isArray(innerParams) ||
+    typeof innerWhere !== "object" ||
+    innerWhere === null ||
+    Array.isArray(innerWhere)
+  ) {
+    throw new TalvyError(
+      "CONFIRMATION_INVALID",
+      "Stored unique confirmation envelope is malformed",
+    );
+  }
+  return {
+    params: innerParams as Readonly<Record<string, unknown>>,
+    uniqueWhere: innerWhere as Readonly<Record<string, unknown>>,
+  };
+}
+
 function stripCardFromSelect(output: SelectToolResult): BatchSelectItem {
   const { _talvyCard: _ignored, ...rest } = output;
   return rest;
@@ -603,7 +654,21 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   const getEntity = (name: string): AnyCompiledEntity<TCtx> | undefined =>
     entityMap.get(name);
 
-  const getToolDescriptors = (): readonly TalvyToolDescriptor[] => toolDescriptors;
+  const getToolDescriptors = (
+    options?: GetToolDescriptorsOptions,
+  ): readonly TalvyToolDescriptor[] => {
+    if (options?.entities === undefined) {
+      return toolDescriptors;
+    }
+    const allowed = new Set(options.entities);
+    const filtered = orderedEntities.filter((entity) => allowed.has(entity.name));
+    if (filtered.length === 0) {
+      return [];
+    }
+    return toolMode === "compact"
+      ? buildCompactToolDescriptors(filtered, { describeThreshold })
+      : filtered.flatMap((entity) => buildEntityToolDescriptors(entity, { compose }));
+  };
 
   const expandRelationsForIds = async (
     entity: AnyCompiledEntity<TCtx>,
@@ -900,11 +965,15 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
   };
 
-  const runSelectToolCall = async (
+  const runSelectToolCallDetailed = async (
     ctx: TCtx,
     entityName: string,
     rawParams?: unknown,
-  ): Promise<SelectToolResult> => {
+    selectOptions?: { readonly deferLedger?: boolean },
+  ): Promise<{
+    readonly output: SelectToolResult;
+    readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
+  }> => {
     const entity = requireEntity(entityName);
     const maxResponseTokens =
       entity.optimization?.maxResponseTokens ?? runtimeOptimization?.maxResponseTokens;
@@ -996,34 +1065,50 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     // Persist only the rows actually delivered to the model so budgeted-out rows are never falsely marked seen.
-    const seenSet = new Set((finalOutput.seenIds ?? []).map(String));
-    const unseenOriginals = wireObjectRows.filter((_, idx) => {
-      const id = result.card.ids[idx];
-      return id === undefined || !seenSet.has(String(id));
-    });
-    const deliveredOriginalPreview = unseenOriginals.slice(0, finalOutput.rows.length);
+    const writeSelectionLedger = async (deliveredOutput: BatchSelectItem | SelectToolResult) => {
+      const seenSet = new Set((deliveredOutput.seenIds ?? []).map(String));
+      const unseenOriginals = wireObjectRows.filter((_, idx) => {
+        const id = result.card.ids[idx];
+        return id === undefined || !seenSet.has(String(id));
+      });
+      const deliveredOriginalPreview = unseenOriginals.slice(0, deliveredOutput.rows.length);
 
-    await store.appendLedgerEntry(toSessionKey(ctx), {
-      epoch,
-      turn,
-      kind: "selection",
-      payload: {
+      await store.appendLedgerEntry(toSessionKey(ctx), {
+        epoch,
         turn,
-        entity: entity.name,
-        ...(result.ref !== undefined ? { refId: result.ref } : {}),
-        filters: parsedFilters,
-        ids: result.card.ids,
-        count: result.card.count,
-        total: result.card.total,
-        ...toCompactPage(result.card),
-        aggregate: aggregateName,
-        ...(deliveredOriginalPreview.length > 0
-          ? { preview: deliveredOriginalPreview }
-          : {}),
-      },
-    });
+        kind: "selection",
+        payload: {
+          turn,
+          entity: entity.name,
+          ...(result.ref !== undefined ? { refId: result.ref } : {}),
+          filters: parsedFilters,
+          ids: result.card.ids,
+          count: result.card.count,
+          total: result.card.total,
+          ...toCompactPage(result.card),
+          aggregate: aggregateName,
+          ...(deliveredOriginalPreview.length > 0
+            ? { preview: deliveredOriginalPreview }
+            : {}),
+        },
+      });
+    };
 
-    return finalOutput;
+    if (selectOptions?.deferLedger === true) {
+      return { output: finalOutput, writeSelectionLedger };
+    }
+
+    await writeSelectionLedger(finalOutput);
+    return { output: finalOutput, writeSelectionLedger };
+  };
+
+  const runSelectToolCall = async (
+    ctx: TCtx,
+    entityName: string,
+    rawParams: unknown,
+  ): Promise<SelectToolResult> => {
+    const { output } = await runSelectToolCallDetailed(ctx, entityName, rawParams);
+    return output;
   };
 
   const query = async (
@@ -1201,6 +1286,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     let ids: readonly EntityId[];
     let whereConditions: readonly ParsedFilterCondition[] | undefined;
+    let rawUniqueWhere: Readonly<Record<string, unknown>> | undefined;
 
     if (input.ids !== undefined) {
       ids = parseValidatedIds(entity, input.ids);
@@ -1319,6 +1405,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
       ids = [entity.getPrimaryId(singleRow)];
       whereConditions = conditions;
+      rawUniqueWhere = input.where;
     } else {
       throw new TalvyError(
         "INVALID_INPUT",
@@ -1377,6 +1464,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         ids,
         params,
         rows,
+        ...(rawUniqueWhere !== undefined ? { uniqueWhere: rawUniqueWhere } : {}),
       });
       const summary =
         compiledAction.summarize !== undefined
@@ -1387,7 +1475,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         entity: entity.name,
         action: compiledAction.name,
         ids,
-        params,
+        params: packConfirmationParams(params, rawUniqueWhere),
         payloadHash,
         summary,
         ttlMs: confirmationTtlMs,
@@ -1423,81 +1511,84 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       };
     }
 
-    const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(async (tx) => {
-      let effectiveIds = ids;
-      if (whereConditions !== undefined) {
-        const txMatched = await entity.adapter.select({
-          ctx,
-          filters: {},
-          conditions: whereConditions,
-          orderBy: entity.defaultOrderBy,
-          limit: AMBIGUOUS_CANDIDATE_LIMIT + 1,
-          offset: 0,
-          aggregate: { kind: "count" },
-          tx,
-        });
-        const safeTxMatched = txMatched.rows.map((row) => entity.parseRow(row));
-        if (safeTxMatched.length === 0) {
-          return { kind: "no_match" };
+    const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
+      async (tx) => {
+        let effectiveIds = ids;
+        if (whereConditions !== undefined) {
+          const txMatched = await entity.adapter.select({
+            ctx,
+            filters: {},
+            conditions: whereConditions,
+            orderBy: entity.defaultOrderBy,
+            limit: AMBIGUOUS_CANDIDATE_LIMIT + 1,
+            offset: 0,
+            aggregate: { kind: "count" },
+            tx,
+          });
+          const safeTxMatched = txMatched.rows.map((row) => entity.parseRow(row));
+          if (safeTxMatched.length === 0) {
+            return { kind: "no_match" };
+          }
+          if (safeTxMatched.length > 1) {
+            return {
+              kind: "ambiguous_match",
+              matchCount: txMatched.totalCount ?? safeTxMatched.length,
+              candidates: buildCandidatesTable(entity, safeTxMatched),
+            };
+          }
+          const txSingle = safeTxMatched[0];
+          if (txSingle === undefined) {
+            return { kind: "no_match" };
+          }
+          effectiveIds = [entity.getPrimaryId(txSingle)];
         }
-        if (safeTxMatched.length > 1) {
-          return {
-            kind: "ambiguous_match",
-            matchCount: txMatched.totalCount ?? safeTxMatched.length,
-            candidates: buildCandidatesTable(entity, safeTxMatched),
-          };
-        }
-        const txSingle = safeTxMatched[0];
-        if (txSingle === undefined) {
-          return { kind: "no_match" };
-        }
-        effectiveIds = [entity.getPrimaryId(txSingle)];
-      }
 
-      const freshRows = await loadAndValidateRows(entity, ctx, effectiveIds, tx);
+        const freshRows = await loadAndValidateRows(entity, ctx, effectiveIds, tx);
 
-      const txAuthorized = await compiledAction.authorize({
-        ctx,
-        rows: freshRows,
-        params,
-      });
-      if (!txAuthorized) {
-        throw new TalvyError(
-          "FORBIDDEN",
-          `Not authorized to execute "${actionName}" on entity "${entity.name}"`,
-        );
-      }
-
-      if (compiledAction.guard !== undefined) {
-        const txGuard = await compiledAction.guard({
+        const txAuthorized = await compiledAction.authorize({
           ctx,
           rows: freshRows,
           params,
         });
-        if (!txGuard.ok) {
-          return { kind: "guard_rejected", reason: txGuard.reason };
+        if (!txAuthorized) {
+          throw new TalvyError(
+            "FORBIDDEN",
+            `Not authorized to execute "${actionName}" on entity "${entity.name}"`,
+          );
         }
-      }
 
-      if (
-        whereConditions !== undefined &&
-        !(await checkActionAvailability(compiledAction, ctx, freshRows))
-      ) {
-        return {
-          kind: "guard_rejected",
-          reason: `Action "${compiledAction.name}" is not available for the matched "${entity.name}" record.`,
-        };
-      }
+        if (compiledAction.guard !== undefined) {
+          const txGuard = await compiledAction.guard({
+            ctx,
+            rows: freshRows,
+            params,
+          });
+          if (!txGuard.ok) {
+            return { kind: "guard_rejected", reason: txGuard.reason };
+          }
+        }
 
-      const data = await compiledAction.execute({
-        ctx,
-        rows: freshRows,
-        ids: effectiveIds,
-        params,
-        tx,
-      });
-      return { kind: "executed", data, ids: effectiveIds };
-    });
+        if (
+          whereConditions !== undefined &&
+          !(await checkActionAvailability(compiledAction, ctx, freshRows))
+        ) {
+          return {
+            kind: "guard_rejected",
+            reason: `Action "${compiledAction.name}" is not available for the matched "${entity.name}" record.`,
+          };
+        }
+
+        const data = await compiledAction.execute({
+          ctx,
+          rows: freshRows,
+          ids: effectiveIds,
+          params,
+          tx,
+        });
+        return { kind: "executed", data, ids: effectiveIds };
+      },
+      whereConditions !== undefined ? { isolation: "serializable" } : undefined,
+    );
 
     if (txOutcome.kind === "guard_rejected") {
       return {
@@ -1632,8 +1723,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const entity = requireEntity(existing.entity);
     const compiledAction = getOwnAction(entity, existing.action);
     const ids = parseValidatedIds(entity, existing.ids);
+    const unpacked = unpackConfirmationParams(existing.params);
+    const uniqueWhereConditions =
+      unpacked.uniqueWhere !== undefined ? entity.parseWhere(unpacked.uniqueWhere) : undefined;
 
-    const parsedParams = compiledAction.paramSchema.safeParse(existing.params);
+    const parsedParams = compiledAction.paramSchema.safeParse(unpacked.params);
     if (!parsedParams.success) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
@@ -1643,7 +1737,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
     const params = parsedParams.data;
 
-    // Pre-check row integrity, authorization, and guards before consuming so transient failures do not burn the confirmation.
+    // Pre-check row integrity, unique filter, authorization, and guards before consuming so transient failures do not burn the confirmation.
     const preRows = await loadAndValidateRows(entity, ctx, ids);
     const preRowHash = await computePayloadHash({
       entity: existing.entity,
@@ -1651,6 +1745,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ids,
       params,
       rows: preRows,
+      ...(unpacked.uniqueWhere !== undefined ? { uniqueWhere: unpacked.uniqueWhere } : {}),
     });
     if (preRowHash !== existing.payloadHash) {
       throw new TalvyError(
@@ -1660,6 +1755,32 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           hint: "The underlying records changed after confirmation was staged. Re-select and stage a fresh confirmation.",
         },
       );
+    }
+
+    if (uniqueWhereConditions !== undefined) {
+      const preMatched = await entity.adapter.select({
+        ctx,
+        filters: {},
+        conditions: uniqueWhereConditions,
+        orderBy: entity.defaultOrderBy,
+        limit: 2,
+        offset: 0,
+        aggregate: { kind: "count" },
+      });
+      const safePreMatched = preMatched.rows.map((row) => entity.parseRow(row));
+      if (
+        safePreMatched.length !== 1 ||
+        safePreMatched[0] === undefined ||
+        entity.getPrimaryId(safePreMatched[0]) !== ids[0]
+      ) {
+        throw new TalvyError(
+          "CONFIRMATION_INVALID",
+          `Original unique filter for confirmation "${confirmationId}" no longer matches the single approved record`,
+          {
+            hint: "Matching records changed while approval was pending. Re-select and stage a fresh confirmation.",
+          },
+        );
+      }
     }
 
     const preAuthorized = await compiledAction.authorize({
@@ -1722,55 +1843,83 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     const record = consumed.record;
 
-    const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(async (tx) => {
-      const freshRows = await loadAndValidateRows(entity, ctx, ids, tx);
+    const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
+      async (tx) => {
+        if (uniqueWhereConditions !== undefined) {
+          const txMatched = await entity.adapter.select({
+            ctx,
+            filters: {},
+            conditions: uniqueWhereConditions,
+            orderBy: entity.defaultOrderBy,
+            limit: 2,
+            offset: 0,
+            aggregate: { kind: "count" },
+            tx,
+          });
+          const safeTxMatched = txMatched.rows.map((row) => entity.parseRow(row));
+          if (
+            safeTxMatched.length !== 1 ||
+            safeTxMatched[0] === undefined ||
+            entity.getPrimaryId(safeTxMatched[0]) !== ids[0]
+          ) {
+            throw new TalvyError(
+              "CONFIRMATION_INVALID",
+              `Original unique filter for confirmation "${confirmationId}" no longer matches the single approved record`,
+            );
+          }
+        }
 
-      const freshHash = await computePayloadHash({
-        entity: record.entity,
-        action: record.action,
-        ids,
-        params,
-        rows: freshRows,
-      });
-      if (freshHash !== record.payloadHash) {
-        throw new TalvyError(
-          "CONFIRMATION_INVALID",
-          `Approved records changed before confirmation "${confirmationId}" committed`,
-        );
-      }
+        const freshRows = await loadAndValidateRows(entity, ctx, ids, tx);
 
-      const authorized = await compiledAction.authorize({
-        ctx,
-        rows: freshRows,
-        params,
-      });
-      if (!authorized) {
-        throw new TalvyError(
-          "FORBIDDEN",
-          `Not authorized to execute "${compiledAction.name}" on entity "${entity.name}"`,
-        );
-      }
+        const freshHash = await computePayloadHash({
+          entity: record.entity,
+          action: record.action,
+          ids,
+          params,
+          rows: freshRows,
+          ...(unpacked.uniqueWhere !== undefined ? { uniqueWhere: unpacked.uniqueWhere } : {}),
+        });
+        if (freshHash !== record.payloadHash) {
+          throw new TalvyError(
+            "CONFIRMATION_INVALID",
+            `Approved records changed before confirmation "${confirmationId}" committed`,
+          );
+        }
 
-      if (compiledAction.guard !== undefined) {
-        const guardResult = await compiledAction.guard({
+        const authorized = await compiledAction.authorize({
           ctx,
           rows: freshRows,
           params,
         });
-        if (!guardResult.ok) {
-          return { kind: "guard_rejected", reason: guardResult.reason };
+        if (!authorized) {
+          throw new TalvyError(
+            "FORBIDDEN",
+            `Not authorized to execute "${compiledAction.name}" on entity "${entity.name}"`,
+          );
         }
-      }
 
-      const data = await compiledAction.execute({
-        ctx,
-        rows: freshRows,
-        ids,
-        params,
-        tx,
-      });
-      return { kind: "executed", data, ids };
-    });
+        if (compiledAction.guard !== undefined) {
+          const guardResult = await compiledAction.guard({
+            ctx,
+            rows: freshRows,
+            params,
+          });
+          if (!guardResult.ok) {
+            return { kind: "guard_rejected", reason: guardResult.reason };
+          }
+        }
+
+        const data = await compiledAction.execute({
+          ctx,
+          rows: freshRows,
+          ids,
+          params,
+          tx,
+        });
+        return { kind: "executed", data, ids };
+      },
+      uniqueWhereConditions !== undefined ? { isolation: "serializable" } : undefined,
+    );
 
     if (txOutcome.kind === "guard_rejected") {
       return {
@@ -1878,14 +2027,21 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       validatedItems.push({ entityName: resolvedEntity, queryParams });
     }
 
-    const fullResults: SelectToolResult[] = [];
+    const detailedResults: Array<{
+      readonly output: SelectToolResult;
+      readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
+    }> = [];
     for (const item of validatedItems) {
-      fullResults.push(await runSelectToolCall(ctx, item.entityName, item.queryParams));
+      detailedResults.push(
+        await runSelectToolCallDetailed(ctx, item.entityName, item.queryParams, {
+          deferLedger: true,
+        }),
+      );
     }
 
-    const firstCard = fullResults[0]?._talvyCard;
+    const firstCard = detailedResults[0]?.output._talvyCard;
     const rawBatchOutput: BatchSelectToolResult = {
-      results: fullResults.map(stripCardFromSelect),
+      results: detailedResults.map((entry) => stripCardFromSelect(entry.output)),
       ...(firstCard !== undefined ? { _talvyCard: firstCard } : {}),
     };
 
@@ -1896,15 +2052,24 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       runtimeOptimization?.maxResponseTokens ??
       (entityCaps.length > 0 ? Math.min(...entityCaps) : undefined);
     const estimateTokens = runtimeOptimization?.estimateTokens;
-    if (maxResponseTokens !== undefined) {
-      return budgetBatchOutput({
-        output: rawBatchOutput,
-        maxResponseTokens,
-        ...(estimateTokens !== undefined ? { estimateTokens } : {}),
-      });
+    const finalBatch =
+      maxResponseTokens !== undefined
+        ? budgetBatchOutput({
+            output: rawBatchOutput,
+            maxResponseTokens,
+            ...(estimateTokens !== undefined ? { estimateTokens } : {}),
+          })
+        : rawBatchOutput;
+
+    for (let i = 0; i < finalBatch.results.length; i += 1) {
+      const delivered = finalBatch.results[i];
+      const writer = detailedResults[i]?.writeSelectionLedger;
+      if (delivered !== undefined && writer !== undefined) {
+        await writer(delivered);
+      }
     }
 
-    return rawBatchOutput;
+    return finalBatch;
   };
 
   const handleQueryOrSelect = async (

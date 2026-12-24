@@ -61,6 +61,7 @@ export interface PayloadHashInput {
   readonly ids: readonly EntityId[];
   readonly params: Readonly<Record<string, unknown>>;
   readonly rows?: readonly Readonly<Record<string, unknown>>[];
+  readonly uniqueWhere?: Readonly<Record<string, unknown>>;
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -237,6 +238,7 @@ export async function computePayloadHash(input: PayloadHashInput): Promise<strin
     ids: input.ids,
     params: input.params,
     ...(input.rows !== undefined ? { rows: input.rows } : {}),
+    ...(input.uniqueWhere !== undefined ? { uniqueWhere: input.uniqueWhere } : {}),
   });
   const encoded = new TextEncoder().encode(canonical);
   const digest = await globalThis.crypto.subtle.digest("SHA-256", encoded);

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lte, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import {
   TalvyError,
@@ -562,7 +562,9 @@ function createDrizzleSqliteSessionStore(
             eq(talvyRefs.userId, key.userId),
             eq(talvyRefs.sessionId, key.sessionId),
           ),
-        );
+        )
+        .orderBy(desc(sql`length(${talvyRefs.refId})`), desc(talvyRefs.refId))
+        .limit(1);
       let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
@@ -1024,7 +1026,9 @@ export function createDrizzlePgSessionStore(
             eq(talvyPgRefs.userId, key.userId),
             eq(talvyPgRefs.sessionId, key.sessionId),
           ),
-        );
+        )
+        .orderBy(desc(sql`length(${talvyPgRefs.refId})`), desc(talvyPgRefs.refId))
+        .limit(1);
       let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
@@ -1485,7 +1489,9 @@ export function createDrizzleMysqlSessionStore(
             eq(talvyMysqlRefs.userId, key.userId),
             eq(talvyMysqlRefs.sessionId, key.sessionId),
           ),
-        );
+        )
+        .orderBy(desc(sql`length(${talvyMysqlRefs.refId})`), desc(talvyMysqlRefs.refId))
+        .limit(1);
       let seq = nextShortRefSequence(existing.map((r) => r.refId));
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {

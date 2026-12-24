@@ -345,7 +345,67 @@ export function budgetBatchOutput(input: BudgetBatchOutputInput): BatchSelectToo
     }
   }
 
-  return { ...current, results: trimmed };
+  // Strip optional metadata (including large seenIds arrays) so the ceiling holds even with zero rows.
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    const entry = trimmed[i];
+    if (entry === undefined) {
+      continue;
+    }
+    const totalIds = entry.truncated?.totalIds ?? entry.count;
+    trimmed[i] = {
+      entity: entry.entity,
+      cols: [],
+      rows: [],
+      count: entry.count,
+      truncated: {
+        shownIds: 0,
+        totalIds,
+        hint: "",
+      },
+    };
+    const candidate: BatchSelectToolResult = { ...current, results: trimmed };
+    if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
+      return candidate;
+    }
+  }
+
+  // If even stripped sub-results exceed maxResponseTokens, drop trailing sub-results.
+  for (let keep = trimmed.length - 1; keep >= 0; keep -= 1) {
+    const kept = trimmed.slice(0, keep);
+    const candidate: BatchSelectToolResult = {
+      ...(current._talvyCard !== undefined ? { _talvyCard: current._talvyCard } : {}),
+      results: kept,
+      truncated: {
+        shownIds: keep,
+        totalIds: trimmed.length,
+        hint: keep === 0 ? "" : SELECT_TRUNCATION_HINT,
+      },
+    };
+    if (estimateOutputTokens(candidate, estimateTokens) <= maxResponseTokens) {
+      return candidate;
+    }
+  }
+
+  const minimalCandidate: BatchSelectToolResult = {
+    ...(current._talvyCard !== undefined ? { _talvyCard: current._talvyCard } : {}),
+    results: [],
+    truncated: {
+      shownIds: 0,
+      totalIds: trimmed.length,
+      hint: "",
+    },
+  };
+  if (estimateOutputTokens(minimalCandidate, estimateTokens) <= maxResponseTokens) {
+    return minimalCandidate;
+  }
+
+  throw new TalvyError(
+    "INVALID_INPUT",
+    `Batch response cannot fit within maxResponseTokens (${maxResponseTokens})`,
+    {
+      hint: "Increase maxResponseTokens or reduce the number of sub-queries in batch.",
+    },
+  );
 }
 
 export function budgetExpandOutput(input: BudgetExpandOutputInput): ExpandToolResult {

@@ -250,4 +250,30 @@ describe("enum propagation, computed fields, structured where, and projection", 
       }),
     ).toThrow(TalvyError);
   });
+
+  it("disables numeric aggregates on computed fields that omit fromAggregate", () => {
+    const noAgg = defineEntity({
+      name: "products_no_agg",
+      schema: productSchema,
+      expose: ["id", "name"],
+      computed: {
+        priceUsd: {
+          schema: z.number(),
+          from: ["priceCents"],
+          compute: (row) => Number(row["priceCents"]) / 100,
+          mapFilter: {
+            column: "priceCents",
+            toSourceValue: (v) => Math.round(Number(v) * 100),
+          },
+        },
+      },
+      adapter: stubAdapter,
+    });
+
+    expect(() => noAgg.parseFilter({ aggregate: "min_priceUsd" })).toThrow(TalvyError);
+    expect(() => noAgg.parseFilter({ aggregate: "sum_priceUsd" })).toThrow(TalvyError);
+    expect(noAgg.parseFilter({ orderBy: "priceUsd:asc", aggregate: "count" }).aggregate).toEqual({
+      kind: "count",
+    });
+  });
 });

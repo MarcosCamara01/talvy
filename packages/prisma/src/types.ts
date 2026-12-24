@@ -125,10 +125,17 @@ export interface PrismaUiStateModelDelegate {
 
 export type PrismaTransactionClientLike = object;
 
+export interface PrismaTransactionOptions {
+  readonly isolationLevel?: "Serializable";
+}
+
 export interface PrismaClientLike<
   TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
 > {
-  $transaction<TResult>(fn: (tx: TTx) => Promise<TResult>): Promise<TResult>;
+  $transaction<TResult>(
+    fn: (tx: TTx) => Promise<TResult>,
+    options?: PrismaTransactionOptions,
+  ): Promise<TResult>;
 }
 
 export interface PrismaSessionStoreTx {

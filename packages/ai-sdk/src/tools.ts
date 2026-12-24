@@ -34,7 +34,9 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
     input.entities !== undefined ? new Set(input.entities) : undefined;
   const tools: TalvyAiToolSet = {};
 
-  for (const descriptor of runtime.getToolDescriptors()) {
+  for (const descriptor of runtime.getToolDescriptors(
+    input.entities !== undefined ? { entities: input.entities } : undefined,
+  )) {
     if (
       allowedEntities !== undefined &&
       descriptor.entity !== "*" &&
@@ -59,6 +61,16 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
                 "FORBIDDEN",
                 `Entity "${requestedEntity}" is not enabled for this tool set`,
               );
+            }
+            if (Array.isArray(args["entities"])) {
+              for (const name of args["entities"]) {
+                if (typeof name === "string" && !allowedEntities.has(name)) {
+                  throw new TalvyError(
+                    "FORBIDDEN",
+                    `Entity "${name}" is not enabled for this tool set`,
+                  );
+                }
+              }
             }
             if (Array.isArray(args["batch"])) {
               for (const item of args["batch"]) {

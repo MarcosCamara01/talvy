@@ -12,6 +12,7 @@ import {
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
+  type EntityTransactionOptions,
   type FilterOperator,
   type OptimizationConfig,
   type OrderBySpec,
@@ -985,6 +986,13 @@ export function createPrismaEntity<
             : aggregate.kind;
         const aggTargetCol = aggComputed?.mapFilter?.column ?? aggregate.field;
         const aggOpKey = `_${effectiveAggKind}` as const;
+        if (aggComputed !== undefined && aggComputed.mapFilter?.fromAggregate === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Aggregate "${aggregate.kind}" on computed field "${aggregate.field}" requires an explicit fromAggregate conversion`,
+          );
+        }
+
         const aggResult = await invokeAggregate(delegate, {
           ...(aggWhere !== undefined ? { where: aggWhere } : {}),
           [aggOpKey]: { [aggTargetCol]: true },
@@ -1221,12 +1229,18 @@ export function createPrismaEntity<
           `entity "${config.name}" relation "${rel.name}"`,
         );
 
+        const effectiveLimit =
+          rel.cardinality === "many"
+            ? Math.min(limitPerParent ?? rel.maxItemsPerParent, rel.maxItemsPerParent)
+            : 1;
+
         const rawRows = await invokeFindMany(relDelegate, {
           where: mergeWhereConditions(relConditions) ?? {},
           select: relSelect,
           ...(rel.cardinality === "many" && rel.orderByField !== undefined
             ? { orderBy: { [rel.orderByField]: "asc" } }
             : {}),
+          ...(lookupKeys.length === 1 ? { take: effectiveLimit } : {}),
         });
         sqlQueries += 1;
 
@@ -1302,7 +1316,29 @@ export function createPrismaEntity<
       };
     },
 
-    async transaction<TResult>(fn: (tx: TTx) => Promise<TResult>) {
+    async transaction<TResult>(
+      fn: (tx: TTx) => Promise<TResult>,
+      options?: EntityTransactionOptions,
+    ) {
+      if (options?.isolation === "serializable") {
+        try {
+          return await config.prisma.$transaction(async (tx) => fn(tx), {
+            isolationLevel: "Serializable",
+          });
+        } catch (error) {
+          const code =
+            typeof error === "object" && error !== null && "code" in error
+              ? String((error as { code?: unknown }).code)
+              : "";
+          if (code === "P2034") {
+            throw new TalvyError(
+              "CONFLICT",
+              `Transaction serialization conflict on entity "${config.name}"; retry the operation`,
+            );
+          }
+          throw error;
+        }
+      }
       return config.prisma.$transaction(async (tx) => fn(tx));
     },
   };
