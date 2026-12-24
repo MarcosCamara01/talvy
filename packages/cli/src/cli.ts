@@ -29,6 +29,8 @@ export type ParsedCliCommand =
       readonly dir: string;
       readonly dryRun: boolean;
       readonly yes: boolean;
+      readonly memory?: true;
+      readonly source?: true;
     }
   | {
       readonly kind: "audit";
@@ -62,7 +64,7 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--dry-run] [--yes]",
+    "  npx @talvy/cli init [--dir <path>] [--memory] [--source] [--dry-run] [--yes]",
     "  npx @talvy/cli audit [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
     "  npx @talvy/cli skill print [<file>]",
@@ -72,6 +74,8 @@ export function formatHelpText(): string {
     "",
     "Commands:",
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
+    "             --memory keeps sessions in memory, so nothing has to be migrated to try it.",
+    "             --source starts from an entity that reads from your own API or service, for apps without tables.",
     "  audit      Score how ready an app is for agents, from its schema and routes (--dir) or from a live page (--url, needs Playwright).",
     "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
     "  skill      Print or install the official Talvy coding-agent skill (SKILL.md and references).",
@@ -108,6 +112,8 @@ export function parseCliArgs(
     let dir = cwd;
     let dryRun = false;
     let yes = false;
+    let memory = false;
+    let source = false;
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
@@ -119,6 +125,10 @@ export function parseCliArgs(
       }
       if (token === "--dry-run") {
         dryRun = true;
+      } else if (token === "--memory") {
+        memory = true;
+      } else if (token === "--source") {
+        source = true;
       } else if (token === "--yes" || token === "-y") {
         yes = true;
       } else if (token === "--dir") {
@@ -131,7 +141,14 @@ export function parseCliArgs(
       }
     }
 
-    return { kind: "init", dir, dryRun, yes };
+    return {
+      kind: "init",
+      dir,
+      dryRun,
+      yes,
+      ...(memory ? { memory } : {}),
+      ...(source ? { source } : {}),
+    };
   }
 
   if (first === "audit") {
@@ -344,15 +361,16 @@ export async function runCli(
 
     case "init": {
       try {
-        const result = await runInitCommand({
-          dir: command.dir,
-          dryRun: command.dryRun,
-          yes: command.yes,
-        });
+        const { kind: _kind, ...options } = command;
+        const result = await runInitCommand(options);
 
-        stdout(`Found ${result.tables.length} table(s) in ${result.stack.schemaFiles.join(", ")}`);
-        stdout("");
-        stdout(result.securityReport);
+        if (result.stack.orm === null) {
+          stdout("Starting from sample rows, for an app that reads from an API or a service.");
+        } else {
+          stdout(`Found ${result.tables.length} table(s) in ${result.stack.schemaFiles.join(", ")}`);
+          stdout("");
+          stdout(result.securityReport);
+        }
         stdout("");
         if (result.written) {
           stdout(`Wrote ${result.writtenFiles.length} file(s):`);

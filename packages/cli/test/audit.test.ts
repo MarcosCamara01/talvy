@@ -236,14 +236,10 @@ describe("talvy audit --dir", () => {
     await runInitCommand({ dir });
     const { report: afterInit } = await runAuditCommand({ dir });
 
-    // Only the old route, the manifest and the actions are left, which init does not write.
-    expect(afterInit.steps.map((step) => step.check)).toEqual([
-      "exposure-routes",
-      "discovery-manifest",
-      "discovery-actions",
-    ]);
-    expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 50]);
-    expect(afterInit.score).toBe(82);
+    // Only the old route and the actions are left, which init does not write.
+    expect(afterInit.steps.map((step) => step.check)).toEqual(["exposure-routes", "discovery-actions"]);
+    expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 75]);
+    expect(afterInit.score).toBe(87);
 
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     await writeFiles(dir, {
@@ -251,8 +247,6 @@ describe("talvy audit --dir", () => {
         'name: "products",',
         'name: "products",\n  actions: { archive: archiveProduct },',
       ),
-      "app/.well-known/talvy.json/route.ts":
-        'import { createTalvyWellKnownHandler } from "@talvy/next";\nexport const GET = createTalvyWellKnownHandler({ runtime, name: "Shop" });',
       "app/api/users/route.ts": (BARE_SHOP["app/api/users/route.ts"] ?? "").replace(
         "select()",
         "select({ id: users.id, name: users.name })",

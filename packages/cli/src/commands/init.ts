@@ -10,7 +10,7 @@ import {
   readAppPackage,
   type AppPackage,
 } from "../detect.js";
-import { planInitFiles } from "../generate.js";
+import { planInitFiles, planSourceFiles, type PlanSourceFilesInput } from "../generate.js";
 import { introspectProject } from "../introspect.js";
 import { classifyTables, formatSecurityReport } from "../security.js";
 import { CodeIndex, readProjectFiles, type ProjectFiles } from "../source.js";
@@ -26,6 +26,10 @@ export interface InitCommandOptions {
   readonly dir: string;
   readonly dryRun?: boolean;
   readonly yes?: boolean;
+  /** Keeps sessions in memory, so the app runs before any migration. */
+  readonly memory?: boolean;
+  /** Writes a starter entity that reads from your own code instead of tables. It keeps sessions in memory too. */
+  readonly source?: boolean;
 }
 
 export interface InitCommandResult {
@@ -51,7 +55,9 @@ function assertOneApp(tables: readonly IntrospectedTable[]): void {
   const hint = "Point --dir at one app, for example --dir apps/web.";
   const [first] = tables;
   if (first === undefined) {
-    throw new Error(`No Drizzle tables or Prisma models were found. ${hint}`);
+    throw new Error(
+      `No Drizzle tables or Prisma models were found. ${hint} If the rows of this app come from an API or a service, add --source to start without tables.`,
+    );
   }
   const other = tables.find((table) => table.dialect !== first.dialect);
   if (other !== undefined) {
@@ -117,9 +123,26 @@ function explainSessionTables(
   ];
 }
 
-/** Reads the schema of an app and writes entities, a runtime and the routes that serve them. */
-export async function runInitCommand(options: InitCommandOptions): Promise<InitCommandResult> {
-  const rootDir = resolve(options.dir);
+const DATABASE_STORES: Readonly<Record<IntrospectedDialect, string>> = {
+  sqlite: 'createDrizzleSessionStore(db) from "@talvy/drizzle"',
+  postgresql: 'createDrizzlePgSessionStore(db) from "@talvy/drizzle/pg"',
+  mysql: 'createDrizzleMysqlSessionStore(db) from "@talvy/drizzle/mysql"',
+  prisma: 'createPrismaSessionStore(prisma) from "@talvy/prisma"',
+};
+
+/** What to write, before the packages that the files need are known. */
+interface InitPlan extends Pick<InitCommandResult, "stack" | "tables" | "classifications" | "files" | "securityReport"> {
+  /** What to do before and after the person says who is signed in. */
+  readonly setupSteps: readonly string[];
+  readonly reviewSteps: readonly string[];
+}
+
+function planFromTables(
+  rootDir: string,
+  app: PlanSourceFilesInput,
+  dependencies: AppPackage["dependencies"],
+  isInMemory: boolean,
+): InitPlan {
   const project = readProjectFiles(rootDir);
   const index = new CodeIndex(project.code);
   const tables = introspectProject(index, project.prisma);
@@ -129,9 +152,7 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     throw new Error("Expected a table");
   }
 
-  const app = readAppPackage(rootDir);
-  const framework = detectFramework(app.dependencies);
-  const sourceFolder = findSourceFolder(rootDir, framework);
+  const { framework, sourceFolder } = app;
   const classifications = classifyTables(tables);
   const foundDatabase = findDatabaseExport(index, firstTable.orm, firstTable.sourceFile);
   const database: DatabaseExport =
@@ -140,13 +161,11 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
       ? { file: `${sourceFolder}lib/prisma.ts`, name: "prisma" }
       : { file: `${sourceFolder}db/index.ts`, name: "db" });
   const files = planInitFiles({
-    framework,
-    appName: app.name,
-    sourceFolder,
-    importExtensions: needsImportExtensions(rootDir),
+    ...app,
     database,
     tables,
     classifications,
+    sessionStore: isInMemory ? "memory" : "database",
   });
   const securityReport = formatSecurityReport(classifications);
   if (files.length === 0) {
@@ -154,24 +173,79 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
   }
 
   const entitiesFile = `${sourceFolder}talvy/entities.ts`;
+  const runtimeFile = `${sourceFolder}talvy/runtime.ts`;
   const publicTables = classifications
     .filter((item) => item.notQueryable === null && item.owners.length === 0)
     .map((item) => item.table);
-  const missingPackages = listMissingPackages(files, app);
+  const missingExport = firstTable.orm === "prisma" ? "a PrismaClient" : "the result of drizzle(...)";
+  const databaseStep = isInMemory
+    ? `Correct the import of the database in ${entitiesFile}. No file exports ${missingExport}, so it takes it from ${database.file}, which is a guess.`
+    : `Correct the import of the database in ${entitiesFile} and ${runtimeFile}. No file exports ${missingExport}, so both take it from ${database.file}, which is a guess.`;
+  return {
+    stack: { framework, orm: firstTable.orm, schemaFiles: [...new Set(tables.map((table) => table.sourceFile))] },
+    tables,
+    classifications,
+    files,
+    securityReport,
+    setupSteps: [
+      ...(foundDatabase !== null ? [] : [databaseStep]),
+      ...(isInMemory
+        ? []
+        : explainSessionTables(firstTable.dialect, firstTable, project.prisma, dependencies.has("drizzle-kit"))),
+    ],
+    reviewSteps: [
+      `Read ${entitiesFile} and delete the entities that agents don't need.${publicTables.length === 0 ? "" : ` Every signed-in caller can read all rows of ${joinNames(publicTables)}.`}`,
+      ...(isInMemory
+        ? [
+            `Before you deploy, keep the sessions in your database. Replace the store in ${runtimeFile} with ${DATABASE_STORES[firstTable.dialect]}, and create its tables. Until then, a restart forgets every pending approval.`,
+          ]
+        : []),
+    ],
+  };
+}
+
+function planFromSource(app: PlanSourceFilesInput): InitPlan {
+  const { framework, sourceFolder } = app;
+  return {
+    stack: { framework, orm: null, schemaFiles: [] },
+    tables: [],
+    classifications: [],
+    files: planSourceFiles(app),
+    securityReport: "",
+    setupSteps: [],
+    reviewSteps: [
+      `Replace the sample rows in ${sourceFolder}talvy/entities.ts with a call to your own API or service. Expose only the fields that agents may read.`,
+      `Before you deploy, replace the store in ${sourceFolder}talvy/runtime.ts with one that every server shares, from "@talvy/drizzle", "@talvy/prisma" or your own SessionStore. Until then, a restart forgets every pending approval.`,
+    ],
+  };
+}
+
+/** Writes entities, a runtime and the routes that serve them, from the schema of an app or from a starter entity. */
+export async function runInitCommand(options: InitCommandOptions): Promise<InitCommandResult> {
+  const rootDir = resolve(options.dir);
+  const appPackage = readAppPackage(rootDir);
+  const framework = detectFramework(appPackage.dependencies);
+  const app: PlanSourceFilesInput = {
+    framework,
+    appName: appPackage.name,
+    sourceFolder: findSourceFolder(rootDir, framework),
+    importExtensions: needsImportExtensions(rootDir),
+  };
+  const { setupSteps, reviewSteps, ...plan } =
+    options.source === true
+      ? planFromSource(app)
+      : planFromTables(rootDir, app, appPackage.dependencies, options.memory === true);
+
+  const missingPackages = listMissingPackages(plan.files, appPackage);
   const nextSteps = [
     ...(missingPackages.length === 0
       ? []
       : [`Install the packages:\n  ${detectInstallCommand(rootDir)} ${missingPackages.join(" ")}`]),
-    ...(foundDatabase !== null
-      ? []
-      : [
-          `Correct the import of the database in ${entitiesFile} and ${sourceFolder}talvy/runtime.ts. No file exports ${firstTable.orm === "prisma" ? "a PrismaClient" : "the result of drizzle(...)"}, so both take it from ${database.file}, which is a guess.`,
-        ]),
-    ...explainSessionTables(firstTable.dialect, firstTable, project.prisma, app.dependencies.has("drizzle-kit")),
-    ...(framework === "nextjs"
-      ? [`Return who is signed in from ${sourceFolder}talvy/context.ts. Until then, every request gets a 401.`]
-      : []),
-    `Read ${entitiesFile} and delete the entities that agents don't need.${publicTables.length === 0 ? "" : ` Every signed-in caller can read all rows of ${joinNames(publicTables)}.`}`,
+    ...setupSteps,
+    framework === "nextjs"
+      ? `Return who is signed in from ${app.sourceFolder}talvy/context.ts. Until then, every request gets a 401.`
+      : `Serve ${app.sourceFolder}talvy/runtime.ts from your server. Pass it to createTalvyFetchHandler from "@talvy/core/http", with a getContext that returns who is signed in, and mount the handler on /api/talvy/*.`,
+    ...reviewSteps,
   ];
 
   const written = options.dryRun !== true;
@@ -179,7 +253,7 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
   const skippedExisting: string[] = [];
 
   if (written) {
-    for (const file of files) {
+    for (const file of plan.files) {
       const targetPath = resolve(rootDir, file.relativePath);
       // Avoid overwriting customized user files unless --yes is passed explicitly.
       if (existsSync(targetPath) && options.yes !== true) {
@@ -192,15 +266,5 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     }
   }
 
-  return {
-    stack: { framework, orm: firstTable.orm, schemaFiles: [...new Set(tables.map((table) => table.sourceFile))] },
-    tables,
-    classifications,
-    files,
-    writtenFiles,
-    skippedExisting,
-    securityReport,
-    nextSteps,
-    written,
-  };
+  return { ...plan, writtenFiles, skippedExisting, nextSteps, written };
 }
