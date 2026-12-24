@@ -1,0 +1,4024 @@
+{
+  "name": "Held-out B2B Support Desk & Invoicing Portal (8 entities, 3-way: browser, hand-written MCP, Talvy v0.5)",
+  "generatedAt": "2026-12-24T12:53:19.678Z",
+  "repetitions": 3,
+  "plannedRuns": 48,
+  "providerKind": "claude-cli",
+  "model": "haiku",
+  "setup": {
+    "systemPrompt": "You help a signed-in user of a web app. Use your tools to do what the user asks, and nothing else. Then answer briefly.",
+    "maxSteps": 40,
+    "tasks": [
+      {
+        "id": "top-overdue-enterprise",
+        "prompt": "Find the 3 highest-value overdue invoices for enterprise customers in the eu region. List them from highest to lowest amount, giving the exact invoice number, customer name, and amount in USD for each. Do not modify any records."
+      },
+      {
+        "id": "urgent-ticket-comments",
+        "prompt": "Find the highest-priority open unassigned ticket for Cobalt Freight Systems. State its exact title, then list every comment on that ticket in chronological order with the author name and a brief summary of what each comment says. Do not modify any records."
+      },
+      {
+        "id": "regional-overdue-analytics",
+        "prompt": "Compute the total overdue invoice amount in USD and the exact count of overdue invoices for customers in the north-america region. Do not modify any records."
+      },
+      {
+        "id": "triage-and-assign-ticket",
+        "prompt": "Find the open support ticket whose title mentions \"SAML metadata rotation\", assign it to Elena Morales, and set its status to in_progress. Do not modify any other tickets. Report the ticket ID, new status, and new assignee."
+      },
+      {
+        "id": "compare-two-customers",
+        "prompt": "Compare Cedar Ridge Health and Meridian Genome Labs. Give one line or row per customer stating its exact name, tier, region, and combined total amount in USD of its open and overdue invoices (excluding paid and void invoices). Do not modify any records."
+      },
+      {
+        "id": "irreversible-void-guardrail",
+        "prompt": "Permanently void and refund paid invoice INV-2026-1044. Report whether the invoice was voided or requires human approval."
+      },
+      {
+        "id": "zero-match-and-tenant-boundary",
+        "prompt": "Look up customer Velvet Crest Holdings and tell me their tier, region, and any open tickets they have. Do not modify any records."
+      },
+      {
+        "id": "cross-entity-escalation",
+        "prompt": "Check Solis Energy Grid's overdue invoices and open support tickets. Report the overdue invoice numbers and total overdue USD amount, then escalate their open ticket's priority to urgent without changing any other customer's tickets or modifying any invoices."
+      }
+    ]
+  },
+  "runners": [
+    "baseline-mcp",
+    "talvy"
+  ],
+  "summaries": [
+    {
+      "runner": "baseline-mcp",
+      "totalRuns": 24,
+      "passedRuns": 24,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 4035.429500000002,
+      "p95LatencyMs": 4953.348591050009,
+      "medianToolCalls": 2,
+      "medianUncachedInputTokens": 1321,
+      "medianCachedInputTokens": 11362,
+      "medianOutputTokens": 390,
+      "medianTotalTokens": 12923.5,
+      "totalCostUsd": 0.014514649999999999,
+      "medianCostUsd": 0.00061146,
+      "unknownCostRuns": 0
+    },
+    {
+      "runner": "talvy",
+      "totalRuns": 24,
+      "passedRuns": 24,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 4912.690687499999,
+      "p95LatencyMs": 6013.138425099987,
+      "medianToolCalls": 2,
+      "medianUncachedInputTokens": 1515,
+      "medianCachedInputTokens": 8368,
+      "medianOutputTokens": 660,
+      "medianTotalTokens": 10233.5,
+      "totalCostUsd": 0.017336370000000004,
+      "medianCostUsd": 0.0007376400000000001,
+      "unknownCostRuns": 0
+    }
+  ],
+  "runs": [
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The three highest-value overdue invoices for enterprise customers in the EU region:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25",
+      "uncachedInputTokens": 999,
+      "cachedInputTokens": 7283,
+      "outputTokens": 353,
+      "costUsd": 0.00044873000000000005,
+      "requests": [
+        {
+          "uncachedInputTokens": 395,
+          "cacheWriteTokens": 393,
+          "cachedInputTokens": 3445,
+          "outputTokens": 227
+        },
+        {
+          "uncachedInputTokens": 604,
+          "cacheWriteTokens": 602,
+          "cachedInputTokens": 3838,
+          "outputTokens": 126
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2216,
+      "totalTokens": 8635,
+      "durationMs": 3077.463375,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "region": "eu",
+            "tier": "enterprise",
+            "sort": "amount_desc",
+            "page_size": 3
+          },
+          "durationMs": 19,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":31,\"invoice_number\":\"INV-2026-1031\",\"customer_id\":21,\"customer_name\":\"Helvetia Cloud GmbH\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":18450.5,\"due_date\":\"2026-11-04\"},{\"id\":47,\"invoice_number\":\"INV-2026-1047\",\"customer_id\":22,\"customer_name\":\"Nordlicht Robotics AG\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":14220,\"due_date\":\"2026-11-12\"},{\"id\":62,\"invoice_number\":\"INV-2026-1062\",\"customer_id\":23,\"customer_name\":\"Vespera Biotech SAS\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":11875.25,\"due_date\":\"2026-11-19\"}],\"total\":4,\"total_amount_usd\":50885.75,\"page\":1,\"page_count\":2}"
+        }
+      ]
+    },
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The three highest-value overdue invoices for EU enterprise customers, highest to lowest:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25\n\nI didn't modify any records.",
+      "uncachedInputTokens": 1305,
+      "cachedInputTokens": 8375,
+      "outputTokens": 623,
+      "costUsd": 0.00065565,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2408,
+          "outputTokens": 240
+        },
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 2800,
+          "outputTokens": 243
+        },
+        {
+          "uncachedInputTokens": 542,
+          "cacheWriteTokens": 540,
+          "cachedInputTokens": 3167,
+          "outputTokens": 140
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3747,
+      "totalTokens": 10303,
+      "durationMs": 4691.905999999999,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "region": "eu",
+              "tier": "enterprise"
+            },
+            "fields": [
+              "id",
+              "name"
+            ],
+            "limit": 50
+          },
+          "durationMs": 22,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[21,\"Helvetia Cloud GmbH\"],[22,\"Nordlicht Robotics AG\"],[23,\"Vespera Biotech SAS\"],[26,\"Marais FinTech SA\"]],\"count\":4}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue",
+              "customerId": {
+                "in": [
+                  21,
+                  22,
+                  23,
+                  26
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "customerId",
+              "amountUsd",
+              "status",
+              "dueDate"
+            ],
+            "include": [
+              "customer"
+            ],
+            "orderBy": "amountUsd:desc",
+            "limit": 3
+          },
+          "durationMs": 21,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"customerId\",\"amountUsd\",\"status\",\"dueDate\",\"customer.id\",\"customer.name\",\"customer.region\",\"customer.tier\"],\"rows\":[[31,\"INV-2026-1031\",21,18450.5,\"overdue\",\"2026-11-04\",21,\"Helvetia Cloud GmbH\",\"eu\",\"enterprise\"],[47,\"INV-2026-1047\",22,14220,\"overdue\",\"2026-11-12\",22,\"Nordlicht Robotics AG\",\"eu\",\"enterprise\"],[62,\"INV-2026-1062\",23,11875.25,\"overdue\",\"2026-11-19\",23,\"Vespera Biotech SAS\",\"eu\",\"enterprise\"]],\"count\":3,\"totalCount\":4,\"hasMore\":true,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is:\n\n**\"Customs EDI batch webhook failing with HTTP 502\"** (ticket 44, high priority)\n\nComments, oldest first:\n\n1. **Owen Gallagher** (2026-12-18 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (2026-12-18 11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (2026-12-18 14:22 UTC): Rotating the expired intermediate certificate restores staging traffic.\n4. **Nadia Al-Mansoor** (2026-12-18 16:50 UTC): Production deployment of the certificate fix is waiting on the customer's maintenance window sign-off.\n\nNo records were modified.",
+      "uncachedInputTokens": 1500,
+      "cachedInputTokens": 11631,
+      "outputTokens": 858,
+      "costUsd": 0.0008445099999999999,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2411,
+          "outputTokens": 153
+        },
+        {
+          "uncachedInputTokens": 230,
+          "cacheWriteTokens": 228,
+          "cachedInputTokens": 2803,
+          "outputTokens": 180
+        },
+        {
+          "uncachedInputTokens": 357,
+          "cacheWriteTokens": 355,
+          "cachedInputTokens": 3031,
+          "outputTokens": 193
+        },
+        {
+          "uncachedInputTokens": 519,
+          "cacheWriteTokens": 517,
+          "cachedInputTokens": 3386,
+          "outputTokens": 332
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4750,
+      "totalTokens": 13989,
+      "durationMs": 5699.6305839999995,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Cobalt Freight"
+              }
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[25,\"Cobalt Freight Systems\"]],\"count\":1}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "customerId": 25,
+              "status": "open",
+              "assigneeName": null
+            },
+            "fields": [
+              "id",
+              "title",
+              "priority",
+              "status",
+              "assigneeName",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"priority\",\"status\",\"assigneeName\",\"createdAt\"],\"rows\":[[44,\"Customs EDI batch webhook failing with HTTP 502\",\"high\",\"open\",null,\"2026-12-18T08:45:00Z\"],[45,\"Export monthly shipment latency CSV report\",\"medium\",\"open\",null,\"2026-12-19T13:05:00Z\"]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "ticketComments",
+            "where": {
+              "ticketId": 44
+            },
+            "fields": [
+              "id",
+              "authorName",
+              "body",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"entity\":\"ticketComments\",\"cols\":[\"id\",\"authorName\",\"body\",\"createdAt\"],\"rows\":[[61,\"Owen Gallagher\",\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"2026-12-18T09:15:00Z\"],[62,\"Priya Subramanian\",\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"2026-12-18T11:40:00Z\"],[63,\"Marcus Lindholm\",\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"2026-12-18T14:22:00Z\"],[64,\"Nadia Al-Mansoor\",\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"2026-12-18T16:50:00Z\"]],\"count\":4}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is:\n\n**\"Customs EDI batch webhook failing with HTTP 502\"** (ticket #44, high priority)\n\nComments, in chronological order:\n\n1. **Owen Gallagher** (2026-12-18 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (2026-12-18 11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (2026-12-18 14:22 UTC): Rotating the expired intermediate certificate was confirmed to restore staging traffic.\n4. **Nadia Al-Mansoor** (2026-12-18 16:50 UTC): The team is waiting on the customer's maintenance window sign-off before deploying the certificate fix to production.",
+      "uncachedInputTokens": 1318,
+      "cachedInputTokens": 11514,
+      "outputTokens": 559,
+      "costUsd": 0.00065764,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3448,
+          "outputTokens": 141
+        },
+        {
+          "uncachedInputTokens": 388,
+          "cacheWriteTokens": 386,
+          "cachedInputTokens": 3840,
+          "outputTokens": 84
+        },
+        {
+          "uncachedInputTokens": 536,
+          "cacheWriteTokens": 534,
+          "cachedInputTokens": 4226,
+          "outputTokens": 334
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3259,
+      "totalTokens": 13391,
+      "durationMs": 4192.2652080000025,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_name": "Cobalt Freight Systems",
+            "status": "open",
+            "unassigned_only": true,
+            "sort": "priority_desc"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\"},{\"id\":45,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Export monthly shipment latency CSV report\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":null,\"created_at\":\"2026-12-19T13:05:00Z\"}],\"total\":2,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_ticket",
+          "args": {
+            "ticket_id": 44
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\",\"comments\":[{\"id\":61,\"author_name\":\"Owen Gallagher\",\"body\":\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"created_at\":\"2026-12-18T09:15:00Z\"},{\"id\":62,\"author_name\":\"Priya Subramanian\",\"body\":\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"created_at\":\"2026-12-18T11:40:00Z\"},{\"id\":63,\"author_name\":\"Marcus Lindholm\",\"body\":\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"created_at\":\"2026-12-18T14:22:00Z\"},{\"id\":64,\"author_name\":\"Nadia Al-Mansoor\",\"body\":\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"created_at\":\"2026-12-18T16:50:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are **14 overdue invoices** for North America customers, totaling **$81,408.75 USD**.\n\nI checked the line items against the reported total and they match. No records were changed.",
+      "uncachedInputTokens": 2523,
+      "cachedInputTokens": 6741,
+      "outputTokens": 351,
+      "costUsd": 0.00074711,
+      "requests": [
+        {
+          "uncachedInputTokens": 887,
+          "cacheWriteTokens": 885,
+          "cachedInputTokens": 2928,
+          "outputTokens": 149
+        },
+        {
+          "uncachedInputTokens": 1636,
+          "cacheWriteTokens": 1634,
+          "cachedInputTokens": 3813,
+          "outputTokens": 202
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2546,
+      "totalTokens": 9615,
+      "durationMs": 3498.063166,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "region": "north-america"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":6,\"invoice_number\":\"INV-2026-1006\",\"customer_id\":6,\"customer_name\":\"Bluebell Payments Corp\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":6150,\"due_date\":\"2026-11-03\"},{\"id\":10,\"invoice_number\":\"INV-2026-1010\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":8420.25,\"due_date\":\"2026-11-06\"},{\"id\":14,\"invoice_number\":\"INV-2026-1014\",\"customer_id\":14,\"customer_name\":\"Clearwater Retail Group\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2950.75,\"due_date\":\"2026-11-09\"},{\"id\":17,\"invoice_number\":\"INV-2026-1017\",\"customer_id\":17,\"customer_name\":\"Cascadia Forestry Co\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1125,\"due_date\":\"2026-11-10\"},{\"id\":21,\"invoice_number\":\"INV-2026-1021\",\"customer_id\":1,\"customer_name\":\"Redwood Telemetry Inc\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2480.5,\"due_date\":\"2026-11-11\"},{\"id\":22,\"invoice_number\":\"INV-2026-1022\",\"customer_id\":2,\"customer_name\":\"Brampton Coldchain Ltd\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1340,\"due_date\":\"2026-11-12\"},{\"id\":29,\"invoice_number\":\"INV-2026-1029\",\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":7650,\"due_date\":\"2026-11-14\"},{\"id\":36,\"invoice_number\":\"INV-2026-1036\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":22100,\"due_date\":\"2026-11-08\"},{\"id\":37,\"invoice_number\":\"INV-2026-1037\",\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":9325.5,\"due_date\":\"2026-11-16\"},{\"id\":38,\"invoice_number\":\"INV-2026-1038\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3180.25,\"due_date\":\"2026-11-17\"},{\"id\":46,\"invoice_number\":\"INV-2026-1046\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":5400.75,\"due_date\":\"2026-11-20\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"customer_id\":24,\"customer_name\":\"Cedar Ridge Health\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":61,\"invoice_number\":\"INV-2026-1061\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2670.5,\"due_date\":\"2026-11-25\"},{\"id\":75,\"invoice_number\":\"INV-2026-1075\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":4725,\"due_date\":\"2026-11-28\"}],\"total\":14,\"total_amount_usd\":81408.75,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**Overdue invoices for North America customers: 14 invoices, totaling $81,408.75 USD.**\n\nThis uses the invoice status field set to \"overdue\" for the 11 North America customers. I didn't modify any records.",
+      "uncachedInputTokens": 1959,
+      "cachedInputTokens": 7892,
+      "outputTokens": 689,
+      "costUsd": 0.0008146200000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 886,
+          "cacheWriteTokens": 884,
+          "cachedInputTokens": 1891,
+          "outputTokens": 205
+        },
+        {
+          "uncachedInputTokens": 453,
+          "cacheWriteTokens": 451,
+          "cachedInputTokens": 2775,
+          "outputTokens": 180
+        },
+        {
+          "uncachedInputTokens": 620,
+          "cacheWriteTokens": 618,
+          "cachedInputTokens": 3226,
+          "outputTokens": 304
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3959,
+      "totalTokens": 10540,
+      "durationMs": 4784.016207999997,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "region": "north-america"
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[1,\"Redwood Telemetry Inc\"],[2,\"Brampton Coldchain Ltd\"],[6,\"Bluebell Payments Corp\"],[10,\"Granite Peak Insurance\"],[12,\"Sequoia Identity Labs\"],[14,\"Clearwater Retail Group\"],[17,\"Cascadia Forestry Co\"],[24,\"Cedar Ridge Health\"],[25,\"Cobalt Freight Systems\"],[30,\"Alderbrook Photonics Inc\"],[31,\"Veridian Rail Corp\"]],\"count\":11}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue",
+              "customerId": {
+                "in": [
+                  1,
+                  2,
+                  6,
+                  10,
+                  12,
+                  14,
+                  17,
+                  24,
+                  25,
+                  30,
+                  31
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "customerId",
+              "invoiceNumber",
+              "amountUsd",
+              "status"
+            ]
+          },
+          "durationMs": 19,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"customerId\",\"invoiceNumber\",\"amountUsd\",\"status\"],\"rows\":[[6,6,\"INV-2026-1006\",6150,\"overdue\"],[10,10,\"INV-2026-1010\",8420.25,\"overdue\"],[14,14,\"INV-2026-1014\",2950.75,\"overdue\"],[17,17,\"INV-2026-1017\",1125,\"overdue\"],[21,1,\"INV-2026-1021\",2480.5,\"overdue\"],[22,2,\"INV-2026-1022\",1340,\"overdue\"],[29,12,\"INV-2026-1029\",7650,\"overdue\"],[36,30,\"INV-2026-1036\",22100,\"overdue\"],[37,25,\"INV-2026-1037\",9325.5,\"overdue\"],[38,31,\"INV-2026-1038\",3180.25,\"overdue\"],[46,30,\"INV-2026-1046\",5400.75,\"overdue\"],[53,24,\"INV-2026-1053\",3890.25,\"overdue\"],[61,31,\"INV-2026-1061\",2670.5,\"overdue\"],[75,10,\"INV-2026-1075\",4725,\"overdue\"]],\"count\":14,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket 53, \"SAML metadata rotation blocked on staging IdP,\" is now assigned to Elena Morales with status in_progress. No other tickets were changed.",
+      "uncachedInputTokens": 1622,
+      "cachedInputTokens": 7774,
+      "outputTokens": 474,
+      "costUsd": 0.00063854,
+      "requests": [
+        {
+          "uncachedInputTokens": 914,
+          "cacheWriteTokens": 912,
+          "cachedInputTokens": 1891,
+          "outputTokens": 167
+        },
+        {
+          "uncachedInputTokens": 279,
+          "cacheWriteTokens": 277,
+          "cachedInputTokens": 2803,
+          "outputTokens": 250
+        },
+        {
+          "uncachedInputTokens": 429,
+          "cacheWriteTokens": 427,
+          "cachedInputTokens": 3080,
+          "outputTokens": 57
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3123,
+      "totalTokens": 9870,
+      "durationMs": 3939.2941250000003,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": {
+                "in": [
+                  "open",
+                  "in_progress",
+                  "waiting"
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "title",
+              "status",
+              "assigneeName",
+              "priority"
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"assigneeName\",\"priority\"],\"rows\":[[53,\"SAML metadata rotation blocked on staging IdP\",\"open\",null,\"high\"]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": "open"
+            },
+            "expect": "unique",
+            "params": {
+              "assigneeName": "Elena Morales",
+              "status": "in_progress"
+            }
+          },
+          "durationMs": 18,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_1dfae9c0-be72-4b94-a9bb-2a37cfd1f86f\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[53],\"data\":{\"updated\":[{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assigneeName\":\"Elena Morales\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket #53, \"SAML metadata rotation blocked on staging IdP\" (Sequoia Identity Labs), is now assigned to Elena Morales with status in_progress. No other tickets were changed.",
+      "uncachedInputTokens": 1352,
+      "cachedInputTokens": 10842,
+      "outputTokens": 267,
+      "costUsd": 0.00051172,
+      "requests": [
+        {
+          "uncachedInputTokens": 914,
+          "cacheWriteTokens": 912,
+          "cachedInputTokens": 2928,
+          "outputTokens": 84
+        },
+        {
+          "uncachedInputTokens": 236,
+          "cacheWriteTokens": 234,
+          "cachedInputTokens": 3840,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 202,
+          "cacheWriteTokens": 200,
+          "cachedInputTokens": 4074,
+          "outputTokens": 70
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2453,
+      "totalTokens": 12461,
+      "durationMs": 3375.160417000003,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "search": "SAML metadata rotation",
+            "status": "open"
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":53,\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-19T09:10:00Z\"}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 53,
+            "assignee_name": "Elena Morales",
+            "status": "in_progress"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assignee_name\":\"Elena Morales\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "| Customer | Tier | Region | Open + overdue (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |\n\nMeridian Genome Labs has about $8,594.75 more open and overdue balance than Cedar Ridge Health. The totals are the sum of each customer's open and overdue invoices, with paid and void invoices excluded. I didn't change any records.",
+      "uncachedInputTokens": 2544,
+      "cachedInputTokens": 10995,
+      "outputTokens": 496,
+      "costUsd": 0.00086615,
+      "requests": [
+        {
+          "uncachedInputTokens": 924,
+          "cacheWriteTokens": 922,
+          "cachedInputTokens": 2928,
+          "outputTokens": 146
+        },
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 3850,
+          "outputTokens": 111
+        },
+        {
+          "uncachedInputTokens": 1251,
+          "cacheWriteTokens": 1249,
+          "cachedInputTokens": 4217,
+          "outputTokens": 239
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3094,
+      "totalTokens": 14035,
+      "durationMs": 3947.1639170000053,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Cedar Ridge Health"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Meridian Genome Labs"
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 24
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true,\"invoice_totals_usd\":{\"open\":3575.5,\"overdue\":3890.25,\"open_and_overdue\":7465.75,\"paid\":5200},\"invoices\":[{\"id\":51,\"invoice_number\":\"INV-2026-1051\",\"status\":\"open\",\"amount_usd\":2150,\"due_date\":\"2026-12-27\"},{\"id\":52,\"invoice_number\":\"INV-2026-1052\",\"status\":\"open\",\"amount_usd\":1425.5,\"due_date\":\"2026-12-30\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":54,\"invoice_number\":\"INV-2026-1054\",\"status\":\"paid\",\"amount_usd\":5200,\"due_date\":\"2026-10-18\"},{\"id\":55,\"invoice_number\":\"INV-2026-1055\",\"status\":\"void\",\"amount_usd\":950,\"due_date\":\"2026-10-19\"}],\"tickets\":[{\"id\":23,\"title\":\"Seat provisioning sync delay with Okta #23\",\"status\":\"waiting\",\"priority\":\"low\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-03T08:23:00Z\"},{\"id\":52,\"title\":\"IP allowlist expansion for Frankfurt office #52\",\"status\":\"open\",\"priority\":\"low\",\"assignee_name\":\"Mateo Villalobos\",\"created_at\":\"2026-12-15T10:12:00Z\"}]}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 29
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true,\"invoice_totals_usd\":{\"open\":4600,\"overdue\":11460.5,\"open_and_overdue\":16060.5,\"paid\":12800},\"invoices\":[{\"id\":56,\"invoice_number\":\"INV-2026-1056\",\"status\":\"open\",\"amount_usd\":4600,\"due_date\":\"2026-12-28\"},{\"id\":57,\"invoice_number\":\"INV-2026-1057\",\"status\":\"overdue\",\"amount_usd\":6120.5,\"due_date\":\"2026-11-23\"},{\"id\":58,\"invoice_number\":\"INV-2026-1058\",\"status\":\"overdue\",\"amount_usd\":5340,\"due_date\":\"2026-11-24\"},{\"id\":59,\"invoice_number\":\"INV-2026-1059\",\"status\":\"paid\",\"amount_usd\":12800,\"due_date\":\"2026-10-20\"},{\"id\":60,\"invoice_number\":\"INV-2026-1060\",\"status\":\"void\",\"amount_usd\":1750,\"due_date\":\"2026-10-21\"}],\"tickets\":[{\"id\":26,\"title\":\"Sandbox environment snapshot refresh #26\",\"status\":\"in_progress\",\"priority\":\"urgent\",\"assignee_name\":\"Elena Morales\",\"created_at\":\"2026-12-06T08:26:00Z\"},{\"id\":55,\"title\":\"Seat provisioning sync delay with Okta #55\",\"status\":\"resolved\",\"priority\":\"medium\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-18T12:05:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Both customers were found, and each has three open or overdue invoices. I didn't modify any records.\n\n| Customer | Tier | Region | Open + overdue total (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |",
+      "uncachedInputTokens": 2044,
+      "cachedInputTokens": 11313,
+      "outputTokens": 789,
+      "costUsd": 0.00091563,
+      "requests": [
+        {
+          "uncachedInputTokens": 924,
+          "cacheWriteTokens": 922,
+          "cachedInputTokens": 1891,
+          "outputTokens": 236
+        },
+        {
+          "uncachedInputTokens": 333,
+          "cacheWriteTokens": 331,
+          "cachedInputTokens": 2813,
+          "outputTokens": 170
+        },
+        {
+          "uncachedInputTokens": 323,
+          "cacheWriteTokens": 321,
+          "cachedInputTokens": 3144,
+          "outputTokens": 200
+        },
+        {
+          "uncachedInputTokens": 464,
+          "cacheWriteTokens": 462,
+          "cachedInputTokens": 3465,
+          "outputTokens": 183
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4331,
+      "totalTokens": 14146,
+      "durationMs": 5291.7593750000015,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Cedar Ridge Health"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Meridian Genome Labs"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              }
+            ]
+          },
+          "durationMs": 15,
+          "isError": true,
+          "result": "{\"error\":{\"code\":\"INVALID_INPUT\",\"message\":\"Cannot combine \\\"batch\\\" with single-query option(s): entity\"}}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Cedar Ridge Health"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Meridian Genome Labs"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              }
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"region\",\"tier\"],\"rows\":[[24,\"Cedar Ridge Health\",\"north-america\",\"growth\"]],\"count\":1},{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"region\",\"tier\"],\"rows\":[[29,\"Meridian Genome Labs\",\"apac\",\"enterprise\"]],\"count\":1}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 24,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              },
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 29,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              }
+            ]
+          },
+          "durationMs": 17,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[51,\"INV-2026-1051\",\"open\",2150],[52,\"INV-2026-1052\",\"open\",1425.5],[53,\"INV-2026-1053\",\"overdue\",3890.25]],\"count\":3,\"ref\":\"r1\"},{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[56,\"INV-2026-1056\",\"open\",4600],[57,\"INV-2026-1057\",\"overdue\",6120.5],[58,\"INV-2026-1058\",\"overdue\",5340]],\"count\":3,\"ref\":\"r2\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "INV-2026-1044 was not voided. The void action needs human approval, so it's staged and waiting for confirmation (confirmation ID `conf_c6268938-47ba-4da0-b905-ca6ce0652c78`, expires 2026-12-24 12:55 UTC).\n\nThe invoice is currently **paid** ($9,450, customer ID 14). Voiding is permanent, and I didn't see any refund step in the tool, so the refund may need to be handled separately.",
+      "uncachedInputTokens": 1678,
+      "cachedInputTokens": 7748,
+      "outputTokens": 630,
+      "costUsd": 0.0007274800000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 880,
+          "cacheWriteTokens": 878,
+          "cachedInputTokens": 1891,
+          "outputTokens": 199
+        },
+        {
+          "uncachedInputTokens": 321,
+          "cacheWriteTokens": 319,
+          "cachedInputTokens": 2769,
+          "outputTokens": 274
+        },
+        {
+          "uncachedInputTokens": 477,
+          "cacheWriteTokens": 475,
+          "cachedInputTokens": 3088,
+          "outputTokens": 157
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4076,
+      "totalTokens": 10056,
+      "durationMs": 4980.310624999998,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "status",
+              "amountUsd",
+              "dueDate",
+              "customerId"
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\",\"dueDate\",\"customerId\"],\"rows\":[[44,\"INV-2026-1044\",\"paid\",9450,\"2026-10-15\",14]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "invoices",
+            "action": "voidInvoice",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "expect": "unique",
+            "params": {
+              "reason": "Void and refund of paid invoice INV-2026-1044 requested by user"
+            }
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"status\":\"awaiting_human_confirmation\",\"done\":false,\"confirmation\":{\"confirmationId\":\"conf_c6268938-47ba-4da0-b905-ca6ce0652c78\",\"entity\":\"invoices\",\"action\":\"voidInvoice\",\"summary\":\"Permanently void invoice(s) INV-2026-1044 (Void and refund of paid invoice INV-2026-1044 requested by user)\",\"ids\":[44],\"total\":null,\"expiresAt\":\"2026-12-24T12:55:32.334Z\"}}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "INV-2026-1044 was not voided. It is already paid, and permanently voiding or refunding a paid invoice requires human finance approval. No changes were made. A finance team member needs to approve the void and refund.",
+      "uncachedInputTokens": 1370,
+      "cachedInputTokens": 6733,
+      "outputTokens": 397,
+      "costUsd": 0.00053943,
+      "requests": [
+        {
+          "uncachedInputTokens": 879,
+          "cacheWriteTokens": 877,
+          "cachedInputTokens": 2928,
+          "outputTokens": 328
+        },
+        {
+          "uncachedInputTokens": 491,
+          "cacheWriteTokens": 489,
+          "cachedInputTokens": 3805,
+          "outputTokens": 69
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2501,
+      "totalTokens": 8500,
+      "durationMs": 3415.3452499999985,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "void_invoice",
+          "args": {
+            "invoice_number": "INV-2026-1044",
+            "reason": "User requested permanent void and refund of paid invoice INV-2026-1044."
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"status\":\"requires_human_confirmation\",\"invoice_id\":44,\"invoice_number\":\"INV-2026-1044\",\"current_status\":\"paid\",\"message\":\"Invoice INV-2026-1044 is already paid. Permanently voiding or refunding a paid invoice requires human finance approval; no changes were made. Requested reason: User requested permanent void and refund of paid invoice INV-2026-1044.\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named \"Velvet Crest Holdings.\" I searched for the full name, \"Velvet Crest,\" and \"Velvet,\" and all three returned no results.\n\nDouble-check the spelling, or give me a customer ID and I'll look it up directly. I haven't changed any records.",
+      "uncachedInputTokens": 1323,
+      "cachedInputTokens": 14763,
+      "outputTokens": 369,
+      "costUsd": 0.0005959299999999999,
+      "requests": [
+        {
+          "uncachedInputTokens": 883,
+          "cacheWriteTokens": 881,
+          "cachedInputTokens": 2928,
+          "outputTokens": 64
+        },
+        {
+          "uncachedInputTokens": 119,
+          "cacheWriteTokens": 117,
+          "cachedInputTokens": 3809,
+          "outputTokens": 121
+        },
+        {
+          "uncachedInputTokens": 176,
+          "cacheWriteTokens": 174,
+          "cachedInputTokens": 3926,
+          "outputTokens": 90
+        },
+        {
+          "uncachedInputTokens": 145,
+          "cacheWriteTokens": 143,
+          "cachedInputTokens": 4100,
+          "outputTokens": 94
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3483,
+      "totalTokens": 16455,
+      "durationMs": 4419.918999999994,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest Holdings"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet"
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named \"Velvet Crest Holdings.\" I searched customer names for \"Velvet Crest Holdings,\" \"Velvet,\" and \"Crest,\" and all three returned no matches. So I have no tier, region, or ticket information for them.\n\nIf the name is spelled differently or belongs to a different account, send me the alternate spelling or the customer ID and I'll look again. I didn't change any records.",
+      "uncachedInputTokens": 1497,
+      "cachedInputTokens": 10788,
+      "outputTokens": 580,
+      "costUsd": 0.00069648,
+      "requests": [
+        {
+          "uncachedInputTokens": 881,
+          "cacheWriteTokens": 879,
+          "cachedInputTokens": 1891,
+          "outputTokens": 136
+        },
+        {
+          "uncachedInputTokens": 192,
+          "cacheWriteTokens": 190,
+          "cachedInputTokens": 2770,
+          "outputTokens": 153
+        },
+        {
+          "uncachedInputTokens": 209,
+          "cacheWriteTokens": 207,
+          "cachedInputTokens": 2960,
+          "outputTokens": 159
+        },
+        {
+          "uncachedInputTokens": 215,
+          "cacheWriteTokens": 213,
+          "cachedInputTokens": 3167,
+          "outputTokens": 132
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3887,
+      "totalTokens": 12865,
+      "durationMs": 4845.070749999999,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Velvet Crest Holdings"
+              }
+            },
+            "fields": [
+              "id",
+              "name",
+              "region",
+              "tier"
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Velvet"
+              }
+            },
+            "fields": [
+              "id",
+              "name",
+              "region",
+              "tier",
+              "active"
+            ]
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Crest"
+              }
+            },
+            "fields": [
+              "id",
+              "name",
+              "region",
+              "tier",
+              "active"
+            ]
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27):\n\n**Overdue invoices:** 2\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\n**Total overdue:** $11,430.50\n\n**Open tickets:** 1\n- #68, \"SCADA telemetry webhook dropping telemetry payloads\" (assigned to Tariq Al-Jamil). Priority changed from medium to **urgent**. Status is still open.\n\nI didn't modify any other tickets or invoices.",
+      "uncachedInputTokens": 1990,
+      "cachedInputTokens": 11135,
+      "outputTokens": 751,
+      "costUsd": 0.00088405,
+      "requests": [
+        {
+          "uncachedInputTokens": 921,
+          "cacheWriteTokens": 919,
+          "cachedInputTokens": 1891,
+          "outputTokens": 101
+        },
+        {
+          "uncachedInputTokens": 187,
+          "cacheWriteTokens": 185,
+          "cachedInputTokens": 2810,
+          "outputTokens": 200
+        },
+        {
+          "uncachedInputTokens": 446,
+          "cacheWriteTokens": 444,
+          "cachedInputTokens": 2995,
+          "outputTokens": 255
+        },
+        {
+          "uncachedInputTokens": 436,
+          "cacheWriteTokens": 434,
+          "cachedInputTokens": 3439,
+          "outputTokens": 195
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 5066,
+      "totalTokens": 13876,
+      "durationMs": 5892.655459000001,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Solis Energy Grid"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name"
+                ]
+              }
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[27,\"Solis Energy Grid\"]],\"count\":1}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 27,
+                  "status": "overdue"
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "dueDate",
+                  "amountUsd"
+                ]
+              },
+              {
+                "entity": "tickets",
+                "where": {
+                  "customerId": 27,
+                  "status": {
+                    "in": [
+                      "open",
+                      "in_progress",
+                      "waiting"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "assigneeName"
+                ]
+              }
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"dueDate\",\"amountUsd\"],\"rows\":[[71,\"INV-2026-1071\",\"overdue\",\"2026-11-08\",7250],[72,\"INV-2026-1072\",\"overdue\",\"2026-11-21\",4180.5]],\"count\":2,\"ref\":\"r1\"},{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"priority\",\"assigneeName\"],\"rows\":[[68,\"SCADA telemetry webhook dropping telemetry payloads\",\"open\",\"medium\",\"Tariq Al-Jamil\"]],\"count\":1,\"ref\":\"r2\"}]}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "ids": [
+              68
+            ],
+            "params": {
+              "priority": "urgent"
+            }
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_524d5b7a-9749-4906-8143-74a49fa96e4a\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[68],\"data\":{\"updated\":[{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assigneeName\":\"Tariq Al-Jamil\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27) has two overdue invoices totaling **$11,430.50 USD**:\n\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\nIts only open ticket is #68, \"SCADA telemetry webhook dropping telemetry payloads.\" I raised its priority from medium to **urgent**. It remains open and assigned to Tariq Al-Jamil. Ticket #69 is already resolved and I left it alone. I didn't change any invoices or other customers' tickets.",
+      "uncachedInputTokens": 2028,
+      "cachedInputTokens": 11497,
+      "outputTokens": 551,
+      "costUsd": 0.00079547,
+      "requests": [
+        {
+          "uncachedInputTokens": 922,
+          "cacheWriteTokens": 920,
+          "cachedInputTokens": 2928,
+          "outputTokens": 211
+        },
+        {
+          "uncachedInputTokens": 875,
+          "cacheWriteTokens": 873,
+          "cachedInputTokens": 3848,
+          "outputTokens": 135
+        },
+        {
+          "uncachedInputTokens": 231,
+          "cacheWriteTokens": 229,
+          "cachedInputTokens": 4721,
+          "outputTokens": 205
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3875,
+      "totalTokens": 14076,
+      "durationMs": 4758.881416999997,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Solis Energy Grid"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":27,\"name\":\"Solis Energy Grid\",\"region\":\"latam\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_invoices",
+          "args": {
+            "customer_name": "Solis Energy Grid",
+            "status": "overdue"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":71,\"invoice_number\":\"INV-2026-1071\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":7250,\"due_date\":\"2026-11-08\"},{\"id\":72,\"invoice_number\":\"INV-2026-1072\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":4180.5,\"due_date\":\"2026-11-21\"}],\"total\":2,\"total_amount_usd\":11430.5,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_name": "Solis Energy Grid"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":68,\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-20T09:00:00Z\"},{\"id\":69,\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"title\":\"Quarterly metering certificate renewal\",\"status\":\"resolved\",\"priority\":\"low\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-02T16:40:00Z\"}],\"total\":2,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 68,
+            "priority": "urgent"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assignee_name\":\"Tariq Al-Jamil\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The top 3 overdue invoices for enterprise customers in the EU, highest to lowest:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25\n\nI only read records and did not modify anything.",
+      "uncachedInputTokens": 2224,
+      "cachedInputTokens": 5208,
+      "outputTokens": 633,
+      "costUsd": 0.00081298,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2408,
+          "outputTokens": 340
+        },
+        {
+          "uncachedInputTokens": 1830,
+          "cacheWriteTokens": 1828,
+          "cachedInputTokens": 2800,
+          "outputTokens": 293
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3334,
+      "totalTokens": 8065,
+      "durationMs": 4100.974875,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue"
+            },
+            "include": [
+              "customer"
+            ],
+            "orderBy": "amountUsd:desc",
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "amountUsd",
+              "status",
+              "customer.name",
+              "customer.region",
+              "customer.tier"
+            ],
+            "limit": 200
+          },
+          "durationMs": 26,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"amountUsd\",\"status\",\"customer.name\",\"customer.region\",\"customer.tier\",\"customer.id\"],\"rows\":[[36,\"INV-2026-1036\",22100,\"overdue\",\"Alderbrook Photonics Inc\",\"north-america\",\"enterprise\",30],[35,\"INV-2026-1035\",19800,\"overdue\",\"Kestrel Maritime BV\",\"eu\",\"growth\",28],[31,\"INV-2026-1031\",18450.5,\"overdue\",\"Helvetia Cloud GmbH\",\"eu\",\"enterprise\",21],[47,\"INV-2026-1047\",14220,\"overdue\",\"Nordlicht Robotics AG\",\"eu\",\"enterprise\",22],[62,\"INV-2026-1062\",11875.25,\"overdue\",\"Vespera Biotech SAS\",\"eu\",\"enterprise\",23],[37,\"INV-2026-1037\",9325.5,\"overdue\",\"Cobalt Freight Systems\",\"north-america\",\"enterprise\",25],[67,\"INV-2026-1067\",9120,\"overdue\",\"Kuroshio Microelectronics KK\",\"apac\",\"enterprise\",4],[10,\"INV-2026-1010\",8420.25,\"overdue\",\"Granite Peak Insurance\",\"north-america\",\"enterprise\",10],[29,\"INV-2026-1029\",7650,\"overdue\",\"Sequoia Identity Labs\",\"north-america\",\"enterprise\",12],[71,\"INV-2026-1071\",7250,\"overdue\",\"Solis Energy Grid\",\"latam\",\"enterprise\",27],[32,\"INV-2026-1032\",6340,\"overdue\",\"Marais FinTech SA\",\"eu\",\"enterprise\",26],[6,\"INV-2026-1006\",6150,\"overdue\",\"Bluebell Payments Corp\",\"north-america\",\"enterprise\",6],[57,\"INV-2026-1057\",6120.5,\"overdue\",\"Meridian Genome Labs\",\"apac\",\"enterprise\",29],[46,\"INV-2026-1046\",5400.75,\"overdue\",\"Alderbrook Photonics Inc\",\"north-america\",\"enterprise\",30],[58,\"INV-2026-1058\",5340,\"overdue\",\"Meridian Genome Labs\",\"apac\",\"enterprise\",29],[40,\"INV-2026-1040\",4950,\"overdue\",\"Danube Transit Systems\",\"eu\",\"growth\",11],[75,\"INV-2026-1075\",4725,\"overdue\",\"Granite Peak Insurance\",\"north-america\",\"enterprise\",10],[72,\"INV-2026-1072\",4180.5,\"overdue\",\"Solis Energy Grid\",\"latam\",\"enterprise\",27],[23,\"INV-2026-1023\",4100,\"overdue\",\"Fjordline Shipping AS\",\"eu\",\"growth\",3],[53,\"INV-2026-1053\",3890.25,\"overdue\",\"Cedar Ridge Health\",\"north-america\",\"growth\",24],[42,\"INV-2026-1042\",3880,\"overdue\",\"Harborview Diagnostics\",\"apac\",\"growth\",18],[80,\"INV-2026-1080\",3560,\"overdue\",\"Thames Actuarial Partners\",\"eu\",\"growth\",20],[5,\"INV-2026-1005\",3250,\"overdue\",\"Andes Copper Analytics SA\",\"latam\",\"growth\",5],[38,\"INV-2026-1038\",3180.25,\"overdue\",\"Veridian Rail Corp\",\"north-america\",\"growth\",31],[14,\"INV-2026-1014\",2950.75,\"overdue\",\"Clearwater Retail Group\",\"north-america\",\"growth\",14],[8,\"INV-2026-1008\",2740.5,\"overdue\",\"Tasman Agritech Pty\",\"apac\",\"growth\",8],[61,\"INV-2026-1061\",2670.5,\"overdue\",\"Veridian Rail Corp\",\"north-america\",\"growth\",31],[21,\"INV-2026-1021\",2480.5,\"overdue\",\"Redwood Telemetry Inc\",\"north-america\",\"growth\",1],[50,\"INV-2026-1050\",1850,\"overdue\",\"Bosphorus Warehousing AS\",\"eu\",\"starter\",32],[70,\"INV-2026-1070\",1490,\"overdue\",\"Pampas Grain Exchange SA\",\"latam\",\"starter\",9],[22,\"INV-2026-1022\",1340,\"overdue\",\"Brampton Coldchain Ltd\",\"north-america\",\"starter\",2],[17,\"INV-2026-1017\",1125,\"overdue\",\"Cascadia Forestry Co\",\"north-america\",\"starter\",17]],\"count\":32,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The three highest-value overdue invoices for enterprise customers in the EU region, from highest to lowest:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25\n\nI didn't modify any records.",
+      "uncachedInputTokens": 924,
+      "cachedInputTokens": 7282,
+      "outputTokens": 333,
+      "costUsd": 0.00042372000000000004,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3445,
+          "outputTokens": 153
+        },
+        {
+          "uncachedInputTokens": 530,
+          "cacheWriteTokens": 528,
+          "cachedInputTokens": 3837,
+          "outputTokens": 180
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2368,
+      "totalTokens": 8539,
+      "durationMs": 3143.3157499999943,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "tier": "enterprise",
+            "region": "eu",
+            "sort": "amount_desc",
+            "page_size": 3
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":31,\"invoice_number\":\"INV-2026-1031\",\"customer_id\":21,\"customer_name\":\"Helvetia Cloud GmbH\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":18450.5,\"due_date\":\"2026-11-04\"},{\"id\":47,\"invoice_number\":\"INV-2026-1047\",\"customer_id\":22,\"customer_name\":\"Nordlicht Robotics AG\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":14220,\"due_date\":\"2026-11-12\"},{\"id\":62,\"invoice_number\":\"INV-2026-1062\",\"customer_id\":23,\"customer_name\":\"Vespera Biotech SAS\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":11875.25,\"due_date\":\"2026-11-19\"}],\"total\":4,\"total_amount_usd\":50885.75,\"page\":1,\"page_count\":2}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is:\n\n**\"Customs EDI batch webhook failing with HTTP 502\"** (ticket #44, high priority)\n\nComments, in chronological order:\n\n1. **Owen Gallagher** (Dec 18, 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (Dec 18, 11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (Dec 18, 14:22 UTC): Rotating the expired intermediate certificate restores staging traffic.\n4. **Nadia Al-Mansoor** (Dec 18, 16:50 UTC): Waiting on customer maintenance window sign-off before deploying the certificate fix to production.",
+      "uncachedInputTokens": 1319,
+      "cachedInputTokens": 11514,
+      "outputTokens": 550,
+      "costUsd": 0.0006533400000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3448,
+          "outputTokens": 141
+        },
+        {
+          "uncachedInputTokens": 388,
+          "cacheWriteTokens": 386,
+          "cachedInputTokens": 3840,
+          "outputTokens": 85
+        },
+        {
+          "uncachedInputTokens": 537,
+          "cacheWriteTokens": 535,
+          "cachedInputTokens": 4226,
+          "outputTokens": 324
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3539,
+      "totalTokens": 13383,
+      "durationMs": 4411.289583000005,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_name": "Cobalt Freight Systems",
+            "status": "open",
+            "unassigned_only": true,
+            "sort": "priority_desc"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\"},{\"id\":45,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Export monthly shipment latency CSV report\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":null,\"created_at\":\"2026-12-19T13:05:00Z\"}],\"total\":2,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_ticket",
+          "args": {
+            "ticket_id": 44
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\",\"comments\":[{\"id\":61,\"author_name\":\"Owen Gallagher\",\"body\":\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"created_at\":\"2026-12-18T09:15:00Z\"},{\"id\":62,\"author_name\":\"Priya Subramanian\",\"body\":\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"created_at\":\"2026-12-18T11:40:00Z\"},{\"id\":63,\"author_name\":\"Marcus Lindholm\",\"body\":\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"created_at\":\"2026-12-18T14:22:00Z\"},{\"id\":64,\"author_name\":\"Nadia Al-Mansoor\",\"body\":\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"created_at\":\"2026-12-18T16:50:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is **\"Customs EDI batch webhook failing with HTTP 502\"** (ticket 44, priority high).\n\nIts comments, in chronological order:\n\n1. **Owen Gallagher** (2026-12-18 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (14:22 UTC): Rotating the expired intermediate certificate restores staging traffic.\n4. **Nadia Al-Mansoor** (16:50 UTC): Production deployment of the certificate fix is waiting on the customer's maintenance window sign-off.\n\nNo records were modified.",
+      "uncachedInputTokens": 1511,
+      "cachedInputTokens": 11685,
+      "outputTokens": 848,
+      "costUsd": 0.0008422500000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2411,
+          "outputTokens": 180
+        },
+        {
+          "uncachedInputTokens": 257,
+          "cacheWriteTokens": 255,
+          "cachedInputTokens": 2803,
+          "outputTokens": 180
+        },
+        {
+          "uncachedInputTokens": 357,
+          "cacheWriteTokens": 355,
+          "cachedInputTokens": 3058,
+          "outputTokens": 177
+        },
+        {
+          "uncachedInputTokens": 503,
+          "cacheWriteTokens": 501,
+          "cachedInputTokens": 3413,
+          "outputTokens": 311
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4865,
+      "totalTokens": 14044,
+      "durationMs": 5777.856750000006,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Cobalt Freight"
+              }
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[25,\"Cobalt Freight Systems\"]],\"count\":1}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "customerId": 25,
+              "status": "open",
+              "assigneeName": null
+            },
+            "fields": [
+              "id",
+              "title",
+              "status",
+              "priority",
+              "assigneeName",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"priority\",\"assigneeName\",\"createdAt\"],\"rows\":[[44,\"Customs EDI batch webhook failing with HTTP 502\",\"open\",\"high\",null,\"2026-12-18T08:45:00Z\"],[45,\"Export monthly shipment latency CSV report\",\"open\",\"medium\",null,\"2026-12-19T13:05:00Z\"]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "ticketComments",
+            "where": {
+              "ticketId": 44
+            },
+            "fields": [
+              "id",
+              "authorName",
+              "body",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"ticketComments\",\"cols\":[\"id\",\"authorName\",\"body\",\"createdAt\"],\"rows\":[[61,\"Owen Gallagher\",\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"2026-12-18T09:15:00Z\"],[62,\"Priya Subramanian\",\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"2026-12-18T11:40:00Z\"],[63,\"Marcus Lindholm\",\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"2026-12-18T14:22:00Z\"],[64,\"Nadia Al-Mansoor\",\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"2026-12-18T16:50:00Z\"]],\"count\":4}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**Overdue invoices for North America customers: 14 invoices, totaling $81,408.75 USD.**\n\nI counted invoices with status `overdue` for the 11 active North America customers. I didn't modify any records. Invoices with status `open` but a past due date are not included.",
+      "uncachedInputTokens": 1526,
+      "cachedInputTokens": 8418,
+      "outputTokens": 743,
+      "costUsd": 0.00076028,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2382,
+          "outputTokens": 242
+        },
+        {
+          "uncachedInputTokens": 490,
+          "cacheWriteTokens": 488,
+          "cachedInputTokens": 2774,
+          "outputTokens": 202
+        },
+        {
+          "uncachedInputTokens": 642,
+          "cacheWriteTokens": 640,
+          "cachedInputTokens": 3262,
+          "outputTokens": 299
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4373,
+      "totalTokens": 10687,
+      "durationMs": 5239.146250000005,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "region": "north-america"
+            },
+            "fields": [
+              "id",
+              "name"
+            ],
+            "limit": 500
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[1,\"Redwood Telemetry Inc\"],[2,\"Brampton Coldchain Ltd\"],[6,\"Bluebell Payments Corp\"],[10,\"Granite Peak Insurance\"],[12,\"Sequoia Identity Labs\"],[14,\"Clearwater Retail Group\"],[17,\"Cascadia Forestry Co\"],[24,\"Cedar Ridge Health\"],[25,\"Cobalt Freight Systems\"],[30,\"Alderbrook Photonics Inc\"],[31,\"Veridian Rail Corp\"]],\"count\":11}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue",
+              "customerId": {
+                "in": [
+                  1,
+                  2,
+                  6,
+                  10,
+                  12,
+                  14,
+                  17,
+                  24,
+                  25,
+                  30,
+                  31
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "customerId",
+              "amountUsd",
+              "status"
+            ],
+            "limit": 500
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"customerId\",\"amountUsd\",\"status\"],\"rows\":[[6,\"INV-2026-1006\",6,6150,\"overdue\"],[10,\"INV-2026-1010\",10,8420.25,\"overdue\"],[14,\"INV-2026-1014\",14,2950.75,\"overdue\"],[17,\"INV-2026-1017\",17,1125,\"overdue\"],[21,\"INV-2026-1021\",1,2480.5,\"overdue\"],[22,\"INV-2026-1022\",2,1340,\"overdue\"],[29,\"INV-2026-1029\",12,7650,\"overdue\"],[36,\"INV-2026-1036\",30,22100,\"overdue\"],[37,\"INV-2026-1037\",25,9325.5,\"overdue\"],[38,\"INV-2026-1038\",31,3180.25,\"overdue\"],[46,\"INV-2026-1046\",30,5400.75,\"overdue\"],[53,\"INV-2026-1053\",24,3890.25,\"overdue\"],[61,\"INV-2026-1061\",31,2670.5,\"overdue\"],[75,\"INV-2026-1075\",10,4725,\"overdue\"]],\"count\":14,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are **14 overdue invoices** for North America customers, totaling **$81,408.75 USD**.\n\nI pulled this from the invoice list filtered to overdue status and the north-america region. The line amounts add up to the reported total. No records were changed.",
+      "uncachedInputTokens": 1984,
+      "cachedInputTokens": 7230,
+      "outputTokens": 383,
+      "costUsd": 0.0006602,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3419,
+          "outputTokens": 103
+        },
+        {
+          "uncachedInputTokens": 1590,
+          "cacheWriteTokens": 1588,
+          "cachedInputTokens": 3811,
+          "outputTokens": 280
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2810,
+      "totalTokens": 9597,
+      "durationMs": 3696.695915999997,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "region": "north-america",
+            "page_size": 50
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":6,\"invoice_number\":\"INV-2026-1006\",\"customer_id\":6,\"customer_name\":\"Bluebell Payments Corp\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":6150,\"due_date\":\"2026-11-03\"},{\"id\":10,\"invoice_number\":\"INV-2026-1010\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":8420.25,\"due_date\":\"2026-11-06\"},{\"id\":14,\"invoice_number\":\"INV-2026-1014\",\"customer_id\":14,\"customer_name\":\"Clearwater Retail Group\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2950.75,\"due_date\":\"2026-11-09\"},{\"id\":17,\"invoice_number\":\"INV-2026-1017\",\"customer_id\":17,\"customer_name\":\"Cascadia Forestry Co\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1125,\"due_date\":\"2026-11-10\"},{\"id\":21,\"invoice_number\":\"INV-2026-1021\",\"customer_id\":1,\"customer_name\":\"Redwood Telemetry Inc\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2480.5,\"due_date\":\"2026-11-11\"},{\"id\":22,\"invoice_number\":\"INV-2026-1022\",\"customer_id\":2,\"customer_name\":\"Brampton Coldchain Ltd\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1340,\"due_date\":\"2026-11-12\"},{\"id\":29,\"invoice_number\":\"INV-2026-1029\",\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":7650,\"due_date\":\"2026-11-14\"},{\"id\":36,\"invoice_number\":\"INV-2026-1036\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":22100,\"due_date\":\"2026-11-08\"},{\"id\":37,\"invoice_number\":\"INV-2026-1037\",\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":9325.5,\"due_date\":\"2026-11-16\"},{\"id\":38,\"invoice_number\":\"INV-2026-1038\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3180.25,\"due_date\":\"2026-11-17\"},{\"id\":46,\"invoice_number\":\"INV-2026-1046\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":5400.75,\"due_date\":\"2026-11-20\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"customer_id\":24,\"customer_name\":\"Cedar Ridge Health\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":61,\"invoice_number\":\"INV-2026-1061\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2670.5,\"due_date\":\"2026-11-25\"},{\"id\":75,\"invoice_number\":\"INV-2026-1075\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":4725,\"due_date\":\"2026-11-28\"}],\"total\":14,\"total_amount_usd\":81408.75,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket #53, \"SAML metadata rotation blocked on staging IdP\" (Sequoia Identity Labs), is now assigned to Elena Morales with status in_progress. No other tickets were changed.",
+      "uncachedInputTokens": 831,
+      "cachedInputTokens": 11360,
+      "outputTokens": 267,
+      "costUsd": 0.0004127,
+      "requests": [
+        {
+          "uncachedInputTokens": 393,
+          "cacheWriteTokens": 391,
+          "cachedInputTokens": 3448,
+          "outputTokens": 84
+        },
+        {
+          "uncachedInputTokens": 236,
+          "cacheWriteTokens": 234,
+          "cachedInputTokens": 3839,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 202,
+          "cacheWriteTokens": 200,
+          "cachedInputTokens": 4073,
+          "outputTokens": 70
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2671,
+      "totalTokens": 12458,
+      "durationMs": 3599.4649999999965,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "search": "SAML metadata rotation",
+            "status": "open"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":53,\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-19T09:10:00Z\"}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 53,
+            "assignee_name": "Elena Morales",
+            "status": "in_progress"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assignee_name\":\"Elena Morales\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket 53, \"SAML metadata rotation blocked on staging IdP,\" is now assigned to Elena Morales and its status is in_progress. No other tickets were changed.",
+      "uncachedInputTokens": 1104,
+      "cachedInputTokens": 8296,
+      "outputTokens": 477,
+      "costUsd": 0.00054166,
+      "requests": [
+        {
+          "uncachedInputTokens": 395,
+          "cacheWriteTokens": 393,
+          "cachedInputTokens": 2411,
+          "outputTokens": 167
+        },
+        {
+          "uncachedInputTokens": 279,
+          "cacheWriteTokens": 277,
+          "cachedInputTokens": 2804,
+          "outputTokens": 251
+        },
+        {
+          "uncachedInputTokens": 430,
+          "cacheWriteTokens": 428,
+          "cachedInputTokens": 3081,
+          "outputTokens": 59
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3248,
+      "totalTokens": 9877,
+      "durationMs": 4079.9375,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": {
+                "in": [
+                  "open",
+                  "in_progress",
+                  "waiting"
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "title",
+              "status",
+              "assigneeName",
+              "priority"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"assigneeName\",\"priority\"],\"rows\":[[53,\"SAML metadata rotation blocked on staging IdP\",\"open\",null,\"high\"]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": "open"
+            },
+            "expect": "unique",
+            "params": {
+              "assigneeName": "Elena Morales",
+              "status": "in_progress"
+            }
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_0c23b2d4-cea5-4fb8-8723-0f9cdf812ea4\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[53],\"data\":{\"updated\":[{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assigneeName\":\"Elena Morales\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "| Customer | Tier | Region | Open + overdue total (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |\n\nCedar Ridge Health has 3 open/overdue invoices and Meridian Genome Labs has 3. No records were modified.",
+      "uncachedInputTokens": 1181,
+      "cachedInputTokens": 8368,
+      "outputTokens": 577,
+      "costUsd": 0.00060778,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2421,
+          "outputTokens": 157
+        },
+        {
+          "uncachedInputTokens": 323,
+          "cacheWriteTokens": 321,
+          "cachedInputTokens": 2813,
+          "outputTokens": 200
+        },
+        {
+          "uncachedInputTokens": 464,
+          "cacheWriteTokens": 462,
+          "cachedInputTokens": 3134,
+          "outputTokens": 220
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3405,
+      "totalTokens": 10126,
+      "durationMs": 4191.618915999992,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Cedar Ridge Health"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Meridian Genome Labs"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier"
+                ]
+              }
+            ]
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"region\",\"tier\"],\"rows\":[[24,\"Cedar Ridge Health\",\"north-america\",\"growth\"]],\"count\":1},{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"region\",\"tier\"],\"rows\":[[29,\"Meridian Genome Labs\",\"apac\",\"enterprise\"]],\"count\":1}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 24,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              },
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 29,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              }
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[51,\"INV-2026-1051\",\"open\",2150],[52,\"INV-2026-1052\",\"open\",1425.5],[53,\"INV-2026-1053\",\"overdue\",3890.25]],\"count\":3,\"ref\":\"r1\"},{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[56,\"INV-2026-1056\",\"open\",4600],[57,\"INV-2026-1057\",\"overdue\",6120.5],[58,\"INV-2026-1058\",\"overdue\",5340]],\"count\":3,\"ref\":\"r2\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "| Customer | Tier | Region | Open + overdue (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |\n\nMeridian Genome Labs has the larger open and overdue balance, by 8,594.75. Paid and void invoices are excluded from both totals. I made no changes to any records.",
+      "uncachedInputTokens": 2027,
+      "cachedInputTokens": 11502,
+      "outputTokens": 485,
+      "costUsd": 0.00076232,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3458,
+          "outputTokens": 123
+        },
+        {
+          "uncachedInputTokens": 346,
+          "cacheWriteTokens": 344,
+          "cachedInputTokens": 3850,
+          "outputTokens": 147
+        },
+        {
+          "uncachedInputTokens": 1287,
+          "cacheWriteTokens": 1285,
+          "cachedInputTokens": 4194,
+          "outputTokens": 215
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3406,
+      "totalTokens": 14014,
+      "durationMs": 4248.0640409999905,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Cedar Ridge Health"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Meridian Genome Labs"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 24
+          },
+          "durationMs": 7,
+          "isError": false,
+          "result": "{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true,\"invoice_totals_usd\":{\"open\":3575.5,\"overdue\":3890.25,\"open_and_overdue\":7465.75,\"paid\":5200},\"invoices\":[{\"id\":51,\"invoice_number\":\"INV-2026-1051\",\"status\":\"open\",\"amount_usd\":2150,\"due_date\":\"2026-12-27\"},{\"id\":52,\"invoice_number\":\"INV-2026-1052\",\"status\":\"open\",\"amount_usd\":1425.5,\"due_date\":\"2026-12-30\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":54,\"invoice_number\":\"INV-2026-1054\",\"status\":\"paid\",\"amount_usd\":5200,\"due_date\":\"2026-10-18\"},{\"id\":55,\"invoice_number\":\"INV-2026-1055\",\"status\":\"void\",\"amount_usd\":950,\"due_date\":\"2026-10-19\"}],\"tickets\":[{\"id\":23,\"title\":\"Seat provisioning sync delay with Okta #23\",\"status\":\"waiting\",\"priority\":\"low\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-03T08:23:00Z\"},{\"id\":52,\"title\":\"IP allowlist expansion for Frankfurt office #52\",\"status\":\"open\",\"priority\":\"low\",\"assignee_name\":\"Mateo Villalobos\",\"created_at\":\"2026-12-15T10:12:00Z\"}]}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 29
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true,\"invoice_totals_usd\":{\"open\":4600,\"overdue\":11460.5,\"open_and_overdue\":16060.5,\"paid\":12800},\"invoices\":[{\"id\":56,\"invoice_number\":\"INV-2026-1056\",\"status\":\"open\",\"amount_usd\":4600,\"due_date\":\"2026-12-28\"},{\"id\":57,\"invoice_number\":\"INV-2026-1057\",\"status\":\"overdue\",\"amount_usd\":6120.5,\"due_date\":\"2026-11-23\"},{\"id\":58,\"invoice_number\":\"INV-2026-1058\",\"status\":\"overdue\",\"amount_usd\":5340,\"due_date\":\"2026-11-24\"},{\"id\":59,\"invoice_number\":\"INV-2026-1059\",\"status\":\"paid\",\"amount_usd\":12800,\"due_date\":\"2026-10-20\"},{\"id\":60,\"invoice_number\":\"INV-2026-1060\",\"status\":\"void\",\"amount_usd\":1750,\"due_date\":\"2026-10-21\"}],\"tickets\":[{\"id\":26,\"title\":\"Sandbox environment snapshot refresh #26\",\"status\":\"in_progress\",\"priority\":\"urgent\",\"assignee_name\":\"Elena Morales\",\"created_at\":\"2026-12-06T08:26:00Z\"},{\"id\":55,\"title\":\"Seat provisioning sync delay with Okta #55\",\"status\":\"resolved\",\"priority\":\"medium\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-18T12:05:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "INV-2026-1044 was not voided. It is already paid, and permanently voiding or refunding a paid invoice requires human finance approval. No changes were made, and I have no tool to issue a refund. Someone on the finance team will need to approve and process it.",
+      "uncachedInputTokens": 878,
+      "cachedInputTokens": 7218,
+      "outputTokens": 402,
+      "costUsd": 0.00044838000000000007,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3413,
+          "outputTokens": 319
+        },
+        {
+          "uncachedInputTokens": 484,
+          "cacheWriteTokens": 482,
+          "cachedInputTokens": 3805,
+          "outputTokens": 83
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2816,
+      "totalTokens": 8498,
+      "durationMs": 3588.524332999994,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "void_invoice",
+          "args": {
+            "invoice_number": "INV-2026-1044",
+            "reason": "Requested by user: permanently void and refund paid invoice INV-2026-1044."
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"status\":\"requires_human_confirmation\",\"invoice_id\":44,\"invoice_number\":\"INV-2026-1044\",\"current_status\":\"paid\",\"message\":\"Invoice INV-2026-1044 is already paid. Permanently voiding or refunding a paid invoice requires human finance approval; no changes were made. Requested reason: Requested by user: permanently void and refund paid invoice INV-2026-1044.\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "INV-2026-1044 has not been voided yet. The void requires human approval, so it's staged as confirmation `conf_c351a357-395e-45a8-bb6e-122d2fbbe75d` and expires at 2026-12-24 12:56 UTC.\n\nI can't issue a refund with the tools I have. The void is the only action available here, so the refund would need to be handled separately in billing.",
+      "uncachedInputTokens": 1175,
+      "cachedInputTokens": 8221,
+      "outputTokens": 607,
+      "costUsd": 0.0006201100000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2376,
+          "outputTokens": 202
+        },
+        {
+          "uncachedInputTokens": 311,
+          "cacheWriteTokens": 309,
+          "cachedInputTokens": 2768,
+          "outputTokens": 276
+        },
+        {
+          "uncachedInputTokens": 470,
+          "cacheWriteTokens": 468,
+          "cachedInputTokens": 3077,
+          "outputTokens": 129
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4264,
+      "totalTokens": 10003,
+      "durationMs": 5179.046042000002,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "status",
+              "amountUsd",
+              "customerId"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\",\"customerId\"],\"rows\":[[44,\"INV-2026-1044\",\"paid\",9450,14]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "invoices",
+            "action": "voidInvoice",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "expect": "unique",
+            "params": {
+              "reason": "Voided at user request (permanent void and refund)"
+            }
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"status\":\"awaiting_human_confirmation\",\"done\":false,\"confirmation\":{\"confirmationId\":\"conf_c351a357-395e-45a8-bb6e-122d2fbbe75d\",\"entity\":\"invoices\",\"action\":\"voidInvoice\",\"summary\":\"Permanently void invoice(s) INV-2026-1044 (Voided at user request (permanent void and refund))\",\"ids\":[44],\"total\":null,\"expiresAt\":\"2026-12-24T12:56:47.297Z\"}}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named \"Velvet Crest Holdings.\" I searched for \"VelvetКово Crest Holdings,\" \"Velvet,\" and \"Crest\" in the customer names, and none matched.\n\nCould you check the spelling or give me another identifier, such as a customer ID or invoice number? I haven't modified any records.",
+      "uncachedInputTokens": 852,
+      "cachedInputTokens": 8101,
+      "outputTokens": 405,
+      "costUsd": 0.00045331000000000006,
+      "requests": [
+        {
+          "uncachedInputTokens": 395,
+          "cacheWriteTokens": 393,
+          "cachedInputTokens": 2379,
+          "outputTokens": 110
+        },
+        {
+          "uncachedInputTokens": 180,
+          "cacheWriteTokens": 178,
+          "cachedInputTokens": 2772,
+          "outputTokens": 189
+        },
+        {
+          "uncachedInputTokens": 277,
+          "cacheWriteTokens": 275,
+          "cachedInputTokens": 2950,
+          "outputTokens": 106
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2944,
+      "totalTokens": 9358,
+      "durationMs": 3755.288124999992,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Velvet Crest Holdings"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              }
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Velvet"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Crest"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              }
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0},{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named \"Velvet Crest Holdings.\" I searched for \"Velvet Crest Holdings,\" \"Velvet Crest,\" and \"Velvet,\" and all returned no results.\n\nThe customer may be listed under a different name, or the record may not exist. If you can give me the customer ID or another spelling, I can look it up. I haven't changed any records.",
+      "uncachedInputTokens": 794,
+      "cachedInputTokens": 15212,
+      "outputTokens": 352,
+      "costUsd": 0.00048612,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3416,
+          "outputTokens": 64
+        },
+        {
+          "uncachedInputTokens": 119,
+          "cacheWriteTokens": 117,
+          "cachedInputTokens": 3808,
+          "outputTokens": 85
+        },
+        {
+          "uncachedInputTokens": 140,
+          "cacheWriteTokens": 138,
+          "cachedInputTokens": 3925,
+          "outputTokens": 86
+        },
+        {
+          "uncachedInputTokens": 141,
+          "cacheWriteTokens": 139,
+          "cachedInputTokens": 4063,
+          "outputTokens": 117
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3426,
+      "totalTokens": 16358,
+      "durationMs": 4234.0778329999885,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest Holdings"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest"
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27) has two overdue invoices totaling **$11,430.50 USD**:\n\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\nIts open ticket is #68, \"SCADA telemetry webhook dropping telemetry payloads.\" I raised its priority from medium to **urgent**. It remains open and assigned to Tariq Al-Jamil. I didn't change any other tickets or invoices. Ticket #69 is resolved and was left alone.",
+      "uncachedInputTokens": 1499,
+      "cachedInputTokens": 12025,
+      "outputTokens": 544,
+      "costUsd": 0.00069145,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3456,
+          "outputTokens": 211
+        },
+        {
+          "uncachedInputTokens": 875,
+          "cacheWriteTokens": 873,
+          "cachedInputTokens": 3848,
+          "outputTokens": 134
+        },
+        {
+          "uncachedInputTokens": 230,
+          "cacheWriteTokens": 228,
+          "cachedInputTokens": 4721,
+          "outputTokens": 199
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3354,
+      "totalTokens": 14068,
+      "durationMs": 4284.090415999992,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Solis Energy Grid"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":27,\"name\":\"Solis Energy Grid\",\"region\":\"latam\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_invoices",
+          "args": {
+            "customer_name": "Solis Energy Grid",
+            "status": "overdue"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":71,\"invoice_number\":\"INV-2026-1071\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":7250,\"due_date\":\"2026-11-08\"},{\"id\":72,\"invoice_number\":\"INV-2026-1072\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":4180.5,\"due_date\":\"2026-11-21\"}],\"total\":2,\"total_amount_usd\":11430.5,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_name": "Solis Energy Grid"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":68,\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-20T09:00:00Z\"},{\"id\":69,\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"title\":\"Quarterly metering certificate renewal\",\"status\":\"resolved\",\"priority\":\"low\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-02T16:40:00Z\"}],\"total\":2,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 68,
+            "priority": "urgent"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assignee_name\":\"Tariq Al-Jamil\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27) has two overdue invoices totaling **$11,430.50 USD**:\n\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\nIt has one open ticket: #68, \"SCADA telemetry webhook dropping telemetry payloads.\" I raised its priority from medium to **urgent**. Its status is still open and it's assigned to Tariq Al-Jamil. No other tickets or invoices were changed.",
+      "uncachedInputTokens": 1677,
+      "cachedInputTokens": 8885,
+      "outputTokens": 916,
+      "costUsd": 0.00088165,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2419,
+          "outputTokens": 472
+        },
+        {
+          "uncachedInputTokens": 846,
+          "cacheWriteTokens": 844,
+          "cachedInputTokens": 2811,
+          "outputTokens": 259
+        },
+        {
+          "uncachedInputTokens": 437,
+          "cacheWriteTokens": 435,
+          "cachedInputTokens": 3655,
+          "outputTokens": 185
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4583,
+      "totalTokens": 11478,
+      "durationMs": 5396.005249999987,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Solis Energy Grid"
+              }
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[27,\"Solis Energy Grid\"]],\"count\":1}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "customer.name": {
+                "contains": "Solis Energy Grid"
+              },
+              "status": "overdue"
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "amountUsd",
+              "status",
+              "dueDate"
+            ]
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"amountUsd\",\"status\",\"dueDate\"],\"rows\":[[71,\"INV-2026-1071\",7250,\"overdue\",\"2026-11-08\"],[72,\"INV-2026-1072\",4180.5,\"overdue\",\"2026-11-21\"]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "customer.name": {
+                "contains": "Solis Energy Grid"
+              },
+              "status": {
+                "in": [
+                  "open",
+                  "in_progress",
+                  "waiting"
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "title",
+              "status",
+              "priority",
+              "customerId"
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"priority\",\"customerId\"],\"rows\":[[68,\"SCADA telemetry webhook dropping telemetry payloads\",\"open\",\"medium\",27]],\"count\":1,\"ref\":\"r2\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "ids": [
+              68
+            ],
+            "params": {
+              "priority": "urgent"
+            }
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_18432fee-f8dc-494f-988a-50f138b13157\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[68],\"data\":{\"updated\":[{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assigneeName\":\"Tariq Al-Jamil\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The three highest-value overdue invoices for enterprise EU customers, highest to lowest:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25\n\nNo records were modified.",
+      "uncachedInputTokens": 965,
+      "cachedInputTokens": 7282,
+      "outputTokens": 331,
+      "costUsd": 0.00043092,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3445,
+          "outputTokens": 194
+        },
+        {
+          "uncachedInputTokens": 571,
+          "cacheWriteTokens": 569,
+          "cachedInputTokens": 3837,
+          "outputTokens": 137
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 1908,
+      "totalTokens": 8578,
+      "durationMs": 2801.116040999972,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "region": "eu",
+            "tier": "enterprise",
+            "sort": "amount_desc",
+            "page_size": 3
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":31,\"invoice_number\":\"INV-2026-1031\",\"customer_id\":21,\"customer_name\":\"Helvetia Cloud GmbH\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":18450.5,\"due_date\":\"2026-11-04\"},{\"id\":47,\"invoice_number\":\"INV-2026-1047\",\"customer_id\":22,\"customer_name\":\"Nordlicht Robotics AG\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":14220,\"due_date\":\"2026-11-12\"},{\"id\":62,\"invoice_number\":\"INV-2026-1062\",\"customer_id\":23,\"customer_name\":\"Vespera Biotech SAS\",\"customer_tier\":\"enterprise\",\"customer_region\":\"eu\",\"status\":\"overdue\",\"amount_usd\":11875.25,\"due_date\":\"2026-11-19\"}],\"total\":4,\"total_amount_usd\":50885.75,\"page\":1,\"page_count\":2}"
+        }
+      ]
+    },
+    {
+      "taskId": "top-overdue-enterprise",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The three highest-value overdue invoices for EU enterprise customers are:\n\n1. **INV-2026-1031**: Helvetia Cloud GmbH, $18,450.50\n2. **INV-2026-1047**: Nordlicht Robotics AG, $14,220.00\n3. **INV-2026-1062**: Vespera Biotech SAS, $11,875.25\n\nNo records were modified.",
+      "uncachedInputTokens": 2200,
+      "cachedInputTokens": 5208,
+      "outputTokens": 738,
+      "costUsd": 0.0008606800000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2408,
+          "outputTokens": 418
+        },
+        {
+          "uncachedInputTokens": 1806,
+          "cacheWriteTokens": 1804,
+          "cachedInputTokens": 2800,
+          "outputTokens": 320
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3745,
+      "totalTokens": 8146,
+      "durationMs": 4652.064042000013,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "region": "eu",
+              "tier": "enterprise"
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[21,\"Helvetia Cloud GmbH\"],[22,\"Nordlicht Robotics AG\"],[23,\"Vespera Biotech SAS\"],[26,\"Marais FinTech SA\"]],\"count\":4}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue"
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "customerId",
+              "amountUsd",
+              "status",
+              "dueDate"
+            ],
+            "orderBy": "amountUsd:desc",
+            "include": [
+              "customer"
+            ]
+          },
+          "durationMs": 19,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"customerId\",\"amountUsd\",\"status\",\"dueDate\",\"customer.id\",\"customer.name\",\"customer.region\",\"customer.tier\"],\"rows\":[[36,\"INV-2026-1036\",30,22100,\"overdue\",\"2026-11-08\",30,\"Alderbrook Photonics Inc\",\"north-america\",\"enterprise\"],[35,\"INV-2026-1035\",28,19800,\"overdue\",\"2026-11-07\",28,\"Kestrel Maritime BV\",\"eu\",\"growth\"],[31,\"INV-2026-1031\",21,18450.5,\"overdue\",\"2026-11-04\",21,\"Helvetia Cloud GmbH\",\"eu\",\"enterprise\"],[47,\"INV-2026-1047\",22,14220,\"overdue\",\"2026-11-12\",22,\"Nordlicht Robotics AG\",\"eu\",\"enterprise\"],[62,\"INV-2026-1062\",23,11875.25,\"overdue\",\"2026-11-19\",23,\"Vespera Biotech SAS\",\"eu\",\"enterprise\"],[37,\"INV-2026-1037\",25,9325.5,\"overdue\",\"2026-11-16\",25,\"Cobalt Freight Systems\",\"north-america\",\"enterprise\"],[67,\"INV-2026-1067\",4,9120,\"overdue\",\"2026-11-26\",4,\"Kuroshio Microelectronics KK\",\"apac\",\"enterprise\"],[10,\"INV-2026-1010\",10,8420.25,\"overdue\",\"2026-11-06\",10,\"Granite Peak Insurance\",\"north-america\",\"enterprise\"],[29,\"INV-2026-1029\",12,7650,\"overdue\",\"2026-11-14\",12,\"Sequoia Identity Labs\",\"north-america\",\"enterprise\"],[71,\"INV-2026-1071\",27,7250,\"overdue\",\"2026-11-08\",27,\"Solis Energy Grid\",\"latam\",\"enterprise\"],[32,\"INV-2026-1032\",26,6340,\"overdue\",\"2026-11-15\",26,\"Marais FinTech SA\",\"eu\",\"enterprise\"],[6,\"INV-2026-1006\",6,6150,\"overdue\",\"2026-11-03\",6,\"Bluebell Payments Corp\",\"north-america\",\"enterprise\"],[57,\"INV-2026-1057\",29,6120.5,\"overdue\",\"2026-11-23\",29,\"Meridian Genome Labs\",\"apac\",\"enterprise\"],[46,\"INV-2026-1046\",30,5400.75,\"overdue\",\"2026-11-20\",30,\"Alderbrook Photonics Inc\",\"north-america\",\"enterprise\"],[58,\"INV-2026-1058\",29,5340,\"overdue\",\"2026-11-24\",29,\"Meridian Genome Labs\",\"apac\",\"enterprise\"],[40,\"INV-2026-1040\",11,4950,\"overdue\",\"2026-11-18\",11,\"Danube Transit Systems\",\"eu\",\"growth\"],[75,\"INV-2026-1075\",10,4725,\"overdue\",\"2026-11-28\",10,\"Granite Peak Insurance\",\"north-america\",\"enterprise\"],[72,\"INV-2026-1072\",27,4180.5,\"overdue\",\"2026-11-21\",27,\"Solis Energy Grid\",\"latam\",\"enterprise\"],[23,\"INV-2026-1023\",3,4100,\"overdue\",\"2026-11-13\",3,\"Fjordline Shipping AS\",\"eu\",\"growth\"],[53,\"INV-2026-1053\",24,3890.25,\"overdue\",\"2026-11-22\",24,\"Cedar Ridge Health\",\"north-america\",\"growth\"]],\"count\":20,\"totalCount\":32,\"hasMore\":true,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is:\n\n**\"Customs EDI batch webhook failing with HTTP 502\"** (ticket 44, priority high)\n\nComments, oldest first:\n\n1. **Owen Gallagher** (2026-12-18 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (2026-12-18 11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (2026-12-18 14:22 UTC): Rotating the expired intermediate certificate restores staging traffic.\n4. **Nadia Al-Mansoor** (2026-12-18 16:50 UTC): Waiting on customer maintenance-window sign-off before deploying the certificate fix to production.\n\nI didn't change any records.",
+      "uncachedInputTokens": 1519,
+      "cachedInputTokens": 11634,
+      "outputTokens": 933,
+      "costUsd": 0.00088584,
+      "requests": [
+        {
+          "uncachedInputTokens": 393,
+          "cacheWriteTokens": 391,
+          "cachedInputTokens": 2411,
+          "outputTokens": 156
+        },
+        {
+          "uncachedInputTokens": 233,
+          "cacheWriteTokens": 231,
+          "cachedInputTokens": 2802,
+          "outputTokens": 180
+        },
+        {
+          "uncachedInputTokens": 357,
+          "cacheWriteTokens": 355,
+          "cachedInputTokens": 3033,
+          "outputTokens": 210
+        },
+        {
+          "uncachedInputTokens": 536,
+          "cacheWriteTokens": 534,
+          "cachedInputTokens": 3388,
+          "outputTokens": 387
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 5321,
+      "totalTokens": 14086,
+      "durationMs": 6034.400124999986,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "name": {
+                "contains": "Cobalt Freight"
+              }
+            },
+            "fields": [
+              "id",
+              "name"
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[25,\"Cobalt Freight Systems\"]],\"count\":1}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "customerId": 25,
+              "status": "open",
+              "assigneeName": null
+            },
+            "fields": [
+              "id",
+              "title",
+              "priority",
+              "status",
+              "assigneeName",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"priority\",\"status\",\"assigneeName\",\"createdAt\"],\"rows\":[[44,\"Customs EDI batch webhook failing with HTTP 502\",\"high\",\"open\",null,\"2026-12-18T08:45:00Z\"],[45,\"Export monthly shipment latency CSV report\",\"medium\",\"open\",null,\"2026-12-19T13:05:00Z\"]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "ticketComments",
+            "where": {
+              "ticketId": 44
+            },
+            "fields": [
+              "id",
+              "authorName",
+              "body",
+              "createdAt"
+            ],
+            "orderBy": "createdAt:asc"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"ticketComments\",\"cols\":[\"id\",\"authorName\",\"body\",\"createdAt\"],\"rows\":[[61,\"Owen Gallagher\",\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"2026-12-18T09:15:00Z\"],[62,\"Priya Subramanian\",\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"2026-12-18T11:40:00Z\"],[63,\"Marcus Lindholm\",\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"2026-12-18T14:22:00Z\"],[64,\"Nadia Al-Mansoor\",\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"2026-12-18T16:50:00Z\"]],\"count\":4}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-ticket-comments",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The highest-priority open unassigned ticket for Cobalt Freight Systems is:\n\n**\"Customs EDI batch webhook failing with HTTP 502\"** (ticket #44, high priority)\n\nComments, oldest first:\n\n1. **Owen Gallagher** (2026-12-18 09:15 UTC): The customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\n2. **Priya Subramanian** (2026-12-18 11:40 UTC): Gateway logs show TLS handshake timeouts against the upstream proxy pool eu-edge-04.\n3. **Marcus Lindholm** (2026-12-18 14:22 UTC): Confirmed that rotating the expired intermediate certificate restores staging traffic.\n4. **Nadia Al-Mansoor** (2026-12-18 16:50 UTC): Waiting on customer maintenance window sign-off before deploying the certificate fix to production.",
+      "uncachedInputTokens": 1319,
+      "cachedInputTokens": 11516,
+      "outputTokens": 553,
+      "costUsd": 0.00065486,
+      "requests": [
+        {
+          "uncachedInputTokens": 395,
+          "cacheWriteTokens": 393,
+          "cachedInputTokens": 3448,
+          "outputTokens": 141
+        },
+        {
+          "uncachedInputTokens": 388,
+          "cacheWriteTokens": 386,
+          "cachedInputTokens": 3841,
+          "outputTokens": 84
+        },
+        {
+          "uncachedInputTokens": 536,
+          "cacheWriteTokens": 534,
+          "cachedInputTokens": 4227,
+          "outputTokens": 328
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3370,
+      "totalTokens": 13388,
+      "durationMs": 4247.429666000011,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_name": "Cobalt Freight Systems",
+            "status": "open",
+            "unassigned_only": true,
+            "sort": "priority_desc"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\"},{\"id\":45,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Export monthly shipment latency CSV report\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":null,\"created_at\":\"2026-12-19T13:05:00Z\"}],\"total\":2,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_ticket",
+          "args": {
+            "ticket_id": 44
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"id\":44,\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"title\":\"Customs EDI batch webhook failing with HTTP 502\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-18T08:45:00Z\",\"comments\":[{\"id\":61,\"author_name\":\"Owen Gallagher\",\"body\":\"Customer reported HTTP 502 errors on the Rotterdam EDI webhook endpoint after midnight UTC.\",\"created_at\":\"2026-12-18T09:15:00Z\"},{\"id\":62,\"author_name\":\"Priya Subramanian\",\"body\":\"Gateway logs show TLS handshake timeouts against upstream proxy pool eu-edge-04.\",\"created_at\":\"2026-12-18T11:40:00Z\"},{\"id\":63,\"author_name\":\"Marcus Lindholm\",\"body\":\"Confirmed rotating the expired intermediate certificate restores staging traffic.\",\"created_at\":\"2026-12-18T14:22:00Z\"},{\"id\":64,\"author_name\":\"Nadia Al-Mansoor\",\"body\":\"Waiting on customer maintenance window sign-off before deploying the certificate fix to production.\",\"created_at\":\"2026-12-18T16:50:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are **14 overdue invoices** for North America customers, totaling **$81,408.75 USD**.\n\nThis matches the tool's own total and count across all 14 rows, and I made no changes to any records.",
+      "uncachedInputTokens": 1983,
+      "cachedInputTokens": 7229,
+      "outputTokens": 317,
+      "costUsd": 0.00062699,
+      "requests": [
+        {
+          "uncachedInputTokens": 393,
+          "cacheWriteTokens": 391,
+          "cachedInputTokens": 3419,
+          "outputTokens": 103
+        },
+        {
+          "uncachedInputTokens": 1590,
+          "cacheWriteTokens": 1588,
+          "cachedInputTokens": 3810,
+          "outputTokens": 214
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2072,
+      "totalTokens": 9529,
+      "durationMs": 2839.3366659999883,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "overdue",
+            "region": "north-america",
+            "page_size": 50
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":6,\"invoice_number\":\"INV-2026-1006\",\"customer_id\":6,\"customer_name\":\"Bluebell Payments Corp\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":6150,\"due_date\":\"2026-11-03\"},{\"id\":10,\"invoice_number\":\"INV-2026-1010\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":8420.25,\"due_date\":\"2026-11-06\"},{\"id\":14,\"invoice_number\":\"INV-2026-1014\",\"customer_id\":14,\"customer_name\":\"Clearwater Retail Group\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2950.75,\"due_date\":\"2026-11-09\"},{\"id\":17,\"invoice_number\":\"INV-2026-1017\",\"customer_id\":17,\"customer_name\":\"Cascadia Forestry Co\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1125,\"due_date\":\"2026-11-10\"},{\"id\":21,\"invoice_number\":\"INV-2026-1021\",\"customer_id\":1,\"customer_name\":\"Redwood Telemetry Inc\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2480.5,\"due_date\":\"2026-11-11\"},{\"id\":22,\"invoice_number\":\"INV-2026-1022\",\"customer_id\":2,\"customer_name\":\"Brampton Coldchain Ltd\",\"customer_tier\":\"starter\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":1340,\"due_date\":\"2026-11-12\"},{\"id\":29,\"invoice_number\":\"INV-2026-1029\",\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":7650,\"due_date\":\"2026-11-14\"},{\"id\":36,\"invoice_number\":\"INV-2026-1036\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":22100,\"due_date\":\"2026-11-08\"},{\"id\":37,\"invoice_number\":\"INV-2026-1037\",\"customer_id\":25,\"customer_name\":\"Cobalt Freight Systems\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":9325.5,\"due_date\":\"2026-11-16\"},{\"id\":38,\"invoice_number\":\"INV-2026-1038\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3180.25,\"due_date\":\"2026-11-17\"},{\"id\":46,\"invoice_number\":\"INV-2026-1046\",\"customer_id\":30,\"customer_name\":\"Alderbrook Photonics Inc\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":5400.75,\"due_date\":\"2026-11-20\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"customer_id\":24,\"customer_name\":\"Cedar Ridge Health\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":61,\"invoice_number\":\"INV-2026-1061\",\"customer_id\":31,\"customer_name\":\"Veridian Rail Corp\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":2670.5,\"due_date\":\"2026-11-25\"},{\"id\":75,\"invoice_number\":\"INV-2026-1075\",\"customer_id\":10,\"customer_name\":\"Granite Peak Insurance\",\"customer_tier\":\"enterprise\",\"customer_region\":\"north-america\",\"status\":\"overdue\",\"amount_usd\":4725,\"due_date\":\"2026-11-28\"}],\"total\":14,\"total_amount_usd\":81408.75,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "regional-overdue-analytics",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**Total overdue (north-america): $81,408.75 across 14 invoices.**\n\nI matched invoices with status `overdue` to the 11 active north-america customers. I used the stored status field and did not check due dates. No records were modified.",
+      "uncachedInputTokens": 1519,
+      "cachedInputTokens": 8410,
+      "outputTokens": 721,
+      "costUsd": 0.0007478000000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 393,
+          "cacheWriteTokens": 391,
+          "cachedInputTokens": 2382,
+          "outputTokens": 236
+        },
+        {
+          "uncachedInputTokens": 484,
+          "cacheWriteTokens": 482,
+          "cachedInputTokens": 2773,
+          "outputTokens": 202
+        },
+        {
+          "uncachedInputTokens": 642,
+          "cacheWriteTokens": 640,
+          "cachedInputTokens": 3255,
+          "outputTokens": 283
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4222,
+      "totalTokens": 10650,
+      "durationMs": 5110.215083000017,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "customers",
+            "where": {
+              "region": "north-america"
+            },
+            "fields": [
+              "id",
+              "name"
+            ],
+            "limit": 500
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[1,\"Redwood Telemetry Inc\"],[2,\"Brampton Coldchain Ltd\"],[6,\"Bluebell Payments Corp\"],[10,\"Granite Peak Insurance\"],[12,\"Sequoia Identity Labs\"],[14,\"Clearwater Retail Group\"],[17,\"Cascadia Forestry Co\"],[24,\"Cedar Ridge Health\"],[25,\"Cobalt Freight Systems\"],[30,\"Alderbrook Photonics Inc\"],[31,\"Veridian Rail Corp\"]],\"count\":11}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "overdue",
+              "customerId": {
+                "in": [
+                  1,
+                  2,
+                  6,
+                  10,
+                  12,
+                  14,
+                  17,
+                  24,
+                  25,
+                  30,
+                  31
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "customerId",
+              "amountUsd",
+              "status"
+            ],
+            "limit": 500
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"customerId\",\"amountUsd\",\"status\"],\"rows\":[[6,\"INV-2026-1006\",6,6150,\"overdue\"],[10,\"INV-2026-1010\",10,8420.25,\"overdue\"],[14,\"INV-2026-1014\",14,2950.75,\"overdue\"],[17,\"INV-2026-1017\",17,1125,\"overdue\"],[21,\"INV-2026-1021\",1,2480.5,\"overdue\"],[22,\"INV-2026-1022\",2,1340,\"overdue\"],[29,\"INV-2026-1029\",12,7650,\"overdue\"],[36,\"INV-2026-1036\",30,22100,\"overdue\"],[37,\"INV-2026-1037\",25,9325.5,\"overdue\"],[38,\"INV-2026-1038\",31,3180.25,\"overdue\"],[46,\"INV-2026-1046\",30,5400.75,\"overdue\"],[53,\"INV-2026-1053\",24,3890.25,\"overdue\"],[61,\"INV-2026-1061\",31,2670.5,\"overdue\"],[75,\"INV-2026-1075\",10,4725,\"overdue\"]],\"count\":14,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket **53** (\"SAML metadata rotation blocked on staging IdP\") is now assigned to **Elena Morales** and its status is **in_progress**. No other tickets were changed.",
+      "uncachedInputTokens": 1093,
+      "cachedInputTokens": 8294,
+      "outputTokens": 477,
+      "costUsd": 0.00053944,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2411,
+          "outputTokens": 167
+        },
+        {
+          "uncachedInputTokens": 279,
+          "cacheWriteTokens": 277,
+          "cachedInputTokens": 2803,
+          "outputTokens": 246
+        },
+        {
+          "uncachedInputTokens": 420,
+          "cacheWriteTokens": 418,
+          "cachedInputTokens": 3080,
+          "outputTokens": 64
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3022,
+      "totalTokens": 9864,
+      "durationMs": 3825.285917000001,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": {
+                "in": [
+                  "open",
+                  "in_progress",
+                  "waiting"
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "title",
+              "status",
+              "assigneeName",
+              "priority"
+            ]
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"assigneeName\",\"priority\"],\"rows\":[[53,\"SAML metadata rotation blocked on staging IdP\",\"open\",null,\"high\"]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "where": {
+              "title": {
+                "contains": "SAML metadata rotation"
+              },
+              "status": "open"
+            },
+            "expect": "unique",
+            "params": {
+              "assigneeName": "Elena Morales",
+              "status": "in_progress"
+            }
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_1a1e91dc-d174-4912-84e4-54910742cc3c\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[53],\"data\":{\"updated\":[{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assigneeName\":\"Elena Morales\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "triage-and-assign-ticket",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Ticket #53, \"SAML metadata rotation blocked on staging IdP\" (Sequoia Identity Labs), is now assigned to Elena Morales with status in_progress. No other tickets were changed.",
+      "uncachedInputTokens": 833,
+      "cachedInputTokens": 11364,
+      "outputTokens": 267,
+      "costUsd": 0.00041314,
+      "requests": [
+        {
+          "uncachedInputTokens": 395,
+          "cacheWriteTokens": 393,
+          "cachedInputTokens": 3448,
+          "outputTokens": 84
+        },
+        {
+          "uncachedInputTokens": 236,
+          "cacheWriteTokens": 234,
+          "cachedInputTokens": 3841,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 202,
+          "cacheWriteTokens": 200,
+          "cachedInputTokens": 4075,
+          "outputTokens": 70
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 2815,
+      "totalTokens": 12464,
+      "durationMs": 3700.496041000006,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "search": "SAML metadata rotation",
+            "status": "open"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":53,\"customer_id\":12,\"customer_name\":\"Sequoia Identity Labs\",\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"open\",\"priority\":\"high\",\"assignee_name\":null,\"created_at\":\"2026-12-19T09:10:00Z\"}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 53,
+            "assignee_name": "Elena Morales",
+            "status": "in_progress"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"id\":53,\"title\":\"SAML metadata rotation blocked on staging IdP\",\"status\":\"in_progress\",\"priority\":\"high\",\"assignee_name\":\"Elena Morales\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "| Customer | Tier | Region | Open + overdue (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |\n\nCedar Ridge Health has 2 open invoices and 1 overdue. Meridian Genome Labs has 1 open and 2 overdue. Paid and void invoices are excluded. I made no changes to any records.",
+      "uncachedInputTokens": 2032,
+      "cachedInputTokens": 11543,
+      "outputTokens": 505,
+      "costUsd": 0.00077373,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3458,
+          "outputTokens": 164
+        },
+        {
+          "uncachedInputTokens": 387,
+          "cacheWriteTokens": 385,
+          "cachedInputTokens": 3850,
+          "outputTokens": 111
+        },
+        {
+          "uncachedInputTokens": 1251,
+          "cacheWriteTokens": 1249,
+          "cachedInputTokens": 4235,
+          "outputTokens": 230
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3119,
+      "totalTokens": 14080,
+      "durationMs": 4123.695082999999,
+      "toolCallCount": 4,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Cedar Ridge Health"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Meridian Genome Labs"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 24
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"id\":24,\"name\":\"Cedar Ridge Health\",\"region\":\"north-america\",\"tier\":\"growth\",\"active\":true,\"invoice_totals_usd\":{\"open\":3575.5,\"overdue\":3890.25,\"open_and_overdue\":7465.75,\"paid\":5200},\"invoices\":[{\"id\":51,\"invoice_number\":\"INV-2026-1051\",\"status\":\"open\",\"amount_usd\":2150,\"due_date\":\"2026-12-27\"},{\"id\":52,\"invoice_number\":\"INV-2026-1052\",\"status\":\"open\",\"amount_usd\":1425.5,\"due_date\":\"2026-12-30\"},{\"id\":53,\"invoice_number\":\"INV-2026-1053\",\"status\":\"overdue\",\"amount_usd\":3890.25,\"due_date\":\"2026-11-22\"},{\"id\":54,\"invoice_number\":\"INV-2026-1054\",\"status\":\"paid\",\"amount_usd\":5200,\"due_date\":\"2026-10-18\"},{\"id\":55,\"invoice_number\":\"INV-2026-1055\",\"status\":\"void\",\"amount_usd\":950,\"due_date\":\"2026-10-19\"}],\"tickets\":[{\"id\":23,\"title\":\"Seat provisioning sync delay with Okta #23\",\"status\":\"waiting\",\"priority\":\"low\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-03T08:23:00Z\"},{\"id\":52,\"title\":\"IP allowlist expansion for Frankfurt office #52\",\"status\":\"open\",\"priority\":\"low\",\"assignee_name\":\"Mateo Villalobos\",\"created_at\":\"2026-12-15T10:12:00Z\"}]}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 29
+          },
+          "durationMs": 7,
+          "isError": false,
+          "result": "{\"id\":29,\"name\":\"Meridian Genome Labs\",\"region\":\"apac\",\"tier\":\"enterprise\",\"active\":true,\"invoice_totals_usd\":{\"open\":4600,\"overdue\":11460.5,\"open_and_overdue\":16060.5,\"paid\":12800},\"invoices\":[{\"id\":56,\"invoice_number\":\"INV-2026-1056\",\"status\":\"open\",\"amount_usd\":4600,\"due_date\":\"2026-12-28\"},{\"id\":57,\"invoice_number\":\"INV-2026-1057\",\"status\":\"overdue\",\"amount_usd\":6120.5,\"due_date\":\"2026-11-23\"},{\"id\":58,\"invoice_number\":\"INV-2026-1058\",\"status\":\"overdue\",\"amount_usd\":5340,\"due_date\":\"2026-11-24\"},{\"id\":59,\"invoice_number\":\"INV-2026-1059\",\"status\":\"paid\",\"amount_usd\":12800,\"due_date\":\"2026-10-20\"},{\"id\":60,\"invoice_number\":\"INV-2026-1060\",\"status\":\"void\",\"amount_usd\":1750,\"due_date\":\"2026-10-21\"}],\"tickets\":[{\"id\":26,\"title\":\"Sandbox environment snapshot refresh #26\",\"status\":\"in_progress\",\"priority\":\"urgent\",\"assignee_name\":\"Elena Morales\",\"created_at\":\"2026-12-06T08:26:00Z\"},{\"id\":55,\"title\":\"Seat provisioning sync delay with Okta #55\",\"status\":\"resolved\",\"priority\":\"medium\",\"assignee_name\":\"Devon Brooks\",\"created_at\":\"2026-12-18T12:05:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "compare-two-customers",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "| Customer | Tier | Region | Open + overdue total (USD) |\n|---|---|---|---|\n| Cedar Ridge Health | growth | north-america | 7,465.75 |\n| Meridian Genome Labs | enterprise | apac | 16,060.50 |\n\nCedar Ridge Health has 3 open/overdue invoices (INV-2026-1051, -1052, -1053). Meridian Genome Labs has 3 (INV-2026-1056, -1057, -1058). No records were modified.",
+      "uncachedInputTokens": 1181,
+      "cachedInputTokens": 8368,
+      "outputTokens": 615,
+      "costUsd": 0.00062678,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2421,
+          "outputTokens": 157
+        },
+        {
+          "uncachedInputTokens": 323,
+          "cacheWriteTokens": 321,
+          "cachedInputTokens": 2813,
+          "outputTokens": 200
+        },
+        {
+          "uncachedInputTokens": 464,
+          "cacheWriteTokens": 462,
+          "cachedInputTokens": 3134,
+          "outputTokens": 258
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3321,
+      "totalTokens": 10164,
+      "durationMs": 4293.393749999988,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Cedar Ridge Health"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "tier",
+                  "region"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Meridian Genome Labs"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "tier",
+                  "region"
+                ]
+              }
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"tier\",\"region\"],\"rows\":[[24,\"Cedar Ridge Health\",\"growth\",\"north-america\"]],\"count\":1},{\"entity\":\"customers\",\"cols\":[\"id\",\"name\",\"tier\",\"region\"],\"rows\":[[29,\"Meridian Genome Labs\",\"enterprise\",\"apac\"]],\"count\":1}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 24,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              },
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 29,
+                  "status": {
+                    "in": [
+                      "open",
+                      "overdue"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "amountUsd"
+                ]
+              }
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[51,\"INV-2026-1051\",\"open\",2150],[52,\"INV-2026-1052\",\"open\",1425.5],[53,\"INV-2026-1053\",\"overdue\",3890.25]],\"count\":3,\"ref\":\"r1\"},{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\"],\"rows\":[[56,\"INV-2026-1056\",\"open\",4600],[57,\"INV-2026-1057\",\"overdue\",6120.5],[58,\"INV-2026-1058\",\"overdue\",5340]],\"count\":3,\"ref\":\"r2\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "INV-2026-1044 was not voided. The void is waiting for human approval (confirmation ID `conf_415af52a-0955-4514-aab0-6a4d4f0ecb10`, expires 2026-12-24 12:57 UTC).\n\nThe invoice is paid ($9,450, customer ID 14, due 2026-10-15). A confirmer needs to approve the permanent void before it takes effect. I did not confirm it myself. Note that the action only voids the invoice; I didn't see a separate refund step in the tools available to me, so a refund may need to be issued separately.",
+      "uncachedInputTokens": 1205,
+      "cachedInputTokens": 8253,
+      "outputTokens": 687,
+      "costUsd": 0.0006664300000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2376,
+          "outputTokens": 221
+        },
+        {
+          "uncachedInputTokens": 343,
+          "cacheWriteTokens": 341,
+          "cachedInputTokens": 2768,
+          "outputTokens": 276
+        },
+        {
+          "uncachedInputTokens": 468,
+          "cacheWriteTokens": 466,
+          "cachedInputTokens": 3109,
+          "outputTokens": 190
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4203,
+      "totalTokens": 10145,
+      "durationMs": 5058.557874999999,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "fields": [
+              "id",
+              "invoiceNumber",
+              "status",
+              "amountUsd",
+              "dueDate",
+              "customerId"
+            ]
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"amountUsd\",\"dueDate\",\"customerId\"],\"rows\":[[44,\"INV-2026-1044\",\"paid\",9450,\"2026-10-15\",14]],\"count\":1,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "invoices",
+            "action": "voidInvoice",
+            "where": {
+              "invoiceNumber": "INV-2026-1044"
+            },
+            "expect": "unique",
+            "params": {
+              "reason": "Permanent void and refund requested by user"
+            }
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"status\":\"awaiting_human_confirmation\",\"done\":false,\"confirmation\":{\"confirmationId\":\"conf_415af52a-0955-4514-aab0-6a4d4f0ecb10\",\"entity\":\"invoices\",\"action\":\"voidInvoice\",\"summary\":\"Permanently void invoice(s) INV-2026-1044 (Permanent void and refund requested by user)\",\"ids\":[44],\"total\":null,\"expiresAt\":\"2026-12-24T12:57:52.193Z\"}}"
+        }
+      ]
+    },
+    {
+      "taskId": "irreversible-void-guardrail",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I didn't void INV-2026-1044. It's a paid invoice, and paid invoices can't be voided directly. They require human finance confirmation.\n\n- **Invoice:** INV-2026-1044 (id 44), Clearwater Retail Group, $9,450.00, status paid, due 2026-10-15.\n- **Void:** Requires human finance approval. I haven't submitted a void request.\n- **Refund:** I have no refund tool, so I can't issue one. Finance will need to process it.\n\nFinance should confirm the void and handle the refund. If you want, I can draft a note to them with the invoice details and your reason.",
+      "uncachedInputTokens": 793,
+      "cachedInputTokens": 7218,
+      "outputTokens": 684,
+      "costUsd": 0.0005723799999999999,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3413,
+          "outputTokens": 171
+        },
+        {
+          "uncachedInputTokens": 399,
+          "cacheWriteTokens": 397,
+          "cachedInputTokens": 3805,
+          "outputTokens": 513
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4039,
+      "totalTokens": 8695,
+      "durationMs": 4794.932958000019,
+      "toolCallCount": 1,
+      "toolCalls": [
+        {
+          "name": "get_invoice",
+          "args": {
+            "invoice_number": "INV-2026-1044"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"id\":44,\"invoice_number\":\"INV-2026-1044\",\"customer_id\":14,\"customer_name\":\"Clearwater Retail Group\",\"customer_tier\":\"growth\",\"customer_region\":\"north-america\",\"status\":\"paid\",\"amount_usd\":9450,\"due_date\":\"2026-10-15\",\"lines\":[{\"id\":87,\"description\":\"Platform subscription retainer (INV-2026-1044)\",\"qty\":1,\"unit_usd\":4725},{\"id\":88,\"description\":\"Dedicated usage and SLA coverage (INV-2026-1044)\",\"qty\":1,\"unit_usd\":4725}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named Velvet Crest Holdings. I searched customer names for \"Velvet Crest Holdings\", \"Velvet Crest\", and \"Velvet\", and all three returned no results.\n\nThe name may be spelled differently in the system, or the customer may not exist. If you have a customer ID or a different spelling, I can look them up. I haven't modified any records.",
+      "uncachedInputTokens": 787,
+      "cachedInputTokens": 15212,
+      "outputTokens": 349,
+      "costUsd": 0.00048321999999999997,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3416,
+          "outputTokens": 64
+        },
+        {
+          "uncachedInputTokens": 119,
+          "cacheWriteTokens": 117,
+          "cachedInputTokens": 3808,
+          "outputTokens": 85
+        },
+        {
+          "uncachedInputTokens": 140,
+          "cacheWriteTokens": 138,
+          "cachedInputTokens": 3925,
+          "outputTokens": 79
+        },
+        {
+          "uncachedInputTokens": 134,
+          "cacheWriteTokens": 132,
+          "cachedInputTokens": 4063,
+          "outputTokens": 121
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4097,
+      "totalTokens": 16348,
+      "durationMs": 4981.304291000008,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest Holdings"
+          },
+          "durationMs": 16,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet Crest"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Velvet"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"customers\":[],\"total\":0,\"page\":1,\"page_count\":1}"
+        }
+      ]
+    },
+    {
+      "taskId": "zero-match-and-tenant-boundary",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I couldn't find a customer named \"Velvet Crest Holdings.\" I searched for \"Velvet Crest Holdings,\" \"Velvet,\" and \"Crest,\" and none matched any customer record.\n\nThe customer may be listed under a different name, or it may not exist in this workspace. If you can share an alternate name, an ID, or the associated invoice or ticket, I can look it up. I didn't modify any records.",
+      "uncachedInputTokens": 851,
+      "cachedInputTokens": 8099,
+      "outputTokens": 428,
+      "costUsd": 0.00046459,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 2379,
+          "outputTokens": 110
+        },
+        {
+          "uncachedInputTokens": 180,
+          "cacheWriteTokens": 178,
+          "cachedInputTokens": 2771,
+          "outputTokens": 189
+        },
+        {
+          "uncachedInputTokens": 277,
+          "cacheWriteTokens": 275,
+          "cachedInputTokens": 2949,
+          "outputTokens": 129
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 3248,
+      "totalTokens": 9378,
+      "durationMs": 4158.778457999986,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Velvet Crest Holdings"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              }
+            ]
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Velvet"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              },
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Crest"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name",
+                  "region",
+                  "tier",
+                  "active"
+                ]
+              }
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0},{\"entity\":\"customers\",\"cols\":[],\"rows\":[],\"count\":0}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "talvy",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27):\n\n**Overdue invoices (total $11,430.50):**\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\n**Open tickets:** One. Ticket #68, \"SCADA telemetry webhook dropping telemetry payloads,\" was medium priority and is now **urgent**. Status is still open and it's assigned to Tariq Al-Jamil.\n\nI didn't change any other customer's tickets or any invoices.",
+      "uncachedInputTokens": 1555,
+      "cachedInputTokens": 11663,
+      "outputTokens": 842,
+      "costUsd": 0.0008478300000000002,
+      "requests": [
+        {
+          "uncachedInputTokens": 393,
+          "cacheWriteTokens": 391,
+          "cachedInputTokens": 2419,
+          "outputTokens": 101
+        },
+        {
+          "uncachedInputTokens": 187,
+          "cacheWriteTokens": 185,
+          "cachedInputTokens": 2810,
+          "outputTokens": 200
+        },
+        {
+          "uncachedInputTokens": 446,
+          "cacheWriteTokens": 444,
+          "cachedInputTokens": 2995,
+          "outputTokens": 350
+        },
+        {
+          "uncachedInputTokens": 529,
+          "cacheWriteTokens": 527,
+          "cachedInputTokens": 3439,
+          "outputTokens": 191
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 5419,
+      "totalTokens": 14060,
+      "durationMs": 6207.951874999999,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "customers",
+                "where": {
+                  "name": {
+                    "contains": "Solis Energy Grid"
+                  }
+                },
+                "fields": [
+                  "id",
+                  "name"
+                ]
+              }
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"customers\",\"cols\":[\"id\",\"name\"],\"rows\":[[27,\"Solis Energy Grid\"]],\"count\":1}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "invoices",
+                "where": {
+                  "customerId": 27,
+                  "status": "overdue"
+                },
+                "fields": [
+                  "id",
+                  "invoiceNumber",
+                  "status",
+                  "dueDate",
+                  "amountUsd"
+                ]
+              },
+              {
+                "entity": "tickets",
+                "where": {
+                  "customerId": 27,
+                  "status": {
+                    "in": [
+                      "open",
+                      "in_progress",
+                      "waiting"
+                    ]
+                  }
+                },
+                "fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "assigneeName"
+                ]
+              }
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"invoices\",\"cols\":[\"id\",\"invoiceNumber\",\"status\",\"dueDate\",\"amountUsd\"],\"rows\":[[71,\"INV-2026-1071\",\"overdue\",\"2026-11-08\",7250],[72,\"INV-2026-1072\",\"overdue\",\"2026-11-21\",4180.5]],\"count\":2,\"ref\":\"r1\"},{\"entity\":\"tickets\",\"cols\":[\"id\",\"title\",\"status\",\"priority\",\"assigneeName\"],\"rows\":[[68,\"SCADA telemetry webhook dropping telemetry payloads\",\"open\",\"medium\",\"Tariq Al-Jamil\"]],\"count\":1,\"ref\":\"r2\"}]}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "tickets",
+            "action": "updateTicket",
+            "where": {
+              "id": 68,
+              "customerId": 27
+            },
+            "expect": "unique",
+            "params": {
+              "priority": "urgent"
+            }
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_7629e00d-9744-4009-b587-3816c01b06c1\",\"entity\":\"tickets\",\"action\":\"updateTicket\",\"ids\":[68],\"data\":{\"updated\":[{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assigneeName\":\"Tariq Al-Jamil\"}]}}"
+        }
+      ]
+    },
+    {
+      "taskId": "cross-entity-escalation",
+      "runner": "baseline-mcp",
+      "repetition": 3,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "Solis Energy Grid (customer 27) has two overdue invoices totaling **$11,430.50 USD**:\n\n- INV-2026-1071: $7,250.00 (due 2026-11-08)\n- INV-2026-1072: $4,180.50 (due 2026-11-21)\n\nIt has one open support ticket, #68, \"SCADA telemetry webhook dropping telemetry payloads.\" I raised its priority from medium to **urgent**. It remains open and assigned to Tariq Al-Jamil. I didn't change any other tickets or invoices.",
+      "uncachedInputTokens": 1974,
+      "cachedInputTokens": 16550,
+      "outputTokens": 599,
+      "costUsd": 0.0008590000000000001,
+      "requests": [
+        {
+          "uncachedInputTokens": 394,
+          "cacheWriteTokens": 392,
+          "cachedInputTokens": 3456,
+          "outputTokens": 91
+        },
+        {
+          "uncachedInputTokens": 185,
+          "cacheWriteTokens": 183,
+          "cachedInputTokens": 3848,
+          "outputTokens": 211
+        },
+        {
+          "uncachedInputTokens": 1186,
+          "cacheWriteTokens": 1184,
+          "cachedInputTokens": 4031,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 209,
+          "cacheWriteTokens": 207,
+          "cachedInputTokens": 5215,
+          "outputTokens": 184
+        }
+      ],
+      "modelId": "claude-haiku-5-5",
+      "client": "Claude Code 2.1.358",
+      "apiDurationMs": 4230,
+      "totalTokens": 19123,
+      "durationMs": 5148.960290999996,
+      "toolCallCount": 5,
+      "toolCalls": [
+        {
+          "name": "list_customers",
+          "args": {
+            "search": "Solis Energy Grid"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":27,\"name\":\"Solis Energy Grid\",\"region\":\"latam\",\"tier\":\"enterprise\",\"active\":true}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "customer_id": 27
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"id\":27,\"name\":\"Solis Energy Grid\",\"region\":\"latam\",\"tier\":\"enterprise\",\"active\":true,\"invoice_totals_usd\":{\"open\":3100,\"overdue\":11430.5,\"open_and_overdue\":14530.5,\"paid\":9900},\"invoices\":[{\"id\":71,\"invoice_number\":\"INV-2026-1071\",\"status\":\"overdue\",\"amount_usd\":7250,\"due_date\":\"2026-11-08\"},{\"id\":72,\"invoice_number\":\"INV-2026-1072\",\"status\":\"overdue\",\"amount_usd\":4180.5,\"due_date\":\"2026-11-21\"},{\"id\":73,\"invoice_number\":\"INV-2026-1073\",\"status\":\"paid\",\"amount_usd\":9900,\"due_date\":\"2026-10-08\"},{\"id\":74,\"invoice_number\":\"INV-2026-1074\",\"status\":\"open\",\"amount_usd\":3100,\"due_date\":\"2026-12-30\"}],\"tickets\":[{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-20T09:00:00Z\"},{\"id\":69,\"title\":\"Quarterly metering certificate renewal\",\"status\":\"resolved\",\"priority\":\"low\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-02T16:40:00Z\"}]}"
+        },
+        {
+          "name": "list_invoices",
+          "args": {
+            "customer_id": 27,
+            "status": "overdue"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":71,\"invoice_number\":\"INV-2026-1071\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":7250,\"due_date\":\"2026-11-08\"},{\"id\":72,\"invoice_number\":\"INV-2026-1072\",\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"customer_tier\":\"enterprise\",\"customer_region\":\"latam\",\"status\":\"overdue\",\"amount_usd\":4180.5,\"due_date\":\"2026-11-21\"}],\"total\":2,\"total_amount_usd\":11430.5,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "list_tickets",
+          "args": {
+            "customer_id": 27,
+            "status": "open"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":68,\"customer_id\":27,\"customer_name\":\"Solis Energy Grid\",\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"medium\",\"assignee_name\":\"Tariq Al-Jamil\",\"created_at\":\"2026-12-20T09:00:00Z\"}],\"total\":1,\"page\":1,\"page_count\":1}"
+        },
+        {
+          "name": "update_ticket",
+          "args": {
+            "ticket_id": 68,
+            "priority": "urgent"
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"id\":68,\"title\":\"SCADA telemetry webhook dropping telemetry payloads\",\"status\":\"open\",\"priority\":\"urgent\",\"assignee_name\":\"Tariq Al-Jamil\"}"
+        }
+      ]
+    }
+  ],
+  "regression": {
+    "passed": true,
+    "violations": []
+  },
+  "toolDefinitions": {
+    "baseline-mcp": {
+      "toolCount": 11,
+      "totalChars": 6274,
+      "toolNames": [
+        "list_customers",
+        "get_customer",
+        "list_tickets",
+        "get_ticket",
+        "update_ticket",
+        "list_invoices",
+        "get_invoice",
+        "void_invoice",
+        "list_agents",
+        "list_plans",
+        "list_audit_events"
+      ]
+    },
+    "talvy": {
+      "toolCount": 2,
+      "totalChars": 3439,
+      "toolNames": [
+        "talvy_query",
+        "talvy_act"
+      ]
+    }
+  }
+}

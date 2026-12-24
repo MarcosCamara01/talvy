@@ -40,7 +40,7 @@ export function Heldout(): ReactElement {
         </table>
       </div>
       <div className="method">
-        <p>Talvy lost with Haiku because v0.5 refused 13 calls that made sense, such as a filter for tickets without an assignee. The five causes are fixed. We haven’t run the benchmark again, so these are the numbers from before.</p>
+        <p>Talvy lost with Haiku because v0.5 refused 13 calls that made sense, such as a filter for tickets without an assignee. We fixed the five causes and ran Haiku again. One call failed, and Talvy used 20.8% fewer tokens than the other server. It still took 21.7% longer and cost 19.4% more. That run isn’t in the table, because the fixes came from these same tasks.</p>
         <p>Every run is published unedited. That includes three answers that were right and that the frozen graders still marked as wrong. One had a comma they didn’t expect.</p>
       </div>
     </section>

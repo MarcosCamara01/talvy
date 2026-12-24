@@ -50,7 +50,7 @@ test("the held-out benchmark shows where Talvy lost", async ({ page }) => {
     await expect(rowsOf("Tasks passed").nth(i).getByRole("cell")).toHaveText(runners.map((r) => `${r.passed} of ${r.runs}`));
     await expect(rowsOf("Failed tool calls").nth(i).getByRole("cell")).toHaveText(runners.map((r) => String(r.failedCalls)));
   }
-  await expect(section).toContainText("We haven’t run the benchmark again");
+  await expect(section).toContainText("It still took 21.7% longer and cost 19.4% more.");
 });
 
 test("the line still follows the ball down the page once the race is over", async ({ page }) => {

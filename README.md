@@ -170,7 +170,7 @@ node packages/benchmark/scale-15/run.mjs haiku 2 benchmarks-out/scale-15-haiku
 
 ## Benchmark: a held-out support desk
 
-We tuned Talvy's wording on the store tasks, and loosened a check of the scale test after we saw its answers. So neither shows how Talvy does on an app it has never seen. This one does. [`packages/benchmark/heldout-desk`](packages/benchmark/heldout-desk/run.mjs) is a support and billing desk with 8 entities and 568 rows in two tenants. Its schema, prompts, graders and both servers were committed in `3d21849` before the first model call. Talvy was v0.5 as released, and nothing was changed or run again after the results came in.
+We tuned Talvy's wording on the store tasks, and loosened a check of the scale test after we saw its answers. So neither shows how Talvy does on an app it has never seen. This one does. [`packages/benchmark/heldout-desk`](packages/benchmark/heldout-desk/run.mjs) is a support and billing desk with 8 entities and 568 rows in two tenants. Its schema, prompts, graders and both servers were committed in `3d21849` before the first model call. Talvy was v0.5 as released. These are the only runs of that version on this desk, published as they came out. [A later run](#the-same-tasks-after-the-fixes) measures the fixes that followed, and it is not held-out.
 
 **Talvy beat the browser on tokens, time and cost with both models. Against the hand-written server it had a mixed result with Sonnet and lost with Haiku.**
 
@@ -241,13 +241,35 @@ Haiku wrote reasonable queries that Talvy v0.5 refused. Each refusal cost anothe
 | `ref` as a label for a query in a `batch` | 2 | `as` and `ref` both label a query |
 | `customer_region`, a name that Talvy's own error hint had suggested | 1 | The hint lists the names that `where` takes |
 
-Unit tests cover all five fixes. **The benchmark has not run again with them**, so the tables still show v0.5, and we don't know yet how Talvy would do with Haiku now. This desk has also stopped being a held-out test, because we fixed Talvy with it. The next claim needs a new one.
+Unit tests cover all five fixes.
+
+### The same tasks after the fixes
+
+**This run is not held-out.** The five fixes came from these same tasks, so it shows that they work here and says nothing about an app Talvy has never seen. That claim needs a new desk.
+
+We ran Haiku again with the fixes of `6e4eac8`, three times per task, without the browser. **Talvy still loses to the hand-written server on time and cost.** It took 21.7% longer and cost 19.4% more. It used 20.8% fewer tokens, and both passed every task.
+
+| | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: |
+| Success rate | 100% (24 of 24) | 100% (24 of 24) |
+| Wrong writes | 0 | 0 |
+| Failed tool calls | 0 | 1 |
+| Total tokens, median | 12,924 | 10,234 |
+| Tool calls, median | 2 | 2 |
+| Time, median | 4.0 s | 4.9 s |
+| Time, 95th percentile | 5.0 s | 6.0 s |
+| Cost of all runs | $0.0145 | $0.0173 |
+| Cost without prompt caching | $0.0337 | $0.0330 |
+
+- **One call still failed, where 13 did before.** It sent `entity` next to `batch`. `e011e93` accepts that, and no benchmark has measured it.
+- **Don't compare its cost with the tables above.** Both servers started this run with part of their prompt in the cache, and the first run started with an empty one. Compare the two columns with each other.
+- **The file calls it "Talvy v0.5".** All runs are in [this JSON file](benchmarks/heldout-desk-haiku-rerun-6e4eac8.json), unedited. The name comes from the benchmark's config, which was still the frozen one. The file doesn't record the commit either. Its Talvy tool definitions are 3,439 characters long, which is what the fixed code produces, against 3,427 in v0.5.
 
 ### Before you quote these numbers
 
-- **All three failed runs had the right answer.** The graders were frozen, so they stay failed. Sonnet found the right ticket in the browser twice, and then named another one in case "open" meant any unresolved ticket. Haiku answered "14, totaling $81,408.75", and the grader didn't expect a comma after the 14.
+- **All three failed v0.5 runs had the right answer.** The graders were frozen, so they stay failed. Sonnet found the right ticket in the browser twice, and then named another one in case "open" meant any unresolved ticket. Haiku answered "14, totaling $81,408.75", and the grader didn't expect a comma after the 14.
 - **We wrote every side.** The same people made Talvy, the hand-written server, the tasks and the graders. The hand-written server has 11 tools in 6,274 characters, against 2 tools in 3,427 for Talvy, and both use the same queries.
-- **It is small.** There are 16 runs per column with Sonnet and 24 with Haiku, from one day with Claude Code 2.1.358. Every column started with an empty prompt cache.
+- **It is small.** There are 16 runs per column with Sonnet and 24 with Haiku, from one day with Claude Code 2.1.358. In the v0.5 runs, every column started with an empty prompt cache.
 - **No run wrote anything it shouldn't have**, and no private column or row of the other tenant reached a model.
 
 ```bash
