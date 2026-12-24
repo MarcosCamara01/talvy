@@ -1,0 +1,150 @@
+{
+  "name": "talvy",
+  "version": "0.5.0",
+  "description": "All of Talvy in one install. Gives AI agents typed, permission-checked access to the data of a TypeScript app.",
+  "keywords": [
+    "talvy",
+    "ai-agents",
+    "agent-tools",
+    "mcp",
+    "webmcp",
+    "drizzle",
+    "prisma",
+    "nextjs",
+    "typescript"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./dist/client/index.js",
+    "./dist/cli.js"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "talvy": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core/index.d.ts",
+      "default": "./dist/core/index.js"
+    },
+    "./core/client": {
+      "types": "./dist/core/client.d.ts",
+      "default": "./dist/core/client.js"
+    },
+    "./drizzle": {
+      "types": "./dist/drizzle/index.d.ts",
+      "default": "./dist/drizzle/index.js"
+    },
+    "./drizzle/pg": {
+      "types": "./dist/drizzle/pg.d.ts",
+      "default": "./dist/drizzle/pg.js"
+    },
+    "./drizzle/mysql": {
+      "types": "./dist/drizzle/mysql.d.ts",
+      "default": "./dist/drizzle/mysql.js"
+    },
+    "./prisma": {
+      "types": "./dist/prisma.d.ts",
+      "default": "./dist/prisma.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./client/protocol": {
+      "types": "./dist/client/protocol.d.ts",
+      "default": "./dist/client/protocol.js"
+    },
+    "./client/webmcp": {
+      "types": "./dist/client/webmcp.d.ts",
+      "default": "./dist/client/webmcp.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./next": {
+      "types": "./dist/next/index.d.ts",
+      "default": "./dist/next/index.js"
+    },
+    "./next/client": {
+      "types": "./dist/next/client.d.ts",
+      "default": "./dist/next/client.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "default": "./dist/mcp.js"
+    },
+    "./ai-sdk": {
+      "types": "./dist/ai-sdk/index.d.ts",
+      "default": "./dist/ai-sdk/index.js"
+    },
+    "./ai-sdk/client": {
+      "types": "./dist/ai-sdk/client.d.ts",
+      "default": "./dist/ai-sdk/client.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@talvy/ai-sdk": "workspace:^",
+    "@talvy/cli": "workspace:^",
+    "@talvy/client": "workspace:^",
+    "@talvy/core": "workspace:^",
+    "@talvy/drizzle": "workspace:^",
+    "@talvy/mcp": "workspace:^",
+    "@talvy/next": "workspace:^",
+    "@talvy/prisma": "workspace:^",
+    "@talvy/react": "workspace:^"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.25.0",
+    "ai": ">=6.0.0",
+    "drizzle-orm": ">=0.40.0",
+    "next": ">=15.0.0",
+    "react": "^18.0.0 || ^19.0.0",
+    "zod": "^4.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    },
+    "drizzle-orm": {
+      "optional": true
+    },
+    "next": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@libsql/client": "^0.18.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@types/react": "^19.1.0",
+    "ai": "^7.1.17",
+    "drizzle-orm": "^0.45.4",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "zod": "^4.6.7"
+  }
+}
