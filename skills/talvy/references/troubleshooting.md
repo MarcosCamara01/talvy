@@ -105,3 +105,5 @@ Every error is a `TalvyError` with `code`, `message`, and sometimes `hint`. Chec
 | `INTERNAL_ERROR` | 500 | Show a generic message and check the server |
 
 To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500 and goes to the server log. The transaction rolls back either way.
+
+Actions with `execution: "external"` and standalone actions have no transaction, so nothing rolls back. There, throw a `TalvyError` only when you know that nothing happened. Any other error returns `outcome_unknown` instead of a 500. Tell the person to check the other service before trying again.

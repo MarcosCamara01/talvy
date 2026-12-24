@@ -214,7 +214,7 @@ These are the questions the type definitions don't answer. All of it was checked
 | `contains` | Ignores case and treats `%` and `_` as plain text. With Prisma, case depends on the database. |
 | Expand | Checks the parents against `scope` first. One foreign id fails the call with `NOT_FOUND`. Children come sorted by id, so with serial ids `maxItemsPerParent` cuts the newest. |
 | Any action | Targets by `where` + `expect: "unique"` (re-checked inside the transaction; 0 or >1 matches abort with zero writes and return compact candidates), `ids`, or short `ref` (`r1`). Loads rows under `scope`, then calls `authorize`, then `guard`. One id out of scope fails the whole call with `NOT_FOUND`. |
-| Reversible action | Repeats scope, uniqueness (for `where`), `authorize`, and `guard` inside a transaction and runs `execute` there. An error in `execute` rolls it back. |
+| Reversible action | Repeats scope, uniqueness (for `where`), `authorize`, and `guard` inside a transaction and runs `execute` there. An error in `execute` rolls it back. With `execution: "external"`, and in standalone actions, there is no transaction and nothing rolls back. A `TalvyError` there means that nothing happened, and any other error returns `outcome_unknown`. |
 | Irreversible action | Stores a confirmation and returns `awaiting_human_confirmation`, also when a person clicked it on a card. |
 | Confirming | Works once, within 5 minutes (`confirmationTtlMs`), for the same tenant, user and session. Checks first that the rows haven't changed, then `authorize` and `guard` again. |
 | `ref` from a select | Short session-scoped handle (`r1`, `r2`, ...) that lasts 15 minutes (`refTtlMs`) in the same session. Any action on that entity makes its refs stale. |
