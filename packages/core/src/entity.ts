@@ -87,6 +87,7 @@ export interface FieldMetadata {
   readonly schema: z.ZodType;
   readonly enumValues?: readonly (string | number | boolean)[];
   readonly computed?: boolean;
+  readonly nullable?: boolean;
 }
 
 export interface FilterRule {
@@ -587,15 +588,16 @@ function defaultAllowedOpsForKind(kind: FieldKind): readonly FilterOperator[] {
   }
 }
 
-function defaultWhereOpsForKind(kind: FieldKind): readonly FilterOperator[] {
+function defaultWhereOpsForKind(kind: FieldKind, nullable = false): readonly FilterOperator[] {
+  const nullOps: readonly FilterOperator[] = nullable ? ["isNull"] : [];
   switch (kind) {
     case "string":
-      return ["eq", "contains", "in"];
+      return ["eq", "contains", "in", ...nullOps];
     case "number":
     case "integer":
-      return ["eq", "gt", "gte", "lt", "lte", "in"];
+      return ["eq", "gt", "gte", "lt", "lte", "in", ...nullOps];
     case "boolean":
-      return ["eq"];
+      return ["eq", ...nullOps];
     default: {
       const _exhaustive: never = kind;
       return _exhaustive;
@@ -620,6 +622,8 @@ function filterParamNameForOp(path: string, op: FilterOperator): string {
       return `${safePath}_contains`;
     case "in":
       return `${safePath}_in`;
+    case "isNull":
+      return `${safePath}_isNull`;
     default: {
       const _exhaustive: never = op;
       return _exhaustive;
@@ -640,6 +644,8 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
       return field.kind === "integer" ? z.number().int() : z.number();
     case "in":
       return z.array(field.schema).max(MAX_IN_FILTER_VALUES);
+    case "isNull":
+      return z.boolean();
     default: {
       const _exhaustive: never = op;
       return _exhaustive;
@@ -660,6 +666,7 @@ function flipComparisonOp(op: FilterOperator): FilterOperator {
     case "eq":
     case "contains":
     case "in":
+    case "isNull":
       return op;
     default: {
       const _exhaustive: never = op;
@@ -680,7 +687,8 @@ function isFilterOperatorKey(key: string): key is FilterOperator {
     key === "lt" ||
     key === "lte" ||
     key === "contains" ||
-    key === "in"
+    key === "in" ||
+    key === "isNull"
   );
 }
 
@@ -858,9 +866,10 @@ export function defineEntity<
       relationName: null,
       kind: info.kind,
       allowedOps: defaultAllowedOpsForKind(info.kind),
-      whereOps: defaultWhereOpsForKind(info.kind),
+      whereOps: defaultWhereOpsForKind(info.kind, unwrapped.isNullable),
       schema: unwrapped.inner,
       ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
+      ...(unwrapped.isNullable ? { nullable: true } : {}),
     };
 
     exposedBaseSet.add(fieldName);
@@ -935,10 +944,11 @@ export function defineEntity<
         relationName: null,
         kind: info.kind,
         allowedOps: isFilterable ? defaultAllowedOpsForKind(info.kind) : [],
-        whereOps: isFilterable ? defaultWhereOpsForKind(info.kind) : [],
+        whereOps: isFilterable ? defaultWhereOpsForKind(info.kind, unwrapped.isNullable) : [],
         schema: unwrapped.inner,
         ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
         computed: true,
+        ...(unwrapped.isNullable ? { nullable: true } : {}),
       };
       exposedShape[computedName] = computedConfig.schema;
       fields[computedName] = metadata;
@@ -1133,15 +1143,17 @@ export function defineEntity<
 
         // Only "one" relations participate in flat base filters, orderBy, and aggregates to prevent SQL row multiplication.
         if (cardinality === "one") {
+          const isFieldNullable = unwrappedRelField.isNullable || unwrappedRelation.isNullable;
           const metadata: FieldMetadata = {
             path,
             column: relField,
             relationName,
             kind: info.kind,
             allowedOps: defaultAllowedOpsForKind(info.kind),
-            whereOps: defaultWhereOpsForKind(info.kind),
+            whereOps: defaultWhereOpsForKind(info.kind, isFieldNullable),
             schema: unwrappedRelField.inner,
             ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
+            ...(isFieldNullable ? { nullable: true } : {}),
           };
           fields[path] = metadata;
           fieldList.push(metadata);
@@ -1323,11 +1335,16 @@ export function defineEntity<
   const aggregateTuple = toNonEmptyTuple(aggregateNames, "aggregate name");
 
   filterShape["orderBy"] = z.enum(orderByTuple).exactOptional();
-  filterShape["limit"] = z.number().int().min(1).max(maxRows).exactOptional();
+  filterShape["limit"] = z.number().int().min(1).exactOptional();
   filterShape["offset"] = z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional();
   filterShape["aggregate"] = z.enum(aggregateTuple).exactOptional();
 
-  const filterSchema = strictArguments(filterShape);
+  const filterSchema = z.strictObject(filterShape, {
+    error: (issue) =>
+      issue.code === "unrecognized_keys"
+        ? `Unknown: ${issue.keys.join(", ")}.`
+        : undefined,
+  });
   const idsSchema = z.array(keyMetadata.schema).min(1).max(maxRows);
 
   const compiledActions: Record<string, CompiledAction<TRow, TCtx, TTx>> = {};
@@ -1400,6 +1417,44 @@ export function defineEntity<
     op: FilterOperator,
     rawValue: unknown,
   ): ParsedFilterCondition => {
+    if (op === "eq" && rawValue === null) {
+      if (field.nullable !== true) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Field "${field.path}" is not nullable on entity "${config.name}"`,
+        );
+      }
+      const computed =
+        field.computed === true ? getOwnProperty(computedFields, field.path) : undefined;
+      if (computed !== undefined) {
+        const mapFilter = computed.mapFilter;
+        if (mapFilter === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Computed field "${field.path}" on entity "${config.name}" is not filterable`,
+          );
+        }
+        return {
+          path: field.path,
+          column: field.column,
+          relationName: null,
+          operator: "isNull",
+          kind: field.kind,
+          value: true,
+          sourceColumn: mapFilter.column,
+          sourceValue: true,
+        };
+      }
+      return {
+        path: field.path,
+        column: field.column,
+        relationName: field.relationName,
+        operator: "isNull",
+        kind: field.kind,
+        value: true,
+      };
+    }
+
     const valueSchema = filterValueSchemaForOp(field, op);
     const parsedVal = valueSchema.safeParse(rawValue);
     if (!parsedVal.success) {
@@ -1421,9 +1476,11 @@ export function defineEntity<
       }
       const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(op) : op;
       const sourceValue =
-        op === "in" && Array.isArray(value)
-          ? value.map((item) => mapFilter.toSourceValue(item, "eq"))
-          : mapFilter.toSourceValue(value, op);
+        op === "isNull"
+          ? value
+          : op === "in" && Array.isArray(value)
+            ? value.map((item) => mapFilter.toSourceValue(item, "eq"))
+            : mapFilter.toSourceValue(value, op);
       return {
         path: field.path,
         column: field.column,
@@ -1616,15 +1673,22 @@ export function defineEntity<
     return { baseFields, relationFields, autoInclude };
   };
 
-  const parseInclude = (rawInclude: unknown): readonly string[] => {
+  const parseInclude = (
+    rawInclude: unknown,
+  ): {
+    readonly lazy: readonly string[];
+    readonly eager: readonly string[];
+  } => {
     if (!Array.isArray(rawInclude) || rawInclude.length === 0) {
       throw new TalvyError(
         "INVALID_INPUT",
-        `"include" for entity "${config.name}" must be a non-empty array of lazy relation names`,
+        `"include" for entity "${config.name}" must be a non-empty array of relation names`,
       );
     }
-    const result: string[] = [];
+    const lazy: string[] = [];
+    const eager: string[] = [];
     const seen = new Set<string>();
+    const allRelationNames = Object.keys(relationMeta);
     for (const item of rawInclude) {
       if (typeof item !== "string" || item.length === 0) {
         throw new TalvyError(
@@ -1639,22 +1703,28 @@ export function defineEntity<
         );
       }
       const meta = getOwnProperty(relationMeta, item);
-      if (meta === undefined || !meta.lazy) {
+      if (meta === undefined) {
         throw new TalvyError(
           "INVALID_INPUT",
-          `Relation "${item}" is not a declared lazy relation on entity "${config.name}"`,
+          `Relation "${item}" is not a declared relation on entity "${config.name}"`,
           {
             hint:
               lazyRelationNames.length > 0
                 ? `Lazy relations for "${config.name}": ${lazyRelationNames.join(", ")}.`
-                : `Entity "${config.name}" has no lazy relations.`,
+                : allRelationNames.length > 0
+                  ? `Declared relations for "${config.name}": ${allRelationNames.join(", ")}.`
+                  : `Entity "${config.name}" has no relations.`,
           },
         );
       }
       seen.add(item);
-      result.push(item);
+      if (meta.lazy) {
+        lazy.push(item);
+      } else {
+        eager.push(item);
+      }
     }
-    return result;
+    return { lazy, eager };
   };
 
   const parseFilter = (input?: unknown): ParsedFilterQuery => {
@@ -1713,11 +1783,12 @@ export function defineEntity<
     const parsed = filterSchema.safeParse(flatCandidate);
     if (!parsed.success) {
       const issueSummary = describeIssues(parsed.error);
-      const validFilters = Object.keys(filterRules);
+      const filterablePaths = Object.keys(whereAllowedOpsByField);
+      const optionsSummary = `Options: where, fields${lazyRelationNames.length > 0 ? ", include" : ""}, orderBy, limit (1..${maxRows}), offset, aggregate.`;
       const filterHint =
-        validFilters.length > 0
-          ? `Valid filters: ${validFilters.join(", ")}. Reserved options: ${RESERVED_OPTIONS}.`
-          : `Only reserved options (${RESERVED_OPTIONS}) are accepted for this entity.`;
+        filterablePaths.length > 0
+          ? `Use structured where with fields: ${filterablePaths.join(", ")}. ${optionsSummary}`
+          : optionsSummary;
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
@@ -1772,13 +1843,33 @@ export function defineEntity<
     let include: readonly string[] | undefined;
     if (rawInclude !== undefined) {
       const explicitInclude = parseInclude(rawInclude);
-      const merged = [...explicitInclude];
+      if (parsedFields !== undefined && explicitInclude.eager.length > 0) {
+        const mergedFields = [...parsedFields];
+        const fieldSet = new Set(mergedFields);
+        for (const relName of explicitInclude.eager) {
+          const rel = getOwnProperty(relationMeta, relName);
+          if (rel === undefined) {
+            continue;
+          }
+          for (const relCol of rel.expose) {
+            const dotPath = `${relName}.${relCol}`;
+            if (!fieldSet.has(dotPath)) {
+              fieldSet.add(dotPath);
+              mergedFields.push(dotPath);
+            }
+          }
+        }
+        parsedFields = mergedFields;
+      }
+      const merged = [...explicitInclude.lazy];
       for (const rel of autoInclude) {
         if (!merged.includes(rel)) {
           merged.push(rel);
         }
       }
-      include = merged;
+      if (merged.length > 0) {
+        include = merged;
+      }
     } else if (autoInclude.length > 0) {
       include = autoInclude;
     }
@@ -1803,7 +1894,7 @@ export function defineEntity<
     const orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined);
 
     const rawLimit = data["limit"];
-    const limit = typeof rawLimit === "number" ? rawLimit : defaultLimit;
+    const limit = typeof rawLimit === "number" ? Math.min(rawLimit, maxRows) : defaultLimit;
 
     const rawOffset = data["offset"];
     const offset = typeof rawOffset === "number" ? rawOffset : 0;
@@ -2061,9 +2152,11 @@ export function resolveFilterConditions<
       const mapFilter = computed.mapFilter;
       const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(rule.operator) : rule.operator;
       const sourceValue =
-        rule.operator === "in" && Array.isArray(rawValue)
-          ? rawValue.map((item) => mapFilter.toSourceValue(item, "eq"))
-          : mapFilter.toSourceValue(rawValue, rule.operator);
+        rule.operator === "isNull"
+          ? rawValue
+          : rule.operator === "in" && Array.isArray(rawValue)
+            ? rawValue.map((item) => mapFilter.toSourceValue(item, "eq"))
+            : mapFilter.toSourceValue(rawValue, rule.operator);
       out.push({
         path: rule.path,
         column: rule.column,

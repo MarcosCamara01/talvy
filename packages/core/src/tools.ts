@@ -302,7 +302,7 @@ export function buildCompactToolDescriptors<
 
   const queryDescription = [
     `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (pair with orderBy+limit for top-N)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
-    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
+    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
     catalogLines,
   ].join("\n");
 
@@ -393,7 +393,7 @@ export function buildEntityToolDescriptors<
         }
       : {}),
     orderBy: z.string().exactOptional().describe("field:asc or rel.field:desc"),
-    limit: z.number().int().min(1).max(entity.maxRows).exactOptional(),
+    limit: z.number().int().min(1).exactOptional(),
     offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
     aggregate: z.string().exactOptional(),
     batch: z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
@@ -402,7 +402,7 @@ export function buildEntityToolDescriptors<
 
   const selectDescription = [
     `Query "${entity.name}" or batch:[{...}]. Combine where, orderBy, limit, fields${hasLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${rowActionsNote}`,
-    `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
+    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
     formatEntityCatalogLine(entity),
   ].join("\n");
 

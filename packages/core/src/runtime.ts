@@ -87,6 +87,8 @@ const describeArgsSchema = z.strictObject({
 
 const subQueryItemSchema = strictArguments({
   entity: z.string().min(1).exactOptional(),
+  as: z.string().min(1).exactOptional(),
+  ref: z.string().min(1).exactOptional(),
   where: z.record(z.string(), z.unknown()).exactOptional(),
   fields: z.array(z.string().min(1)).min(1).exactOptional(),
   include: z.array(z.string().min(1)).min(1).exactOptional(),
@@ -188,7 +190,9 @@ export interface SelectToolResult {
   readonly _talvyCard: CardDescriptor;
 }
 
-export type BatchSelectItem = Omit<SelectToolResult, "_talvyCard">;
+export type BatchSelectItem = Omit<SelectToolResult, "_talvyCard"> & {
+  readonly as?: string;
+};
 
 export interface BatchSelectToolResult {
   readonly results: readonly BatchSelectItem[];
@@ -1989,6 +1993,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const validatedItems: Array<{
       readonly entityName: string;
       readonly queryParams: Record<string, unknown>;
+      readonly label?: string;
     }> = [];
 
     for (let i = 0; i < rawBatch.length; i += 1) {
@@ -2021,27 +2026,38 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
         }
       }
-      const { entity: _ignoredEntity, ...queryParams } = itemData;
+      const { entity: _ignoredEntity, as: rawAs, ref: rawLabelRef, ...queryParams } = itemData;
+      const label = rawAs ?? rawLabelRef;
       // Validate query filter/fields/include up front before running any query.
       entity.parseFilter(queryParams);
-      validatedItems.push({ entityName: resolvedEntity, queryParams });
+      validatedItems.push({
+        entityName: resolvedEntity,
+        queryParams,
+        ...(label !== undefined ? { label } : {}),
+      });
     }
 
     const detailedResults: Array<{
       readonly output: SelectToolResult;
+      readonly label?: string;
       readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
     }> = [];
     for (const item of validatedItems) {
-      detailedResults.push(
-        await runSelectToolCallDetailed(ctx, item.entityName, item.queryParams, {
-          deferLedger: true,
-        }),
-      );
+      const detail = await runSelectToolCallDetailed(ctx, item.entityName, item.queryParams, {
+        deferLedger: true,
+      });
+      detailedResults.push({
+        ...detail,
+        ...(item.label !== undefined ? { label: item.label } : {}),
+      });
     }
 
     const firstCard = detailedResults[0]?.output._talvyCard;
     const rawBatchOutput: BatchSelectToolResult = {
-      results: detailedResults.map((entry) => stripCardFromSelect(entry.output)),
+      results: detailedResults.map((entry) => ({
+        ...(entry.label !== undefined ? { as: entry.label } : {}),
+        ...stripCardFromSelect(entry.output),
+      })),
       ...(firstCard !== undefined ? { _talvyCard: firstCard } : {}),
     };
 

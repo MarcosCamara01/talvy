@@ -222,7 +222,22 @@ describe("enum propagation, computed fields, structured where, and projection", 
 
     expect(() => products.parseFilter({ fields: ["priceCents"] })).toThrow(TalvyError);
     expect(() => products.parseFilter({ fields: ["name", "name"] })).toThrow(TalvyError);
-    expect(() => products.parseFilter({ include: ["supplier"] })).toThrow(TalvyError);
+
+    // Eager relation passed in `include` is accepted gracefully; unknown relations still throw.
+    const eagerIncludeOnly = products.parseFilter({ include: ["supplier"] });
+    expect(eagerIncludeOnly.include).toBeUndefined();
+    const eagerIncludeWithFields = products.parseFilter({
+      fields: ["name"],
+      include: ["supplier"],
+    });
+    expect(eagerIncludeWithFields.include).toBeUndefined();
+    expect(eagerIncludeWithFields.fields).toEqual([
+      "name",
+      "supplier.id",
+      "supplier.name",
+      "supplier.tier",
+    ]);
+    expect(() => products.parseFilter({ include: ["nonexistent"] })).toThrow(TalvyError);
   });
 
   it("rejects computed field collisions and invalid declarations", () => {

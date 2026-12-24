@@ -49,12 +49,21 @@ model Review {
   product    Product @relation(fields: [productId], references: [id])
   @@map("reviews")
 }
+
+model Ticket {
+  id           Int     @id
+  tenantId     String  @map("tenant_id")
+  title        String
+  assigneeName String? @map("assignee_name")
+  @@map("tickets")
+}
 `;
 
 const SEED = [
   "INSERT INTO suppliers (id, tenant_id, name, country) VALUES (1, 'acme', 'Nordlys', 'Norway'), (2, 'acme', 'Meridian', 'Switzerland')",
   "INSERT INTO products (id, tenant_id, name, category, price_cents, stock, supplier_id) VALUES (1, 'acme', 'Aria Speaker', 'audio', 5895, 10, 1), (2, 'acme', 'Drift Speaker', 'audio', 4900, 0, 1), (3, 'acme', 'Ember Keyboard', 'keyboards', 10050, 5, 2), (4, 'globex', 'Hidden', 'audio', 500, 99, 1)",
   "INSERT INTO reviews (id, tenant_id, product_id, author_name, rating, comment) VALUES (1, 'acme', 3, 'Yusuf', 5, 'Solid'), (2, 'acme', 3, 'Amara', 4, 'Nice'), (3, 'globex', 3, 'Leak', 1, 'Hidden')",
+  "INSERT INTO tickets (id, tenant_id, title, assignee_name) VALUES (1, 'acme', 'Unassigned 502', NULL), (2, 'acme', 'Assigned sync', 'Nora'), (3, 'globex', 'Other tenant', NULL)",
 ];
 
 const productSchema = z.object({
@@ -307,5 +316,49 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
     });
     expect(nextFromA.refId).toBe("r22");
     expect((await storeB.getRef(sharedSession, "r22"))?.ids).toEqual([3]);
+  });
+
+  it("filters nullable columns with null and isNull on real Prisma 6", async () => {
+    const ticketEntity = createPrismaEntity({
+      name: "tickets",
+      prisma: real.client,
+      model: "ticket",
+      schema: z.object({
+        id: z.number().int(),
+        title: z.string(),
+        assigneeName: z.string().nullable(),
+      }),
+      expose: ["id", "title", "assigneeName"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    });
+
+    const qNull = ticketEntity.parseFilter({ where: { assigneeName: null }, fields: ["id", "title"] });
+    const resNull = await ticketEntity.adapter.select({
+      ctx: acme,
+      filters: qNull.filters,
+      ...(qNull.conditions !== undefined ? { conditions: qNull.conditions } : {}),
+      ...(qNull.fields !== undefined ? { fields: qNull.fields } : {}),
+      orderBy: qNull.orderBy,
+      limit: qNull.limit,
+      offset: qNull.offset,
+      aggregate: qNull.aggregate,
+    });
+    expect(resNull.rows).toEqual([{ id: 1, title: "Unassigned 502" }]);
+
+    const qNotNull = ticketEntity.parseFilter({
+      where: { assigneeName: { isNull: false } },
+      fields: ["id", "assigneeName"],
+    });
+    const resNotNull = await ticketEntity.adapter.select({
+      ctx: acme,
+      filters: qNotNull.filters,
+      ...(qNotNull.conditions !== undefined ? { conditions: qNotNull.conditions } : {}),
+      ...(qNotNull.fields !== undefined ? { fields: qNotNull.fields } : {}),
+      orderBy: qNotNull.orderBy,
+      limit: qNotNull.limit,
+      offset: qNotNull.offset,
+      aggregate: qNotNull.aggregate,
+    });
+    expect(resNotNull.rows).toEqual([{ id: 2, assigneeName: "Nora" }]);
   });
 });

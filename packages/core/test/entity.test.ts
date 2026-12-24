@@ -425,9 +425,10 @@ describe("unexposed field stripping, blocking, and relation whitelisting", () =>
     });
   });
 
-  it("enforces limit bounds and integer constraint", () => {
+  it("enforces limit minimum and integer constraint, and clamps limit above maxRows", () => {
     expect(() => products.parseFilter({ limit: 0 })).toThrow(TalvyError);
-    expect(() => products.parseFilter({ limit: 51 })).toThrow(TalvyError);
+    expect(products.parseFilter({ limit: 51 }).limit).toBe(50);
+    expect(products.parseFilter({ limit: 500 }).limit).toBe(50);
     expect(() => products.parseFilter({ limit: 5.5 })).toThrow(TalvyError);
   });
 

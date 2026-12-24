@@ -103,7 +103,9 @@ describe("TalvyError actionable hints", () => {
       expect(isTalvyError(error)).toBe(true);
       if (isTalvyError(error)) {
         expect(error.code).toBe("INVALID_INPUT");
-        expect(error.hint).toContain("Valid filters:");
+        expect(error.hint).toContain("Use structured where with fields:");
+        expect(error.hint).not.toContain("id_gte");
+        expect(error.hint).not.toContain("name_contains");
         expect(error.toPublicJson().error.hint).toBeDefined();
       }
     }

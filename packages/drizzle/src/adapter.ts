@@ -9,6 +9,8 @@ import {
   gte,
   inArray,
   is,
+  isNotNull,
+  isNull,
   lt,
   lte,
   sql,
@@ -1406,7 +1408,10 @@ function compileDrizzleEntityWithDriver<
 
         switch (cond.operator) {
           case "eq":
-            conditions.push(eq(column, targetValue));
+            conditions.push(targetValue === null ? isNull(column) : eq(column, targetValue));
+            break;
+          case "isNull":
+            conditions.push(targetValue === true ? isNull(column) : isNotNull(column));
             break;
           case "gt":
             conditions.push(gt(column, targetValue));

@@ -379,4 +379,66 @@ describe.each([
       },
     ]);
   });
+
+  it("translates null and isNull filters to SQL IS NULL / IS NOT NULL on SQLite", async () => {
+    const client = createClient({ url: ":memory:" });
+    try {
+      await client.execute(
+        "CREATE TABLE tickets (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, title TEXT NOT NULL, assignee_name TEXT)",
+      );
+      await client.execute(
+        "INSERT INTO tickets (id, tenant_id, title, assignee_name) VALUES (1, 'acme', 'Unassigned 502', NULL), (2, 'acme', 'Assigned sync', 'Nora'), (3, 'globex', 'Other tenant', NULL)",
+      );
+      const tickets = sqliteTable("tickets", {
+        id: integer("id").primaryKey(),
+        tenantId: text("tenant_id").notNull(),
+        title: text("title").notNull(),
+        assigneeName: text("assignee_name"),
+      });
+      const db = drizzleLibsql(client, { schema: { tickets } });
+      const entity = drizzleEntity({
+        name: "tickets",
+        db,
+        table: tickets,
+        schema: z.object({
+          id: z.number().int(),
+          title: z.string(),
+          assigneeName: z.string().nullable(),
+        }),
+        expose: ["id", "title", "assigneeName"],
+        scope: (ctx, table) => eq(table.tenantId, ctx.tenantId),
+      });
+
+      const qNull = entity.parseFilter({ where: { assigneeName: null }, fields: ["id", "title"] });
+      const resNull = await entity.adapter.select({
+        ctx: acme,
+        filters: qNull.filters,
+        ...(qNull.conditions !== undefined ? { conditions: qNull.conditions } : {}),
+        ...(qNull.fields !== undefined ? { fields: qNull.fields } : {}),
+        orderBy: qNull.orderBy,
+        limit: qNull.limit,
+        offset: qNull.offset,
+        aggregate: qNull.aggregate,
+      });
+      expect(resNull.rows).toEqual([{ id: 1, title: "Unassigned 502" }]);
+
+      const qNotNull = entity.parseFilter({
+        where: { assigneeName: { isNull: false } },
+        fields: ["id", "assigneeName"],
+      });
+      const resNotNull = await entity.adapter.select({
+        ctx: acme,
+        filters: qNotNull.filters,
+        ...(qNotNull.conditions !== undefined ? { conditions: qNotNull.conditions } : {}),
+        ...(qNotNull.fields !== undefined ? { fields: qNotNull.fields } : {}),
+        orderBy: qNotNull.orderBy,
+        limit: qNotNull.limit,
+        offset: qNotNull.offset,
+        aggregate: qNotNull.aggregate,
+      });
+      expect(resNotNull.rows).toEqual([{ id: 2, assigneeName: "Nora" }]);
+    } finally {
+      client.close();
+    }
+  });
 });

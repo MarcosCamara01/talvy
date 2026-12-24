@@ -794,4 +794,117 @@ describe("talvy_describe automatic threshold at scale", () => {
       tinyRuntime.callTool(buyerCtx, "talvy_query", { batch: [{ entity: "items" }] }),
     ).rejects.toMatchObject({ code: "INVALID_INPUT" });
   });
+
+  it("supports null/isNull filters on nullable fields, clamps limit > maxRows, accepts eager include, and allows batch labels", async () => {
+    const tickets = [
+      { id: 1, title: "Webhook 502", assigneeName: null, customer: { id: 10, name: "Cedar" } },
+      { id: 2, title: "Billing sync", assigneeName: "Nora", customer: { id: 11, name: "Birch" } },
+    ];
+    let lastSelectLimit = 0;
+    const ticketsEntity = defineEntity({
+      name: "tickets",
+      schema: z.object({
+        id: z.number().int(),
+        title: z.string(),
+        assigneeName: z.string().nullable(),
+        customer: z.object({ id: z.number().int(), name: z.string() }),
+        comments: z.array(z.object({ id: z.number().int(), body: z.string() })).optional(),
+      }),
+      expose: ["id", "title", "assigneeName"],
+      relations: {
+        customer: { expose: ["id", "name"] },
+        comments: { expose: ["id", "body"], lazy: true, cardinality: "many" },
+      },
+      maxRows: 50,
+      adapter: {
+        async select(input) {
+          lastSelectLimit = input.limit;
+          const filtered = tickets.filter((row) => {
+            for (const cond of input.conditions ?? []) {
+              if (cond.path === "assigneeName" && cond.operator === "isNull") {
+                const wantNull = cond.value === true;
+                if ((row.assigneeName === null) !== wantNull) return false;
+              }
+              if (cond.path === "customer.name" && cond.operator === "eq") {
+                if (row.customer.name !== cond.value) return false;
+              }
+            }
+            return true;
+          });
+          return {
+            rows: filtered.slice(0, input.limit),
+            ids: filtered.slice(0, input.limit).map((r) => r.id),
+            total: filtered.length,
+            totalCount: filtered.length,
+            offset: input.offset ?? 0,
+            sqlQueries: 1,
+          };
+        },
+        async loadByIds({ ids }) {
+          return tickets.filter((r) => ids.includes(r.id));
+        },
+        async transaction(fn) {
+          return fn({});
+        },
+      },
+    });
+
+    // 1. Nullable filters: null shorthand, eq: null, isNull: true/false; reject null on non-nullable field.
+    const nullShorthand = ticketsEntity.parseFilter({ where: { assigneeName: null } });
+    expect(nullShorthand.conditions).toEqual([
+      { path: "assigneeName", column: "assigneeName", relationName: null, operator: "isNull", kind: "string", value: true },
+    ]);
+    const nullEq = ticketsEntity.parseFilter({ where: { assigneeName: { eq: null } } });
+    expect(nullEq.conditions).toEqual(nullShorthand.conditions);
+    const isNotNull = ticketsEntity.parseFilter({ where: { assigneeName: { isNull: false } } });
+    expect(isNotNull.conditions).toEqual([
+      { path: "assigneeName", column: "assigneeName", relationName: null, operator: "isNull", kind: "string", value: false },
+    ]);
+    expect(() => ticketsEntity.parseFilter({ where: { title: null } })).toThrow(/not nullable/i);
+
+    const runtime = createTalvyRuntime({
+      entities: [ticketsEntity],
+      store: createInMemoryTestStore(),
+    });
+
+    // 2. Live query with null shorthand + limit above maxRows (clamped cleanly to 50) + eager relation in include.
+    const out = await runtime.callTool(buyerCtx, "talvy_query", {
+      entity: "tickets",
+      where: { assigneeName: null },
+      fields: ["title"],
+      include: ["customer"],
+      limit: 500,
+    });
+    expect(lastSelectLimit).toBe(50);
+    expect("rows" in out).toBe(true);
+    if (!("rows" in out)) throw new Error("Expected select output");
+    expect(out.cols).toEqual(["title", "customer.id", "customer.name"]);
+    expect(out.rows).toEqual([["Webhook 502", 10, "Cedar"]]);
+
+    // 3. Batch sub-query labels via `ref` and `as` succeed and echo `as` without overwriting session `ref`.
+    const batchOut = await runtime.callTool(buyerCtx, "talvy_query", {
+      batch: [
+        { ref: "cedar", entity: "tickets", where: { "customer.name": "Cedar" }, fields: ["title"] },
+        { as: "birch", entity: "tickets", where: { "customer.name": "Birch" }, fields: ["title"] },
+      ],
+    });
+    expect("results" in batchOut).toBe(true);
+    if (!("results" in batchOut)) throw new Error("Expected batch output");
+    expect(batchOut.results[0]).toMatchObject({ as: "cedar", rows: [["Webhook 502"]] });
+    expect(batchOut.results[1]).toMatchObject({ as: "birch", rows: [["Billing sync"]] });
+    expect(batchOut.results[0]?.ref).toBe("r2");
+    expect(batchOut.results[1]?.ref).toBe("r3");
+
+    // 4. Entity mode also clamps limit > maxRows cleanly without throwing.
+    const entityRuntime = createTalvyRuntime({
+      entities: [ticketsEntity],
+      store: createInMemoryTestStore(),
+      toolMode: "entity",
+    });
+    await entityRuntime.callTool(buyerCtx, "tickets_select", {
+      where: { assigneeName: { isNull: false } },
+      limit: 250,
+    });
+    expect(lastSelectLimit).toBe(50);
+  });
 });

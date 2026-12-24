@@ -218,6 +218,8 @@ function buildFieldCondition(
   switch (operator) {
     case "eq":
       return { [field]: value };
+    case "isNull":
+      return value === true ? { [field]: null } : { [field]: { not: null } };
     case "gt":
       return { [field]: { gt: value } };
     case "gte":
