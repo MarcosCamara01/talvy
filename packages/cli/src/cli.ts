@@ -11,7 +11,7 @@ import {
   runSkillPrintCommand,
 } from "./commands/skill.js";
 
-const CLI_VERSION = "0.5.0";
+const CLI_VERSION = "0.6.0";
 
 const AUDIT_FLAGS = ["--dir", "--url", "--json", "--html", "--fail-under"] as const;
 

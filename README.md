@@ -1,4 +1,4 @@
-# Talvy v0.5
+# Talvy v0.6
 
 Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, your own APIs, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract.
 
@@ -395,6 +395,25 @@ add these to cart
 Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `client.getSnapshot().uiState`. Server code writes the same state with `runtime.store.setUiState(ctx, key, value)`.
 
 `examples/next-store` uses both features. Check some products, type "add these to cart", and try the monitor arm, which is out of stock.
+
+## What's new in v0.6
+
+- **Try it without a migration.** `talvy init --memory` keeps the sessions in memory with `createMemorySessionStore`. They live in one process, and a restart loses them. [Guide](docs/try-in-memory.md).
+- **Entities without an ORM.** `createSourceEntity` reads from an API or a service, and `talvy init --source` writes a first one. `defineStandaloneAction` adds actions that belong to no row, such as sending a report. [Guide](docs/without-an-orm.md).
+- **Any server with standard requests.** `createTalvyFetchHandler` and `createTalvyWellKnownFetchHandler` from `@talvy/core/http` serve the routes that needed Next.js. [Guide](docs/other-servers.md).
+- **Permissions from another service.** A `scope` can be async, and `request.once` asks a question once for all scopes of a call. A failure denies access and goes to the server log. [Guide](docs/other-services.md#permissions).
+- **Writes in another service.** `execution: "external"` runs an action without a transaction and gives it an `idempotencyKey`. When the service fails without a clear answer, the result is `outcome_unknown`. [Guide](docs/other-services.md#writes).
+- **Shorter Drizzle entities.** Leave out `schema`, and Talvy reads the types from `table` and `expose`. Declare only the columns that it can't read, such as timestamps.
+- **`talvy init` writes `/.well-known/talvy.json`** in Next.js apps.
+- **One package for everything.** `talvy` has all the libraries under subpaths such as `talvy/drizzle`. Of the peers, only `zod` is required. The scoped packages stay.
+
+### Upgrading from v0.5
+
+- **No database migration required.** The session tables are the same.
+- **Handle `outcome_unknown`.** `ActionExecutionResult` has one more status, so a `switch` that checks every case no longer compiles without it. Only external and standalone actions return it.
+- **Update your approval page before you add external actions.** The page that `talvy init` wrote in v0.5 shows "Approved and done" for `outcome_unknown`. Copy the new one from `npx @talvy/cli skill print references/mcp-webmcp.md`.
+- **`DetectedStack.orm` can be `null`.** It is in the result of `runInitCommand` from `@talvy/cli`, for an app that starts from `--source`.
+- **Deploy the server and the browser bundle together.** Both check messages strictly, and a v0.5 page refuses an `outcome_unknown`.
 
 ## Upgrading from v0.4
 

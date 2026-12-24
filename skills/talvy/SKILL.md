@@ -3,7 +3,7 @@ name: talvy
 description: Talvy (@talvy/* packages) gives AI agents and people safe access to an app's own data, in Drizzle, Prisma or behind an API. Load this skill first, before reading the code, whenever a TypeScript web app should let an AI assistant, chat or agent read or change its data. That covers making a Next.js app agent-friendly, an MCP server on top of the app's database or services, a Vercel AI SDK chat that looks up records and shows them as interactive cards or tables, human approval before an agent deletes, refunds or cancels something, talvy-card web components, WebMCP for browser agents, /.well-known/talvy.json, scoring how ready an app is for agents, and measuring browser automation against MCP. Also use it for everything that involves Talvy, such as adding or changing entities, actions, relations or cards, and for errors like TalvyError, UNKNOWN_REF or "Row failed exposed schema validation". Not for MCP servers without an app behind them, plain Drizzle or Prisma work, or chats that never touch app data.
 ---
 
-# Talvy v0.5
+# Talvy v0.6
 
 Talvy turns database tables, or the rows of an API, into typed **entities**. One runtime then serves every channel from them: AI SDK tools, an MCP server, clickable cards, WebMCP and a discovery manifest.
 
@@ -198,7 +198,7 @@ An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, i
 
 ## What the runtime does
 
-These are the questions the type definitions don't answer. All of it was checked against v0.5, so you don't need to read `node_modules/@talvy/*/dist` to confirm it.
+These are the questions the type definitions don't answer. All of it was checked against v0.6, so you don't need to read `node_modules/@talvy/*/dist` to confirm it.
 
 | | |
 | --- | --- |
