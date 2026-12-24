@@ -273,7 +273,11 @@ export function buildCompactToolDescriptors<
     fields: z.array(z.string()).min(1).exactOptional(),
     ...(hasAnyLazy
       ? {
-          include: z.array(z.string()).min(1).exactOptional(),
+          include: z
+            .array(z.string())
+            .min(1)
+            .exactOptional()
+            .describe("Lazy relations to include; pair with orderBy+limit for top-N queries"),
           limitPerParent: z.number().int().min(1).max(100).exactOptional(),
           ref: z.string().exactOptional(),
         }
@@ -297,7 +301,7 @@ export function buildCompactToolDescriptors<
     : "";
 
   const queryDescription = [
-    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (fetch lazy relations in the same call instead of a second query)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
+    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (pair with orderBy+limit for top-N)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
     `where:{f:v|{eq,gt,gte,lt,lte,contains,in}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
     catalogLines,
   ].join("\n");
