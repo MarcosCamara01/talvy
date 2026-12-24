@@ -52,7 +52,7 @@ Each subpath re-exports one scoped package. Both names give you the same objects
 | Import | Same as | Also install |
 | --- | --- | --- |
 | `talvy`, `talvy/core` | `@talvy/core` | |
-| `talvy/core/client` | `@talvy/core/client` | |
+| `talvy/core/client`, `talvy/core/http` | `@talvy/core/client`, `@talvy/core/http` | |
 | `talvy/drizzle`, `talvy/drizzle/pg`, `talvy/drizzle/mysql` | `@talvy/drizzle` and its subpaths | `drizzle-orm` |
 | `talvy/prisma` | `@talvy/prisma` | Your Prisma client |
 | `talvy/client`, `talvy/client/protocol`, `talvy/client/webmcp` | `@talvy/client` and its subpaths | |
@@ -73,8 +73,6 @@ npx @talvy/cli init --dry-run
 ```
 
 Inside `package.json` scripts the command is called `talvy`. The files that `init` writes import from `@talvy/*`. npm finds those packages through this one. With pnpm, install them yourself or change the imports to `talvy/*`.
-
-`audit` in 0.5 finds an entity only when its factory, such as `drizzleEntity`, is imported from `@talvy/*`. It scores entities from `talvy/*` as missing.
 
 For a smaller install, use the scoped packages. This one brings the command line, which needs TypeScript, the AI SDK and the MCP SDK.
 

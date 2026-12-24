@@ -175,8 +175,7 @@ async function checkConsumer({ title, client, install, entries, umbrella, absent
   check(/Agent Readiness Score: \d+ of 100/.test(audit.stdout), `${title}: talvy audit printed no score`);
   const { project } = readJson(join(dir, "audit.json"));
   check(project.tables === 1, `${title}: talvy audit found ${project.tables} tables, not 1`);
-  // The audit of v0.5 recognizes entities only by an import from @talvy/*.
-  if (!umbrella) check(project.entities === 1, `${title}: talvy audit found ${project.entities} entities, not 1`);
+  check(project.entities === 1, `${title}: talvy audit found ${project.entities} entities, not 1`);
 
   const [appRun, entriesRun] = await Promise.all(
     ["app", "entries"].map((file) => exec(dir, process.execPath, [`out/${file}.js`])),

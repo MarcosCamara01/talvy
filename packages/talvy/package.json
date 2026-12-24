@@ -38,6 +38,10 @@
       "types": "./dist/core/client.d.ts",
       "default": "./dist/core/client.js"
     },
+    "./core/http": {
+      "types": "./dist/core/http.d.ts",
+      "default": "./dist/core/http.js"
+    },
     "./drizzle": {
       "types": "./dist/drizzle/index.d.ts",
       "default": "./dist/drizzle/index.js"
