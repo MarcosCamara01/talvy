@@ -759,6 +759,12 @@ describe("the approvals page that talvy init writes", () => {
     await expect((await open("session=ana", refund)).props.action()).rejects.toThrow(`/approvals/${refund}?result=CONFLICT`);
     expect(JSON.stringify((await open("session=ana", refund, "CONFLICT")).props)).toContain("Not done. The app refused it.");
 
+    const orphan = await ask("recall");
+    await client.execute("update products set org_id = 'globex'");
+    await expect((await open("session=ana", orphan)).props.action()).rejects.toThrow(`/approvals/${orphan}?result=NOT_FOUND`);
+    expect(JSON.stringify((await open("session=ana", orphan, "NOT_FOUND")).props)).toContain("Not done. The record is gone");
+    await client.execute("update products set org_id = 'acme'");
+
     const form = await open("session=ana");
     await expect(form.props.action()).rejects.toThrow(`/approvals/${link}?result=done`);
     expect(await client.execute("select * from products")).toMatchObject({ rows: [] });
