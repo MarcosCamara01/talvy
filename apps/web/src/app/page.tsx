@@ -6,6 +6,7 @@ import { Click } from "../sections/Click";
 import { Define } from "../sections/Define";
 import { Expose } from "../sections/Expose";
 import { Gate } from "../sections/Gate";
+import { Heldout } from "../sections/Heldout";
 import { Hero } from "../sections/Hero";
 import { Packages } from "../sections/Packages";
 import { Start } from "../sections/Start";
@@ -34,13 +35,14 @@ export default async function HomePage(): Promise<ReactElement> {
           <Gate />
           <Packages />
           <Benchmark />
+          <Heldout />
           <div className="thread-line" aria-hidden="true"><i /></div>
           <div className="thread-tip" aria-hidden="true"><i /></div>
         </div>
         <Start />
       </main>
       <footer className="footer">
-        <span>Talvy v0.2</span>
+        <span>Talvy v0.5</span>
         <span>Built on Drizzle, SQLite, the AI SDK and MCP</span>
       </footer>
     </>

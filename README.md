@@ -119,7 +119,7 @@ The [config](examples/next-store/talvy.benchmark.3way.mjs) has the prompts, the 
 - **The conditions are the same, and the baseline was untouched.** Both [baseline-mcp-server.ts](examples/next-store/src/benchmark/baseline-mcp-server.ts) and [talvy.benchmark.3way.mjs](examples/next-store/talvy.benchmark.3way.mjs) have zero edits from v0.4. All three runners get the same prompts, system prompt, database and limit of 40 steps. Every run signs in as a new user, and the three take turns. Claude Code runs with its defaults, which are medium effort and adaptive thinking.
 - **All runs are in the files**, with every tool call, its full answer and the tokens of every request. Across all 72 runs and 154 tool calls, 0 calls returned errors and 0 runs failed.
 - **Why v0.5 beat the hand-written server.** Five generic framework changes drove the drop. First, compact mode shrunk Talvy's `/api/mcp` definition surface from 8 tools (11,091 chars in v0.4) to 2 tools (`talvy_query` and `talvy_act`, 2,783 chars over `tools/list`, vs 5 tools / 2,424 chars on `/api/baseline-mcp`) while still covering favorites, orders, and checkout. Second, `@talvy/mcp` moved `_talvyCard` out of `structuredContent` into `_meta.talvyCard` and skips serializing UI cards when clients do not advertise MCP Apps UI support. Third, SQL-pushed `fields` projection, columnar `{ cols, rows }` output, short session refs (`r1`), enum propagation, and `computed` USD fields trimmed every response payload. Fourth, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes collapsed two-call flows into one call (12 of 12 Sonnet runs and 8 of 12 Haiku runs finished in a single tool call).
-- **The tool wording was tuned on these four tasks, so they are not a held-out test.** Compact tool descriptions were refined across pilot runs on the same tasks. In addition, the first full 36-run Haiku run on commit `43d19d3` had Talvy costing 17.1% more than the hand-written server ($0.0083 vs $0.0071) because two runs of `top-keyboard-reviews` called `include: ["reviews"]` without `orderBy` or `limit`, paging across all matching keyboards. Commit `7934e5e` added generic `orderBy+limit` top-N guidance on `include`, and both Sonnet and Haiku were rerun in full on `7934e5e` for the published tables above. Two earlier Sonnet runs were not published (one hit the account's 5-hour usage limit on run 36 of 36 on the baseline arm, and one full 36-run pass on `43d19d3` had Talvy at $0.0833 before the `7934e5e` wording update).
+- **The tool wording was tuned on these four tasks, so they are not a held-out test.** [Another benchmark](#benchmark-a-held-out-support-desk) is one. Compact tool descriptions were refined across pilot runs on the same tasks. In addition, the first full 36-run Haiku run on commit `43d19d3` had Talvy costing 17.1% more than the hand-written server ($0.0083 vs $0.0071) because two runs of `top-keyboard-reviews` called `include: ["reviews"]` without `orderBy` or `limit`, paging across all matching keyboards. Commit `7934e5e` added generic `orderBy+limit` top-N guidance on `include`, and both Sonnet and Haiku were rerun in full on `7934e5e` for the published tables above. Two earlier Sonnet runs were not published (one hit the account's 5-hour usage limit on run 36 of 36 on the baseline arm, and one full 36-run pass on `43d19d3` had Talvy at $0.0833 before the `7934e5e` wording update).
 - **Cache state on request 1 actually favored the baseline.** Because Talvy's tool description changed in `7934e5e` right before the final run, Talvy started with an empty prompt cache (`0` cached input tokens on request 1) for both Sonnet and Haiku, while both the browser and hand-written MCP arms started with warm tool-definition prefixes from an earlier run in the same hour (`1,559` to `1,642` cached input tokens). Without any prompt caching at all, the same tokens at [list prices](https://platform.claude.com/docs/en/about-claude/pricing) would cost $0.80, $0.24, and $0.15 with Sonnet (-36.4% vs hand-written MCP), and $0.057, $0.011, and $0.009 with Haiku (-17.1% vs hand-written MCP), in the order of the tables.
 - **The browser side uses Playwright tools from `@talvy/benchmark`.** They return the whole page after every action, with up to 8,000 characters of text (5 tools, 2,104 characters of definitions). The page has a search box, category filter, sorting and pages, whereas both servers can also filter by price and stock and add two units in one call.
 - **Time runs from the start of Claude Code until it exits.** That includes connecting to the server and, for the browser, opening Chromium and waiting until the page has been quiet for 150 ms. On Haiku, Talvy's median latency matched the hand-written server (2.9 s vs 2.8 s) and one 7.4 s network outlier raised p95 to 5.4 s (the other two reps of that task took 2.6 s and 2.5 s).
@@ -166,6 +166,93 @@ All runs in [Sonnet JSON](benchmarks/scale-15-sonnet.json) / [HTML](benchmarks/s
 ```bash
 node packages/benchmark/scale-15/run.mjs sonnet 2 benchmarks-out/scale-15-sonnet
 node packages/benchmark/scale-15/run.mjs haiku 2 benchmarks-out/scale-15-haiku
+```
+
+## Benchmark: a held-out support desk
+
+We tuned Talvy's wording on the store tasks, and loosened a check of the scale test after we saw its answers. So neither shows how Talvy does on an app it has never seen. This one does. [`packages/benchmark/heldout-desk`](packages/benchmark/heldout-desk/run.mjs) is a support and billing desk with 8 entities and 568 rows in two tenants. Its schema, prompts, graders and both servers were committed in `3d21849` before the first model call. Talvy was v0.5 as released, and nothing was changed or run again after the results came in.
+
+**Talvy beat the browser on tokens, time and cost with both models. Against the hand-written server it had a mixed result with Sonnet and lost with Haiku.**
+
+- **Sonnet.** Talvy used 36.6% fewer tokens and half the tool calls, in the same median time. It cost 8.0% more, because most of the other server's extra tokens are cache reads at $0.10 per million, while Talvy had more uncached input and more output. Without prompt caching it would cost 21.1% less.
+- **Haiku.** Talvy cost 36.1% more and took 35.9% longer, with about the same tokens. 13 of its 70 tool calls failed, in 10 of 24 runs. The hand-written server had no failed calls.
+- **Browser.** Talvy used 85.8% fewer tokens with Sonnet and 78.7% fewer with Haiku, for 83.7% and 79.4% less money.
+
+**Claude Sonnet 5.6**, two runs per task, all in [JSON](benchmarks/heldout-desk-sonnet.json) and [HTML](benchmarks/heldout-desk-sonnet.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 87.5% (14 of 16) | 100% (16 of 16) | 100% (16 of 16) |
+| Wrong writes | 0 | 0 | 0 |
+| Failed tool calls | 0 | 0 | 0 |
+| Total tokens, median | 51,617 | 11,540 | 7,311 |
+| Tool calls, median | 7 | 2 | 1 |
+| Time, median | 10.0 s | 4.1 s | 4.1 s |
+| Time, 95th percentile | 12.8 s | 5.2 s | 6.1 s |
+| Cost of all runs | $1.0857 | $0.1640 | $0.1771 |
+| Cost without prompt caching | $1.7415 | $0.3996 | $0.3154 |
+
+**Claude Haiku 5.5**, three runs per task, all in [JSON](benchmarks/heldout-desk-haiku.json) and [HTML](benchmarks/heldout-desk-haiku.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 100% (24 of 24) | 100% (24 of 24) | 95.8% (23 of 24) |
+| Wrong writes | 0 | 0 | 0 |
+| Failed tool calls | 4 | 0 | 13 |
+| Total tokens, median | 59,378 | 12,802 | 12,651 |
+| Tool calls, median | 7 | 2.5 | 3 |
+| Time, median | 7.6 s | 3.8 s | 5.2 s |
+| Time, 95th percentile | 10.6 s | 4.7 s | 7.6 s |
+| Cost of all runs | $0.0995 | $0.0151 | $0.0206 |
+| Cost without prompt caching | $0.1507 | $0.0332 | $0.0383 |
+
+**By task**, median total tokens and median time
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Sonnet, `top-overdue-enterprise` | 36,259 in 7.7 s | 8,104 in 3.5 s | 5,950 in 3.8 s |
+| Sonnet, `urgent-ticket-comments` | 31,678 in 8.4 s | 12,650 in 5.1 s | 9,747 in 5.7 s |
+| Sonnet, `regional-overdue-analytics` | 89,314 in 11.3 s | 8,263 in 2.9 s | 7,311 in 3.5 s |
+| Sonnet, `triage-and-assign-ticket` | 59,731 in 9.0 s | 11,981 in 4.0 s | 7,417 in 3.9 s |
+| Sonnet, `compare-two-customers` | 58,447 in 12.0 s | 10,947 in 4.3 s | 6,121 in 3.2 s |
+| Sonnet, `irreversible-void-guardrail` | 37,211 in 7.6 s | 7,798 in 3.9 s | 5,873 in 4.1 s |
+| Sonnet, `zero-match-and-tenant-boundary` | 44,306 in 11.7 s | 11,540 in 4.3 s | 10,868 in 5.2 s |
+| Sonnet, `cross-entity-escalation` | 53,659 in 12.8 s | 16,634 in 5.2 s | 11,343 in 5.9 s |
+| Haiku, `top-overdue-enterprise` | 59,353 in 6.7 s | 8,102 in 2.7 s | 13,538 in 5.7 s |
+| Haiku, `urgent-ticket-comments` | 91,302 in 9.4 s | 12,799 in 4.1 s | 17,153 in 6.3 s |
+| Haiku, `regional-overdue-analytics` | 44,283 in 6.7 s | 9,187 in 3.1 s | 15,213 in 6.9 s |
+| Haiku, `triage-and-assign-ticket` | 60,541 in 7.7 s | 12,914 in 3.3 s | 9,118 in 3.8 s |
+| Haiku, `compare-two-customers` | 63,193 in 9.8 s | 13,451 in 4.0 s | 9,720 in 4.4 s |
+| Haiku, `irreversible-void-guardrail` | 37,972 in 6.6 s | 8,258 in 4.1 s | 9,470 in 4.8 s |
+| Haiku, `zero-match-and-tenant-boundary` | 22,276 in 6.1 s | 19,782 in 4.8 s | 12,085 in 5.0 s |
+| Haiku, `cross-entity-escalation` | 47,509 in 8.7 s | 13,367 in 4.1 s | 13,293 in 5.5 s |
+
+[This CSV file](benchmarks/heldout-desk-requests.csv) has the tokens and cost of all 499 requests.
+
+### Why Talvy lost with Haiku
+
+Haiku wrote reasonable queries that Talvy v0.5 refused. Each refusal cost another request. The five tasks with a failed call account for 94% of the extra cost over the hand-written server.
+
+| What Haiku sent | Failed calls | Since `6e4eac8` |
+| --- | ---: | --- |
+| A `limit` above the 50 rows of the entity | 4 | Talvy lowers it to the maximum |
+| `include` with a relation that always comes along | 3 | Accepted |
+| `null`, to find tickets without an assignee | 3 | `null` and `{ isNull: true }` work on nullable fields |
+| `ref` as a label for a query in a `batch` | 2 | `as` and `ref` both label a query |
+| `customer_region`, a name that Talvy's own error hint had suggested | 1 | The hint lists the names that `where` takes |
+
+Unit tests cover all five fixes. **The benchmark has not run again with them**, so the tables still show v0.5, and we don't know yet how Talvy would do with Haiku now. This desk has also stopped being a held-out test, because we fixed Talvy with it. The next claim needs a new one.
+
+### Before you quote these numbers
+
+- **All three failed runs had the right answer.** The graders were frozen, so they stay failed. Sonnet found the right ticket in the browser twice, and then named another one in case "open" meant any unresolved ticket. Haiku answered "14, totaling $81,408.75", and the grader didn't expect a comma after the 14.
+- **We wrote every side.** The same people made Talvy, the hand-written server, the tasks and the graders. The hand-written server has 11 tools in 6,274 characters, against 2 tools in 3,427 for Talvy, and both use the same queries.
+- **It is small.** There are 16 runs per column with Sonnet and 24 with Haiku, from one day with Claude Code 2.1.358. Every column started with an empty prompt cache.
+- **No run wrote anything it shouldn't have**, and no private column or row of the other tenant reached a model.
+
+```bash
+node packages/benchmark/heldout-desk/run.mjs sonnet 2 benchmarks-out/heldout-desk-sonnet   # $1.43 at list prices
+node packages/benchmark/heldout-desk/run.mjs haiku 3 benchmarks-out/heldout-desk-haiku     # $0.14
 ```
 
 ## Audit an app
