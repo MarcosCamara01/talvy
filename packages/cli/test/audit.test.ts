@@ -1382,12 +1382,15 @@ describe("reading a project", () => {
     expect(report.project?.name).toBe(basename(dir));
   });
 
-  it("audits entities whose tables it cannot see, without inventing their size", async () => {
+  it.each([
+    'defineEntity({ name: "orders", adapter, expose: ["id", "total"] });',
+    'createSourceEntity({ name: "orders", scope, source, expose: ["id", "total"] });',
+  ])("audits entities whose tables it cannot see, without inventing their size: %s", async (entity) => {
     const report = await audit({
       "server.js": 'import express from "express"; export const app = express();',
       "package.json": JSON.stringify({ name: "erp", dependencies: { next: "^16.0.0", express: "^5.0.0" } }),
-      "talvy.ts": `import { defineEntity } from "@talvy/core";
-        defineEntity({ name: "orders", adapter, expose: ["id", "total"] });`,
+      "talvy.ts": `import { createSourceEntity, defineEntity } from "@talvy/core";
+        ${entity}`,
     });
     expect(report.project).toMatchObject({ framework: "Next.js", tables: 0, entities: 1, tokens: [] });
     expect(readCheck(report, "context-rows").units).toBeNull();

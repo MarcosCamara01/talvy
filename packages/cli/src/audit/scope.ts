@@ -10,7 +10,7 @@ import {
 
 export type ScannedScope =
   | { readonly kind: "missing" }
-  /** `defineEntity` has no scope option. Its own adapter has to filter the rows. */
+  /** Code outside the entity has to filter the rows: the adapter of `defineEntity` or the source of `createSourceEntity`. */
   | { readonly kind: "adapter" }
   | { readonly kind: "unreadable" }
   /** Lets no row through, with `sql\`1 = 0\`` or by returning nothing, which Talvy answers with FORBIDDEN. */

@@ -125,8 +125,8 @@ export interface ParsedFilterQuery {
   readonly aggregateName: string;
 }
 
-export interface EntitySelectInput<TTx = unknown> {
-  readonly ctx: TalvyContext;
+export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
   readonly filters: Readonly<Record<string, unknown>>;
   readonly conditions?: readonly ParsedFilterCondition[];
   /** Optional subset of exposed field paths (base, computed, or one-relation dot-paths) to project in SQL. */
@@ -154,14 +154,14 @@ export interface EntitySelectResult<TRow> {
   readonly hasMore?: boolean;
 }
 
-export interface EntityLoadByIdsInput<TTx = unknown> {
-  readonly ctx: TalvyContext;
+export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
   readonly ids: readonly EntityId[];
   readonly tx?: TTx;
 }
 
-export interface EntityExpandInput {
-  readonly ctx: TalvyContext;
+export interface EntityExpandInput<TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
   readonly parentIds: readonly EntityId[];
   readonly relations: readonly string[];
   readonly limitPerParent?: number;
@@ -178,14 +178,14 @@ export interface EntityTransactionOptions {
   readonly isolation?: "serializable";
 }
 
-export interface EntityAdapter<TRow, TTx = unknown> {
-  select(input: EntitySelectInput<TTx>): Promise<EntitySelectResult<TRow>>;
-  loadByIds(input: EntityLoadByIdsInput<TTx>): Promise<readonly TRow[]>;
+export interface EntityAdapter<TRow, TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  select(input: EntitySelectInput<TTx, TCtx>): Promise<EntitySelectResult<TRow>>;
+  loadByIds(input: EntityLoadByIdsInput<TTx, TCtx>): Promise<readonly TRow[]>;
   transaction<TResult>(
     fn: (tx: TTx) => Promise<TResult>,
     options?: EntityTransactionOptions,
   ): Promise<TResult>;
-  expand?(input: EntityExpandInput): Promise<EntityExpandResult>;
+  expand?(input: EntityExpandInput<TCtx>): Promise<EntityExpandResult>;
 }
 
 export type GuardResult =
@@ -385,7 +385,7 @@ export interface EntityConfig<
   readonly key?: keyof TShape & string;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, RelationExposeConfig>>;
-  readonly adapter: EntityAdapter<TRow, TTx>;
+  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
   readonly actions?: Readonly<Record<string, ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -427,7 +427,7 @@ export interface CompiledEntity<
   readonly actionSchemas: Readonly<Record<string, z.ZodObject<z.ZodRawShape>>>;
   readonly actions: Readonly<Record<string, CompiledAction<TRow, TCtx, TTx>>>;
   readonly actionNames: readonly string[];
-  readonly adapter: EntityAdapter<TRow, TTx>;
+  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
   readonly optimization?: OptimizationConfig;
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,

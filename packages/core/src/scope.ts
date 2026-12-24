@@ -17,6 +17,31 @@ export interface RequireScopeInput<TScope> {
   readonly check: (value: unknown) => ScopeCheck<TScope>;
 }
 
+/** Works for objects from other realms, where comparing prototypes does not. */
+export function isPlainScopeObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return Object.prototype.toString.call(value) === "[object Object]";
+}
+
+/**
+ * Finds the first field set to `undefined` in a scope object, as a dot path. ORMs and HTTP clients drop such a field,
+ * so `{ tenantId: undefined }` would match every tenant.
+ */
+export function findUndefinedField(value: unknown, path = ""): string | undefined {
+  if (value === undefined) {
+    return path;
+  }
+  if (!Array.isArray(value) && !isPlainScopeObject(value)) {
+    return undefined;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    const found = findUndefinedField(entry, path === "" ? key : `${path}.${key}`);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
 function checkScope<TScope>(value: unknown, check: RequireScopeInput<TScope>["check"]): ScopeCheck<TScope> {
   if (value === undefined || value === null) {
     return { ok: false, reason: String(value) };

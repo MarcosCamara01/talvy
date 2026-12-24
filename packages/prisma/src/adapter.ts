@@ -5,6 +5,8 @@ import {
   defineEntity,
   resolveFilterConditions,
   resolvePage,
+  findUndefinedField,
+  isPlainScopeObject,
   resolveScope,
   type ActionDefinition,
   type CompiledEntity,
@@ -126,38 +128,17 @@ function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDele
   );
 }
 
-/** Works for objects from other realms, where comparing prototypes does not. */
-function isWhereObject(value: unknown): value is PrismaWhereInput {
-  return Object.prototype.toString.call(value) === "[object Object]";
-}
-
-function findUndefinedField(value: unknown, path: string): string | undefined {
-  if (value === undefined) {
-    return path;
-  }
-  if (!Array.isArray(value) && !isWhereObject(value)) {
-    return undefined;
-  }
-  for (const [key, entry] of Object.entries(value)) {
-    const found = findUndefinedField(entry, path === "" ? key : `${path}.${key}`);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
-}
-
 function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<PrismaWhereInput> {
   return resolveScope<PrismaWhereInput>({
     owner,
     allowAll: "{}",
     evaluate,
     check: (value) => {
-      if (!isWhereObject(value)) {
+      if (!isPlainScopeObject(value)) {
         return { ok: false, reason: "a value that is not a Prisma where object" };
       }
       // Prisma drops undefined fields, so { tenantId: undefined } would match every tenant.
-      const undefinedField = findUndefinedField(value, "");
+      const undefinedField = findUndefinedField(value);
       return undefinedField === undefined
         ? { ok: true, scope: value }
         : { ok: false, reason: `undefined for "${undefinedField}"` };

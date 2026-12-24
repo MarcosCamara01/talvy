@@ -69,6 +69,7 @@ const ENTITY_FACTORIES: ReadonlyMap<string, EntityFactory> = new Map([
   ["createDrizzleMysqlEntity", "drizzle"],
   ["createPrismaEntity", "prisma"],
   ["defineEntity", "custom"],
+  ["createSourceEntity", "custom"],
 ]);
 const FACTORY_NAME_PATTERN = new RegExp([...ENTITY_FACTORIES.keys()].join("|"));
 

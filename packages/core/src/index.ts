@@ -13,6 +13,7 @@ export * from "./memory-store.js";
 export * from "./pagination.js";
 export * from "./runtime.js";
 export * from "./scope.js";
+export * from "./source-entity.js";
 export * from "./store.js";
 export * from "./tools.js";
 export * from "./types.js";
