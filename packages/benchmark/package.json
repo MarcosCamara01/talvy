@@ -13,6 +13,9 @@
   ],
   "license": "MIT",
   "type": "module",
+  "sideEffects": [
+    "./dist/browser-mcp-stdio.js"
+  ],
   "engines": {
     "node": ">=22.12.0"
   },

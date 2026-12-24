@@ -14,6 +14,7 @@
   ],
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "engines": {
     "node": ">=22.12.0"
   },
@@ -47,6 +48,11 @@
   "peerDependencies": {
     "drizzle-orm": ">=0.40.0",
     "zod": "^4.5.0"
+  },
+  "peerDependenciesMeta": {
+    "drizzle-orm": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
