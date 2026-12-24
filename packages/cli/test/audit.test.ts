@@ -647,6 +647,28 @@ describe("row-level isolation", () => {
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
+      "ids that an authorization service sends",
+      `const scope = async (ctx, table) => {
+         const { objects } = await fga.listObjects({ user: ctx.userId, relation: "viewer", type: "order" });
+         return inArray(table.id, objects);
+       };`,
+      null,
+      [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
+    ],
+    [
+      "an async scope that filters by its owners",
+      `const ownRows = async (ctx, table) => { await audit(ctx); return ${OWN_ROWS}; };
+       const scope = async (ctx, table) => await ownRows(ctx, table);`,
+      "1/1",
+      [],
+    ],
+    [
+      "an async scope that never returns a condition",
+      "const scope = async (ctx) => { await audit(ctx); };",
+      "0/1",
+      ["warning: orders denies every read, because its scope lets no row through."],
+    ],
+    [
       "ids from a helper that calls itself",
       `const idsOf = (caller) => (caller.parent ? idsOf(caller.parent) : [caller.id]);
        const scope = (ctx, table) => inArray(table.id, idsOf(ctx));`,

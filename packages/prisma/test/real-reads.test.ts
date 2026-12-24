@@ -8,6 +8,7 @@ import {
   isTalvyError,
   type AnyCompiledEntity,
   type EntityId,
+  type ScopeResult,
   type TalvyContext,
 } from "@talvy/core";
 import {
@@ -96,7 +97,7 @@ const itemSchema = z.object({
   notes: z.array(z.object({ id: z.number().int(), body: z.string() })),
 });
 
-type ScopeCallback = (ctx: TalvyContext) => PrismaWhereInput | undefined;
+type ScopeCallback = (ctx: TalvyContext) => ScopeResult<PrismaWhereInput>;
 
 const byTenant: ScopeCallback = (ctx) => ({ tenantId: ctx.tenantId });
 const count = { kind: "count" } as const;
@@ -165,6 +166,14 @@ function defineItems(
   });
 }
 
+/** The same scope behind an authorization service that answers a moment later. */
+const later =
+  (scope: ScopeCallback): ScopeCallback =>
+  async (ctx) => {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return scope(ctx);
+  };
+
 const createRuntime = (options?: Parameters<typeof defineItems>[0]) =>
   createTalvyRuntime({ entities: [defineItems(options)], store: createPrismaSessionStore(real.client) });
 
@@ -172,12 +181,11 @@ describe("fail-closed scope on a real Prisma client", () => {
   /** Values that plain JavaScript callers can return although the types forbid them. */
   const untyped = (value: unknown): never => value as never;
 
-  const BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCallback }[] = [
+  const SYNC_BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCallback }[] = [
     { label: "returns undefined", scope: () => undefined },
     { label: "returns null", scope: () => untyped(null) },
     { label: "returns a boolean", scope: () => untyped(true) },
     { label: "returns an array", scope: () => untyped([]) },
-    { label: "returns a promise", scope: () => untyped(Promise.resolve({ tenantId: "acme" })) },
     { label: "leaves the tenant undefined", scope: () => ({ tenantId: undefined }) },
     { label: "leaves a nested operator undefined", scope: () => ({ tenantId: { equals: undefined } }) },
     { label: "leaves one OR branch undefined", scope: () => ({ OR: [{ tenantId: "acme" }, { tenantId: undefined }] }) },
@@ -188,6 +196,11 @@ describe("fail-closed scope on a real Prisma client", () => {
       },
     },
   ];
+
+  const BROKEN_SCOPES = SYNC_BROKEN_SCOPES.flatMap(({ label, scope }) => [
+    { label, scope },
+    { label: `${label} after an await`, scope: later(scope) },
+  ]);
 
   const READS: readonly ((entity: AnyCompiledEntity<TalvyContext>) => Promise<unknown> | undefined)[] = [
     ({ adapter, defaultOrderBy: orderBy }) =>
@@ -247,6 +260,35 @@ describe("fail-closed scope on a real Prisma client", () => {
 
     expect(dataSql()).toEqual([]);
     expect(await runtime.store.listLedgerEntries(ctx, {})).toEqual([]);
+  });
+
+  it("applies async scopes to reads, filters, include, expand and actions, asking once per relation", async () => {
+    let relationCalls = 0;
+    const runtime = createRuntime({
+      rootScope: later(byTenant),
+      relationScope: later((ctx) => {
+        relationCalls += 1;
+        return byTenant(ctx);
+      }),
+    });
+
+    const { card } = await runtime.query(acme, "items", { where: { id: 1 }, include: ["notes"] });
+    expect(card.rows).toEqual([expect.objectContaining({ id: 1, notes: [{ id: 1, body: "Sturdy" }] })]);
+    const { items } = await runtime.expand(acme, "items", { ids: [1], relations: ["notes"] });
+    expect(items).toEqual([{ id: 1, data: { notes: [{ id: 1, body: "Sturdy" }] } }]);
+
+    relationCalls = 0;
+    const hidden = await runtime.query(acme, "items", { where: { "supplier.name": { eq: "AAA Parts", contains: "A" } } });
+    expect(hidden.card.ids).toEqual([]);
+    expect(relationCalls).toBe(1);
+
+    await expect(
+      runtime.executeAction(acme, "items", "restock", { ids: [3], params: { stock: 0 } }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    // The action of an allowed row gets as far as its execute callback, which refuses to write here.
+    await expect(
+      runtime.executeAction(acme, "items", "restock", { ids: [1], params: { stock: 0 } }),
+    ).rejects.toThrow("No test in this file may write");
   });
 
   it("names the field that Prisma would have ignored", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TalvyError, requireScope, type ScopeCheck } from "../src/index.js";
+import { TalvyError, requireScope, resolveScope, type ScopeCheck } from "../src/index.js";
 
 const checkText = (value: unknown): ScopeCheck<string> =>
   typeof value === "string" ? { ok: true, scope: value } : { ok: false, reason: "a value that is not text" };
@@ -59,5 +59,44 @@ describe("requireScope", () => {
         }),
       ),
     ).toBe(signedOut);
+  });
+});
+
+describe("resolveScope", () => {
+  const resolveLater = (evaluate: () => unknown): Promise<string> =>
+    resolveScope({ owner: 'entity "orders"', allowAll: '"all"', evaluate, check: checkText });
+
+  it.each([
+    ["sync", () => "tenant = 'acme'"],
+    ["async", async () => "tenant = 'acme'"],
+  ])("returns the condition of a scope that is %s", async (_label, evaluate) => {
+    expect(await resolveLater(evaluate)).toBe("tenant = 'acme'");
+  });
+
+  it.each([
+    ["resolves to undefined", async () => undefined, "returned undefined"],
+    ["resolves to null", async () => null, "returned null"],
+    ["resolves to a value the adapter rejects", async () => true, "returned a value that is not text"],
+    ["returns undefined", () => undefined, "returned undefined"],
+    ["rejects", () => Promise.reject(new Error("connect postgres://admin:hunter2@db")), "failed"],
+    [
+      "throws",
+      () => {
+        throw new Error("connect postgres://admin:hunter2@db");
+      },
+      "failed",
+    ],
+  ])("denies access when the scope %s", async (_label, evaluate, expected) => {
+    const error: unknown = await resolveLater(evaluate).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      code: "FORBIDDEN",
+      message: `Row-level scope for entity "orders" ${expected}, so access is denied`,
+    });
+    expect(error instanceof TalvyError && JSON.stringify(error.toPublicJson())).not.toContain("hunter2");
+  });
+
+  it("passes on a TalvyError that the scope rejected with on purpose", async () => {
+    const signedOut = new TalvyError("UNAUTHORIZED", "Sign in first");
+    await expect(resolveLater(() => Promise.reject(signedOut))).rejects.toBe(signedOut);
   });
 });

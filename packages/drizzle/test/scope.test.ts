@@ -8,7 +8,7 @@ import {
 } from "@talvy/core";
 import { DIALECTS, acme, useEngine, type ItemsOptions, type ScopeCallback } from "./helpers/engines.js";
 
-/** Items 1 and 2 belong to acme. Item 4 belongs to globex, which shares it. Nothing here may write. */
+/** Items 1 and 2 belong to acme. Item 4 belongs to globex, which shares it. Tests that write restore the value. */
 const SEED = [
   "INSERT INTO suppliers (id, tenant_id, name) VALUES (1, 'acme', 'Acme Parts'), (2, 'globex', 'Globex Parts')",
   "INSERT INTO items (id, tenant_id, name, stock, shared, supplier_id) VALUES (1, 'acme', 'Desk', 5, 0, 1), (2, 'acme', 'Lamp', 3, 0, 1), (3, 'globex', 'Globex Prototype', 9, 0, 2), (4, 'globex', 'Shared Cable', 7, 1, 2)",
@@ -18,11 +18,18 @@ const SEED = [
 /** Values that plain JavaScript callers can return although the types forbid them. */
 const untyped = (value: unknown): never => value as never;
 
-const BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCallback }[] = [
+/** The same scope behind an authorization service that answers a moment later. */
+const later =
+  (scope: ScopeCallback): ScopeCallback =>
+  async (...args) => {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    return scope(...args);
+  };
+
+const SYNC_BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCallback }[] = [
   { label: "returns undefined", scope: () => undefined },
   { label: "returns null", scope: () => untyped(null) },
   { label: "returns a boolean", scope: () => untyped(true) },
-  { label: "returns a promise", scope: () => untyped(Promise.resolve(sql`1 = 1`)) },
   {
     label: "throws",
     scope: () => {
@@ -30,6 +37,11 @@ const BROKEN_SCOPES: readonly { readonly label: string; readonly scope: ScopeCal
     },
   },
 ];
+
+const BROKEN_SCOPES = SYNC_BROKEN_SCOPES.flatMap(({ label, scope }) => [
+  { label, scope },
+  { label: `${label} after an await`, scope: later(scope) },
+]);
 
 const count = { kind: "count" } as const;
 
@@ -83,6 +95,44 @@ describe.each(DIALECTS)("fail-closed scope on $dialect", ({ open }) => {
     );
     await expectDenied(() => adapter.expand?.({ ctx: acme, parentIds: [1], relations: ["supplier"] }));
     expect(engine.dataSql()).toEqual([]);
+  });
+
+  it("applies async scopes to reads, filters, include, expand and actions", async () => {
+    const owner: ScopeCallback = later((ctx, table) => eq(table.tenantId, ctx.tenantId));
+    const runtime = createRuntime({ rootScope: owner, relationScope: owner });
+    const caller: TalvyContext = { ...acme, sessionId: "async-scope" };
+    const globex: TalvyContext = { ...caller, tenantId: "globex" };
+
+    const read = await runtime.query(caller, "items", { include: ["supplier", "notes"], orderBy: "id:asc" });
+    expect(read.card.rows).toEqual([
+      expect.objectContaining({ id: 1, supplier: { id: 1, name: "Acme Parts" }, notes: [{ id: 1, body: "Sturdy" }] }),
+      expect.objectContaining({ id: 2, notes: [] }),
+    ]);
+    const byRelation = (ctx: TalvyContext) => runtime.query(ctx, "items", { where: { "supplier.name": "Globex Parts" } });
+    expect((await byRelation(caller)).card.ids).toEqual([]);
+    expect((await byRelation(globex)).card.ids).toEqual([3, 4]);
+
+    const notes = await runtime.expand(caller, "items", { ids: [1], relations: ["notes"] });
+    expect(notes.items).toEqual([{ id: 1, data: { notes: [{ id: 1, body: "Sturdy" }] } }]);
+
+    const restock = (ctx: TalvyContext, id: number, stock: number) =>
+      runtime.executeAction(ctx, "items", "restock", { ids: [id], params: { stock } });
+    await expect(restock(caller, 3, 0)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await restock(globex, 3, 1)).toMatchObject({ status: "executed", ids: [3] });
+    expect(await restock(globex, 3, 9)).toMatchObject({ status: "executed" });
+  });
+
+  it("denies an action whose async scope stops allowing the caller inside the transaction", async () => {
+    let calls = 0;
+    const runtime = createRuntime({
+      rootScope: later((ctx, table) => {
+        calls += 1;
+        return calls === 1 ? eq(table.tenantId, ctx.tenantId) : undefined;
+      }),
+    });
+    await expectDenied(() => runtime.executeAction(acme, "items", "restock", { ids: [1], params: { stock: 0 } }));
+    expect(calls).toBe(2);
+    expect(engine.dataSql().filter((statement) => /^update/i.test(statement))).toEqual([]);
   });
 
   it("still reads the base rows when a broken relation scope is not part of the query", async () => {

@@ -11,6 +11,7 @@ import { z } from "zod";
 import {
   defineAction,
   type AnyCompiledEntity,
+  type ScopeResult,
   type SessionStore,
   type TalvyContext,
 } from "@talvy/core";
@@ -42,7 +43,7 @@ export const acme: TalvyContext = {
 interface ScopeColumns {
   readonly tenantId: Parameters<typeof eq>[0];
 }
-export type ScopeCallback = (ctx: TalvyContext, table: ScopeColumns) => SQL | undefined;
+export type ScopeCallback = (ctx: TalvyContext, table: ScopeColumns) => ScopeResult<SQL>;
 
 export const byTenant: ScopeCallback = (ctx, table) => sql`${table.tenantId} = ${ctx.tenantId}`;
 

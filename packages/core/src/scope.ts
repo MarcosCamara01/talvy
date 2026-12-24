@@ -4,6 +4,9 @@ export type ScopeCheck<TScope> =
   | { readonly ok: true; readonly scope: TScope }
   | { readonly ok: false; readonly reason: string };
 
+/** What a scope callback may return: a condition now, or a promise of one from an authorization service. */
+export type ScopeResult<TScope> = TScope | undefined | Promise<TScope | undefined>;
+
 export interface RequireScopeInput<TScope> {
   /** Names the scope in errors, for example `entity "orders"`. */
   readonly owner: string;
@@ -21,13 +24,13 @@ function checkScope<TScope>(value: unknown, check: RequireScopeInput<TScope>["ch
   if (value instanceof Promise) {
     // Nothing awaits this promise, and Node exits on an unhandled rejection.
     value.catch(() => undefined);
-    return { ok: false, reason: "a Promise, and scopes are synchronous" };
+    return { ok: false, reason: "a Promise, which only resolveScope can await" };
   }
   return check(value);
 }
 
 /**
- * Evaluates a configured row-level scope. Adapters call this for every scope callback they were given.
+ * Checks a row-level scope that was evaluated without waiting. Use `resolveScope` for a scope callback, which may be async.
  *
  * A callback that returns nothing did not expect this caller. Reading that as "no filter" would return every
  * tenant's rows, so anything except a valid condition throws `FORBIDDEN` before any query runs.
@@ -56,4 +59,21 @@ export function requireScope<TScope>(input: RequireScopeInput<TScope>): TScope {
     );
   }
   return result.scope;
+}
+
+/**
+ * Evaluates a configured row-level scope, sync or async. Adapters await this for every scope callback they were given,
+ * before their first query. A rejected promise denies access like a thrown error, by the rules of `requireScope`.
+ */
+export async function resolveScope<TScope>(input: RequireScopeInput<TScope>): Promise<TScope> {
+  let evaluate: () => unknown;
+  try {
+    const value = await input.evaluate();
+    evaluate = () => value;
+  } catch (cause) {
+    evaluate = () => {
+      throw cause;
+    };
+  }
+  return requireScope({ ...input, evaluate });
 }
