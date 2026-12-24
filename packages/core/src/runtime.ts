@@ -9,6 +9,7 @@ import {
   type TruncationInfo,
 } from "./budget.js";
 import { encodeColumnarRows } from "./columnar.js";
+import { compileStandaloneAction } from "./compile-action.js";
 import { computePayloadHash } from "./confirmation.js";
 import type {
   ActionAvailabilityInput,
@@ -25,7 +26,7 @@ import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
 import { createScopeRequest, type ScopeRequest } from "./scope.js";
-import { compileStandaloneAction, type StandaloneActionDefinition } from "./standalone-action.js";
+import type { StandaloneActionDefinition } from "./standalone-action.js";
 import type {
   CreateConfirmationInput,
   LedgerMutationEntry,

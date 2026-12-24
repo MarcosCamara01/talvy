@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { compileAction } from "./compile-action.js";
-import type { ActionExecuteInput, CompiledExternalAction, GuardResult } from "./entity.js";
+import type { ActionExecuteInput, GuardResult } from "./entity.js";
 import { TalvyError } from "./errors.js";
 import type { ActionRisk, TalvyContext } from "./types.js";
 
@@ -35,13 +34,6 @@ export interface StandaloneActionDefinition<
   readonly execute: (
     input: StandaloneActionInput<TParams, TCtx> & Pick<ActionExecuteInput<never, TParams, TCtx, never>, "idempotencyKey">,
   ) => Promise<unknown>;
-}
-
-export function compileStandaloneAction<TCtx extends TalvyContext>(
-  actionName: string,
-  definition: StandaloneActionDefinition<z.ZodRawShape, TCtx>,
-): CompiledExternalAction<Readonly<Record<string, unknown>>, TCtx> {
-  return compileAction(actionName, { ...definition, execution: "external" });
 }
 
 /** Types the callbacks of a standalone action from its `params`. Register the result in `createTalvyRuntime({ actions })`. */

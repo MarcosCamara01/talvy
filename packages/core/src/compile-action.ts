@@ -8,6 +8,7 @@ import type {
   ExternalActionDefinition,
 } from "./entity.js";
 import { TalvyError } from "./errors.js";
+import type { StandaloneActionDefinition } from "./standalone-action.js";
 import type { TalvyContext } from "./types.js";
 
 export const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
@@ -95,4 +96,11 @@ export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
         execution: "transaction",
         execute: (input) => action.execute({ ...input, params: parseParams(input.params) }),
       };
+}
+
+export function compileStandaloneAction<TCtx extends TalvyContext>(
+  actionName: string,
+  definition: StandaloneActionDefinition<z.ZodRawShape, TCtx>,
+): CompiledExternalAction<Readonly<Record<string, unknown>>, TCtx> {
+  return compileAction(actionName, { ...definition, execution: "external" });
 }
