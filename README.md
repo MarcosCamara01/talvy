@@ -18,6 +18,8 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 
 Each one takes about five minutes.
 
+Talvy needs Zod 4.5 or later. An app on Zod 3 can install Zod 4 and keep its own code on `zod/v3`, which Zod 4 includes. [Zod 3, Zod 4 and Standard Schema](docs/zod-compatibility.md) says what fails with Zod 3 and what supporting it would take.
+
 ## Packages
 
 - `talvy` (`packages/talvy`): Every library below in one install, under subpaths such as `talvy/drizzle` and `talvy/next/client`, plus the `talvy` command. The subpaths re-export the scoped packages, so both names give the same objects. Only `zod` is a required peer.

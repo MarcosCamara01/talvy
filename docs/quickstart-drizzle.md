@@ -103,6 +103,8 @@ npx @talvy/cli init
 npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/drizzle @talvy/mcp @talvy/next @talvy/react zod
 ```
 
+Talvy needs Zod 4.5 or later. In an app that still uses Zod 3, install Zod 4 anyway and change the existing imports to `zod/v3`. [More about Zod versions](zod-compatibility.md).
+
 `init` reads your schema and writes the files that agents and pages go through. Add `--dry-run` to see what it would do first.
 
 | File | What it does |
