@@ -590,7 +590,7 @@ describe("@talvy/next handler", () => {
     expect(payload.error.message).not.toContain("secret");
   });
 
-  it("wires createNextTalvyClient to the Next handler and calls onMutation only on executed mutations", async () => {
+  it("wires createNextTalvyClient to the Next handler and calls onMutation after an action, not after staging it", async () => {
     const { handler } = await createFixture();
     const onMutation = vi.fn();
 
@@ -631,6 +631,28 @@ describe("@talvy/next handler", () => {
     const confirmed = await client.confirm(staged.result.confirmation.confirmationId);
     expect(confirmed.result.status).toBe("executed");
     expect(onMutation).toHaveBeenCalledTimes(2);
+  });
+
+  it("calls onMutation when nobody knows whether the action ran, because it may have", async () => {
+    const onMutation = vi.fn();
+    const client = createNextTalvyClient({
+      onMutation,
+      fetch: async () =>
+        Response.json({
+          result: {
+            status: "outcome_unknown",
+            done: false,
+            receiptId: "rcpt_1",
+            entity: "invoices",
+            action: "voidInvoices",
+            ids: [2],
+            reason: "The billing service timed out",
+          },
+        }),
+    });
+
+    await client.confirm("conf_1");
+    expect(onMutation).toHaveBeenCalledTimes(1);
   });
 });
 

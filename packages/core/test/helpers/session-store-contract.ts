@@ -124,6 +124,7 @@ export function describeSessionStore(
           ids: [1],
           total: null,
           actor: "agent",
+          outcome: "unknown",
         },
       });
       const last = await say(1, "c");
@@ -138,6 +139,7 @@ export function describeSessionStore(
       expect(await texts({ epoch: 1, kind: "message" })).toEqual(["b", "c"]);
       expect(await texts({ limit: 2 })).toEqual(["mutation", "c"]);
       expect(await texts({ limit: 0 })).toEqual([]);
+      expect((await store.listLedgerEntries(key, { kind: "mutation" }))[0]?.payload).toMatchObject({ outcome: "unknown" });
       for (const stranger of strangers) {
         expect(await store.listLedgerEntries(stranger, {})).toEqual([]);
       }

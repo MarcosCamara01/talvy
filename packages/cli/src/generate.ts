@@ -478,6 +478,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_CONSUMED: "This request was already used.",
   FORBIDDEN: "Not done. You don't have permission to approve this.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
+  UNKNOWN: "Nobody knows whether this was done, because the service failed without a clear answer. Check the record.",
 };
 
 function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
@@ -515,6 +516,7 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     try {
       const { status } = await talvyRuntime.confirmAction(caller, id);
       if (status === "guard_rejected") outcome = "GUARD";
+      if (status === "outcome_unknown") outcome = "UNKNOWN";
     } catch (error) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;

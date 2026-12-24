@@ -60,7 +60,7 @@ export const talvyRuntime = createTalvyRuntime({
 
 - `expose` is an allowlist and becomes the `select` of every query.
 - A `scope` has to return a condition for every caller. Prisma ignores a field set to `undefined`, so Talvy denies the read when it finds one.
-- Write actions with `definePrismaAction(prisma, { … })`. It is `defineAction` from `@talvy/core` with a typed `tx`, Prisma's transaction client. Nothing scopes `tx` for you, so repeat the tenant condition in every `where`.
+- Write actions with `definePrismaAction(prisma, { … })`. It is `defineAction` from `@talvy/core` with a typed `tx`, Prisma's transaction client. Nothing scopes `tx` for you, so repeat the tenant condition in every `where`. An action that calls another service sets `execution: "external"` and gets no `tx`.
 - `contains` is case-sensitive on PostgreSQL unless you set `containsMode: "insensitive"`. SQLite and MySQL reject that option.
 - An eager relation without a `scope` must have the name of the Prisma relation field.
 

@@ -9,7 +9,6 @@ import {
   type TruncationInfo,
 } from "./budget.js";
 import { encodeColumnarRows } from "./columnar.js";
-import { compileAction } from "./compile-action.js";
 import { computePayloadHash } from "./confirmation.js";
 import type {
   ActionAvailabilityInput,
@@ -21,14 +20,15 @@ import type {
   GuardResult,
   ParsedFilterCondition,
 } from "./entity.js";
-import { TalvyError } from "./errors.js";
+import { TalvyError, isTalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
 import { createScopeRequest, type ScopeRequest } from "./scope.js";
-import type { StandaloneActionDefinition } from "./standalone-action.js";
+import { compileStandaloneAction, type StandaloneActionDefinition } from "./standalone-action.js";
 import type {
   CreateConfirmationInput,
+  LedgerMutationEntry,
   LedgerSelectionEntry,
   PendingConfirmationRecord,
   SessionStore,
@@ -109,7 +109,7 @@ const subQueryItemSchema = strictArguments({
   aggregate: z.string().min(1).exactOptional(),
 });
 
-export interface RuntimeAction<TCtx extends TalvyContext = TalvyContext> {
+interface RuntimeActionRules<TCtx extends TalvyContext> {
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
@@ -127,10 +127,24 @@ export interface RuntimeAction<TCtx extends TalvyContext = TalvyContext> {
   summarize?(
     input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,
   ): string;
-  execute(
-    input: CompiledActionExecuteInput<Readonly<Record<string, unknown>>, TCtx, unknown>,
-  ): Promise<unknown>;
 }
+
+/** Its `execute` needs no transaction. An action without an entity never has one. */
+type ExternalRuntimeAction<TCtx extends TalvyContext> = RuntimeActionRules<TCtx> & {
+  readonly execution: "external";
+  execute(
+    input: Omit<CompiledActionExecuteInput<Readonly<Record<string, unknown>>, TCtx, never>, "tx">,
+  ): Promise<unknown>;
+};
+
+export type RuntimeAction<TCtx extends TalvyContext = TalvyContext> =
+  | ExternalRuntimeAction<TCtx>
+  | (RuntimeActionRules<TCtx> & {
+      readonly execution: "transaction";
+      execute(
+        input: CompiledActionExecuteInput<Readonly<Record<string, unknown>>, TCtx, unknown>,
+      ): Promise<unknown>;
+    });
 
 export interface AnyCompiledEntity<TCtx extends TalvyContext = TalvyContext>
   extends Omit<
@@ -257,7 +271,7 @@ export type ToolCallOutput =
 export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
   readonly entities: ReadonlyMap<string, AnyCompiledEntity<TCtx>>;
   /** Standalone actions by name. Their callbacks receive empty `rows` and `ids`. */
-  readonly actions: ReadonlyMap<string, RuntimeAction<TCtx>>;
+  readonly actions: ReadonlyMap<string, ExternalRuntimeAction<TCtx>>;
   readonly ledger: SessionLedger;
   readonly store: SessionStore;
   readonly toolMode: TalvyToolMode;
@@ -294,8 +308,12 @@ function toSessionKey(ctx: TalvyContext): SessionKey {
   };
 }
 
-function createReceiptId(): string {
-  return `rcpt_${globalThis.crypto.randomUUID()}`;
+/**
+ * An approval takes its receipt from the confirmation. If a store ever let one confirmation through twice, both runs
+ * would give the other service the same idempotency key.
+ */
+function createReceiptId(confirmationId: string = globalThis.crypto.randomUUID()): string {
+  return `rcpt_${confirmationId}`;
 }
 
 function assertPositiveFinite(value: number, name: string): number {
@@ -544,10 +562,10 @@ function buildCandidatesTable<TCtx extends TalvyContext>(
 }
 
 interface ExecutionRecord {
+  readonly receiptId: string;
   readonly entity: string;
   readonly action: string;
   readonly ids: readonly EntityId[];
-  readonly data: unknown;
   readonly actor: ExecutionActor;
   /** Set when the agent should hear about it in the next turn. */
   readonly uiEvent?: {
@@ -674,8 +692,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     orderedEntities.push(entity);
   }
 
-  const standaloneActions = new Map<string, RuntimeAction<TCtx>>(
-    Object.entries(config.actions ?? {}).map(([name, definition]) => [name, compileAction(name, definition)]),
+  const standaloneActions = new Map<string, ExternalRuntimeAction<TCtx>>(
+    Object.entries(config.actions ?? {}).map(([name, definition]) => [name, compileStandaloneAction(name, definition)]),
   );
 
   const toolDescriptors: TalvyToolDescriptor[] = [];
@@ -1343,31 +1361,39 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
   };
 
-  /** Writes the receipt of an action that ran, and marks what the session read before it as outdated. */
-  const recordExecution = async (
+  /** Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. */
+  const recordMutation = async (
     key: SessionKey,
-    { entity, action, ids, data, actor, uiEvent }: ExecutionRecord,
-  ): Promise<ActionExecutionResult> => {
+    { receiptId, entity, action, ids, actor, uiEvent }: ExecutionRecord,
+    outcome: Pick<LedgerMutationEntry, "outcome"> = {},
+  ): Promise<void> => {
     // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
     await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
     const session = await store.getOrCreateSession(key);
-    const receiptId = createReceiptId();
 
     await store.appendLedgerEntry(key, {
       epoch: session.currentEpoch,
       turn: session.currentTurn,
       kind: "mutation",
-      payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor },
+      payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
     });
 
     if (uiEvent !== undefined) {
       await store.appendUiEvent(key, {
         entity,
         eventType: uiEvent.eventType,
-        summary: { ...uiEvent.summary, action, ids, receiptId },
+        summary: { ...uiEvent.summary, action, ids, receiptId, ...outcome },
       });
     }
+  };
 
+  const recordExecution = async (
+    key: SessionKey,
+    record: ExecutionRecord,
+    data: unknown,
+  ): Promise<ActionExecutionResult> => {
+    await recordMutation(key, record);
+    const { receiptId, entity, action, ids } = record;
     return {
       status: "executed",
       done: true,
@@ -1377,6 +1403,36 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ids,
       ...(data !== undefined ? { data } : {}),
     };
+  };
+
+  /** Runs an action that no transaction can undo, so an unexpected error does not say that nothing happened. */
+  const runExternalAction = async (
+    key: SessionKey,
+    compiledAction: ExternalRuntimeAction<TCtx>,
+    input: CompiledActionCallbackInput<Readonly<Record<string, unknown>>, TCtx>,
+    record: ExecutionRecord,
+  ): Promise<ActionExecutionResult> => {
+    const { receiptId, entity, action, ids } = record;
+    let data: unknown;
+    try {
+      data = await compiledAction.execute({ ...input, ids, idempotencyKey: receiptId });
+    } catch (error) {
+      if (isTalvyError(error)) {
+        throw error;
+      }
+      console.error(error);
+      await recordMutation(key, record, { outcome: "unknown" });
+      return {
+        status: "outcome_unknown",
+        done: false,
+        receiptId,
+        entity,
+        action,
+        ids,
+        reason: `Nobody knows whether "${action}" ran, because its service failed without a clear answer. Check there before you run it again.`,
+      };
+    }
+    return recordExecution(key, record, data);
   };
 
   const loadPendingConfirmation = async (
@@ -1477,7 +1533,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return consumed.record;
   };
 
-  const requireStandaloneAction = (actionName: string): RuntimeAction<TCtx> => {
+  const requireStandaloneAction = (actionName: string): ExternalRuntimeAction<TCtx> => {
     const action = standaloneActions.get(actionName);
     if (action === undefined) {
       const owners = orderedEntities.filter((entity) => entity.actionNames.includes(actionName));
@@ -1533,9 +1589,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const actor = options?.actor ?? "agent";
-    return recordExecution(key, {
+    return runExternalAction(key, action, input, {
       ...call,
-      data: await action.execute({ ...input, ids: [], tx: undefined }),
+      receiptId: createReceiptId(),
       actor,
       ...(actor === "human" && options?.recordUiEvent !== false ? { uiEvent: { eventType: "action" } } : {}),
     });
@@ -1566,9 +1622,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     const key = toSessionKey(ctx);
     await consumeConfirmation(key, confirmationId, currentMs);
-    return recordExecution(key, {
+    return runExternalAction(key, action, input, {
       ...call,
-      data: await action.execute({ ...input, ids: [], tx: undefined }),
+      receiptId: createReceiptId(confirmationId),
       actor: "human",
       uiEvent: { eventType: "confirm", summary: { confirmationId } },
     });
@@ -1801,6 +1857,17 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       };
     }
 
+    const execution: Omit<ExecutionRecord, "ids"> = {
+      receiptId: createReceiptId(),
+      entity: entity.name,
+      action: compiledAction.name,
+      actor,
+      ...(actor === "human" && options?.recordUiEvent !== false ? { uiEvent: { eventType: "action" } } : {}),
+    };
+    if (compiledAction.execution === "external") {
+      return runExternalAction(key, compiledAction, { ctx, rows, params }, { ...execution, ids });
+    }
+
     const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
       async (tx) => {
         let effectiveIds = ids;
@@ -1874,6 +1941,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           rows: freshRows,
           ids: effectiveIds,
           params,
+          idempotencyKey: execution.receiptId,
           tx,
         });
         return { kind: "executed", data, ids: effectiveIds };
@@ -1910,14 +1978,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       };
     }
 
-    return recordExecution(key, {
-      entity: entity.name,
-      action: compiledAction.name,
-      ids: txOutcome.ids,
-      data: txOutcome.data,
-      actor,
-      ...(actor === "human" && options?.recordUiEvent !== false ? { uiEvent: { eventType: "action" } } : {}),
-    });
+    return recordExecution(key, { ...execution, ids: txOutcome.ids }, txOutcome.data);
   };
 
   const confirmAction = async (
@@ -2026,6 +2087,17 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const record = await consumeConfirmation(key, confirmationId, currentMs);
+    const execution: ExecutionRecord = {
+      receiptId: createReceiptId(confirmationId),
+      entity: entity.name,
+      action: compiledAction.name,
+      ids,
+      actor: "human",
+      uiEvent: { eventType: "confirm", summary: { confirmationId } },
+    };
+    if (compiledAction.execution === "external") {
+      return runExternalAction(key, compiledAction, { ctx, rows: preRows, params }, execution);
+    }
 
     const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
       async (tx) => {
@@ -2099,6 +2171,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           rows: freshRows,
           ids,
           params,
+          idempotencyKey: execution.receiptId,
           tx,
         });
         return { kind: "executed", data, ids };
@@ -2118,14 +2191,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError("INTERNAL_ERROR", "Unexpected confirmation transaction outcome");
     }
 
-    return recordExecution(key, {
-      entity: entity.name,
-      action: compiledAction.name,
-      ids,
-      data: txOutcome.data,
-      actor: "human",
-      uiEvent: { eventType: "confirm", summary: { confirmationId } },
-    });
+    return recordExecution(key, execution, txOutcome.data);
   };
 
   const runBatchToolCall = async (

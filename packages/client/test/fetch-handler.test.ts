@@ -1,8 +1,17 @@
-import { isTalvyError, talvyDiscoveryManifestSchema, type TalvyContext } from "@talvy/core";
+import {
+  createMemorySessionStore,
+  createSourceEntity,
+  createTalvyRuntime,
+  defineAction,
+  isTalvyError,
+  talvyDiscoveryManifestSchema,
+  type TalvyContext,
+} from "@talvy/core";
 import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
 import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { createServiceApp } from "../../mcp/test/helpers/service-app.js";
-import { createTalvyClient } from "../src/index.js";
+import { createCardController, createTalvyClient } from "../src/index.js";
 
 type HandlerOptions = Omit<Parameters<typeof createTalvyFetchHandler<TalvyContext>>[0], "runtime" | "getContext">;
 
@@ -57,6 +66,56 @@ describe("createTalvyFetchHandler", () => {
     expect(result).toMatchObject({ status: "executed", data: { purged: 1 } });
     const again: unknown = await client.confirm(staged.confirmation.confirmationId).catch((error: unknown) => error);
     expect(isTalvyError(again) && again.code).toBe("CONFIRMATION_CONSUMED");
+  });
+
+  it("shows the current rows and a warning when nobody knows whether an approved action ran", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const rows = [{ id: "c1", status: "open" }];
+    const runtime = createTalvyRuntime({
+      entities: [
+        createSourceEntity({
+          name: "cases",
+          schema: z.object({ id: z.string(), status: z.string() }),
+          expose: ["id", "status"],
+          source: { list: async () => rows.map((row) => ({ ...row })) },
+          actions: {
+            close: defineAction({
+              execution: "external",
+              risk: "irreversible",
+              params: {},
+              authorize: () => true,
+              execute: async () => {
+                rows[0] = { id: "c1", status: "closed" };
+                throw new Error("The service did it, and its answer got lost");
+              },
+            }),
+          },
+        }),
+      ],
+      store: createMemorySessionStore(),
+    });
+    const ctx: TalvyContext = { tenantId: "acme", userId: "ana", sessionId: "s1", roles: [] };
+    const handler = createTalvyFetchHandler({
+      runtime,
+      getContext: () => ctx,
+      afterActionCard: async (caller, entity) => (await runtime.query(caller, entity)).card,
+    });
+    const client = createTalvyClient({
+      endpoint: "https://helpdesk.test/api/talvy",
+      fetch: async (url, init) => handler(new Request(url, init)),
+    });
+    const controller = createCardController(client, (await client.query("cases")).card);
+
+    await controller.runAction("close", { ids: ["c1"] });
+    const pending = controller.getSnapshot().card.pendingConfirmation;
+    const result = await controller.confirmAction(pending?.confirmationId ?? "");
+
+    expect(result).toMatchObject({ status: "outcome_unknown", ids: ["c1"] });
+    const { card, error } = controller.getSnapshot();
+    expect(card).toMatchObject({ rows: [{ id: "c1", status: "closed" }] });
+    expect(card.pendingConfirmation).toBeUndefined();
+    expect(error).toContain('Nobody knows whether "close" ran');
+    logged.mockRestore();
   });
 
   it("answers 401 before anything else when nobody is signed in", async () => {

@@ -1,11 +1,25 @@
 import type { z } from "zod";
 import { strictArguments } from "./arguments.js";
-import type { ActionDefinition, CompiledAction } from "./entity.js";
+import type {
+  ActionDefinition,
+  CompiledAction,
+  CompiledActionRules,
+  CompiledExternalAction,
+  ExternalActionDefinition,
+} from "./entity.js";
 import { TalvyError } from "./errors.js";
 import type { TalvyContext } from "./types.js";
 
 export const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 
+export function compileAction<TRow, TCtx extends TalvyContext>(
+  actionName: string,
+  action: ExternalActionDefinition<TRow, z.ZodRawShape, TCtx>,
+): CompiledExternalAction<TRow, TCtx>;
+export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
+  actionName: string,
+  action: ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>,
+): CompiledAction<TRow, TCtx, TTx>;
 export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
   actionName: string,
   action: ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>,
@@ -35,7 +49,7 @@ export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
   const guardFn = action.guard;
   const summarizeFn = action.summarize;
 
-  return {
+  const rules: CompiledActionRules<TRow, TCtx> = {
     name: actionName,
     risk: action.risk,
     ...(action.description !== undefined ? { description: action.description } : {}),
@@ -68,13 +82,17 @@ export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
             }),
         }
       : {}),
-    execute: (input) =>
-      action.execute({
-        ctx: input.ctx,
-        rows: input.rows,
-        ids: input.ids,
-        params: parseParams(input.params),
-        tx: input.tx,
-      }),
   };
+
+  return action.execution === "external"
+    ? {
+        ...rules,
+        execution: "external",
+        execute: (input) => action.execute({ ...input, params: parseParams(input.params) }),
+      }
+    : {
+        ...rules,
+        execution: "transaction",
+        execute: (input) => action.execute({ ...input, params: parseParams(input.params) }),
+      };
 }

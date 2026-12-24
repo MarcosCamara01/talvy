@@ -214,6 +214,7 @@ function clipMutationEntry(entry: LedgerMutationEntry, maxChars: number): Ledger
     ids: entry.ids.map((id) => (typeof id === "string" ? clipString(id, maxChars) : id)),
     total: entry.total,
     actor: entry.actor,
+    ...(entry.outcome !== undefined ? { outcome: entry.outcome } : {}),
   };
 }
 

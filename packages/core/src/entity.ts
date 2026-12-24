@@ -224,15 +224,16 @@ export interface ActionExecuteInput<
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
   readonly params: z.infer<z.ZodObject<TParams>>;
+  /**
+   * Names this run for a service that must not repeat it, for example in an `Idempotency-Key` header. It is the receipt
+   * id of the result and of the ledger entry. One confirmation always gives the same key, and any other call a new one.
+   */
+  readonly idempotencyKey: string;
   readonly tx: TTx;
 }
 
-export interface ActionDefinition<
-  TRow,
-  TParams extends z.ZodRawShape = z.ZodRawShape,
-  TCtx extends TalvyContext = TalvyContext,
-  TTx = unknown,
-> {
+/** What an action declares, whoever executes it. */
+export interface ActionRules<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext> {
   readonly risk: ActionRisk;
   readonly description?: string;
   readonly discoverable?: boolean;
@@ -253,10 +254,40 @@ export interface ActionDefinition<
     input: ActionCallbackInput<TRow, TParams, TCtx>,
   ) => GuardResult | Promise<GuardResult>;
   readonly summarize?: (input: ActionCallbackInput<TRow, TParams, TCtx>) => string;
-  readonly execute: (
-    input: ActionExecuteInput<TRow, TParams, TCtx, TTx>,
-  ) => Promise<unknown>;
 }
+
+/** Runs in a transaction of the adapter, which undoes everything when `execute` throws. */
+export interface TransactionActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext, TTx>
+  extends ActionRules<TRow, TParams, TCtx> {
+  readonly execution?: "transaction";
+  readonly execute: (input: ActionExecuteInput<TRow, TParams, TCtx, TTx>) => Promise<unknown>;
+}
+
+/**
+ * Runs in another service, such as an API that commits on its own. Talvy opens no transaction, so no database
+ * connection waits for that service.
+ *
+ * `authorize` and `guard` run right before `execute`, but nothing holds the rows still. The service has to refuse by
+ * itself what must never happen.
+ */
+export interface ExternalActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext>
+  extends ActionRules<TRow, TParams, TCtx> {
+  readonly execution: "external";
+  /**
+   * Throw a `TalvyError` when you know that nothing happened, for example because the service answered with a 4xx.
+   * After any other error, such as a timeout, nobody knows. The result is then `outcome_unknown`, and the ledger says so.
+   *
+   * Talvy sets no time limit. Give the call one, shorter than that of your host.
+   */
+  readonly execute: (input: Omit<ActionExecuteInput<TRow, TParams, TCtx, never>, "tx">) => Promise<unknown>;
+}
+
+export type ActionDefinition<
+  TRow,
+  TParams extends z.ZodRawShape = z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+> = TransactionActionDefinition<TRow, TParams, TCtx, TTx> | ExternalActionDefinition<TRow, TParams, TCtx>;
 
 export function defineAction<
   TParams extends z.ZodRawShape,
@@ -264,9 +295,7 @@ export function defineAction<
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
 >(
-  def: Omit<ActionDefinition<TRow, TParams, TCtx, TTx>, "params"> & {
-    readonly params: TParams;
-  },
+  def: ActionDefinition<TRow, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
   const strictSchema = z.strictObject(def.params);
   const parseTyped = (
@@ -284,7 +313,7 @@ export function defineAction<
   const guardFn = def.guard;
   const summarizeFn = def.summarize;
 
-  return {
+  const rules: ActionRules<TRow, z.ZodRawShape, TCtx> = {
     risk: def.risk,
     ...(def.description !== undefined ? { description: def.description } : {}),
     ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
@@ -316,15 +345,18 @@ export function defineAction<
             }),
         }
       : {}),
-    execute: (input) =>
-      def.execute({
-        ctx: input.ctx,
-        rows: input.rows,
-        ids: input.ids,
-        params: parseTyped(input.params),
-        tx: input.tx,
-      }),
   };
+
+  return def.execution === "external"
+    ? {
+        ...rules,
+        execution: "external",
+        execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+      }
+    : {
+        ...rules,
+        execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+      };
 }
 
 export interface CompiledActionCallbackInput<TRow, TCtx extends TalvyContext> {
@@ -338,14 +370,11 @@ export interface CompiledActionExecuteInput<TRow, TCtx extends TalvyContext, TTx
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
   readonly params: Readonly<Record<string, unknown>>;
+  readonly idempotencyKey: string;
   readonly tx: TTx;
 }
 
-export interface CompiledAction<
-  TRow = Record<string, unknown>,
-  TCtx extends TalvyContext = TalvyContext,
-  TTx = unknown,
-> {
+export interface CompiledActionRules<TRow, TCtx extends TalvyContext> {
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
@@ -359,10 +388,24 @@ export interface CompiledAction<
     input: CompiledActionCallbackInput<TRow, TCtx>,
   ) => GuardResult | Promise<GuardResult>;
   readonly summarize?: (input: CompiledActionCallbackInput<TRow, TCtx>) => string;
-  readonly execute: (
-    input: CompiledActionExecuteInput<TRow, TCtx, TTx>,
-  ) => Promise<unknown>;
 }
+
+export interface CompiledTransactionAction<TRow, TCtx extends TalvyContext, TTx>
+  extends CompiledActionRules<TRow, TCtx> {
+  readonly execution: "transaction";
+  readonly execute: (input: CompiledActionExecuteInput<TRow, TCtx, TTx>) => Promise<unknown>;
+}
+
+export interface CompiledExternalAction<TRow, TCtx extends TalvyContext> extends CompiledActionRules<TRow, TCtx> {
+  readonly execution: "external";
+  readonly execute: (input: Omit<CompiledActionExecuteInput<TRow, TCtx, never>, "tx">) => Promise<unknown>;
+}
+
+export type CompiledAction<
+  TRow = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+> = CompiledTransactionAction<TRow, TCtx, TTx> | CompiledExternalAction<TRow, TCtx>;
 
 export interface RelationExposeConfig {
   readonly expose: readonly string[];

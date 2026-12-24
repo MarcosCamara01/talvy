@@ -143,8 +143,9 @@ async function buildActionResponse<TCtx extends TalvyContext, TRequest extends R
   ctx: TCtx,
   result: ActionExecutionResult,
 ): Promise<ActionResponsePayload> {
+  // The rows can also have changed when nobody knows, and a fresh card lets the person see it.
   const card =
-    result.status === "executed" &&
+    (result.status === "executed" || result.status === "outcome_unknown") &&
     result.entity !== STANDALONE_ENTITY &&
     config.afterActionCard !== undefined
       ? await config.afterActionCard(ctx, result.entity)

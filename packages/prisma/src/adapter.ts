@@ -432,9 +432,7 @@ export function definePrismaAction<
   TCtx extends TalvyContext = TalvyContext,
 >(
   _prisma: PrismaClientLike<TTx>,
-  def: Omit<ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx>, "params"> & {
-    readonly params: TParams;
-  },
+  def: ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx> {
   return defineAction<TParams, Record<string, unknown>, TCtx, TTx>(def);
 }

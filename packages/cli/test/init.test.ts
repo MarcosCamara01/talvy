@@ -657,6 +657,13 @@ describe("the approvals page that talvy init writes", () => {
               authorize: ({ ctx }) => ctx.roles.includes("admin"),
               execute: async ({ tx }) => void (await tx.delete(products)),
             }),
+            recall: defineAction({
+              execution: "external",
+              risk: "irreversible",
+              params: {},
+              authorize: () => true,
+              execute: async () => { throw new Error("The warehouse did not answer"); },
+            }),
           },
         });`,
       )}`,
@@ -683,24 +690,30 @@ describe("the approvals page that talvy init writes", () => {
     await ensureTalvySessionStoreSchema(client);
 
     const { POST }: McpRouteModule = await import(join(dir, "app/api/mcp/route.ts"));
-    const answer = await POST(
-      new Request("http://localhost:3000/api/mcp", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer token-of-ana",
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "talvy_act", arguments: { entity: "products", action: "remove", ids: [1] } },
+    const ask = async (action: string): Promise<string> => {
+      const answer = await POST(
+        new Request("http://localhost:3000/api/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer token-of-ana",
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "talvy_act", arguments: { entity: "products", action, ids: [1] } },
+          }),
         }),
-      }),
-    );
-    const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(await answer.text())?.[1];
-    expect(link).toBeDefined();
+      );
+      const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(await answer.text())?.[1];
+      if (link === undefined) {
+        throw new Error(`The agent got no link to approve "${action}"`);
+      }
+      return link;
+    };
+    const link = await ask("remove");
 
     let cookie = "";
     vi.doMock("next/headers", () => ({ headers: async () => new Headers({ cookie }) }));
@@ -717,17 +730,24 @@ describe("the approvals page that talvy init writes", () => {
       vi.doUnmock("next/navigation");
     });
     const { default: ApprovalPage }: ApprovalPageModule = await import(join(dir, "app/approvals/[id]/page.tsx"));
-    const open = (as: string) => {
+    const open = (as: string, id = link, result?: string) => {
       cookie = as;
       const { type: Approval, props } = ApprovalPage({
-        params: Promise.resolve({ id: link ?? "" }),
-        searchParams: Promise.resolve({}),
+        params: Promise.resolve({ id }),
+        searchParams: Promise.resolve(result === undefined ? {} : { result }),
       }).props.children;
       return Approval(props);
     };
 
     await expect(open("")).rejects.toThrow("404");
     await expect(open("session=bo")).rejects.toThrow("404");
+
+    const recall = await ask("recall");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect((await open("session=ana", recall)).props.action()).rejects.toThrow(`/approvals/${recall}?result=UNKNOWN`);
+    logged.mockRestore();
+    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether this was done");
+
     const form = await open("session=ana");
     await expect(form.props.action()).rejects.toThrow(`/approvals/${link}?result=done`);
     expect(await client.execute("select * from products")).toMatchObject({ rows: [] });

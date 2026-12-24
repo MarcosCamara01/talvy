@@ -563,6 +563,7 @@ describe("action parameter schemas and tool descriptors", () => {
           rows: [{ id: 1, name: "Mouse", price: 25, inStock: true }],
           ids: [1],
           params: { quantity: 3 },
+          idempotencyKey: "rcpt_1",
           tx: { txId: "tx_9" },
         }),
       ).toEqual({ addedIds: [1], quantity: 3 });

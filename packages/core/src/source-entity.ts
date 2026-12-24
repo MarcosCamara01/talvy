@@ -108,6 +108,7 @@ export type EntitySource<
   /**
    * Runs the checks and the `execute` of an action as one transaction, and passes them `tx`. Without it, another
    * write can land between the checks and `execute`, so your service has to reject a write that no longer applies.
+   * Declare `execution: "external"` in those actions, so a call that times out is not reported as if nothing happened.
    */
   readonly runInTransaction?: <TResult>(
     run: (tx: TTx) => Promise<TResult>,

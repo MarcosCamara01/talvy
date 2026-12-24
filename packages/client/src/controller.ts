@@ -152,6 +152,7 @@ function createCardControllerInternal<TRow>(
         finishRequest(nextCard, null);
         return;
       }
+      case "outcome_unknown":
       case "guard_rejected":
       case "no_match":
       case "ambiguous_match": {
