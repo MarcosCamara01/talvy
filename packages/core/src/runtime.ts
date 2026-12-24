@@ -24,7 +24,12 @@ import { TalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
-import type { LedgerSelectionEntry, SessionStore } from "./store.js";
+import type {
+  CreateConfirmationInput,
+  LedgerSelectionEntry,
+  PendingConfirmationRecord,
+  SessionStore,
+} from "./store.js";
 import {
   buildCompactToolDescriptors,
   buildEntityToolDescriptors,
@@ -519,6 +524,33 @@ function buildCandidatesTable<TCtx extends TalvyContext>(
   return encodeColumnarRows(sample, {
     defaultFields: entity.fieldList.map((f) => f.path),
   });
+}
+
+interface ExecutionRecord {
+  readonly entity: string;
+  readonly action: string;
+  readonly ids: readonly EntityId[];
+  readonly data: unknown;
+  readonly actor: ExecutionActor;
+  /** Set when the agent should hear about it in the next turn. */
+  readonly uiEvent?: {
+    readonly eventType: "action" | "confirm";
+    readonly summary?: Readonly<Record<string, unknown>>;
+  };
+}
+
+function parseActionParams<TCtx extends TalvyContext>(
+  action: RuntimeAction<TCtx>,
+  rawParams: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> {
+  const parsed = action.paramSchema.safeParse(rawParams ?? {});
+  if (!parsed.success) {
+    throw new TalvyError("INVALID_INPUT", `Invalid parameters for action "${action.name}"`, {
+      details: parsed.error.issues,
+      hint: describeIssues(parsed.error),
+    });
+  }
+  return parsed.data;
 }
 
 const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
@@ -1266,6 +1298,155 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return rawOutput;
   };
 
+  const stageConfirmation = async (
+    key: SessionKey,
+    input: Omit<CreateConfirmationInput, "ttlMs">,
+  ): Promise<PendingConfirmationView> => {
+    const pending = await store.createConfirmation(key, { ...input, ttlMs: confirmationTtlMs });
+    return {
+      confirmationId: pending.confirmationId,
+      entity: pending.entity,
+      action: pending.action,
+      summary: pending.summary,
+      ids: pending.ids,
+      total: null,
+      expiresAt: new Date(pending.expiresAt).toISOString(),
+    };
+  };
+
+  /** Writes the receipt of an action that ran, and marks what the session read before it as outdated. */
+  const recordExecution = async (
+    key: SessionKey,
+    { entity, action, ids, data, actor, uiEvent }: ExecutionRecord,
+  ): Promise<ActionExecutionResult> => {
+    await store.invalidateRefs(key, entity);
+    const session = await store.getOrCreateSession(key);
+    const receiptId = createReceiptId();
+
+    await store.appendLedgerEntry(key, {
+      epoch: session.currentEpoch,
+      turn: session.currentTurn,
+      kind: "mutation",
+      payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor },
+    });
+
+    if (uiEvent !== undefined) {
+      await store.appendUiEvent(key, {
+        entity,
+        eventType: uiEvent.eventType,
+        summary: { ...uiEvent.summary, action, ids, receiptId },
+      });
+    }
+
+    return {
+      status: "executed",
+      done: true,
+      receiptId,
+      entity,
+      action,
+      ids,
+      ...(data !== undefined ? { data } : {}),
+    };
+  };
+
+  const loadPendingConfirmation = async (
+    ctx: TCtx,
+    confirmationId: string,
+    currentMs: number,
+  ): Promise<PendingConfirmationRecord> => {
+    const key = toSessionKey(ctx);
+    const existing = await store.getConfirmation(key, confirmationId);
+    if (existing === null) {
+      throw new TalvyError(
+        "NOT_FOUND",
+        `Confirmation "${confirmationId}" was not found`,
+        {
+          hint: "Stage a fresh confirmation by running the irreversible action again in this session.",
+        },
+      );
+    }
+    if (existing.status === "consumed") {
+      throw new TalvyError(
+        "CONFIRMATION_CONSUMED",
+        `Confirmation "${confirmationId}" has already been consumed`,
+        {
+          hint: "Each confirmation is single-use. Stage a new confirmation if you intend to run the action again.",
+        },
+      );
+    }
+    if (existing.status === "cancelled") {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Confirmation "${confirmationId}" was cancelled`,
+        {
+          hint: "Stage a fresh confirmation by running the action again.",
+        },
+      );
+    }
+    if (existing.status === "expired" || existing.expiresAt <= currentMs) {
+      await store.consumeConfirmation(key, confirmationId, currentMs);
+      throw new TalvyError(
+        "CONFIRMATION_EXPIRED",
+        `Confirmation "${confirmationId}" has expired`,
+        {
+          hint: `Stage a fresh confirmation by invoking "${existing.action}" on "${existing.entity}" again.`,
+        },
+      );
+    }
+    if (
+      existing.tenantId !== ctx.tenantId ||
+      existing.userId !== ctx.userId ||
+      existing.sessionId !== ctx.sessionId
+    ) {
+      throw new TalvyError(
+        "FORBIDDEN",
+        `Confirmation "${confirmationId}" does not belong to this session`,
+        {
+          hint: "Approve the confirmation from the same signed-in user session that staged it.",
+        },
+      );
+    }
+    return existing;
+  };
+
+  const consumeConfirmation = async (
+    key: SessionKey,
+    confirmationId: string,
+    currentMs: number,
+  ): Promise<PendingConfirmationRecord> => {
+    const consumed = await store.consumeConfirmation(key, confirmationId, currentMs);
+    if (!consumed.ok) {
+      switch (consumed.reason) {
+        case "not_found":
+          throw new TalvyError(
+            "NOT_FOUND",
+            `Confirmation "${confirmationId}" was not found`,
+          );
+        case "expired":
+          throw new TalvyError(
+            "CONFIRMATION_EXPIRED",
+            `Confirmation "${confirmationId}" has expired`,
+          );
+        case "already_consumed":
+          throw new TalvyError(
+            "CONFIRMATION_CONSUMED",
+            `Confirmation "${confirmationId}" has already been consumed`,
+          );
+        case "cancelled":
+          throw new TalvyError(
+            "CONFIRMATION_INVALID",
+            `Confirmation "${confirmationId}" was cancelled`,
+          );
+        default: {
+          const _exhaustive: never = consumed.reason;
+          return _exhaustive;
+        }
+      }
+    }
+
+    return consumed.record;
+  };
+
   const executeAction = async (
     ctx: TCtx,
     entityName: string,
@@ -1361,14 +1542,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         }
       }
 
-      const preParsedParams = compiledAction.paramSchema.safeParse(input.params ?? {});
-      if (!preParsedParams.success) {
-        throw new TalvyError(
-          "INVALID_INPUT",
-          `Invalid parameters for action "${actionName}"`,
-          { details: preParsedParams.error.issues, hint: describeIssues(preParsedParams.error) },
-        );
-      }
+      // Bad parameters fail before the filter costs a query.
+      parseActionParams(compiledAction, input.params);
 
       const matched = await entity.adapter.select({
         ctx,
@@ -1417,15 +1592,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       );
     }
 
-    const parsedParams = compiledAction.paramSchema.safeParse(input.params ?? {});
-    if (!parsedParams.success) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `Invalid parameters for action "${actionName}"`,
-        { details: parsedParams.error.issues, hint: describeIssues(parsedParams.error) },
-      );
-    }
-    const params = parsedParams.data;
+    const params = parseActionParams(compiledAction, input.params);
 
     const rows = await loadAndValidateRows(entity, ctx, ids);
 
@@ -1462,38 +1629,24 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const mustStageConfirmation = compiledAction.risk === "irreversible";
 
     if (mustStageConfirmation) {
-      const payloadHash = await computePayloadHash({
-        entity: entity.name,
-        action: compiledAction.name,
-        ids,
-        params,
-        rows,
-        ...(rawUniqueWhere !== undefined ? { uniqueWhere: rawUniqueWhere } : {}),
-      });
-      const summary =
-        compiledAction.summarize !== undefined
-          ? compiledAction.summarize({ ctx, rows, params })
-          : `Confirm "${compiledAction.name}" on ${ids.length} "${entity.name}" record(s)`;
-
-      const pending = await store.createConfirmation(key, {
+      const confirmation = await stageConfirmation(key, {
         entity: entity.name,
         action: compiledAction.name,
         ids,
         params: packConfirmationParams(params, rawUniqueWhere),
-        payloadHash,
-        summary,
-        ttlMs: confirmationTtlMs,
+        payloadHash: await computePayloadHash({
+          entity: entity.name,
+          action: compiledAction.name,
+          ids,
+          params,
+          rows,
+          ...(rawUniqueWhere !== undefined ? { uniqueWhere: rawUniqueWhere } : {}),
+        }),
+        summary:
+          compiledAction.summarize !== undefined
+            ? compiledAction.summarize({ ctx, rows, params })
+            : `Confirm "${compiledAction.name}" on ${ids.length} "${entity.name}" record(s)`,
       });
-
-      const confirmation: PendingConfirmationView = {
-        confirmationId: pending.confirmationId,
-        entity: pending.entity,
-        action: pending.action,
-        summary: pending.summary,
-        ids: pending.ids,
-        total: null,
-        expiresAt: new Date(pending.expiresAt).toISOString(),
-      };
 
       const card: CardDescriptor = {
         kind: "talvy_card",
@@ -1623,47 +1776,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       };
     }
 
-    const finalIds = txOutcome.ids;
-    await store.invalidateRefs(key, entity.name);
-    const session = await store.getOrCreateSession(key);
-    const receiptId = createReceiptId();
-
-    await store.appendLedgerEntry(key, {
-      epoch: session.currentEpoch,
-      turn: session.currentTurn,
-      kind: "mutation",
-      payload: {
-        turn: session.currentTurn,
-        receiptId,
-        entity: entity.name,
-        action: compiledAction.name,
-        ids: finalIds,
-        total: null,
-        actor,
-      },
-    });
-
-    if (actor === "human" && options?.recordUiEvent !== false) {
-      await store.appendUiEvent(key, {
-        entity: entity.name,
-        eventType: "action",
-        summary: {
-          action: compiledAction.name,
-          ids: finalIds,
-          receiptId,
-        },
-      });
-    }
-
-    return {
-      status: "executed",
-      done: true,
-      receiptId,
+    return recordExecution(key, {
       entity: entity.name,
       action: compiledAction.name,
-      ids: finalIds,
-      ...(txOutcome.data !== undefined ? { data: txOutcome.data } : {}),
-    };
+      ids: txOutcome.ids,
+      data: txOutcome.data,
+      actor,
+      ...(actor === "human" && options?.recordUiEvent !== false ? { uiEvent: { eventType: "action" } } : {}),
+    });
   };
 
   const confirmAction = async (
@@ -1672,57 +1792,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   ): Promise<ActionExecutionResult> => {
     const key = toSessionKey(ctx);
     const currentMs = now();
-    const existing = await store.getConfirmation(key, confirmationId);
-    if (existing === null) {
-      throw new TalvyError(
-        "NOT_FOUND",
-        `Confirmation "${confirmationId}" was not found`,
-        {
-          hint: "Stage a fresh confirmation by running the irreversible action again in this session.",
-        },
-      );
-    }
-    if (existing.status === "consumed") {
-      throw new TalvyError(
-        "CONFIRMATION_CONSUMED",
-        `Confirmation "${confirmationId}" has already been consumed`,
-        {
-          hint: "Each confirmation is single-use. Stage a new confirmation if you intend to run the action again.",
-        },
-      );
-    }
-    if (existing.status === "cancelled") {
-      throw new TalvyError(
-        "CONFIRMATION_INVALID",
-        `Confirmation "${confirmationId}" was cancelled`,
-        {
-          hint: "Stage a fresh confirmation by running the action again.",
-        },
-      );
-    }
-    if (existing.status === "expired" || existing.expiresAt <= currentMs) {
-      await store.consumeConfirmation(key, confirmationId, currentMs);
-      throw new TalvyError(
-        "CONFIRMATION_EXPIRED",
-        `Confirmation "${confirmationId}" has expired`,
-        {
-          hint: `Stage a fresh confirmation by invoking "${existing.action}" on "${existing.entity}" again.`,
-        },
-      );
-    }
-    if (
-      existing.tenantId !== ctx.tenantId ||
-      existing.userId !== ctx.userId ||
-      existing.sessionId !== ctx.sessionId
-    ) {
-      throw new TalvyError(
-        "FORBIDDEN",
-        `Confirmation "${confirmationId}" does not belong to this session`,
-        {
-          hint: "Approve the confirmation from the same signed-in user session that staged it.",
-        },
-      );
-    }
+    const existing = await loadPendingConfirmation(ctx, confirmationId, currentMs);
 
     const entity = requireEntity(existing.entity);
     const compiledAction = getOwnAction(entity, existing.action);
@@ -1815,37 +1885,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
     }
 
-    const consumed = await store.consumeConfirmation(key, confirmationId, currentMs);
-    if (!consumed.ok) {
-      switch (consumed.reason) {
-        case "not_found":
-          throw new TalvyError(
-            "NOT_FOUND",
-            `Confirmation "${confirmationId}" was not found`,
-          );
-        case "expired":
-          throw new TalvyError(
-            "CONFIRMATION_EXPIRED",
-            `Confirmation "${confirmationId}" has expired`,
-          );
-        case "already_consumed":
-          throw new TalvyError(
-            "CONFIRMATION_CONSUMED",
-            `Confirmation "${confirmationId}" has already been consumed`,
-          );
-        case "cancelled":
-          throw new TalvyError(
-            "CONFIRMATION_INVALID",
-            `Confirmation "${confirmationId}" was cancelled`,
-          );
-        default: {
-          const _exhaustive: never = consumed.reason;
-          return _exhaustive;
-        }
-      }
-    }
-
-    const record = consumed.record;
+    const record = await consumeConfirmation(key, confirmationId, currentMs);
 
     const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
       async (tx) => {
@@ -1937,45 +1977,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError("INTERNAL_ERROR", "Unexpected confirmation transaction outcome");
     }
 
-    await store.invalidateRefs(key, entity.name);
-    const session = await store.getOrCreateSession(key);
-    const receiptId = createReceiptId();
-
-    await store.appendLedgerEntry(key, {
-      epoch: session.currentEpoch,
-      turn: session.currentTurn,
-      kind: "mutation",
-      payload: {
-        turn: session.currentTurn,
-        receiptId,
-        entity: entity.name,
-        action: compiledAction.name,
-        ids,
-        total: null,
-        actor: "human",
-      },
-    });
-
-    await store.appendUiEvent(key, {
-      entity: entity.name,
-      eventType: "confirm",
-      summary: {
-        confirmationId,
-        action: compiledAction.name,
-        ids,
-        receiptId,
-      },
-    });
-
-    return {
-      status: "executed",
-      done: true,
-      receiptId,
+    return recordExecution(key, {
       entity: entity.name,
       action: compiledAction.name,
       ids,
-      ...(txOutcome.data !== undefined ? { data: txOutcome.data } : {}),
-    };
+      data: txOutcome.data,
+      actor: "human",
+      uiEvent: { eventType: "confirm", summary: { confirmationId } },
+    });
   };
 
   const runBatchToolCall = async (
