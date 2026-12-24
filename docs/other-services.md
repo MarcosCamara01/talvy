@@ -139,6 +139,8 @@ claude "Order 13 more lamps"
 
 **Throw a `TalvyError` only when you know that nothing happened.** After any other error Talvy says that nobody knows, and the approval page asks the person to check. An action without approval gives the same answer to the agent.
 
+**Call the service once.** An action over several rows should send all of them in one request, like this one. With a request per row, the second can fail after the first went through, and no result says that. If the service takes one row at a time, refuse more in `guard`.
+
 **Set a timeout.** Talvy has none. Without `AbortSignal.timeout`, the third order would wait until your host stops the request. Pick a time that is shorter than the limit of your host.
 
 ### Find out what happened

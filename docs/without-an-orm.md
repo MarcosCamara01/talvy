@@ -134,17 +134,16 @@ export const tasksEntity = createSourceEntity({
     complete: defineAction({
       execution: "external",
       risk: "reversible",
-      description: "Mark open tasks as done",
+      description: "Mark one open task as done",
       params: {},
       available: ({ row }) => row["status"] === "open",
       authorize: ({ ctx }) => ctx.roles.includes("admin"),
-      execute: async ({ ctx, ids, idempotencyKey }) => {
-        for (const id of ids) {
-          await callApi(`/tasks/${id}/complete`, { tenant: ctx.tenantId }, {
-            method: "POST",
-            headers: { "idempotency-key": `${idempotencyKey}:${id}` },
-          });
-        }
+      guard: ({ rows }) => (rows.length === 1 ? { ok: true } : { ok: false, reason: "Complete one task at a time." }),
+      execute: async ({ ctx, ids: [id], idempotencyKey }) => {
+        await callApi(`/tasks/${id}/complete`, { tenant: ctx.tenantId }, {
+          method: "POST",
+          headers: { "idempotency-key": idempotencyKey },
+        });
       },
     }),
   },
@@ -155,6 +154,7 @@ export const tasksEntity = createSourceEntity({
 - **`scope` says whose rows those are, and you apply it.** `list` gets what `scope` returned. With a database, Talvy adds the scope to the query itself. Here it can't check that your API used it.
 - **`expose` still decides what leaves the server.** The API sends `note`, and no agent ever sees it.
 - **`execution: "external"` belongs on every action that calls an API.** Without it, Talvy reports a timeout as if nothing had happened. [Permissions and writes in another service](other-services.md#writes) explains the rest.
+- **One call to the API per action.** Agents can pass several ids. If the API took the first task and refused the second, no result could say that half of it happened. The `guard` accepts one at a time. If your API takes a list, send all `ids` in one call instead.
 
 Reload http://localhost:3000. Two tasks of Acme take the place of the sample rows.
 

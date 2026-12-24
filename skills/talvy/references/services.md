@@ -39,15 +39,15 @@ const ticketsEntity = createSourceEntity({
     close: defineAction({
       execution: "external",
       risk: "reversible",
-      description: "Close open tickets",
+      description: "Close one open ticket",
       params: {},
       authorize: ({ ctx }) => ctx.roles.includes("admin"),
-      execute: async ({ ctx, ids, idempotencyKey }) => {
-        for (const id of ids) {
-          const response = await patchTicket(ctx.tenantId, id, { status: "closed" }, `${idempotencyKey}:${id}`);
-          if (response.status >= 400 && response.status < 500) throw new TalvyError("CONFLICT", "The API refused");
-          if (!response.ok) throw new Error(`The API answered ${response.status}`);
-        }
+      // This API takes one ticket per call, and no result can say that half of a list was closed.
+      guard: ({ rows }) => (rows.length === 1 ? { ok: true } : { ok: false, reason: "Close one ticket at a time." }),
+      execute: async ({ ctx, rows: [ticket], idempotencyKey }) => {
+        const response = await patchTicket(ctx.tenantId, String(ticket?.["id"]), { status: "closed" }, idempotencyKey);
+        if (response.status >= 400 && response.status < 500) throw new TalvyError("CONFLICT", "The API refused");
+        if (!response.ok) throw new Error(`The API answered ${response.status}`);
       },
     }),
   },
@@ -94,6 +94,7 @@ export const visibleProducts = async (ctx: TalvyContext, table: typeof products,
 `execution: "external"` runs `execute` without a transaction and without `tx`, because nothing can undo what another service did.
 
 - **Throw a `TalvyError` only when you know that nothing happened,** for example after a 4xx. After any other error, the result is `outcome_unknown`. Tell the person to check in that service before they try again.
+- **Make one call per action.** Send all `ids` in it, or accept one row in `guard`. With a call per row, a refusal of the second would claim that nothing happened.
 - **Set a timeout,** such as `signal: AbortSignal.timeout(5_000)`, shorter than the limit of the host. Talvy has none.
 - **Pass on `idempotencyKey`.** It is the `receiptId` of the result, and for an approved action `rcpt_` plus the id of the confirmation. Talvy never repeats a call. If you retry inside `execute`, the key stays the same. Another approval has another key.
 - The rows can change between `guard` and the call. The service has to refuse what must never happen.
