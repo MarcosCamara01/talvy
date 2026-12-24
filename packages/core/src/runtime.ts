@@ -1981,8 +1981,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   const runBatchToolCall = async (
     ctx: TCtx,
     rawBatch: readonly unknown[],
-    fixedEntityName?: string,
+    entityNames: { readonly fixed?: string; readonly fallback?: string },
   ): Promise<BatchSelectToolResult> => {
+    const { fixed: fixedEntityName, fallback: fallbackEntityName } = entityNames;
     if (rawBatch.length === 0 || rawBatch.length > MAX_BATCH_QUERIES) {
       throw new TalvyError(
         "INVALID_INPUT",
@@ -2006,11 +2007,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
       }
       const itemData = parsedItem.data;
-      const resolvedEntity = fixedEntityName ?? itemData.entity;
+      const resolvedEntity = fixedEntityName ?? itemData.entity ?? fallbackEntityName;
       if (resolvedEntity === undefined) {
         throw new TalvyError(
           "INVALID_INPUT",
           `Sub-query at batch[${i}] requires an "entity" field`,
+          { hint: 'Set "entity" on the item, or once next to "batch" for every item that omits it.' },
         );
       }
       if (fixedEntityName !== undefined && itemData.entity !== undefined && itemData.entity !== fixedEntityName) {
@@ -2096,15 +2098,20 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const rawBatch = rawData["batch"];
     if (Array.isArray(rawBatch)) {
       const extraKeys = Object.keys(rawData).filter(
-        (key) => key !== "batch" && rawData[key] !== undefined,
+        (key) => key !== "batch" && key !== "entity" && rawData[key] !== undefined,
       );
       if (extraKeys.length > 0) {
         throw new TalvyError(
           "INVALID_INPUT",
           `Cannot combine "batch" with single-query option(s): ${extraKeys.join(", ")}`,
+          { hint: "Move these options into each batch item." },
         );
       }
-      return runBatchToolCall(ctx, rawBatch, fixedEntityName);
+      const batchEntity = rawData["entity"];
+      return runBatchToolCall(ctx, rawBatch, {
+        ...(fixedEntityName !== undefined ? { fixed: fixedEntityName } : {}),
+        ...(typeof batchEntity === "string" ? { fallback: batchEntity } : {}),
+      });
     }
 
     const entityName =
