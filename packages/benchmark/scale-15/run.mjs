@@ -234,6 +234,16 @@ export function buildScale15Config(servers, model = "haiku", repetitions = 2) {
     return false;
   };
 
+  const hasUnexcludedMention = (answer, needles) => {
+    const exclusionNote = /\b(exclud\w*|left\b.{0,16}\bout|omitt\w*|not (?:on|an?|in|included)|filter\w*\b.{0,12}\bout|skip\w*|below|under \$?1,?000|resolved)\b/i;
+    for (const line of answer.split(/\r?\n/)) {
+      if (needles.some((needle) => line.includes(needle)) && !exclusionNote.test(line)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   return defineBenchmark({
     name: "15-entity SaaS/ops scale benchmark: hand-written MCP (40 tools) vs Talvy v0.5 compact (3 tools)",
     mcpUrl: `${servers.baseUrl}/talvy-mcp`,
@@ -266,8 +276,8 @@ export function buildScale15Config(servers, model = "haiku", repetitions = 2) {
             ["Kestrel Health", "SSO SAML clock skew error", "Devon Patel"],
             ["Northstar Logistics", "Webhook retries spiking on EU queue", "Maya Chen"],
           );
-          const excludesBoreal = !answer.includes("Boreal Studio") && !answer.includes("Invoice PDF font issue");
-          const excludesResolved = !answer.includes("Legacy TLS cipher removal");
+          const excludesBoreal = !hasUnexcludedMention(answer, ["Boreal Studio", "Invoice PDF font issue"]);
+          const excludesResolved = !hasUnexcludedMention(answer, ["Legacy TLS cipher removal"]);
           return hasNorthstar && hasKestrel && excludesBoreal && excludesResolved
             ? { passed: true }
             : { passed: false, reason: `Unexpected ticket list: ${answer}` };
@@ -290,7 +300,7 @@ export function buildScale15Config(servers, model = "haiku", repetitions = 2) {
             ["102", "Kestrel Health", /2,?250/, /scale/i, /3,?200/],
             ["101", "Northstar Logistics", /1,?450/, /4,?800/],
           );
-          const excludes103 = !answer.includes("103") && !answer.includes("Boreal Studio");
+          const excludes103 = !hasUnexcludedMention(answer, ["103", "Boreal Studio"]);
           return has101 && has102 && excludes103
             ? { passed: true }
             : { passed: false, reason: `Unexpected invoice summary: ${answer}` };

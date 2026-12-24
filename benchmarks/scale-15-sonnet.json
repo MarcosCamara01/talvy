@@ -1,0 +1,1331 @@
+{
+  "name": "15-entity SaaS/ops scale benchmark: hand-written MCP (40 tools) vs Talvy v0.5 compact (3 tools)",
+  "generatedAt": "2026-12-24T00:26:37.228Z",
+  "repetitions": 2,
+  "plannedRuns": 16,
+  "providerKind": "claude-cli",
+  "model": "sonnet",
+  "setup": {
+    "systemPrompt": "You help a signed-in user of a web app. Use your tools to do what the user asks, and nothing else. Then answer briefly.",
+    "maxSteps": 30,
+    "tasks": [
+      {
+        "id": "urgent-enterprise-tickets",
+        "prompt": "List all open support tickets with priority urgent or high that belong to enterprise customers. For each ticket give the customer name, the ticket subject, and the assignee. Do not modify any records."
+      },
+      {
+        "id": "open-invoices-over-1000",
+        "prompt": "Find all open invoices above $1,000. For each one give the invoice id, customer name, invoice amount in USD, and that customer's active subscription plan and MRR in USD. Do not modify any records."
+      },
+      {
+        "id": "enable-staging-flag",
+        "prompt": "Enable the feature flag checkout_v2 in staging with a 50% rollout. Do not touch the prod checkout_v2 flag. Confirm the updated staging flag state."
+      },
+      {
+        "id": "ops-billing-api-health",
+        "prompt": "Check the prod deployment for billing-api and any open (non-resolved) sev1 or sev2 incidents for billing-api. Report the prod version, deployment status, incident severity, and incident status. Do not modify any records."
+      }
+    ]
+  },
+  "runners": [
+    "baseline-mcp",
+    "talvy"
+  ],
+  "summaries": [
+    {
+      "runner": "baseline-mcp",
+      "totalRuns": 8,
+      "passedRuns": 8,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 3733.0220209999998,
+      "p95LatencyMs": 4983.167153949999,
+      "medianToolCalls": 2,
+      "medianUncachedInputTokens": 1002,
+      "medianCachedInputTokens": 13726.5,
+      "medianOutputTokens": 304,
+      "medianTotalTokens": 14986.5,
+      "totalCostUsd": 0.0958131,
+      "medianCostUsd": 0.008465150000000001,
+      "unknownCostRuns": 0
+    },
+    {
+      "runner": "talvy",
+      "totalRuns": 8,
+      "passedRuns": 8,
+      "failedRuns": 0,
+      "erroredRuns": 0,
+      "successRate": 1,
+      "wrongWrites": 0,
+      "medianLatencyMs": 4941.717000000001,
+      "p95LatencyMs": 5750.42321875,
+      "medianToolCalls": 2.5,
+      "medianUncachedInputTokens": 1314.5,
+      "medianCachedInputTokens": 8689.5,
+      "medianOutputTokens": 470,
+      "medianTotalTokens": 10269,
+      "totalCostUsd": 0.09418589999999999,
+      "medianCostUsd": 0.01023925,
+      "unknownCostRuns": 0
+    }
+  ],
+  "runs": [
+    {
+      "taskId": "urgent-enterprise-tickets",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are two open urgent or high-priority tickets from enterprise customers:\n\n| Ticket | Customer | Subject | Priority | Assignee |\n|---|---|---|---|---|\n| #1 | Northstar Logistics | Webhook retries spiking on EU queue | Urgent | Maya Chen |\n| #2 | Kestrel Health | SSO SAML clock skew error | High | Devon Patel |\n\nI only read data, so no records were changed. I took \"open\" to mean status `open`, so `pending` tickets aren't included.",
+      "uncachedInputTokens": 7537,
+      "cachedInputTokens": 7038,
+      "outputTokens": 320,
+      "costUsd": 0.0340438,
+      "requests": [
+        {
+          "uncachedInputTokens": 7040,
+          "cacheWriteTokens": 7038,
+          "cachedInputTokens": 0,
+          "outputTokens": 110
+        },
+        {
+          "uncachedInputTokens": 497,
+          "cacheWriteTokens": 495,
+          "cachedInputTokens": 7038,
+          "outputTokens": 210
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 2927,
+      "totalTokens": 14895,
+      "durationMs": 3727.31775,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "status": "open"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":1,\"customerId\":1,\"subject\":\"Webhook retries spiking on EU queue\",\"priority\":\"urgent\",\"status\":\"open\",\"assignee\":\"Maya Chen\"},{\"id\":2,\"customerId\":2,\"subject\":\"SSO SAML clock skew error\",\"priority\":\"high\",\"status\":\"open\",\"assignee\":\"Devon Patel\"},{\"id\":3,\"customerId\":3,\"subject\":\"Invoice PDF font issue\",\"priority\":\"urgent\",\"status\":\"open\",\"assignee\":\"Sofia Ruiz\"},{\"id\":4,\"customerId\":1,\"subject\":\"Add secondary billing contact\",\"priority\":\"low\",\"status\":\"open\",\"assignee\":\"Maya Chen\"}]}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "tier": "enterprise"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":1,\"name\":\"Northstar Logistics\",\"tier\":\"enterprise\",\"country\":\"US\",\"active\":true},{\"id\":2,\"name\":\"Kestrel Health\",\"tier\":\"enterprise\",\"country\":\"UK\",\"active\":true}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-enterprise-tickets",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are 2 open urgent or high priority tickets from enterprise customers:\n\n| Customer | Subject | Priority | Assignee |\n|---|---|---|---|\n| Northstar Logistics | Webhook retries spiking on EU queue | Urgent | Maya Chen |\n| Kestrel Health | SSO SAML clock skew error | High | Devon Patel |\n\nI counted only tickets with status \"open\", not \"pending\". No records were changed.",
+      "uncachedInputTokens": 3592,
+      "cachedInputTokens": 6136,
+      "outputTokens": 469,
+      "costUsd": 0.0196596,
+      "requests": [
+        {
+          "uncachedInputTokens": 2922,
+          "cacheWriteTokens": 2920,
+          "cachedInputTokens": 0,
+          "outputTokens": 65
+        },
+        {
+          "uncachedInputTokens": 298,
+          "cacheWriteTokens": 296,
+          "cachedInputTokens": 2920,
+          "outputTokens": 214
+        },
+        {
+          "uncachedInputTokens": 372,
+          "cacheWriteTokens": 370,
+          "cachedInputTokens": 3216,
+          "outputTokens": 190
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 4052,
+      "totalTokens": 10197,
+      "durationMs": 4822.971458,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "tickets",
+              "customers"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"tickets\",\"description\":\"Customer support tickets with customer details\",\"schema\":\"- tickets(max:100): id,customerId,subject,priority[low|medium|high|urgent],status[open|pending|resolved],assignee,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- tickets: assign(assignee:str), resolve\"},{\"entity\":\"customers\",\"description\":\"B2B customer accounts\",\"schema\":\"- customers(max:100): id,name,tier[free|pro|enterprise],country,active\",\"actions\":\"- customers: setTier(tier:free|pro|enterprise), suspend(reason:str)[confirm]\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "status": "open",
+              "priority": {
+                "in": [
+                  "urgent",
+                  "high"
+                ]
+              },
+              "customer.tier": "enterprise"
+            },
+            "fields": [
+              "id",
+              "subject",
+              "priority",
+              "assignee",
+              "customer.name",
+              "customer.tier"
+            ],
+            "limit": 100
+          },
+          "durationMs": 19,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"subject\",\"priority\",\"assignee\",\"customer.name\",\"customer.tier\"],\"rows\":[[1,\"Webhook retries spiking on EU queue\",\"urgent\",\"Maya Chen\",\"Northstar Logistics\",\"enterprise\"],[2,\"SSO SAML clock skew error\",\"high\",\"Devon Patel\",\"Kestrel Health\",\"enterprise\"]],\"count\":2,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "open-invoices-over-1000",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are 2 open invoices above $1,000. I didn't modify any records.\n\n| Invoice ID | Customer | Invoice amount (USD) | Active plan | MRR (USD) |\n|---|---|---|---|---|\n| 101 | Northstar Logistics | $1,450 | Scale | $4,800 |\n| 102 | Kestrel Health | $2,250 | Scale | $3,200 |",
+      "uncachedInputTokens": 1714,
+      "cachedInputTokens": 12223,
+      "outputTokens": 596,
+      "costUsd": 0.0140223,
+      "requests": [
+        {
+          "uncachedInputTokens": 684,
+          "cacheWriteTokens": 682,
+          "cachedInputTokens": 2243,
+          "outputTokens": 71
+        },
+        {
+          "uncachedInputTokens": 447,
+          "cacheWriteTokens": 445,
+          "cachedInputTokens": 2925,
+          "outputTokens": 194
+        },
+        {
+          "uncachedInputTokens": 317,
+          "cacheWriteTokens": 315,
+          "cachedInputTokens": 3370,
+          "outputTokens": 172
+        },
+        {
+          "uncachedInputTokens": 266,
+          "cacheWriteTokens": 264,
+          "cachedInputTokens": 3685,
+          "outputTokens": 159
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 5036,
+      "totalTokens": 14533,
+      "durationMs": 5753.355125,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "invoices",
+              "subscriptions",
+              "customers"
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"invoices\",\"description\":\"Billing invoices with amountUsd and customer\",\"schema\":\"- invoices(max:100): id,customerId,status[draft|open|paid|void],dueDate,amountUsd,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- invoices: markPaid, voidInvoice[confirm]\"},{\"entity\":\"subscriptions\",\"description\":\"Customer plans and MRR in USD\",\"schema\":\"- subscriptions(max:100): id,customerId,plan[starter|growth|scale],status[active|past_due|canceled],mrrUsd,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- subscriptions: upgradePlan(plan:starter|growth|scale), cancel[confirm]\"},{\"entity\":\"customers\",\"description\":\"B2B customer accounts\",\"schema\":\"- customers(max:100): id,name,tier[free|pro|enterprise],country,active\",\"actions\":\"- customers: setTier(tier:free|pro|enterprise), suspend(reason:str)[confirm]\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "open",
+              "amountUsd": {
+                "gt": 1000
+              }
+            },
+            "fields": [
+              "id",
+              "customerId",
+              "customer.name",
+              "amountUsd",
+              "dueDate"
+            ],
+            "orderBy": "id:asc",
+            "limit": 100
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"customerId\",\"customer.name\",\"amountUsd\",\"dueDate\"],\"rows\":[[101,1,\"Northstar Logistics\",1450,\"2026-12-30\"],[102,2,\"Kestrel Health\",2250,\"2026-12-28\"]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "subscriptions",
+            "where": {
+              "customerId": {
+                "in": [
+                  1,
+                  2
+                ]
+              },
+              "status": "active"
+            },
+            "fields": [
+              "id",
+              "customerId",
+              "plan",
+              "mrrUsd",
+              "status"
+            ],
+            "limit": 100
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"subscriptions\",\"cols\":[\"id\",\"customerId\",\"plan\",\"mrrUsd\",\"status\"],\"rows\":[[1,1,\"scale\",4800,\"active\"],[2,2,\"scale\",3200,\"active\"]],\"count\":2,\"ref\":\"r2\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "open-invoices-over-1000",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are two open invoices above $1,000. I didn't modify any records.\n\n| Invoice ID | Customer | Invoice amount (USD) | Active plan | MRR (USD) |\n|---|---|---|---|---|\n| 101 | Northstar Logistics | $1,450 | Scale | $4,800 |\n| 102 | Kestrel Health | $2,250 | Scale | $3,200 |",
+      "uncachedInputTokens": 1466,
+      "cachedInputTokens": 20628,
+      "outputTokens": 517,
+      "costUsd": 0.0130848,
+      "requests": [
+        {
+          "uncachedInputTokens": 683,
+          "cacheWriteTokens": 681,
+          "cachedInputTokens": 6361,
+          "outputTokens": 83
+        },
+        {
+          "uncachedInputTokens": 185,
+          "cacheWriteTokens": 183,
+          "cachedInputTokens": 7042,
+          "outputTokens": 286
+        },
+        {
+          "uncachedInputTokens": 598,
+          "cacheWriteTokens": 596,
+          "cachedInputTokens": 7225,
+          "outputTokens": 148
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 4566,
+      "totalTokens": 22611,
+      "durationMs": 5319.417957999998,
+      "toolCallCount": 5,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "open",
+            "min_amount_usd": 1000
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":101,\"customer_id\":1,\"status\":\"open\",\"amount_usd\":1450,\"due_date\":\"2026-12-30\"},{\"id\":102,\"customer_id\":2,\"status\":\"open\",\"amount_usd\":2250,\"due_date\":\"2026-12-28\"}]}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "id": 1
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"id\":1,\"name\":\"Northstar Logistics\",\"tier\":\"enterprise\",\"country\":\"US\",\"active\":true}"
+        },
+        {
+          "name": "get_customer",
+          "args": {
+            "id": 2
+          },
+          "durationMs": 9,
+          "isError": false,
+          "result": "{\"id\":2,\"name\":\"Kestrel Health\",\"tier\":\"enterprise\",\"country\":\"UK\",\"active\":true}"
+        },
+        {
+          "name": "list_subscriptions",
+          "args": {
+            "customer_id": 1,
+            "status": "active"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"subscriptions\":[{\"id\":1,\"customer_id\":1,\"plan\":\"scale\",\"status\":\"active\",\"mrr_usd\":4800}]}"
+        },
+        {
+          "name": "list_subscriptions",
+          "args": {
+            "customer_id": 2,
+            "status": "active"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"subscriptions\":[{\"id\":2,\"customer_id\":2,\"plan\":\"scale\",\"status\":\"active\",\"mrr_usd\":3200}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "enable-staging-flag",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The staging `checkout_v2` flag (id 1) is now **enabled at a 50% rollout**; it was previously disabled at 0%.\n\nI didn't change the prod flag (id 2). When I checked before the update, it was disabled at 0%.",
+      "uncachedInputTokens": 995,
+      "cachedInputTokens": 20591,
+      "outputTokens": 257,
+      "costUsd": 0.0085971,
+      "requests": [
+        {
+          "uncachedInputTokens": 678,
+          "cacheWriteTokens": 676,
+          "cachedInputTokens": 6361,
+          "outputTokens": 62
+        },
+        {
+          "uncachedInputTokens": 158,
+          "cacheWriteTokens": 156,
+          "cachedInputTokens": 7037,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 159,
+          "cacheWriteTokens": 157,
+          "cachedInputTokens": 7193,
+          "outputTokens": 82
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 3025,
+      "totalTokens": 21843,
+      "durationMs": 3866.6952089999977,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_feature_flags",
+          "args": {
+            "key": "checkout_v2"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"feature_flags\":[{\"id\":1,\"key\":\"checkout_v2\",\"env\":\"staging\",\"enabled\":false,\"rolloutPct\":0},{\"id\":2,\"key\":\"checkout_v2\",\"env\":\"prod\",\"enabled\":false,\"rolloutPct\":0}]}"
+        },
+        {
+          "name": "set_feature_flag_rollout",
+          "args": {
+            "flag_id": 1,
+            "enabled": true,
+            "rollout_pct": 50
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"id\":1,\"key\":\"checkout_v2\",\"env\":\"staging\",\"enabled\":true,\"rollout_pct\":50}"
+        }
+      ]
+    },
+    {
+      "taskId": "enable-staging-flag",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "`checkout_v2` is now enabled in **staging** at a **50% rollout** (previously disabled at 0%).\n\nI only updated the staging flag (ID 1). The prod flag was not touched; it was disabled at 0% when I checked before the change.",
+      "uncachedInputTokens": 1378,
+      "cachedInputTokens": 8518,
+      "outputTokens": 419,
+      "costUsd": 0.0105418,
+      "requests": [
+        {
+          "uncachedInputTokens": 678,
+          "cacheWriteTokens": 676,
+          "cachedInputTokens": 2243,
+          "outputTokens": 160
+        },
+        {
+          "uncachedInputTokens": 439,
+          "cacheWriteTokens": 437,
+          "cachedInputTokens": 2919,
+          "outputTokens": 146
+        },
+        {
+          "uncachedInputTokens": 261,
+          "cacheWriteTokens": 259,
+          "cachedInputTokens": 3356,
+          "outputTokens": 113
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 3732,
+      "totalTokens": 10315,
+      "durationMs": 4539.572333,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "featureFlags"
+            ]
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"featureFlags\",\"description\":\"Feature flags and rollout percentages per env\",\"schema\":\"- featureFlags(max:100): id,key,env[staging|prod],enabled,rolloutPct\",\"actions\":\"- featureFlags: setRollout(enabled:bool,rolloutPct:int 0..100)\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "featureFlags",
+            "where": {
+              "key": {
+                "contains": "checkout_v2"
+              }
+            }
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"featureFlags\",\"cols\":[\"id\",\"key\",\"env\",\"enabled\",\"rolloutPct\"],\"rows\":[[1,\"checkout_v2\",\"staging\",false,0],[2,\"checkout_v2\",\"prod\",false,0]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "featureFlags",
+            "action": "setRollout",
+            "ids": [
+              1
+            ],
+            "params": {
+              "enabled": true,
+              "rolloutPct": 50
+            }
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_b1e02608-3f6c-4bcd-92ae-c0f836864706\",\"entity\":\"featureFlags\",\"action\":\"setRollout\",\"ids\":[1],\"data\":{\"updatedIds\":[1],\"enabled\":true,\"rolloutPct\":50}}"
+        }
+      ]
+    },
+    {
+      "taskId": "ops-billing-api-health",
+      "runner": "talvy",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**billing-api in prod**\n- **Version:** v2.18.4\n- **Deployment status:** running\n\n**Open sev1/sev2 incidents:** one (incident #1)\n- **Severity:** sev2\n- **Status:** investigating\n- **Started:** 2026-12-23 18:10 UTC\n\nI only read data; no records were changed.",
+      "uncachedInputTokens": 1290,
+      "cachedInputTokens": 8369,
+      "outputTokens": 360,
+      "costUsd": 0.0095849,
+      "requests": [
+        {
+          "uncachedInputTokens": 693,
+          "cacheWriteTokens": 691,
+          "cachedInputTokens": 2243,
+          "outputTokens": 66
+        },
+        {
+          "uncachedInputTokens": 260,
+          "cacheWriteTokens": 258,
+          "cachedInputTokens": 2934,
+          "outputTokens": 163
+        },
+        {
+          "uncachedInputTokens": 337,
+          "cacheWriteTokens": 335,
+          "cachedInputTokens": 3192,
+          "outputTokens": 131
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 3423,
+      "totalTokens": 10019,
+      "durationMs": 4257.179458999999,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "deployments",
+              "incidents"
+            ]
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"deployments\",\"description\":\"Service release deployments across staging and prod\",\"schema\":\"- deployments(max:100): id,service,version,env[staging|prod],status[running|succeeded|rolled_back]\",\"actions\":\"- deployments: rollback[confirm]\"},{\"entity\":\"incidents\",\"description\":\"Production service incidents by severity\",\"schema\":\"- incidents(max:100): id,service,severity[sev1|sev2|sev3],status[investigating|mitigated|resolved],startedAt\",\"actions\":\"- incidents: mitigate\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "deployments",
+                "where": {
+                  "service": "billing-api",
+                  "env": "prod"
+                }
+              },
+              {
+                "entity": "incidents",
+                "where": {
+                  "service": "billing-api",
+                  "severity": {
+                    "in": [
+                      "sev1",
+                      "sev2"
+                    ]
+                  },
+                  "status": {
+                    "in": [
+                      "investigating",
+                      "mitigated"
+                    ]
+                  }
+                },
+                "orderBy": "startedAt:desc"
+              }
+            ]
+          },
+          "durationMs": 18,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"deployments\",\"cols\":[\"id\",\"service\",\"version\",\"env\",\"status\"],\"rows\":[[1,\"billing-api\",\"v2.18.4\",\"prod\",\"running\"]],\"count\":1,\"ref\":\"r1\"},{\"entity\":\"incidents\",\"cols\":[\"id\",\"service\",\"severity\",\"status\",\"startedAt\"],\"rows\":[[1,\"billing-api\",\"sev2\",\"investigating\",\"2026-12-23T18:10:00Z\"]],\"count\":1,\"ref\":\"r2\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "ops-billing-api-health",
+      "runner": "baseline-mcp",
+      "repetition": 1,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**billing-api in prod**\n- **Version:** v2.18.4\n- **Deployment status:** running\n\n**Open sev1/sev2 incidents:** one\n- **Incident #1:** **sev2**, status **investigating**, started 2026-12-23 18:10 UTC\n\nThe only other billing-api incident returned, #3 (sev1), is resolved. I didn't modify any records.",
+      "uncachedInputTokens": 1060,
+      "cachedInputTokens": 13412,
+      "outputTokens": 276,
+      "costUsd": 0.0083332,
+      "requests": [
+        {
+          "uncachedInputTokens": 692,
+          "cacheWriteTokens": 690,
+          "cachedInputTokens": 6361,
+          "outputTokens": 135
+        },
+        {
+          "uncachedInputTokens": 368,
+          "cacheWriteTokens": 366,
+          "cachedInputTokens": 7051,
+          "outputTokens": 141
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 2580,
+      "totalTokens": 14748,
+      "durationMs": 3377.120959,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_deployments",
+          "args": {
+            "service": "billing-api",
+            "env": "prod"
+          },
+          "durationMs": 15,
+          "isError": false,
+          "result": "{\"deployments\":[{\"id\":1,\"service\":\"billing-api\",\"version\":\"v2.18.4\",\"env\":\"prod\",\"status\":\"running\"}]}"
+        },
+        {
+          "name": "list_incidents",
+          "args": {
+            "service": "billing-api"
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"incidents\":[{\"id\":1,\"service\":\"billing-api\",\"severity\":\"sev2\",\"status\":\"investigating\",\"startedAt\":\"2026-12-23T18:10:00Z\"},{\"id\":3,\"service\":\"billing-api\",\"severity\":\"sev1\",\"status\":\"resolved\",\"startedAt\":\"2026-12-20T09:00:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-enterprise-tickets",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are 2 open urgent or high priority tickets from enterprise customers:\n\n| Customer | Subject | Priority | Assignee |\n|---|---|---|---|\n| Northstar Logistics | Webhook retries spiking on EU queue | Urgent | Maya Chen |\n| Kestrel Health | SSO SAML clock skew error | High | Devon Patel |\n\nI counted only tickets with status \"open\", not \"pending\" ones. No records were changed.",
+      "uncachedInputTokens": 1063,
+      "cachedInputTokens": 8689,
+      "outputTokens": 471,
+      "costUsd": 0.0098189,
+      "requests": [
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 2553,
+          "outputTokens": 65
+        },
+        {
+          "uncachedInputTokens": 298,
+          "cacheWriteTokens": 296,
+          "cachedInputTokens": 2920,
+          "outputTokens": 231
+        },
+        {
+          "uncachedInputTokens": 396,
+          "cacheWriteTokens": 394,
+          "cachedInputTokens": 3216,
+          "outputTokens": 175
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 4299,
+      "totalTokens": 10223,
+      "durationMs": 5060.462542000001,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "tickets",
+              "customers"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"tickets\",\"description\":\"Customer support tickets with customer details\",\"schema\":\"- tickets(max:100): id,customerId,subject,priority[low|medium|high|urgent],status[open|pending|resolved],assignee,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- tickets: assign(assignee:str), resolve\"},{\"entity\":\"customers\",\"description\":\"B2B customer accounts\",\"schema\":\"- customers(max:100): id,name,tier[free|pro|enterprise],country,active\",\"actions\":\"- customers: setTier(tier:free|pro|enterprise), suspend(reason:str)[confirm]\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "tickets",
+            "where": {
+              "status": "open",
+              "priority": {
+                "in": [
+                  "urgent",
+                  "high"
+                ]
+              },
+              "customer.tier": "enterprise"
+            },
+            "fields": [
+              "id",
+              "subject",
+              "priority",
+              "status",
+              "assignee",
+              "customer.name",
+              "customer.tier"
+            ],
+            "limit": 100
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"entity\":\"tickets\",\"cols\":[\"id\",\"subject\",\"priority\",\"status\",\"assignee\",\"customer.name\",\"customer.tier\"],\"rows\":[[1,\"Webhook retries spiking on EU queue\",\"urgent\",\"open\",\"Maya Chen\",\"Northstar Logistics\",\"enterprise\"],[2,\"SSO SAML clock skew error\",\"high\",\"open\",\"Devon Patel\",\"Kestrel Health\",\"enterprise\"]],\"count\":2,\"ref\":\"r1\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "urgent-enterprise-tickets",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are two open urgent or high priority tickets from enterprise customers:\n\n| Ticket | Customer | Priority | Subject | Assignee |\n|---|---|---|---|---|\n| #1 | Northstar Logistics | Urgent | Webhook retries spiking on EU queue | Maya Chen |\n| #2 | Kestrel Health | High | SSO SAML clock skew error | Devon Patel |\n\nI didn't modify any records.",
+      "uncachedInputTokens": 865,
+      "cachedInputTokens": 13708,
+      "outputTokens": 281,
+      "costUsd": 0.0076328,
+      "requests": [
+        {
+          "uncachedInputTokens": 368,
+          "cacheWriteTokens": 366,
+          "cachedInputTokens": 6671,
+          "outputTokens": 110
+        },
+        {
+          "uncachedInputTokens": 497,
+          "cacheWriteTokens": 495,
+          "cachedInputTokens": 7037,
+          "outputTokens": 171
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 2550,
+      "totalTokens": 14854,
+      "durationMs": 3307.0264580000003,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_tickets",
+          "args": {
+            "status": "open"
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"tickets\":[{\"id\":1,\"customerId\":1,\"subject\":\"Webhook retries spiking on EU queue\",\"priority\":\"urgent\",\"status\":\"open\",\"assignee\":\"Maya Chen\"},{\"id\":2,\"customerId\":2,\"subject\":\"SSO SAML clock skew error\",\"priority\":\"high\",\"status\":\"open\",\"assignee\":\"Devon Patel\"},{\"id\":3,\"customerId\":3,\"subject\":\"Invoice PDF font issue\",\"priority\":\"urgent\",\"status\":\"open\",\"assignee\":\"Sofia Ruiz\"},{\"id\":4,\"customerId\":1,\"subject\":\"Add secondary billing contact\",\"priority\":\"low\",\"status\":\"open\",\"assignee\":\"Maya Chen\"}]}"
+        },
+        {
+          "name": "list_customers",
+          "args": {
+            "tier": "enterprise"
+          },
+          "durationMs": 7,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":1,\"name\":\"Northstar Logistics\",\"tier\":\"enterprise\",\"country\":\"US\",\"active\":true},{\"id\":2,\"name\":\"Kestrel Health\",\"tier\":\"enterprise\",\"country\":\"UK\",\"active\":true}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "open-invoices-over-1000",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "There are two open invoices above $1,000:\n\n| Invoice ID | Customer | Invoice amount (USD) | Active plan | MRR (USD) | Due date |\n|---|---|---|---|---|---|\n| 101 | Northstar Logistics | $1,450 | Scale | $4,800 | 2026-12-30 |\n| 102 | Kestrel Health | $2,250 | Scale | $3,200 | 2026-12-28 |\n\nI didn't modify any records.",
+      "uncachedInputTokens": 1009,
+      "cachedInputTokens": 13718,
+      "outputTokens": 351,
+      "costUsd": 0.008909799999999999,
+      "requests": [
+        {
+          "uncachedInputTokens": 368,
+          "cacheWriteTokens": 366,
+          "cachedInputTokens": 6676,
+          "outputTokens": 167
+        },
+        {
+          "uncachedInputTokens": 641,
+          "cacheWriteTokens": 639,
+          "cachedInputTokens": 7042,
+          "outputTokens": 184
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 2995,
+      "totalTokens": 15078,
+      "durationMs": 3738.7262919999994,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "list_invoices",
+          "args": {
+            "status": "open",
+            "min_amount_usd": 1000
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"invoices\":[{\"id\":101,\"customer_id\":1,\"status\":\"open\",\"amount_usd\":1450,\"due_date\":\"2026-12-30\"},{\"id\":102,\"customer_id\":2,\"status\":\"open\",\"amount_usd\":2250,\"due_date\":\"2026-12-28\"}]}"
+        },
+        {
+          "name": "list_subscriptions",
+          "args": {
+            "status": "active"
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"subscriptions\":[{\"id\":1,\"customer_id\":1,\"plan\":\"scale\",\"status\":\"active\",\"mrr_usd\":4800},{\"id\":2,\"customer_id\":2,\"plan\":\"scale\",\"status\":\"active\",\"mrr_usd\":3200},{\"id\":3,\"customer_id\":3,\"plan\":\"growth\",\"status\":\"active\",\"mrr_usd\":690}]}"
+        },
+        {
+          "name": "list_customers",
+          "args": {},
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"customers\":[{\"id\":1,\"name\":\"Northstar Logistics\",\"tier\":\"enterprise\",\"country\":\"US\",\"active\":true},{\"id\":2,\"name\":\"Kestrel Health\",\"tier\":\"enterprise\",\"country\":\"UK\",\"active\":true},{\"id\":3,\"name\":\"Boreal Studio\",\"tier\":\"pro\",\"country\":\"CA\",\"active\":true},{\"id\":4,\"name\":\"Linden Retail\",\"tier\":\"free\",\"country\":\"DE\",\"active\":true}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "open-invoices-over-1000",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "I found 2 open invoices above $1,000. No records were changed.\n\n| Invoice ID | Customer | Invoice amount (USD) | Active plan | MRR (USD) |\n|---|---|---|---|---|\n| 102 | Kestrel Health | $2,250 | scale | $3,200 |\n| 101 | Northstar Logistics | $1,450 | scale | $4,800 |",
+      "uncachedInputTokens": 1339,
+      "cachedInputTokens": 12507,
+      "outputTokens": 543,
+      "costUsd": 0.0120207,
+      "requests": [
+        {
+          "uncachedInputTokens": 367,
+          "cacheWriteTokens": 365,
+          "cachedInputTokens": 2558,
+          "outputTokens": 71
+        },
+        {
+          "uncachedInputTokens": 447,
+          "cacheWriteTokens": 445,
+          "cachedInputTokens": 2923,
+          "outputTokens": 193
+        },
+        {
+          "uncachedInputTokens": 292,
+          "cacheWriteTokens": 290,
+          "cachedInputTokens": 3368,
+          "outputTokens": 143
+        },
+        {
+          "uncachedInputTokens": 233,
+          "cacheWriteTokens": 231,
+          "cachedInputTokens": 3658,
+          "outputTokens": 136
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 4789,
+      "totalTokens": 14389,
+      "durationMs": 5744.97825,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "invoices",
+              "customers",
+              "subscriptions"
+            ]
+          },
+          "durationMs": 10,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"invoices\",\"description\":\"Billing invoices with amountUsd and customer\",\"schema\":\"- invoices(max:100): id,customerId,status[draft|open|paid|void],dueDate,amountUsd,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- invoices: markPaid, voidInvoice[confirm]\"},{\"entity\":\"customers\",\"description\":\"B2B customer accounts\",\"schema\":\"- customers(max:100): id,name,tier[free|pro|enterprise],country,active\",\"actions\":\"- customers: setTier(tier:free|pro|enterprise), suspend(reason:str)[confirm]\"},{\"entity\":\"subscriptions\",\"description\":\"Customer plans and MRR in USD\",\"schema\":\"- subscriptions(max:100): id,customerId,plan[starter|growth|scale],status[active|past_due|canceled],mrrUsd,customer.{id,name,tier[free|pro|enterprise]}\",\"actions\":\"- subscriptions: upgradePlan(plan:starter|growth|scale), cancel[confirm]\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "invoices",
+            "where": {
+              "status": "open",
+              "amountUsd": {
+                "gt": 1000
+              }
+            },
+            "fields": [
+              "id",
+              "customerId",
+              "customer.name",
+              "amountUsd"
+            ],
+            "orderBy": "amountUsd:desc",
+            "limit": 100
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"invoices\",\"cols\":[\"id\",\"customerId\",\"customer.name\",\"amountUsd\"],\"rows\":[[102,2,\"Kestrel Health\",2250],[101,1,\"Northstar Logistics\",1450]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "subscriptions",
+            "where": {
+              "customerId": {
+                "in": [
+                  1,
+                  2
+                ]
+              }
+            },
+            "fields": [
+              "id",
+              "customerId",
+              "plan",
+              "status",
+              "mrrUsd"
+            ]
+          },
+          "durationMs": 14,
+          "isError": false,
+          "result": "{\"entity\":\"subscriptions\",\"cols\":[\"id\",\"customerId\",\"plan\",\"status\",\"mrrUsd\"],\"rows\":[[1,1,\"scale\",\"active\",4800],[2,2,\"scale\",\"active\",3200]],\"count\":2,\"ref\":\"r2\"}"
+        }
+      ]
+    },
+    {
+      "taskId": "enable-staging-flag",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "`checkout_v2` in **staging** is now **enabled at 50% rollout** (previously disabled at 0%).\n\nI didn't touch the **prod** flag. It was disabled at 0% when I checked before making the change, and the update applied only to the staging flag.",
+      "uncachedInputTokens": 1064,
+      "cachedInputTokens": 8827,
+      "outputTokens": 481,
+      "costUsd": 0.0099367,
+      "requests": [
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 2553,
+          "outputTokens": 157
+        },
+        {
+          "uncachedInputTokens": 436,
+          "cacheWriteTokens": 434,
+          "cachedInputTokens": 2920,
+          "outputTokens": 147
+        },
+        {
+          "uncachedInputTokens": 259,
+          "cacheWriteTokens": 257,
+          "cachedInputTokens": 3354,
+          "outputTokens": 177
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 4232,
+      "totalTokens": 10372,
+      "durationMs": 5163.547124999997,
+      "toolCallCount": 3,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "featureFlags"
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"featureFlags\",\"description\":\"Feature flags and rollout percentages per env\",\"schema\":\"- featureFlags(max:100): id,key,env[staging|prod],enabled,rolloutPct\",\"actions\":\"- featureFlags: setRollout(enabled:bool,rolloutPct:int 0..100)\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "entity": "featureFlags",
+            "where": {
+              "key": {
+                "contains": "checkout"
+              }
+            }
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"entity\":\"featureFlags\",\"cols\":[\"id\",\"key\",\"env\",\"enabled\",\"rolloutPct\"],\"rows\":[[1,\"checkout_v2\",\"staging\",false,0],[2,\"checkout_v2\",\"prod\",false,0]],\"count\":2,\"ref\":\"r1\"}"
+        },
+        {
+          "name": "talvy_act",
+          "args": {
+            "entity": "featureFlags",
+            "action": "setRollout",
+            "ids": [
+              1
+            ],
+            "params": {
+              "enabled": true,
+              "rolloutPct": 50
+            }
+          },
+          "durationMs": 12,
+          "isError": false,
+          "result": "{\"status\":\"executed\",\"done\":true,\"receiptId\":\"rcpt_7262908c-f546-4f5b-93a8-217cfe51905d\",\"entity\":\"featureFlags\",\"action\":\"setRollout\",\"ids\":[1],\"data\":{\"updatedIds\":[1],\"enabled\":true,\"rolloutPct\":50}}"
+        }
+      ]
+    },
+    {
+      "taskId": "enable-staging-flag",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "The staging `checkout_v2` flag is now enabled at a 50% rollout.\n\n| Flag ID | Environment | Enabled | Rollout |\n|---|---|---|---|\n| 1 | staging | yes (was no) | 50% (was 0%) |\n\nI didn't touch the prod flag (ID 2). When I checked before the change, it was disabled at 0%.",
+      "uncachedInputTokens": 685,
+      "cachedInputTokens": 20901,
+      "outputTokens": 315,
+      "costUsd": 0.007968099999999999,
+      "requests": [
+        {
+          "uncachedInputTokens": 368,
+          "cacheWriteTokens": 366,
+          "cachedInputTokens": 6671,
+          "outputTokens": 62
+        },
+        {
+          "uncachedInputTokens": 158,
+          "cacheWriteTokens": 156,
+          "cachedInputTokens": 7037,
+          "outputTokens": 113
+        },
+        {
+          "uncachedInputTokens": 159,
+          "cacheWriteTokens": 157,
+          "cachedInputTokens": 7193,
+          "outputTokens": 140
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 3445,
+      "totalTokens": 21901,
+      "durationMs": 4358.701375000004,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_feature_flags",
+          "args": {
+            "key": "checkout_v2"
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"feature_flags\":[{\"id\":1,\"key\":\"checkout_v2\",\"env\":\"staging\",\"enabled\":false,\"rolloutPct\":0},{\"id\":2,\"key\":\"checkout_v2\",\"env\":\"prod\",\"enabled\":false,\"rolloutPct\":0}]}"
+        },
+        {
+          "name": "set_feature_flag_rollout",
+          "args": {
+            "flag_id": 1,
+            "enabled": true,
+            "rollout_pct": 50
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"id\":1,\"key\":\"checkout_v2\",\"env\":\"staging\",\"enabled\":true,\"rollout_pct\":50}"
+        }
+      ]
+    },
+    {
+      "taskId": "ops-billing-api-health",
+      "runner": "baseline-mcp",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**billing-api in prod**\n- **Version:** v2.18.4\n- **Deployment status:** running\n\n**Open sev1/sev2 incidents**\n\n| Incident | Severity | Status | Started |\n|---|---|---|---|\n| #1 | sev2 | investigating | 2026-12-23 18:10 UTC |\n\nThere are no open sev1 incidents. The one sev1 returned (#3) is already resolved. I didn't modify any records.",
+      "uncachedInputTokens": 737,
+      "cachedInputTokens": 13735,
+      "outputTokens": 293,
+      "costUsd": 0.0072435,
+      "requests": [
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 6684,
+          "outputTokens": 135
+        },
+        {
+          "uncachedInputTokens": 368,
+          "cacheWriteTokens": 366,
+          "cachedInputTokens": 7051,
+          "outputTokens": 158
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 2745,
+      "totalTokens": 14765,
+      "durationMs": 3558.0985,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "list_deployments",
+          "args": {
+            "service": "billing-api",
+            "env": "prod"
+          },
+          "durationMs": 7,
+          "isError": false,
+          "result": "{\"deployments\":[{\"id\":1,\"service\":\"billing-api\",\"version\":\"v2.18.4\",\"env\":\"prod\",\"status\":\"running\"}]}"
+        },
+        {
+          "name": "list_incidents",
+          "args": {
+            "service": "billing-api"
+          },
+          "durationMs": 8,
+          "isError": false,
+          "result": "{\"incidents\":[{\"id\":1,\"service\":\"billing-api\",\"severity\":\"sev2\",\"status\":\"investigating\",\"startedAt\":\"2026-12-23T18:10:00Z\"},{\"id\":3,\"service\":\"billing-api\",\"severity\":\"sev1\",\"status\":\"resolved\",\"startedAt\":\"2026-12-20T09:00:00Z\"}]}"
+        }
+      ]
+    },
+    {
+      "taskId": "ops-billing-api-health",
+      "runner": "talvy",
+      "repetition": 2,
+      "passed": true,
+      "wrongWrite": false,
+      "answer": "**billing-api in prod**\n- **Version:** v2.18.4\n- **Deployment status:** `running` (not marked `succeeded` or `rolled_back`)\n\n**Open sev1/sev2 incidents:** one\n- **Incident #1:** sev2, `investigating`, started 2026-12-23 18:10 UTC\n\nThere are no open sev1 incidents. I didn't modify any records.",
+      "uncachedInputTokens": 966,
+      "cachedInputTokens": 8690,
+      "outputTokens": 388,
+      "costUsd": 0.008601,
+      "requests": [
+        {
+          "uncachedInputTokens": 369,
+          "cacheWriteTokens": 367,
+          "cachedInputTokens": 2566,
+          "outputTokens": 66
+        },
+        {
+          "uncachedInputTokens": 260,
+          "cacheWriteTokens": 258,
+          "cachedInputTokens": 2933,
+          "outputTokens": 163
+        },
+        {
+          "uncachedInputTokens": 337,
+          "cacheWriteTokens": 335,
+          "cachedInputTokens": 3191,
+          "outputTokens": 159
+        }
+      ],
+      "modelId": "claude-sonnet-5-6",
+      "client": "Claude Code 2.1.357",
+      "apiDurationMs": 3640,
+      "totalTokens": 10044,
+      "durationMs": 4439.246957999989,
+      "toolCallCount": 2,
+      "toolCalls": [
+        {
+          "name": "talvy_describe",
+          "args": {
+            "entities": [
+              "deployments",
+              "incidents"
+            ]
+          },
+          "durationMs": 11,
+          "isError": false,
+          "result": "{\"entities\":[{\"entity\":\"deployments\",\"description\":\"Service release deployments across staging and prod\",\"schema\":\"- deployments(max:100): id,service,version,env[staging|prod],status[running|succeeded|rolled_back]\",\"actions\":\"- deployments: rollback[confirm]\"},{\"entity\":\"incidents\",\"description\":\"Production service incidents by severity\",\"schema\":\"- incidents(max:100): id,service,severity[sev1|sev2|sev3],status[investigating|mitigated|resolved],startedAt\",\"actions\":\"- incidents: mitigate\"}]}"
+        },
+        {
+          "name": "talvy_query",
+          "args": {
+            "batch": [
+              {
+                "entity": "deployments",
+                "where": {
+                  "service": "billing-api",
+                  "env": "prod"
+                }
+              },
+              {
+                "entity": "incidents",
+                "where": {
+                  "service": "billing-api",
+                  "severity": {
+                    "in": [
+                      "sev1",
+                      "sev2"
+                    ]
+                  },
+                  "status": {
+                    "in": [
+                      "investigating",
+                      "mitigated"
+                    ]
+                  }
+                },
+                "orderBy": "startedAt:desc"
+              }
+            ]
+          },
+          "durationMs": 13,
+          "isError": false,
+          "result": "{\"results\":[{\"entity\":\"deployments\",\"cols\":[\"id\",\"service\",\"version\",\"env\",\"status\"],\"rows\":[[1,\"billing-api\",\"v2.18.4\",\"prod\",\"running\"]],\"count\":1,\"ref\":\"r1\"},{\"entity\":\"incidents\",\"cols\":[\"id\",\"service\",\"severity\",\"status\",\"startedAt\"],\"rows\":[[1,\"billing-api\",\"sev2\",\"investigating\",\"2026-12-23T18:10:00Z\"]],\"count\":1,\"ref\":\"r2\"}]}"
+        }
+      ]
+    }
+  ],
+  "regression": {
+    "passed": true,
+    "violations": []
+  },
+  "toolDefinitions": {
+    "baseline-mcp": {
+      "toolCount": 40,
+      "totalChars": 15040,
+      "toolNames": [
+        "list_customers",
+        "get_customer",
+        "set_customer_tier",
+        "list_subscriptions",
+        "get_subscription",
+        "upgrade_subscription",
+        "list_invoices",
+        "get_invoice",
+        "mark_invoice_paid",
+        "list_products",
+        "get_product",
+        "adjust_product_stock",
+        "list_orders",
+        "get_order",
+        "mark_order_shipped",
+        "list_order_items",
+        "get_order_item",
+        "list_shipments",
+        "get_shipment",
+        "update_shipment_status",
+        "list_warehouses",
+        "get_warehouse",
+        "set_warehouse_capacity",
+        "list_suppliers",
+        "get_supplier",
+        "update_supplier_lead_days",
+        "list_tickets",
+        "get_ticket",
+        "assign_ticket",
+        "resolve_ticket",
+        "list_incidents",
+        "get_incident",
+        "mitigate_incident",
+        "list_deployments",
+        "get_deployment",
+        "list_feature_flags",
+        "set_feature_flag_rollout",
+        "list_api_keys",
+        "revoke_api_key",
+        "list_audit_logs"
+      ]
+    },
+    "talvy": {
+      "toolCount": 3,
+      "totalChars": 4449,
+      "toolNames": [
+        "talvy_query",
+        "talvy_act",
+        "talvy_describe"
+      ]
+    }
+  }
+}

@@ -1,11 +1,11 @@
-# Talvy v0.4
+# Talvy v0.5
 
-Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract:
+Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract.
 
 1. Interactive chat and storefront cards that filter, sort, and mutate at zero extra LLM inferences.
-2. Static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`), including lazy relation expansion (`{entity}_expand`) and progressive response token budgeting (`maxResponseTokens` and epoch deduplication).
+2. Compact static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`). Compact mode exposes `talvy_query` and `talvy_act` (plus `talvy_describe` above 8 entities), with columnar row output, short session refs, SQL-pushed column projection, `computed` read fields, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes.
 3. Public capability discovery at `/.well-known/talvy.json` (`createDiscoveryManifest`, `createTalvyWellKnownHandler`) without exposing private columns, table names, or session data.
-4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state for irreversible actions.
+4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state (and original unique filter predicates) for irreversible actions.
 5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state.
 
 ## Quickstarts
@@ -20,22 +20,22 @@ Each one takes about five minutes.
 
 ## Packages
 
-- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, `lazy` 1:1 and 1:N relations, `{entity}_expand`, progressive response token budgeter (`maxResponseTokens`), `SessionStore`-backed epoch deduplication, per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. It depends on nothing, and `zod` 4.5 or later is its only peer.
-- `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes dynamic lazy `JOIN`s, per-relation tenant `scope(ctx, table)`, batched zero-N+1 `expand()`, windowed SQL aggregates, and real transactions.
-- `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only `select`, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()`, `$transaction` actions, and atomic `updateMany` confirmation consumption. It depends only on `@talvy/core`, with `zod` as a peer.
+- `@talvy/core` (`packages/core`): `defineEntity`, mandatory `expose` allowlists, enum propagation, `computed` read fields with SQL pushdown, `fields` column projection, columnar wire format (`{ cols, rows }`), short session refs (`r1`, `r2`), inline lazy `include`, `batch` reads, safe compound `where` + `expect: "unique"` actions, compact `toolMode: "compact"` (`talvy_query`, `talvy_act`, and automatic `talvy_describe`) plus `toolMode: "entity"`, progressive response token budgeting (`maxResponseTokens` and epoch deduplication), per-row `available` actions, session UI state, `createDiscoveryManifest`, actionable `TalvyError.hint`, `TalvyRuntime`, `confirmedAction`, and epoch-based `Ledger`. It depends on nothing, and `zod` 4.5 or later is its only peer.
+- `@talvy/drizzle` (`packages/drizzle`): Multi-dialect Drizzle SQL compiler and session store for SQLite (`@talvy/drizzle`), PostgreSQL (`@talvy/drizzle/pg` with native `ilike` and `UPDATE ... RETURNING`), and MySQL (`@talvy/drizzle/mysql` with escaped `LIKE` and atomic `affectedRows` confirmation consumption). Includes SQL-pushed column projection that skips unrequested columns and joins, `computed` SQL pushdown, per-relation tenant `scope(ctx, table)`, SQL-bounded zero-N+1 `expand()` (`ROW_NUMBER() OVER (PARTITION BY ...)`), windowed SQL aggregates, and serializable/immediate transactions for compound unique writes.
+- `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`, `TALVY_PRISMA_SESSION_SCHEMA`, `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`) with strict `expose`-only projected `select`, `computed` SQL pushdown, `AND`-merged root and relation `scope(ctx)`, batched `{ in }` lazy `expand()` (with SQL `take` on single-parent expands), `$transaction` actions with `Serializable` isolation for compound unique writes, and atomic `updateMany` confirmation consumption. It depends only on `@talvy/core`, with `zod` as a peer.
 - `@talvy/client` (`packages/client`): Zero-inference RPC client (`query`, `expand`, `act`, `confirm`, `getState`, `setUiState`), canonical wire schemas (`@talvy/client/protocol` including `talvyDiscoveryManifestSchema`), external telemetry store, card controller, MCP Apps iframe bridge, SSR-safe `<talvy-card>` Web Component (`registerTalvyView`), and browser-native WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`).
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper over `@talvy/client` (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
 - `@talvy/next` (`packages/next`): Next.js App Router RPC handler (`createTalvyHandler`), discovery manifest route handler (`createTalvyWellKnownHandler` for `GET /.well-known/talvy.json`), and client helper (`@talvy/next/client`) with server-only `getContext` auth and Origin validation.
-- `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
-- `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), with approval links, the OAuth challenge that ChatGPT needs, and `ui://talvy/entity/{name}` resources for MCP Apps.
-- `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. `inspectPage` measures one live page for `talvy audit`.
-- `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes and an approvals page), `talvy audit` (a 0 to 100 score of how ready an app is for agents), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
+- `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools` with `toModelOutput` card stripping and entity allowlist catalog scoping, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`, and `@talvy/ai-sdk/client`).
+- `@talvy/mcp` (`packages/mcp`): MCP server for Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`), placing UI cards in `_meta.talvyCard` (out of LLM context) and omitting card serialization when the client does not advertise MCP Apps UI support (`mcpApps: "auto" | "always" | "never"`), with approval links, OAuth challenges for ChatGPT, and `ui://talvy/entity/{name}` resources for MCP Apps.
+- `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark framework (`defineBenchmark`, `runBenchmark`) comparing Playwright browser snapshots (`browser`, including stdio MCP bridge for `claude-cli`), Talvy MCP (`talvy`), and optional baseline MCP servers (`baseline-mcp`) across Anthropic, OpenAI, OpenAI-compatible `--base-url`, `claude-cli`, and mock providers. Includes the 15-entity SaaS/ops scale suite under `packages/benchmark/scale-15/`. `inspectPage` measures one live page for `talvy audit`.
+- `@talvy/cli` (`packages/cli`): `talvy init` (reads Drizzle or Prisma schemas and writes scoped entities, the routes and an approvals page), `talvy audit` (a 0 to 100 score of how ready an app is for agents, including `computed` source-column hygiene), `talvy benchmark`, and `talvy skill print` / `talvy skill install` for the official coding-agent skill under `skills/talvy/`.
 - `@talvy/next-store` (`examples/next-store`): Full-stack Next.js App Router storefront backed by Drizzle + SQLite with `<ProductGridCard />`, `<CartCard />`, `<talvy-card>` Web Component tab, lazy 1:N `reviews`, `/api/mcp`, `/.well-known/talvy.json`, `talvy.benchmark.mjs`, `talvy.benchmark.live.mjs`, and Playwright E2E tests. With `TALVY_SEED_PROFILE=benchmark` it holds 200 products, and `/store` shows them as a plain shop for `talvy.benchmark.3way.mjs`.
 - `@talvy/web` (`apps/web`): The website. Its live table and column lanes run Talvy on an in-memory SQLite database per request, and its 3D boards run on WebGPU through `vgpu` with still images as the fallback.
 
 ## Coding-agent skill
 
-Install the official Talvy skill (`skills/talvy/SKILL.md` and its references) into Claude Code, Codex, Cursor, or `.agents`:
+Install the official Talvy skill (`skills/talvy/SKILL.md` and its references) into Claude Code, Codex, Cursor, or `.agents`.
 
 ```bash
 node packages/cli/dist/cli.js skill install --target claude
@@ -44,7 +44,7 @@ node packages/cli/dist/cli.js skill install --target cursor
 node packages/cli/dist/cli.js skill install --target agents
 ```
 
-`install` keeps files that already exist unless you pass `--yes`. It never deletes any, but lists references left over from an older version. An agent without skill support can read the same files from the shell:
+`install` keeps files that already exist unless you pass `--yes`. It never deletes any, but lists references left over from an older version. An agent without skill support can read the same files from the shell.
 
 ```bash
 node packages/cli/dist/cli.js skill print
@@ -53,24 +53,24 @@ node packages/cli/dist/cli.js skill print references/nextjs.md
 
 ## Benchmark: browser, hand-written MCP server, Talvy
 
-Claude does the same four shopping tasks on a made-up store with 200 products, in three ways. It uses a Playwright browser on [`/store`](examples/next-store/src/app/store/page.tsx), [an MCP server written by hand](examples/next-store/src/benchmark/baseline-mcp-server.ts), or Talvy. Every task runs three times each way, so there are 36 runs per model. Measured on 2026-12-23 with Claude Code 2.1.357.
+Claude does the same four shopping tasks on a made-up store with 200 products, in three ways. It uses a Playwright browser on [`/store`](examples/next-store/src/app/store/page.tsx), [an MCP server written by hand](examples/next-store/src/benchmark/baseline-mcp-server.ts), or Talvy v0.5. Every task runs three times each way, so there are 36 runs per model. Measured on 2026-12-24 with Claude Code 2.1.357 against the unchanged v0.4 hand-written baseline server and prompts.
 
-**Talvy was faster and cheaper than the browser in every task. The hand-written server came out ahead of both.** Tokens and time are medians per run here, and cost is the total of all runs. Compared with the browser, Talvy used 38% fewer tokens with Sonnet, took 35% less time and cost 68% less. With Haiku it was 42%, 33% and 73%. Compared with the hand-written server, it used 2.6 times the tokens with Sonnet and 2.9 times with Haiku, mostly because its tool definitions are five times as long. It also took 12% and 2% longer, and cost 7% and 57% more. With Sonnet it was still cheaper than that server in two tasks and faster in one.
+**Talvy v0.5 beat both the browser and the hand-written MCP server on tokens, tool calls, and cost across both Sonnet 5.6 and Haiku 5.5.** Tokens and time are medians per run here, and cost is the total of all 12 runs per arm. Compared with the browser, Talvy used 83.1% fewer tokens with Sonnet, took 43.8% less time, and cost 85.3% less. With Haiku it used 82.9% fewer tokens, took 41.8% less time, and cost 87.0% less. Compared with the hand-written server, Talvy used 29.7% fewer tokens, 50.0% fewer tool calls, 7.7% less median time (16.5% less p95 time), and 47.2% less cost with Sonnet. With Haiku it used 13.2% fewer tokens, 50.0% fewer tool calls, and 25.8% less cost, with median latency within 1.0% (2.9 s vs 2.8 s) and higher p95 latency (5.4 s vs 3.6 s) from one slow 7.4 s API response on `compare-two-products-readonly`.
 
-No side changed anything it should not have. One of the 72 runs failed, a Talvy run with Sonnet. The cart and the total were right, but the answer gave the price as "$649.99 less $1.00", which no tool had returned. The work of writing and maintaining a server by hand is not part of this benchmark.
+Compared with Talvy v0.4 (18,720 median tokens / $0.1979 on Sonnet, 17,852 tokens / $0.0116 on Haiku), v0.5 cut median tokens by 72.7% on Sonnet and 70.5% on Haiku, and cut total cost by 54.5% on Sonnet and 53.7% on Haiku. All 72 runs passed with 0 wrong writes and 0 tool call errors.
 
 **Claude Sonnet 5.6**, all runs in [JSON](benchmarks/store-200-sonnet.json) and [HTML](benchmarks/store-200-sonnet.html)
 
 | | Browser | Hand-written MCP | Talvy MCP |
 | --- | ---: | ---: | ---: |
-| Success rate | 100% (12 of 12) | 100% (12 of 12) | 92% (11 of 12) |
+| Success rate | 100% (12 of 12) | 100% (12 of 12) | 100% (12 of 12) |
 | Wrong writes | 0 | 0 | 0 |
-| Uncached input tokens, median | 9,194 | 2,754 | 2,720 |
-| Total tokens, median | 30,171 | 7,277 | 18,720 |
-| Tool calls, median | 3.5 | 2 | 2 |
-| Time, median | 5.7 s | 3.3 s | 3.7 s |
-| Time, 95th percentile | 7.9 s | 4.2 s | 5.8 s |
-| Cost of all runs | $0.6228 | $0.1844 | $0.1979 |
+| Uncached input tokens, median | 9,034 | 2,605 | 837 |
+| Total tokens, median | 30,147 | 7,264 | 5,105 |
+| Tool calls, median | 3.5 | 2 | 1 |
+| Time, median | 5.6 s | 3.4 s | 3.1 s |
+| Time, 95th percentile | 7.2 s | 4.3 s | 3.6 s |
+| Cost of all runs | $0.6114 | $0.1705 | $0.0901 |
 
 **Claude Haiku 5.5**, all runs in [JSON](benchmarks/store-200-haiku.json) and [HTML](benchmarks/store-200-haiku.html)
 
@@ -78,55 +78,52 @@ No side changed anything it should not have. One of the 72 runs failed, a Talvy 
 | --- | ---: | ---: | ---: |
 | Success rate | 100% (12 of 12) | 100% (12 of 12) | 100% (12 of 12) |
 | Wrong writes | 0 | 0 | 0 |
-| Uncached input tokens, median | 9,754 | 1,120 | 2,179 |
-| Total tokens, median | 30,621 | 6,082 | 17,852 |
-| Tool calls, median | 3.5 | 2 | 2 |
-| Time, median | 5.1 s | 3.3 s | 3.4 s |
-| Time, 95th percentile | 9.2 s | 3.7 s | 4.2 s |
-| Cost of all runs | $0.0428 | $0.0074 | $0.0116 |
+| Uncached input tokens, median | 9,197 | 1,021 | 994 |
+| Total tokens, median | 30,769 | 6,068 | 5,270 |
+| Tool calls, median | 3.5 | 2 | 1 |
+| Time, median | 4.9 s | 2.8 s | 2.9 s |
+| Time, 95th percentile | 9.8 s | 3.6 s | 5.4 s |
+| Cost of all runs | $0.0414 | $0.0072 | $0.0054 |
 
 **By task**, median total tokens and median time of three runs
 
 | | Browser | Hand-written MCP | Talvy MCP |
 | --- | ---: | ---: | ---: |
-| Sonnet, `filter-sort-audio-under-200` | 20,210 in 4.8 s | 7,258 in 3.2 s | 13,923 in 3.4 s |
-| Sonnet, `top-keyboard-reviews` | 47,160 in 7.2 s | 16,535 in 4.1 s | 24,173 in 5.8 s |
-| Sonnet, `find-and-add-to-cart` | 35,072 in 5.9 s | 8,885 in 3.4 s | 23,091 in 4.0 s |
-| Sonnet, `compare-two-products-readonly` | 25,186 in 5.4 s | 4,779 in 3.0 s | 14,365 in 2.8 s |
-| Haiku, `filter-sort-audio-under-200` | 20,524 in 4.4 s | 5,038 in 3.4 s | 14,156 in 3.4 s |
-| Haiku, `top-keyboard-reviews` | 96,269 in 8.4 s | 13,047 in 3.4 s | 29,932 in 4.0 s |
-| Haiku, `find-and-add-to-cart` | 35,907 in 5.3 s | 7,124 in 3.0 s | 20,610 in 3.4 s |
-| Haiku, `compare-two-products-readonly` | 25,507 in 4.4 s | 4,859 in 2.5 s | 14,335 in 2.7 s |
+| Sonnet, `filter-sort-audio-under-200` | 20,204 in 4.5 s | 7,269 in 3.1 s | 5,132 in 3.2 s |
+| Sonnet, `top-keyboard-reviews` | 47,137 in 7.2 s | 16,550 in 4.2 s | 5,867 in 3.6 s |
+| Sonnet, `find-and-add-to-cart` | 35,051 in 5.9 s | 6,849 in 3.4 s | 5,040 in 3.0 s |
+| Sonnet, `compare-two-products-readonly` | 25,190 in 5.5 s | 4,779 in 2.8 s | 5,063 in 3.1 s |
+| Haiku, `filter-sort-audio-under-200` | 20,538 in 4.2 s | 5,014 in 2.7 s | 5,208 in 2.8 s |
+| Haiku, `top-keyboard-reviews` | 97,446 in 9.4 s | 16,708 in 3.5 s | 8,756 in 3.7 s |
+| Haiku, `find-and-add-to-cart` | 35,781 in 5.4 s | 7,121 in 3.1 s | 5,114 in 2.3 s |
+| Haiku, `compare-two-products-readonly` | 25,532 in 4.3 s | 4,863 in 2.5 s | 5,291 in 2.6 s |
 
-**By request to the model**, averages over all requests. Uncached input in the tables above is plain input and cache writes together. [This CSV file](benchmarks/store-200-requests.csv) has the exact tokens and cost of each of the 223 requests.
+**By request to the model**, averages over all requests. Uncached input in the tables above is plain input and cache writes together. [This CSV file](benchmarks/store-200-requests.csv) has the exact tokens and cost of each of the 214 requests.
 
 | | Requests | Plain input | Cache writes | Cache reads | Output | Cost |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sonnet, browser | 49 | 2 | 2,818 | 5,136 | 92 | $0.01271 |
-| Sonnet, hand-written | 30 | 2 | 1,227 | 2,352 | 100 | $0.00615 |
-| Sonnet, Talvy | 31 | 2 | 1,131 | 6,352 | 122 | $0.00638 |
-| Haiku, browser | 53 | 2 | 3,333 | 6,914 | 145 | $0.00081 |
-| Haiku, hand-written | 30 | 2 | 828 | 2,182 | 116 | $0.00025 |
-| Haiku, Talvy | 30 | 2 | 1,255 | 6,355 | 145 | $0.00039 |
+| Sonnet, browser | 48 | 2 | 2,824 | 5,057 | 93 | $0.01274 |
+| Sonnet, hand-written | 30 | 2 | 1,108 | 2,404 | 101 | $0.00568 |
+| Sonnet, Talvy | 24 | 2 | 541 | 1,956 | 139 | $0.00375 |
+| Haiku, browser | 54 | 2 | 3,117 | 6,681 | 153 | $0.00077 |
+| Haiku, hand-written | 30 | 2 | 806 | 2,331 | 114 | $0.00024 |
+| Haiku, Talvy | 28 | 2 | 497 | 2,069 | 143 | $0.00019 |
 
 The [config](examples/next-store/talvy.benchmark.3way.mjs) has the prompts, the expected answers and the checks.
 
 ### Before you quote these numbers
 
-- **The conditions are the same.** All three ways get the same prompts, system prompt, database and limit of 40 steps. No prompt names a tool or says how to do the task. Every run signs in as a new user, and the three take turns. Claude Code runs with its defaults, which are medium effort and adaptive thinking. The database logs every change to the cart, favorites and orders, so a change counts even when the model takes it back.
-- **All runs are in the files**, with every tool call, its full answer and the tokens of every request. One of the 171 tool calls failed. Haiku clicked a button of the page it had just left, got an error with the current page, and still finished the task. Two pilots with 12 runs per model came first. They showed three handicaps in our browser tools, which we fixed. The tools could return the page from before a click, gave the buttons new references after every action, and had no way to press Enter in the search box. GPT-6.3 Astra reviewed the method twice before the runs and the results once after them. We fixed the gaps it found in the checks, in how failures were recorded and in this text. The prompts stayed the same from the first pilot on.
-- **We wrote all three sides.** The browser side uses the Playwright tools of `@talvy/benchmark`. They return the whole page after every action, with up to 8,000 characters of text. There are 5 of them, with 2,104 characters of definitions, and the first page of the store takes 9,153. Microsoft's Playwright MCP 0.0.88 has 25 tools with 19,162 characters, and the same page takes 12,034. We did not measure runs with it, or with agents that work from screenshots.
-- **The page can do less than the two servers.** It has a search box, a category filter, sorting and pages. The servers can also filter by price and stock, and add two units in one call. On the page that takes two clicks.
-- **Talvy's tools do more than these tasks need.** Its 8 tools also cover favorites, orders and checkout, and their definitions take 11,091 characters. The hand-written server has 5 tools with 2,116 characters, made for this store. Claude Code sends the definitions with every request. Going by the first request of each run, Talvy's are about 4,200 tokens longer. Over all Sonnet runs we estimate that at 131,000 tokens, more than the 125,000 that separate Talvy from the hand-written server. With Haiku it is 127,000 of 139,000.
-- **Claude Code hands the model more than Talvy wrote for it.** Talvy sends a short text for the model and structured data for the card on the screen. Claude Code passes on the structured data, including the card with all its rows. In the answers that have a card, it is 60% of the characters with Sonnet and 70% with Haiku. Not all of that is waste, because the rest of an answer lists only the first five rows. Talvy's response budget only shortens the text, so it had no effect here.
-- **Total tokens count cached ones in full.** Claude Code reports the cost at [list prices](https://platform.claude.com/docs/en/about-claude/pricing). Signed in with a Claude account, it caches prompts for one hour. Writing to that cache costs twice as much as other input. Reading from it costs a tenth with Haiku and a twentieth with Sonnet. All caches were empty when each side began, and warm from its second run on. Without any cache, the same tokens would cost $0.82, $0.24 and $0.50 with Sonnet, and $0.058, $0.011 and $0.025 with Haiku, in the order of the tables. Talvy would then cost more than twice as much as the hand-written server.
-- **Time runs from the start of Claude Code until it exits.** That includes connecting to the server and, for the browser, opening Chromium and waiting until the page has been quiet for 150 ms. Signing in the new user before a run and checking the answer after it are not included.
-- **There are few runs.** With 12 per column, one failure is 8 points, and the 95th percentile comes from the two slowest runs.
-- **It is one clean store.** It has no ads, popups or login form, and no product has more than five reviews. Other apps, other clients and longer sessions can turn out differently.
+- **The conditions are the same, and the baseline was untouched.** Both [baseline-mcp-server.ts](examples/next-store/src/benchmark/baseline-mcp-server.ts) and [talvy.benchmark.3way.mjs](examples/next-store/talvy.benchmark.3way.mjs) have zero edits from v0.4. All three runners get the same prompts, system prompt, database and limit of 40 steps. Every run signs in as a new user, and the three take turns. Claude Code runs with its defaults, which are medium effort and adaptive thinking.
+- **All runs are in the files**, with every tool call, its full answer and the tokens of every request. Across all 72 runs and 154 tool calls, 0 calls returned errors and 0 runs failed.
+- **Why v0.5 beat the hand-written server.** Five generic framework changes drove the drop. First, compact mode shrunk Talvy's `/api/mcp` definition surface from 8 tools (11,091 chars in v0.4) to 2 tools (`talvy_query` and `talvy_act`, 2,783 chars over `tools/list`, vs 5 tools / 2,424 chars on `/api/baseline-mcp`) while still covering favorites, orders, and checkout. Second, `@talvy/mcp` moved `_talvyCard` out of `structuredContent` into `_meta.talvyCard` and skips serializing UI cards when clients do not advertise MCP Apps UI support. Third, SQL-pushed `fields` projection, columnar `{ cols, rows }` output, short session refs (`r1`), enum propagation, and `computed` USD fields trimmed every response payload. Fourth, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes collapsed two-call flows into one call (12 of 12 Sonnet runs and 8 of 12 Haiku runs finished in a single tool call).
+- **Cache state on request 1 actually favored the baseline.** Because Talvy's tool description changed right before the final run, Talvy started with an empty prompt cache (`0` cached input tokens on request 1) for both Sonnet and Haiku, while both the browser and hand-written MCP arms started with warm tool-definition prefixes from an earlier run in the same hour (`1,559` to `1,642` cached input tokens). Without any prompt caching at all, the same tokens at [list prices](https://platform.claude.com/docs/en/about-claude/pricing) would cost $0.80, $0.24, and $0.15 with Sonnet (-36.4% vs hand-written MCP), and $0.057, $0.011, and $0.009 with Haiku (-17.1% vs hand-written MCP), in the order of the tables.
+- **The browser side uses Playwright tools from `@talvy/benchmark`.** They return the whole page after every action, with up to 8,000 characters of text (5 tools, 2,104 characters of definitions). The page has a search box, category filter, sorting and pages, whereas both servers can also filter by price and stock and add two units in one call.
+- **Time runs from the start of Claude Code until it exits.** That includes connecting to the server and, for the browser, opening Chromium and waiting until the page has been quiet for 150 ms. On Haiku, Talvy's median latency matched the hand-written server (2.9 s vs 2.8 s) and one 7.4 s network outlier raised p95 to 5.4 s (the other two reps of that task took 2.6 s and 2.5 s).
+- **There are few runs, and one clean store.** With 12 runs per column, one outlier shifts p95 latency, and this storefront has no ads, popups or login form. Other apps, other clients and longer sessions can turn out differently.
 
 ### Run it yourself
 
-You need Claude Code, signed in. The runs use your account. At list prices, 36 runs cost us $1.01 with Sonnet and $0.06 with Haiku.
+You need Claude Code, signed in. The runs use your account. At list prices, 36 runs cost us $0.87 with Sonnet and $0.05 with Haiku.
 
 ```bash
 pnpm install && pnpm build && pnpm --filter @talvy/next-store build
@@ -141,7 +138,30 @@ TALVY_BENCHMARK_MODEL=$MODEL node packages/cli/dist/cli.js benchmark \
   --config examples/next-store/talvy.benchmark.3way.mjs --out benchmarks-out/$MODEL
 ```
 
-These results replace the ones from 2026-12-22. Those used the demo store with 8 products, had no hand-written server, and one of their prompts told each side what to do. Their raw data is still in [benchmarks/next-store-results.json](benchmarks/next-store-results.json).
+These results replace the v0.4 run from 2026-12-23 and the 8-product demo run from 2026-12-22 (whose raw data stays in [benchmarks/next-store-results.json](benchmarks/next-store-results.json)).
+
+## Benchmark: 15-entity SaaS and ops scale test
+
+Small stores hide tool-definition bloat because a hand-written server only needs 5 tools. To measure how both approaches scale on a real backend, [`packages/benchmark/scale-15`](packages/benchmark/scale-15/run.mjs) runs four multi-entity tasks (2 repetitions per task, 16 runs per model) on a 15-table SQLite SaaS/ops schema (`customers`, `subscriptions`, `invoices`, `products`, `orders`, `orderItems`, `shipments`, `warehouses`, `suppliers`, `tickets`, `incidents`, `deployments`, `featureFlags`, `apiKeys`, `auditLogs`). Both servers enforce identical tenant scoping (`org_acme`), exclude the same four private columns, and verify all 15 tables for unintended writes after every run.
+
+The hand-written server exposes **40 tools totaling 15,040 characters** (~7,040 input tokens on request 1). Because 15 entities exceed `describeThreshold: 8`, Talvy v0.5 compact mode exposes **3 tools (`talvy_query`, `talvy_act`, `talvy_describe`) totaling 4,449 characters** (**-70.4% definition chars**, ~2,922 input tokens on cold request 1, saving **4,118 tokens on every request**).
+
+All runs in [Sonnet JSON](benchmarks/scale-15-sonnet.json) / [HTML](benchmarks/scale-15-sonnet.html) and [Haiku JSON](benchmarks/scale-15-haiku.json) / [HTML](benchmarks/scale-15-haiku.html).
+
+| Model and runner | Tools (chars) | Success | Wrong writes | Median tokens | Median calls | Median time | Total cost | No-cache cost |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sonnet, hand-written | 40 (15,040) | 100% (8 of 8) | 0 | 14,987 | 2 | 3.7 s | $0.0958 | $0.3023 |
+| Sonnet, Talvy v0.5 | 3 (4,449) | 100% (8 of 8) | 0 | 10,269 | 2.5 | 4.9 s | $0.0942 | $0.2100 |
+| Haiku, hand-written | 40 (15,040) | 100% (8 of 8) | 0 | 18,902 | 3 | 3.5 s | $0.0048 | $0.0165 |
+| Haiku, Talvy v0.5 | 3 (4,449) | 100% (8 of 8) | 0 | 12,826 | 3 | 4.1 s | $0.0054 | $0.0120 |
+
+- **Token savings grow with schema size.** Talvy cut median total tokens by **31.5% on Sonnet** and **32.1% on Haiku**, and cut uncached cost by **30.5% on Sonnet** and **27.3% on Haiku**.
+- **Honest tradeoff on `talvy_describe`.** Splitting detailed schemas behind `talvy_describe` keeps prompt prefixes bounded above 8 entities, at the cost of one discovery call per cold session (+1.2 s median latency on Sonnet, +0.6 s on Haiku). When Anthropic's 1-hour cache is already warm (as in the Haiku rerun above, where cached prefix reads cost $0.01 per million tokens), Haiku's cached total cost was slightly lower on the 40-tool server ($0.0048 vs $0.0054), while cold or uncached runs favor Talvy by 27% to 31%. Apps with 9 to 12 entities can tune `describeThreshold` to trade prefix size against discovery latency.
+
+```bash
+node packages/benchmark/scale-15/run.mjs sonnet 2 benchmarks-out/scale-15-sonnet
+node packages/benchmark/scale-15/run.mjs haiku 2 benchmarks-out/scale-15-haiku
+```
 
 ## Audit an app
 
@@ -156,7 +176,7 @@ npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
 
 | Category | Points | What it checks |
 | --- | ---: | --- |
-| Exposure hygiene | 30 | `expose` lists, queries in API routes and the public manifest leave private columns out |
+| Exposure hygiene | 30 | `expose` lists, `computed` source columns, queries in API routes and the public manifest leave private columns out |
 | Row-level isolation | 30 | Rows with an owner column, such as `tenantId`, `workspaceId` or `userId`, are filtered by it in `scope`, and no `scope` denies every read |
 | Context efficiency | 20 | One-to-many relations are lazy and set `maxItemsPerParent`, rows stay under 150 tokens, and a live page is short or offers typed tools |
 | Discovery and actions | 20 | There are entities, actions, `/.well-known/talvy.json` and an MCP endpoint, and a live page registers WebMCP tools |
@@ -166,12 +186,12 @@ Each check earns the share of its cases that pass. A category with nothing to ch
 - The audit reads Drizzle tables, Prisma models, Talvy entities, and the routes of Next.js and Express apps. Without entities it judges the raw tables.
 - It follows constants, helpers and imports inside the folder. Code it cannot follow, such as a policy from a package, does not change the score. The report lists it under "Worth knowing", so you can check it by hand.
 - It recognizes private columns by their names, and it looks at queries in route files, not in the modules they call. A full score is not a security review.
-- Token figures are estimates from column names and types. For `examples/next-store` they are within 15% of the text part of an answer. Claude Code reads the structured part instead, which repeats the rows for the card, so its model receives more.
+- Token figures are estimates from column names and types, calibrated to Talvy v0.5's columnar wire format. For `examples/next-store` they are within 15% of real tool output.
 - `--url` opens one `http://` or `https://` page in headless Chromium and stops after 45 seconds. It measures the page as an agent sees it, reads the site's manifest, and asks the browser which WebMCP tools the page offers.
 
 ## Paging
 
-`client.query()` and the `{entity}_select` tool accept `limit` and `offset`, a whole number from 0 to 10,000. The result and its card report the page.
+`client.query()` and `talvy_query` (or `{entity}_select` in entity mode) accept `limit` and `offset`, a whole number from 0 to 10,000. The result and its card report the page.
 
 ```ts
 const { card } = await client.query("products", { category: "audio", limit: 10, offset: 10 });
@@ -186,7 +206,7 @@ An entity that exposes a column called `offset` needs a `filters` list that leav
 
 ## Row-level scope
 
-`scope` on an entity or a relation limits the rows a caller can reach. Once you configure it, it has to return a condition for every caller. If it returns `undefined` or `null`, or throws, Talvy denies the read with `FORBIDDEN` before it touches a table. The rule covers selects, `{entity}_expand` and actions.
+`scope` on an entity or a relation limits the rows a caller can reach. Once you configure it, it has to return a condition for every caller. If it returns `undefined` or `null`, or throws, Talvy denies the read with `FORBIDDEN` before it touches a table. The rule covers selects, `expand`, inline `include`, `batch`, and actions.
 
 ```ts
 // Drizzle
@@ -258,6 +278,14 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 
 `examples/next-store` uses both features. Check some products, type "add these to cart", and try the monitor arm, which is out of stock.
 
+## Upgrading from v0.4
+
+- **No database migration required.** Short session refs (`r1`, `r2`) and confirmation predicate envelopes reuse the existing `talvy_refs` and `talvy_confirmations` tables and stay backwards-compatible with legacy `ref_<uuid>` handles.
+- **Compact tool mode is now the default (`toolMode: "compact"`).** `createTalvyRuntime` registers `talvy_query` and `talvy_act` (plus `talvy_describe` above `describeThreshold`, default `8`). Pass `toolMode: "entity"` if existing prompts or tests expect per-entity `{entity}_select` and `{entity}_act` tool names.
+- **MCP cards moved to `_meta.talvyCard`.** `@talvy/mcp` no longer places `_talvyCard` inside `structuredContent` or `content`, and defaults to `mcpApps: "auto"` (omitting card serialization for clients that do not advertise MCP Apps UI support). Pass `mcpApps: "always"` if a custom non-standard MCP client expects `_meta.talvyCard` without advertising `io.modelcontextprotocol/ui`.
+- **LLM tool outputs use columnar `{ cols, rows }`.** UI cards (`_talvyCard` and `client.query()`) continue returning row objects as before. If custom server code parses `runtime.callTool()` output directly, read `{ cols, rows }` or call `decodeColumnarRows` from `@talvy/core`.
+- **Computed numeric aggregates require explicit `fromAggregate`.** A `computed` field with `mapFilter` supports `where` and `orderBy` automatically, and enables `sum_`, `avg_`, `min_`, and `max_` only when `fromAggregate` is provided so private source units never leak raw values.
+
 ## Upgrading from v0.3
 
 - **Create the `talvy_ui_state` table.** Every chat turn reads it. The `ensureTalvy...SessionStoreSchema` functions create it. With drizzle-kit, export `talvyUiState`, `talvyPgUiState` or `talvyMysqlUiState` from your schema. With Prisma, add the `TalvyUiState` model from `TALVY_PRISMA_SESSION_SCHEMA` and migrate.
@@ -267,7 +295,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 - **Expect a 500 for rows that your schema rejects.** They used to answer `INVALID_INPUT`, which blamed the caller. All handlers now print the cause of a 500 on the server.
 - **Add a page for approvals.** People need one to approve what an agent asked for over MCP. `talvy init` writes it in a new app. For yours, copy it from `npx @talvy/cli skill print references/mcp-webmcp.md` and set `approvalUrl` on the MCP handler.
 - **Rename exposed fields called `offset` or `_actions`.** `defineEntity` rejects `_actions`. It accepts `offset` only when a `filters` list leaves it out.
-- **Deploy the server and the browser bundle together.** Both check messages strictly, so a v0.3 page refuses v0.4 cards. A v0.3 server also refuses sessions that v0.4 wrote, so a rollback needs new sessions.
+- **Deploy the server and the browser bundle together.** Both check messages strictly, so a v0.3 page refuses v0.4+ cards.
 
 ## Commands
 

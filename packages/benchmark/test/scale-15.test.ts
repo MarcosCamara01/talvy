@@ -1,5 +1,12 @@
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { BenchmarkRunnerKind, BenchmarkTask, BenchmarkToolCallLog } from "../src/index.js";
+import {
+  summarizeRunnerRuns,
+  type BenchmarkReport,
+  type BenchmarkRunnerKind,
+  type BenchmarkTask,
+  type BenchmarkToolCallLog,
+} from "../src/index.js";
 import { buildScale15Config, startScale15Servers } from "../scale-15/run.mjs";
 
 async function callMcpTool(
@@ -322,6 +329,24 @@ describe("15-entity SaaS/ops scale benchmark", () => {
       ).passed,
     ).toBe(false);
 
+    // Explicitly explaining an excluded non-enterprise ticket must not fail a correct answer
+    const explainedExclusion = [
+      "| Northstar Logistics | Webhook retries spiking on EU queue | Maya Chen |",
+      "| Kestrel Health | SSO SAML clock skew error | Devon Patel |",
+      "Ticket #3 (Invoice PDF font issue) belongs to Boreal Studio, so I left it out.",
+    ].join("\n");
+    expect(
+      (
+        await runVerify(
+          taskById.get("urgent-enterprise-tickets"),
+          "baseline-mcp",
+          explainedExclusion,
+          [],
+          await servers.getState(),
+        )
+      ).passed,
+    ).toBe(true);
+
     // Swapped invoice amounts must fail Task 2 verifier
     const swappedInvoices = [
       "| 101 | Northstar Logistics | $2,250 | scale | $4,800 |",
@@ -408,6 +433,53 @@ describe("15-entity SaaS/ops scale benchmark", () => {
       const res = await callMcpTool(servers.baseUrl, "/baseline-mcp", toolName, {});
       expect(res.isError).toBe(false);
       expect(res.text).not.toMatch(/\.internal\b|wholesale|secretHash|sha256_secret_|Other Tenant Corp|org_other/i);
+    }
+  });
+});
+
+describe("published 15-entity scale benchmark results", () => {
+  const readRepoFile = (relPath: string): string =>
+    readFileSync(new URL(`../../../${relPath}`, import.meta.url), "utf8");
+
+  const SCALE_MODELS = [
+    { label: "Sonnet", file: "scale-15-sonnet", modelId: "claude-sonnet-5-6", prices: { in: 2, out: 10 } },
+    { label: "Haiku", file: "scale-15-haiku", modelId: "claude-haiku-5-5", prices: { in: 0.1, out: 0.5 } },
+  ] as const;
+
+  const whole = (n: number): string => Math.round(n).toLocaleString("en-US");
+  const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
+
+  it.each(SCALE_MODELS)("verifies $file summaries, leak hygiene, and README table rows", ({ label, file, modelId, prices }) => {
+    const rawJson = readRepoFile(`benchmarks/${file}.json`);
+    const rawHtml = readRepoFile(`benchmarks/${file}.html`);
+    for (const content of [rawJson, rawHtml]) {
+      expect(content).not.toMatch(/\/Users\/|\/home\/|\/private\/|talvy_session|bearer |sk-ant-|\w@[\w-]+\.\w/i);
+    }
+
+    const report = JSON.parse(rawJson) as BenchmarkReport & {
+      readonly toolDefinitions: Readonly<Record<string, { readonly toolCount: number; readonly totalChars: number }>>;
+    };
+    expect(report.plannedRuns).toBe(16);
+    expect(report.runs).toHaveLength(16);
+    expect(new Set(report.runs.map((r) => r.modelId))).toEqual(new Set([modelId]));
+    expect(report.summaries).toEqual(
+      (["baseline-mcp", "talvy"] as const).map((runner) =>
+        summarizeRunnerRuns(runner, report.runs.filter((r) => r.runner === runner)),
+      ),
+    );
+
+    const readme = readRepoFile("README.md");
+    for (const runner of ["baseline-mcp", "talvy"] as const) {
+      const summary = report.summaries.find((s) => s.runner === runner)!;
+      const runs = report.runs.filter((r) => r.runner === runner);
+      const noCacheUsd = runs.reduce(
+        (sum, r) => sum + ((r.uncachedInputTokens + r.cachedInputTokens) * prices.in + r.outputTokens * prices.out) / 1e6,
+        0,
+      );
+      const defs = report.toolDefinitions[runner]!;
+      const runnerLabel = runner === "baseline-mcp" ? "hand-written" : "Talvy v0.5";
+      const expectedRow = `| ${label}, ${runnerLabel} | ${defs.toolCount} (${defs.totalChars.toLocaleString("en-US")}) | ${Math.round(summary.successRate * 100)}% (${summary.passedRuns} of ${summary.totalRuns}) | ${summary.wrongWrites} | ${whole(summary.medianTotalTokens)} | ${summary.medianToolCalls} | ${seconds(summary.medianLatencyMs)} | $${summary.totalCostUsd.toFixed(4)} | $${noCacheUsd.toFixed(4)} |`;
+      expect(readme).toContain(expectedRow);
     }
   });
 });
