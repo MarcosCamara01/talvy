@@ -236,14 +236,10 @@ describe("talvy audit --dir", () => {
     await runInitCommand({ dir });
     const { report: afterInit } = await runAuditCommand({ dir });
 
-    // Only the old route, the manifest and the actions are left, which init does not write.
-    expect(afterInit.steps.map((step) => step.check)).toEqual([
-      "exposure-routes",
-      "discovery-manifest",
-      "discovery-actions",
-    ]);
-    expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 50]);
-    expect(afterInit.score).toBe(82);
+    // Only the old route and the actions are left, which init does not write.
+    expect(afterInit.steps.map((step) => step.check)).toEqual(["exposure-routes", "discovery-actions"]);
+    expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 75]);
+    expect(afterInit.score).toBe(87);
 
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     await writeFiles(dir, {
@@ -251,8 +247,6 @@ describe("talvy audit --dir", () => {
         'name: "products",',
         'name: "products",\n  actions: { archive: archiveProduct },',
       ),
-      "app/.well-known/talvy.json/route.ts":
-        'import { createTalvyWellKnownHandler } from "@talvy/next";\nexport const GET = createTalvyWellKnownHandler({ runtime, name: "Shop" });',
       "app/api/users/route.ts": (BARE_SHOP["app/api/users/route.ts"] ?? "").replace(
         "select()",
         "select({ id: users.id, name: users.name })",
@@ -645,6 +639,42 @@ describe("row-level isolation", () => {
       'import { visibleIds } from "@acme/policies"; const scope = (ctx, table) => sql`${table.id} in ${visibleIds(ctx)}`;',
       null,
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
+    ],
+    [
+      "ids that an authorization service sends",
+      `const scope = async (ctx, table) => {
+         const { objects } = await fga.listObjects({ user: ctx.userId, relation: "viewer", type: "order" });
+         return inArray(table.id, objects);
+       };`,
+      null,
+      [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
+    ],
+    [
+      "ids that the scopes of one request share",
+      `const listOrders = async (ctx) => (await fga.listObjects({ user: ctx.userId, type: "order" })).objects;
+       const scope = async (ctx, table, request) => inArray(table.id, await request.once(listOrders));`,
+      null,
+      [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
+    ],
+    [
+      "an owner filter next to ids that the scopes of one request share",
+      `const listOrders = async (ctx) => (await fga.listObjects({ user: ctx.userId, type: "order" })).objects;
+       const scope = async (ctx, table, request) => and(${OWN_ROWS}, inArray(table.id, await request.once(listOrders)));`,
+      "1/1",
+      [],
+    ],
+    [
+      "an async scope that filters by its owners",
+      `const ownRows = async (ctx, table) => { await audit(ctx); return ${OWN_ROWS}; };
+       const scope = async (ctx, table) => await ownRows(ctx, table);`,
+      "1/1",
+      [],
+    ],
+    [
+      "an async scope that never returns a condition",
+      "const scope = async (ctx) => { await audit(ctx); };",
+      "0/1",
+      ["warning: orders denies every read, because its scope lets no row through."],
     ],
     [
       "ids from a helper that calls itself",
@@ -1360,18 +1390,60 @@ describe("reading a project", () => {
     expect(report.project?.name).toBe(basename(dir));
   });
 
-  it("audits entities whose tables it cannot see, without inventing their size", async () => {
+  it.each([
+    'defineEntity({ name: "orders", adapter, expose: ["id", "total"] });',
+    'createSourceEntity({ name: "orders", scope, source, expose: ["id", "total"] });',
+  ])("audits entities whose tables it cannot see, without inventing their size: %s", async (entity) => {
     const report = await audit({
       "server.js": 'import express from "express"; export const app = express();',
       "package.json": JSON.stringify({ name: "erp", dependencies: { next: "^16.0.0", express: "^5.0.0" } }),
-      "talvy.ts": `import { defineEntity } from "@talvy/core";
-        defineEntity({ name: "orders", adapter, expose: ["id", "total"] });`,
+      "talvy.ts": `import { createSourceEntity, defineEntity } from "@talvy/core";
+        ${entity}`,
     });
     expect(report.project).toMatchObject({ framework: "Next.js", tables: 0, entities: 1, tokens: [] });
     expect(readCheck(report, "context-rows").units).toBeNull();
 
     const unknownFields = await auditEntity('name: "products", table: products, expose: packageFields,');
     expect(unknownFields.project?.tokens).toEqual([]);
+  });
+});
+
+describe("the umbrella package", () => {
+  const entityFrom = (module: string) => ({
+    "src/talvy/entities.ts": `${ENTITY_IMPORTS.replace("@talvy/drizzle", module)}
+      export const entity = drizzleEntity({
+        name: "products", table: products, expose: ["id", "name"],
+        relations: { lines: { table: lines, cardinality: "many", lazy: true, maxItemsPerParent: 5, expose: ["id"] } },
+      });`,
+  });
+
+  it.each(["talvy", "talvy/drizzle"])("scores entities from %s like those from @talvy/drizzle", async (module) => {
+    const scoped = await auditEntity("", entityFrom("@talvy/drizzle"));
+    const umbrella = await auditEntity("", entityFrom(module));
+
+    expect(umbrella.project?.entities).toBe(1);
+    expect(umbrella.score).toBe(scoped.score);
+    expect(umbrella.categories).toEqual(scoped.categories);
+  });
+
+  it.each(["talvy-drizzle", "talvyx", "@talvyx/drizzle", "./talvy/drizzle"])(
+    "does not take drizzleEntity from %s for a Talvy factory",
+    async (module) => {
+      expect((await auditEntity("", entityFrom(module))).project?.entities).toBe(0);
+    },
+  );
+});
+
+describe("standalone actions", () => {
+  it.each(["@talvy/core", "talvy"])("count as actions when they come from %s", async (module) => {
+    const config = 'name: "products", table: products, expose: ["id", "name"],';
+    expect(readCheck(await auditEntity(config), "discovery-actions").units).toBe("0/1");
+
+    const report = await auditEntity(config, {
+      "src/talvy/runtime.ts": `import { createTalvyRuntime, defineStandaloneAction } from "${module}";
+        export const runtime = createTalvyRuntime({ entities, store, actions: { sync: defineStandaloneAction(options) } });`,
+    });
+    expect(readCheck(report, "discovery-actions").units).toBe("1/1");
   });
 });
 

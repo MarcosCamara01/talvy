@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import {
+  STANDALONE_ENTITY,
   extractCard,
   omitCard,
   toPublicError,
@@ -116,13 +117,14 @@ function describeEffects<TCtx extends TalvyContext>(
     case "act":
     case "commit":
     case "apply_selection": {
-      const entitiesToCheck =
-        entity === "*"
-          ? [...runtime.entities.values()]
-          : [runtime.getEntity(entity)].filter((e): e is NonNullable<typeof e> => e !== undefined);
-      const destructiveHint = entitiesToCheck.some((e) =>
-        Object.values(e.actions).some((action) => action.risk === "irreversible"),
-      );
+      const isGlobal = entity === "*";
+      const actions = [...runtime.entities.values()]
+        .filter(({ name }) => isGlobal || name === entity)
+        .flatMap((item) => Object.values(item.actions));
+      if (isGlobal || entity === STANDALONE_ENTITY) {
+        actions.push(...runtime.actions.values());
+      }
+      const destructiveHint = actions.some((action) => action.risk === "irreversible");
       return { readOnlyHint: false, destructiveHint };
     }
     default: {
@@ -189,7 +191,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
   }
 
   for (const descriptor of config.runtime.getToolDescriptors()) {
-    const isEntityScoped = descriptor.entity !== "*";
+    const isEntityScoped = config.runtime.getEntity(descriptor.entity) !== undefined;
     const staticToolMeta: Record<string, unknown> = isEntityScoped
       ? { ui: { resourceUri: entityResourceUri(descriptor.entity) } }
       : {};

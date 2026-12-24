@@ -71,7 +71,8 @@ export type DetectedFramework =
 
 export interface DetectedStack {
   readonly framework: DetectedFramework;
-  readonly orm: IntrospectedOrm;
+  /** Null when the rows come from an API or a service instead of tables. */
+  readonly orm: IntrospectedOrm | null;
   /** The files that hold the tables, relative to the app. */
   readonly schemaFiles: readonly string[];
 }

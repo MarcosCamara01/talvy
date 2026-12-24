@@ -132,9 +132,16 @@ export function escapeLikePattern(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
 }
 
+const PG_TEXT_COLUMN_TYPES: ReadonlySet<string> = new Set(["PgText", "PgVarchar", "PgChar"]);
+
+/** PostgreSQL has no ILIKE for enums, uuids, numerics or dates. Text columns stay uncast so their indexes apply. */
+function asPgText(column: DrizzleColumn): SQL {
+  return PG_TEXT_COLUMN_TYPES.has(column.columnType) ? sql`${column}` : sql`${column}::text`;
+}
+
 export function buildPgContainsCondition(column: PgColumn, value: string): SQL {
   const pattern = `%${escapeLikePattern(value)}%`;
-  return sql`${column} ilike ${pattern} escape '\\'`;
+  return sql`${asPgText(column)} ilike ${pattern} escape '\\'`;
 }
 
 export function buildMysqlContainsCondition(column: MySqlColumn, value: string): SQL {
@@ -152,7 +159,7 @@ export function buildContainsCondition(
     case "sqlite":
       return sql`lower(${column}) like lower(${pattern}) escape '\\'`;
     case "postgresql":
-      return sql`${column} ilike ${pattern} escape '\\'`;
+      return sql`${asPgText(column)} ilike ${pattern} escape '\\'`;
     case "mysql":
       return sql`lower(${column}) like lower(${pattern}) escape '\\\\'`;
     default: {

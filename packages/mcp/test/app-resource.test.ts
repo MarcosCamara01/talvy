@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderMcpAppHtml } from "../src/app-resource.js";
 
 function openApp(): void {
@@ -8,14 +8,14 @@ function openApp(): void {
   document.close();
 }
 
-function sendCard(rows: readonly Record<string, unknown>[]): void {
+function sendCard(rows: readonly Record<string, unknown>[], extra: Readonly<Record<string, unknown>> = {}): void {
   window.dispatchEvent(
     new MessageEvent("message", {
       data: {
         jsonrpc: "2.0",
         method: "talvy/card-update",
         params: {
-          card: { kind: "talvy_card", entity: "invoices", rows, count: rows.length, total: null },
+          card: { kind: "talvy_card", entity: "invoices", rows, count: rows.length, total: null, ...extra },
         },
       },
     }),
@@ -73,5 +73,26 @@ describe("MCP App page", () => {
 
     expect(texts("th")).toEqual(["id", "vendor"]);
     expect(texts("td")).toEqual(["7", "Northwind"]);
+  });
+
+  it("warns when nobody knows whether an approved action ran, and takes the button away", async () => {
+    openApp();
+    // The page is its own parent here, so its requests come back to the same window. Answer them before it reads them.
+    const answer = (event: MessageEvent): void => {
+      const { id, method } = event.data;
+      if (method === "talvy/confirm") {
+        event.stopImmediatePropagation();
+        const result = { result: { status: "outcome_unknown", reason: "Nobody knows" } };
+        window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", id, result } }));
+      }
+    };
+    window.addEventListener("message", answer, { capture: true });
+    sendCard([{ id: 1 }], { pendingConfirmation: { confirmationId: "conf_1", summary: "Void 1 invoice" } });
+
+    document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+
+    await vi.waitFor(() => expect(texts(".talvy-error")).toEqual(["Nobody knows"]));
+    expect(texts(".talvy-confirmation")).toEqual([]);
+    window.removeEventListener("message", answer, { capture: true });
   });
 });

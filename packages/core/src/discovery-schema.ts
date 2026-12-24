@@ -42,6 +42,8 @@ export const talvyDiscoveryManifestSchema = z.strictObject({
   endpoints: talvyDiscoveryEndpointsSchema,
   capabilities: talvyDiscoveryCapabilitiesSchema,
   entities: z.array(talvyDiscoveryEntitySchema),
+  /** Actions that belong to no entity. Absent when the app has none. */
+  actions: z.array(talvyDiscoveryActionSchema).exactOptional(),
 });
 
 export type TalvyDiscoveryEndpoints = z.infer<typeof talvyDiscoveryEndpointsSchema>;

@@ -3,9 +3,12 @@ import {
   TalvyError,
   defineAction,
   defineEntity,
-  requireScope,
   resolveFilterConditions,
   resolvePage,
+  findUndefinedField,
+  getScopeRequest,
+  isPlainScopeObject,
+  resolveScope,
   type ActionDefinition,
   type CompiledEntity,
   type ComputedFieldConfig,
@@ -19,6 +22,8 @@ import {
   type PageInfo,
   type RelationCardinality,
   type RelationExposeConfig,
+  type ScopeQuestion,
+  type ScopeRequest,
   type TalvyContext,
 } from "@talvy/core";
 import { invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
@@ -45,11 +50,14 @@ export interface PrismaRelationConfig {
   readonly orderByField?: string;
   readonly expose: readonly string[];
   /**
-   * Row-level filter. It must return a `where` object for every caller. `undefined`, `null`, a field set to
-   * `undefined` (Prisma ignores those) or a thrown error denies the read with `FORBIDDEN`. Return `{}` to allow
-   * every row on purpose.
+   * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
+   * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
+   * Return `{}` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
 }
 
 export interface PrismaEntityConfig<
@@ -67,11 +75,14 @@ export interface PrismaEntityConfig<
   readonly containsMode?: PrismaContainsMode;
   readonly relations?: Readonly<Record<string, PrismaRelationConfig>>;
   /**
-   * Row-level filter. It must return a `where` object for every caller. `undefined`, `null`, a field set to
-   * `undefined` (Prisma ignores those) or a thrown error denies the read with `FORBIDDEN`. Return `{}` to allow
-   * every row on purpose.
+   * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
+   * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
+   * Return `{}` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -98,7 +109,7 @@ interface CompiledPrismaRelation {
   readonly orderByField: string | undefined;
   readonly expose: readonly string[];
   /** Returns the checked scope, or `undefined` when the relation has no scope. */
-  readonly resolveScope: (ctx: TalvyContext) => PrismaWhereInput | undefined;
+  readonly resolveScope: (request: ScopeRequest) => Promise<PrismaWhereInput | undefined>;
 }
 
 interface ScopedPrismaRelation {
@@ -121,38 +132,17 @@ function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDele
   );
 }
 
-/** Works for objects from other realms, where comparing prototypes does not. */
-function isWhereObject(value: unknown): value is PrismaWhereInput {
-  return Object.prototype.toString.call(value) === "[object Object]";
-}
-
-function findUndefinedField(value: unknown, path: string): string | undefined {
-  if (value === undefined) {
-    return path;
-  }
-  if (!Array.isArray(value) && !isWhereObject(value)) {
-    return undefined;
-  }
-  for (const [key, entry] of Object.entries(value)) {
-    const found = findUndefinedField(entry, path === "" ? key : `${path}.${key}`);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
-}
-
-function requirePrismaScope(owner: string, evaluate: () => unknown): PrismaWhereInput {
-  return requireScope<PrismaWhereInput>({
+function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<PrismaWhereInput> {
+  return resolveScope<PrismaWhereInput>({
     owner,
     allowAll: "{}",
     evaluate,
     check: (value) => {
-      if (!isWhereObject(value)) {
+      if (!isPlainScopeObject(value)) {
         return { ok: false, reason: "a value that is not a Prisma where object" };
       }
       // Prisma drops undefined fields, so { tenantId: undefined } would match every tenant.
-      const undefinedField = findUndefinedField(value, "");
+      const undefinedField = findUndefinedField(value);
       return undefinedField === undefined
         ? { ok: true, scope: value }
         : { ok: false, reason: `undefined for "${undefinedField}"` };
@@ -161,14 +151,19 @@ function requirePrismaScope(owner: string, evaluate: () => unknown): PrismaWhere
 }
 
 /** Separates relations Prisma may load inline from those that need their own scoped query, and checks each scope. */
-function splitByScope(
+async function splitByScope(
   relations: readonly CompiledPrismaRelation[],
-  ctx: TalvyContext,
-): { readonly inline: readonly CompiledPrismaRelation[]; readonly scoped: readonly ScopedPrismaRelation[] } {
+  request: ScopeRequest,
+): Promise<{
+  readonly inline: readonly CompiledPrismaRelation[];
+  readonly scoped: readonly ScopedPrismaRelation[];
+}> {
   const inline: CompiledPrismaRelation[] = [];
   const scoped: ScopedPrismaRelation[] = [];
-  for (const rel of relations) {
-    const scope = rel.resolveScope(ctx);
+  const resolved = await Promise.all(
+    relations.map(async (rel) => ({ rel, scope: await rel.resolveScope(request) })),
+  );
+  for (const { rel, scope } of resolved) {
     if (scope === undefined) {
       inline.push(rel);
     } else {
@@ -387,10 +382,10 @@ function compileRelation(
     maxItemsPerParent,
     orderByField,
     expose: [...relConfig.expose],
-    resolveScope: (ctx) =>
+    resolveScope: async (request) =>
       scopeFn === undefined
         ? undefined
-        : requirePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => scopeFn(ctx)),
+        : resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => request.once(scopeFn)),
   };
 }
 
@@ -437,9 +432,7 @@ export function definePrismaAction<
   TCtx extends TalvyContext = TalvyContext,
 >(
   _prisma: PrismaClientLike<TTx>,
-  def: Omit<ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx>, "params"> & {
-    readonly params: TParams;
-  },
+  def: ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx> {
   return defineAction<TParams, Record<string, unknown>, TCtx, TTx>(def);
 }
@@ -516,10 +509,10 @@ export function createPrismaEntity<
   };
 
   const scopeFn = config.scope;
-  const resolveRootScope = (ctx: TalvyContext): readonly PrismaWhereInput[] =>
+  const resolveRootScope = async (request: ScopeRequest): Promise<readonly PrismaWhereInput[]> =>
     scopeFn === undefined
       ? []
-      : [requirePrismaScope(`entity "${config.name}"`, () => scopeFn(ctx))];
+      : [await resolvePrismaScope(`entity "${config.name}"`, () => request.once(scopeFn))];
 
   const computeIntoDraft = (
     rawRow: Readonly<Record<string, unknown>>,
@@ -663,7 +656,9 @@ export function createPrismaEntity<
   };
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx }) {
+    async select(input) {
+      const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
+      const request = getScopeRequest(input);
       const entity = requireCompiled();
       const activeClient: object = tx ?? config.prisma;
       const delegate = resolveModelDelegate(
@@ -671,8 +666,9 @@ export function createPrismaEntity<
         config.model,
         `entity "${entity.name}"`,
       );
-      const rootScope = resolveRootScope(ctx);
+      const rootScope = await resolveRootScope(request);
       const conditions: PrismaWhereInput[] = [...rootScope];
+      const relationConditions: { readonly relationName: string; readonly relCond: PrismaWhereInput }[] = [];
       const referencedRelations = new Set<string>();
       const literalContainsChecks: LiteralContainsCheck[] = [];
       const resolvedConditions = resolveFilterConditions(entity, filters, inputConditions);
@@ -705,12 +701,7 @@ export function createPrismaEntity<
             targetValue,
             containsMode,
           );
-          const relScope = relationByName.get(cond.relationName)?.resolveScope(ctx);
-          conditions.push({
-            [cond.relationName]: {
-              is: relScope === undefined ? relCond : { AND: [relScope, relCond] },
-            },
-          });
+          relationConditions.push({ relationName: cond.relationName, relCond });
         } else {
           conditions.push(
             buildFieldCondition(targetField, cond.operator, targetValue, containsMode),
@@ -797,7 +788,13 @@ export function createPrismaEntity<
       });
 
       // Hydrate scoped to-one relations via batched scoped queries so cross-tenant rows never leak.
-      const { inline: inlineRelations, scoped: scopedRelations } = splitByScope(activeRelations, ctx);
+      const { inline: inlineRelations, scoped: scopedRelations } = await splitByScope(activeRelations, request);
+      for (const { relationName, relCond } of relationConditions) {
+        const relScope = scopedRelations.find(({ rel }) => rel.name === relationName)?.scope;
+        conditions.push({
+          [relationName]: { is: relScope === undefined ? relCond : { AND: [relScope, relCond] } },
+        });
+      }
 
       const sortingOnScopedRelation =
         orderField !== undefined &&
@@ -1059,11 +1056,12 @@ export function createPrismaEntity<
       return toResult(total);
     },
 
-    async loadByIds({ ctx, ids, tx }) {
+    async loadByIds({ ids, tx, ...call }) {
       if (ids.length === 0) {
         return [];
       }
 
+      const request = getScopeRequest(call);
       const entity = requireCompiled();
       const client: object = tx ?? config.prisma;
       const delegate = resolveModelDelegate(
@@ -1072,8 +1070,8 @@ export function createPrismaEntity<
         `entity "${entity.name}"`,
       );
 
-      const conditions = [{ [keyName]: { in: [...ids] } }, ...resolveRootScope(ctx)];
-      const { inline: inlineEager, scoped: scopedEager } = splitByScope(eagerRelations, ctx);
+      const conditions = [{ [keyName]: { in: [...ids] } }, ...(await resolveRootScope(request))];
+      const { inline: inlineEager, scoped: scopedEager } = await splitByScope(eagerRelations, request);
       const selectClause = buildBaseSelect(config.expose, inlineEager, {
         extraBaseColumns: allComputedSourceCols,
       });
@@ -1101,23 +1099,26 @@ export function createPrismaEntity<
       return hydrated.drafts.map((draft) => entity.parseRow(draft));
     },
 
-    async expand({ ctx, parentIds, relations, limitPerParent, relationFields }): Promise<EntityExpandResult> {
+    async expand({ parentIds, relations, limitPerParent, relationFields, ...call }): Promise<EntityExpandResult> {
       if (parentIds.length === 0) {
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
       // Every scope is checked before the first query, including the entity's own when no base row has to be read.
-      const rootScope = resolveRootScope(ctx);
-      const requestedRelations = relations.map((relName) => {
-        const rel = relationByName.get(relName);
-        if (rel === undefined) {
-          throw new TalvyError(
-            "INVALID_INPUT",
-            `Unknown relation "${relName}" for entity "${config.name}"`,
-          );
-        }
-        return { rel, scope: rel.resolveScope(ctx) };
-      });
+      const request = getScopeRequest(call);
+      const rootScope = await resolveRootScope(request);
+      const requestedRelations = await Promise.all(
+        relations.map(async (relName) => {
+          const rel = relationByName.get(relName);
+          if (rel === undefined) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Unknown relation "${relName}" for entity "${config.name}"`,
+            );
+          }
+          return { rel, scope: await rel.resolveScope(request) };
+        }),
+      );
 
       const expandedByParentId: Record<string, Record<string, unknown>> = {};
       for (const parentId of parentIds) {

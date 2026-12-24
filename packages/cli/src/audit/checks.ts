@@ -18,6 +18,7 @@ import type { AuditFinding, AuditLocation, AuditSeverity, CheckResult } from "./
 export interface ProjectScan extends RouteScan {
   readonly tables: readonly IntrospectedTable[];
   readonly entities: readonly ScannedEntity[];
+  readonly hasStandaloneActions: boolean;
 }
 
 interface Failure {
@@ -496,7 +497,7 @@ function checkDiscovery(project: ProjectScan): readonly CheckResult[] {
       example: MCP_EXAMPLE,
     });
   }
-  if (project.entities.some((entity) => entity.hasActions)) {
+  if (project.hasStandaloneActions || project.entities.some((entity) => entity.hasActions)) {
     actions.pass();
   } else if (!project.entities.some((entity) => entity.hasHiddenOptions)) {
     actions.fail({

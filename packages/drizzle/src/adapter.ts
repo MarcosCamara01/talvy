@@ -37,9 +37,10 @@ import { z } from "zod";
 import {
   TalvyError,
   defineEntity,
-  requireScope,
+  getScopeRequest,
   resolveFilterConditions,
   resolvePage,
+  resolveScope,
   type ActionDefinition,
   type AggregateSpec,
   type CompiledEntity,
@@ -53,6 +54,9 @@ import {
   type OrderBySpec,
   type RelationCardinality,
   type RelationExposeConfig,
+  type ScopeQuestion,
+  type ScopeRequest,
+  type ScopeResult,
   type TalvyContext,
 } from "@talvy/core";
 import {
@@ -77,12 +81,18 @@ import {
   type DrizzleTx,
   type TalvySqlDialect,
 } from "./dialect.js";
+import { completeEntitySchema } from "./infer-schema.js";
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
 const COUNT_PROJECTION_KEY = "__count";
 
 export type DrizzleJoinType = "left" | "inner";
+
+/** A column of the table, or a field the schema declares. `NoInfer` keeps a misspelled name from defining the schema. */
+export type DrizzleFieldName<TTable extends DrizzleTable, TShape extends z.ZodRawShape> = NoInfer<
+  (keyof TTable["_"]["columns"] | keyof TShape) & string
+>;
 
 export interface DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTable> {
   readonly table: TRelTable;
@@ -94,10 +104,13 @@ export interface DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTab
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
+   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
 }
 
 export type DrizzleRelationsConfig<
@@ -110,7 +123,7 @@ export type DrizzleRelationsConfig<
 
 export interface DrizzleEntityConfig<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -120,16 +133,23 @@ export interface DrizzleEntityConfig<
   readonly dialect?: "sqlite";
   readonly db: DrizzleSqliteDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleRelationsConfig<TRelTables>;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TTable, request: ScopeRequest) => ScopeResult<SQL>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -158,10 +178,13 @@ export interface DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable> {
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
+   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
 }
 
 export type DrizzlePgRelationsConfig<
@@ -174,7 +197,7 @@ export type DrizzlePgRelationsConfig<
 
 export interface DrizzlePgEntityConfig<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -184,16 +207,23 @@ export interface DrizzlePgEntityConfig<
   readonly dialect?: "postgresql";
   readonly db: DrizzlePgDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TTable, request: ScopeRequest) => ScopeResult<SQL>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -222,10 +252,13 @@ export interface DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySql
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
+   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
 }
 
 export type DrizzleMysqlRelationsConfig<
@@ -238,7 +271,7 @@ export type DrizzleMysqlRelationsConfig<
 
 export interface DrizzleMysqlEntityConfig<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -248,16 +281,23 @@ export interface DrizzleMysqlEntityConfig<
   readonly dialect?: "mysql";
   readonly db: DrizzleMysqlDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TTable, request: ScopeRequest) => ScopeResult<SQL>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -286,10 +326,13 @@ interface GenericRelationConfig<TRelTable extends DrizzleTable> {
   readonly cardinality?: RelationCardinality;
   readonly maxItemsPerParent?: number;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
+   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
 }
 
 interface GenericEntityConfig<
@@ -304,16 +347,23 @@ interface GenericEntityConfig<
   readonly dialect?: TalvySqlDialect;
   readonly db: TDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
   /**
-   * Row-level filter. It must return a condition for every caller: `undefined`, `null` or a thrown error denies
-   * the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
+   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  readonly scope?: (ctx: TalvyContext, table: TTable, request: ScopeRequest) => ScopeResult<SQL>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -346,8 +396,10 @@ interface CompiledDrizzleRelation<TTable, TColumn> {
   readonly aliasedTargetCol: TColumn;
   readonly aliasedColumns: Readonly<Record<string, TColumn>>;
   readonly expose: readonly string[];
-  /** Returns the checked scope for one of the two tables, or `undefined` when the relation has no scope. */
-  readonly resolveScope: (ctx: TalvyContext, table: TTable) => SQL | undefined;
+  /** The checked scope over `aliasedTable`, or `undefined` when the relation has no scope. */
+  readonly resolveAliasedScope: (request: ScopeRequest) => Promise<SQL | undefined>;
+  /** The checked scope over `rawTable`, or `undefined` when the relation has no scope. */
+  readonly resolveRawScope: (request: ScopeRequest) => Promise<SQL | undefined>;
 }
 
 interface ResolvedJoin<TTable> {
@@ -509,8 +561,8 @@ function localKeyProjectionKey(localKey: string): string {
   return `__lk_${localKey}`;
 }
 
-function requireSqlScope(owner: string, evaluate: () => unknown): SQL {
-  const scope = requireScope<SQL>({
+async function resolveSqlScope(owner: string, evaluate: () => unknown): Promise<SQL> {
+  const scope = await resolveScope<SQL>({
     owner,
     allowAll: "sql`1 = 1`",
     evaluate,
@@ -525,17 +577,19 @@ function requireSqlScope(owner: string, evaluate: () => unknown): SQL {
 
 function resolveJoins<TTable, TColumn extends SQLiteColumn | PgColumn | MySqlColumn>(
   relations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
-  ctx: TalvyContext,
-): readonly ResolvedJoin<TTable>[] {
-  return relations.map((rel) => {
-    const keysMatch = eq(rel.localCol, rel.aliasedTargetCol);
-    const scope = rel.resolveScope(ctx, rel.aliasedTable);
-    return {
-      type: rel.join,
-      table: rel.aliasedTable,
-      on: scope === undefined ? keysMatch : sql`${keysMatch} and ${scope}`,
-    };
-  });
+  request: ScopeRequest,
+): Promise<readonly ResolvedJoin<TTable>[]> {
+  return Promise.all(
+    relations.map(async (rel) => {
+      const keysMatch = eq(rel.localCol, rel.aliasedTargetCol);
+      const scope = await rel.resolveAliasedScope(request);
+      return {
+        type: rel.join,
+        table: rel.aliasedTable,
+        on: scope === undefined ? keysMatch : sql`${keysMatch} and ${scope}`,
+      };
+    }),
+  );
 }
 
 function applyJoins<
@@ -1099,7 +1153,14 @@ function compileRelation<
   }
 
   const scopeFn = relConfig.scope;
-  const scopeOwner = `relation "${relName}" of entity "${entityName}"`;
+  const toScopeResolver = (table: TTable): ((request: ScopeRequest) => Promise<SQL | undefined>) => {
+    if (scopeFn === undefined) {
+      return async () => undefined;
+    }
+    const askScope: ScopeQuestion<unknown> = (ctx, request) => scopeFn(ctx, table, request);
+    return (request) =>
+      resolveSqlScope(`relation "${relName}" of entity "${entityName}"`, () => request.once(askScope));
+  };
   return {
     name: relName,
     cardinality,
@@ -1117,10 +1178,8 @@ function compileRelation<
     aliasedTargetCol,
     aliasedColumns,
     expose: [...relConfig.expose],
-    resolveScope: (ctx, table) =>
-      scopeFn === undefined
-        ? undefined
-        : requireSqlScope(scopeOwner, () => scopeFn(ctx, table)),
+    resolveAliasedScope: toScopeResolver(aliasedTable),
+    resolveRawScope: toScopeResolver(relConfig.table),
   };
 }
 
@@ -1375,16 +1434,20 @@ function compileDrizzleEntityWithDriver<
   };
 
   const scopeFn = config.scope;
-  const resolveRootScope = (ctx: TalvyContext): readonly SQL[] =>
-    scopeFn === undefined
+  const askRootScope: ScopeQuestion<unknown> | undefined =
+    scopeFn === undefined ? undefined : (ctx, request) => scopeFn(ctx, config.table, request);
+  const resolveRootScope = async (request: ScopeRequest): Promise<readonly SQL[]> =>
+    askRootScope === undefined
       ? []
-      : [requireSqlScope(`entity "${config.name}"`, () => scopeFn(ctx, config.table))];
+      : [await resolveSqlScope(`entity "${config.name}"`, () => request.once(askRootScope))];
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx }) {
+    async select(input) {
+      const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
+      const request = getScopeRequest(input);
       const entity = requireCompiled();
       const executor = asExecutor(tx ?? config.db);
-      const conditions: SQL[] = [...resolveRootScope(ctx)];
+      const conditions: SQL[] = [...(await resolveRootScope(request))];
       const referencedRelations = new Set<string>();
       const resolvedConditions = resolveFilterConditions(entity, filters, inputConditions);
 
@@ -1555,7 +1618,7 @@ function compileDrizzleEntityWithDriver<
       const orderClauses: readonly SQL[] =
         orderBy.field === keyName ? [primaryOrder] : [primaryOrder, asc(baseKeyCol)];
 
-      const joins = resolveJoins(activeRelations, ctx);
+      const joins = await resolveJoins(activeRelations, request);
       const selectMatching = (projection: Record<string, TColumn | SQL>) =>
         applyJoins(
           driver.selectDynamic(executor, projection, config.table),
@@ -1651,39 +1714,43 @@ function compileDrizzleEntityWithDriver<
       };
     },
 
-    async loadByIds({ ctx, ids, tx }) {
+    async loadByIds({ ids, tx, ...call }) {
       if (ids.length === 0) {
         return [];
       }
 
+      const request = getScopeRequest(call);
       const entity = requireCompiled();
       const executor = asExecutor(tx ?? config.db);
-      const conditions: SQL[] = [inArray(baseKeyCol, [...ids]), ...resolveRootScope(ctx)];
+      const conditions: SQL[] = [inArray(baseKeyCol, [...ids]), ...(await resolveRootScope(request))];
 
       const rawRows = await applyJoins(
         driver.selectDynamic(executor, eagerSelectProjection, config.table),
-        resolveJoins(eagerRelations, ctx),
+        await resolveJoins(eagerRelations, request),
       ).where(and(...conditions));
       return rawRows.map((rawRow) => hydrateRow(rawRow, entity, eagerRelations));
     },
 
-    async expand({ ctx, parentIds, relations, limitPerParent, relationFields }): Promise<EntityExpandResult> {
+    async expand({ parentIds, relations, limitPerParent, relationFields, ...call }): Promise<EntityExpandResult> {
       if (parentIds.length === 0) {
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
       // Every scope is checked before the first query, including the entity's own when no base row has to be read.
-      const rootScope = resolveRootScope(ctx);
-      const requestedRelations = relations.map((relName) => {
-        const rel = relationByName.get(relName);
-        if (rel === undefined) {
-          throw new TalvyError(
-            "INVALID_INPUT",
-            `Unknown relation "${relName}" for entity "${config.name}"`,
-          );
-        }
-        return { rel, scope: rel.resolveScope(ctx, rel.rawTable) };
-      });
+      const request = getScopeRequest(call);
+      const rootScope = await resolveRootScope(request);
+      const requestedRelations = await Promise.all(
+        relations.map(async (relName) => {
+          const rel = relationByName.get(relName);
+          if (rel === undefined) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Unknown relation "${relName}" for entity "${config.name}"`,
+            );
+          }
+          return { rel, scope: await rel.resolveRawScope(request) };
+        }),
+      );
 
       const expandedByParentId: Record<string, Record<string, unknown>> = {};
       for (const parentId of parentIds) {
@@ -1905,9 +1972,15 @@ function compileDrizzleEntityWithDriver<
     },
   };
 
-  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+  compiled = defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
     name: config.name,
-    schema: config.schema,
+    schema: completeEntitySchema({
+      entityName: config.name,
+      schema: config.schema,
+      expose: config.expose,
+      columns: baseColumns,
+      relations: compiledRelations,
+    }),
     expose: config.expose,
     ...(config.key !== undefined ? { key: config.key } : {}),
     ...(config.computed !== undefined ? { computed: config.computed } : {}),
@@ -1957,14 +2030,14 @@ function normalizeRelationConfigs<
       ...rel,
       ...(relScope !== undefined
         ? {
-            scope: (ctx: TalvyContext, candidateTable: TTable): SQL | undefined => {
+            scope: (ctx: TalvyContext, candidateTable: TTable, request: ScopeRequest): ScopeResult<SQL> => {
               if (!isRelationTableProxy(candidateTable, rel.table, getColumns)) {
                 throw new TalvyError(
                   "INTERNAL_ERROR",
                   `Relation "${relName}" scope received incompatible table proxy`,
                 );
               }
-              return relScope(ctx, candidateTable);
+              return relScope(ctx, candidateTable, request);
             },
           }
         : {}),
@@ -1975,7 +2048,7 @@ function normalizeRelationConfigs<
 
 export function createDrizzlePgEntity<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -2005,8 +2078,8 @@ export function createDrizzlePgEntity<
     ...rest,
     ...(configScope !== undefined
       ? {
-          scope: (ctx: TalvyContext, _table: PgTable) =>
-            configScope(ctx, config.table),
+          scope: (ctx: TalvyContext, _table: PgTable, request: ScopeRequest) =>
+            configScope(ctx, config.table, request),
         }
       : {}),
     ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
@@ -2016,7 +2089,7 @@ export function createDrizzlePgEntity<
 
 export function createDrizzleMysqlEntity<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -2046,8 +2119,8 @@ export function createDrizzleMysqlEntity<
     ...rest,
     ...(configScope !== undefined
       ? {
-          scope: (ctx: TalvyContext, _table: MySqlTable) =>
-            configScope(ctx, config.table),
+          scope: (ctx: TalvyContext, _table: MySqlTable, request: ScopeRequest) =>
+            configScope(ctx, config.table, request),
         }
       : {}),
     ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
@@ -2057,7 +2130,7 @@ export function createDrizzleMysqlEntity<
 
 function createDrizzleSqliteEntity<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -2087,8 +2160,8 @@ function createDrizzleSqliteEntity<
     ...rest,
     ...(configScope !== undefined
       ? {
-          scope: (ctx: TalvyContext, _table: SQLiteTable) =>
-            configScope(ctx, config.table),
+          scope: (ctx: TalvyContext, _table: SQLiteTable, request: ScopeRequest) =>
+            configScope(ctx, config.table, request),
         }
       : {}),
     ...(normalizedRelations !== undefined ? { relations: normalizedRelations } : {}),
@@ -2203,7 +2276,7 @@ function isMysqlDispatchConfig<
 
 export function drizzleEntity<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -2213,7 +2286,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>;
 export function drizzleEntity<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -2223,7 +2296,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx>;
 export function drizzleEntity<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -2233,7 +2306,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx>;
 export function drizzleEntity<
   TTable extends DrizzleTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, DrizzleTable>> = Readonly<
     Record<string, DrizzleTable>

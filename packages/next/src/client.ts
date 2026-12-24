@@ -34,14 +34,18 @@ export function createNextTalvyClient(
     endpoint: clientOptions.endpoint ?? DEFAULT_NEXT_ENDPOINT,
   });
 
+  function notifyMutation({ result }: TalvyActionResponse): void {
+    if (result.status === "executed" || result.status === "outcome_unknown") {
+      onMutation?.();
+    }
+  }
+
   async function act(
     request: TalvyActionInput,
     requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
     const response = await baseClient.act(request, requestOptions);
-    if (response.result.status === "executed") {
-      onMutation?.();
-    }
+    notifyMutation(response);
     return response;
   }
 
@@ -52,9 +56,7 @@ export function createNextTalvyClient(
     const request =
       typeof idOrRequest === "string" ? { confirmationId: idOrRequest } : idOrRequest;
     const response = await baseClient.confirm(request, requestOptions);
-    if (response.result.status === "executed") {
-      onMutation?.();
-    }
+    notifyMutation(response);
     return response;
   }
 

@@ -69,7 +69,20 @@ const ENTITY_FACTORIES: ReadonlyMap<string, EntityFactory> = new Map([
   ["createDrizzleMysqlEntity", "drizzle"],
   ["createPrismaEntity", "prisma"],
   ["defineEntity", "custom"],
+  ["createSourceEntity", "custom"],
 ]);
+/** `talvy` re-exports the scoped packages, so both names mean the same factories. */
+const isTalvyModule = (module: string | null): boolean =>
+  module !== null && /^(?:@talvy\/|talvy(?:\/|$))/.test(module);
+
+const STANDALONE_ACTION_IMPORT =
+  /\bimport\s*\{[^}]*\bdefineStandaloneAction\b[^}]*\}\s*from\s*["'](?:@talvy\/|talvy["'/])/;
+
+/** Whether the app has actions that belong to no entity. */
+export function hasStandaloneActions(index: CodeIndex): boolean {
+  return index.files.some((file) => STANDALONE_ACTION_IMPORT.test(file.text));
+}
+
 const FACTORY_NAME_PATTERN = new RegExp([...ENTITY_FACTORIES.keys()].join("|"));
 
 const EMPTY_OBJECT: ConfigObject = { properties: new Map(), complete: true };
@@ -227,7 +240,8 @@ export function scanEntities(
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const callee = index.exportedName(node.expression);
-        const factory = callee?.module?.startsWith("@talvy/") ? ENTITY_FACTORIES.get(callee.name) : undefined;
+        const factory =
+          callee !== null && isTalvyModule(callee.module) ? ENTITY_FACTORIES.get(callee.name) : undefined;
         const argument = node.arguments[0];
         if (factory !== undefined && argument !== undefined) {
           const config = readOptions(index, argument);
