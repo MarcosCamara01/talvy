@@ -11,7 +11,14 @@ import {
   type ParsedFilterCondition,
 } from "./entity.js";
 import { TalvyError } from "./errors.js";
-import { findUndefinedField, isPlainScopeObject, resolveScope, type ScopeResult } from "./scope.js";
+import {
+  findUndefinedField,
+  getScopeRequest,
+  isPlainScopeObject,
+  resolveScope,
+  type ScopeQuestion,
+  type ScopeRequest,
+} from "./scope.js";
 import type { AggregateSpec, EntityId, FilterOperator, TalvyContext } from "./types.js";
 
 /** One condition of a request. Every condition must hold. */
@@ -120,8 +127,12 @@ export interface SourceEntityConfig<
    * It must return a scope for every caller. `undefined`, `null`, a boolean, an object with a field set to `undefined`,
    * a thrown error or a rejected promise denies the read with `FORBIDDEN` before the source runs. Declare it before
    * `source`, so TypeScript knows the type of `scope` there.
+   *
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TCtx) => ScopeResult<TScope>;
+
+  readonly scope?: ScopeQuestion<TScope | undefined, TCtx>;
   readonly source: EntitySource<TScope, TCtx, TTx>;
 }
 
@@ -290,7 +301,7 @@ export function createSourceEntity<
       hint: "Return an array with every match, and Talvy filters, sorts and pages it. Return { rows, totalCount } or { rows, hasMore } only when your backend applied where, orderBy, limit and offset.",
     });
 
-  const resolveSourceScope = async (ctx: TCtx): Promise<TScope> => {
+  const resolveSourceScope = async (request: ScopeRequest<TCtx>): Promise<TScope> => {
     if (evaluateScope === undefined) {
       // Without a scope option TScope is undefined, and the source receives exactly that.
       return undefined as TScope;
@@ -298,7 +309,7 @@ export function createSourceEntity<
     return resolveScope<TScope>({
       owner: `entity "${name}"`,
       allowAll: "{}, or another value that your source reads as every row",
-      evaluate: () => evaluateScope(ctx),
+      evaluate: () => request.once(evaluateScope),
       check: (value) => {
         if (typeof value === "boolean") {
           return { ok: false, reason: "a boolean, which does not say which rows to read" };
@@ -311,9 +322,12 @@ export function createSourceEntity<
     });
   };
 
-  const toReadInput = async (ctx: TCtx, tx: TTx | undefined): Promise<SourceReadInput<TScope, TCtx, TTx>> => ({
-    ctx,
-    scope: await resolveSourceScope(ctx),
+  const toReadInput = async (
+    request: ScopeRequest<TCtx>,
+    tx: TTx | undefined,
+  ): Promise<SourceReadInput<TScope, TCtx, TTx>> => ({
+    ctx: request.ctx,
+    scope: await resolveSourceScope(request),
     ...(tx !== undefined ? { tx } : {}),
   });
 
@@ -413,14 +427,14 @@ export function createSourceEntity<
     ...entityConfig,
     adapter: {
       async select(input): Promise<EntitySelectResult<Record<string, unknown>>> {
-        const { ctx, filters, conditions, limit, offset = 0, aggregate, tx } = input;
+        const { filters, conditions, limit, offset = 0, aggregate, tx } = input;
         const query: SourceQuery = {
           where: resolveFilterConditions(entity, filters, conditions).map(toSourceCondition),
           orderBy: toSourceOrder(input.orderBy),
           limit,
           offset,
         };
-        const readInput = await toReadInput(ctx, tx);
+        const readInput = await toReadInput(getScopeRequest(input), tx);
         const answer =
           source.query !== undefined
             ? await source.query({ ...readInput, ...query })
@@ -438,8 +452,8 @@ export function createSourceEntity<
         };
       },
 
-      async loadByIds({ ctx, ids, tx }) {
-        const found: unknown = await loadByIds({ ...(await toReadInput(ctx, tx)), ids });
+      async loadByIds({ ids, tx, ...call }) {
+        const found: unknown = await loadByIds({ ...(await toReadInput(getScopeRequest(call), tx)), ids });
         const wanted = new Set(ids);
         return loadRows(Array.isArray(found) ? found.filter((row) => row !== null && row !== undefined) : found)
           .map(({ row }) => ({ ...row }))
@@ -453,17 +467,17 @@ export function createSourceEntity<
             run(undefined as TTx);
       },
 
-      async expand({ ctx, parentIds, relations, limitPerParent }): Promise<EntityExpandResult> {
+      async expand({ parentIds, relations, limitPerParent, ...call }): Promise<EntityExpandResult> {
         const loadRelation = source.expand;
         if (loadRelation === undefined) {
           throw new TalvyError("INVALID_ENTITY", `The source of entity "${name}" has no "expand"`);
         }
-        const scope = await resolveSourceScope(ctx);
+        const scope = await resolveSourceScope(getScopeRequest(call));
         const loaded = await Promise.all(
           relations.map(async (relation) => {
             const most = entity.relationMeta[relation]?.maxItemsPerParent ?? 1;
             const byParent = await loadRelation({
-              ctx,
+              ctx: call.ctx,
               scope,
               relation,
               parentIds,

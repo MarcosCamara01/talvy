@@ -291,6 +291,22 @@ describe("fail-closed scope on a real Prisma client", () => {
     ).rejects.toThrow("No test in this file may write");
   });
 
+  it("asks each scope once for an action that reads the row twice", async () => {
+    let asked = 0;
+    const runtime = createRuntime({
+      rootScope: later((ctx) => {
+        asked += 1;
+        return byTenant(ctx);
+      }),
+    });
+
+    await expect(
+      runtime.executeAction(acme, "items", "restock", { ids: [1], params: { stock: 0 } }),
+    ).rejects.toThrow("No test in this file may write");
+    expect(dataSql()).toHaveLength(2);
+    expect(asked).toBe(1);
+  });
+
   it("names the field that Prisma would have ignored", async () => {
     const { adapter } = defineItems({ rootScope: () => ({ AND: [{ tenantId: undefined }] }) });
     await expect(adapter.loadByIds({ ctx: acme, ids: [1] })).rejects.toThrow(

@@ -122,17 +122,67 @@ describe.each(DIALECTS)("fail-closed scope on $dialect", ({ open }) => {
     expect(await restock(globex, 3, 9)).toMatchObject({ status: "executed" });
   });
 
-  it("denies an action whose async scope stops allowing the caller inside the transaction", async () => {
-    let calls = 0;
+  it("asks each scope once per call, however many reads the call takes", async () => {
+    const asked: string[] = [];
+    const ask =
+      (scope: string): ScopeCallback =>
+      async (ctx, table) => {
+        asked.push(scope);
+        return eq(table.tenantId, ctx.tenantId);
+      };
+    const runtime = createRuntime({ rootScope: ask("items"), relationScope: ask("suppliers"), supplier: "left" });
+    const askedBy = async (run: () => Promise<unknown>) => {
+      asked.length = 0;
+      await run();
+      return asked;
+    };
+
+    const params = { stock: 5 };
+    expect(await askedBy(() => runtime.query(acme, "items", {}))).toEqual(["items", "suppliers"]);
+    expect(
+      await askedBy(() => runtime.executeAction(acme, "items", "restock", { ids: [1], params })),
+    ).toEqual(["items", "suppliers"]);
+    expect(
+      await askedBy(() =>
+        runtime.executeAction(acme, "items", "restock", { where: { name: "Desk" }, expect: "unique", params }),
+      ),
+    ).toEqual(["items", "suppliers"]);
+    const batch = [{ where: { name: "Desk" } }, { where: { name: "Lamp" } }];
+    expect(
+      await askedBy(() => runtime.callTool(acme, "talvy_query", { entity: "items", batch })),
+    ).toEqual(["items", "suppliers"]);
+  });
+
+  it("asks again when a person approves, and denies whoever lost access while it was pending", async () => {
+    let hasAccess = true;
+    let asked = 0;
     const runtime = createRuntime({
+      risk: "irreversible",
       rootScope: later((ctx, table) => {
-        calls += 1;
-        return calls === 1 ? eq(table.tenantId, ctx.tenantId) : undefined;
+        asked += 1;
+        return hasAccess ? eq(table.tenantId, ctx.tenantId) : undefined;
       }),
     });
-    await expectDenied(() => runtime.executeAction(acme, "items", "restock", { ids: [1], params: { stock: 0 } }));
-    expect(calls).toBe(2);
-    expect(engine.dataSql().filter((statement) => /^update/i.test(statement))).toEqual([]);
+    const stage = async () => {
+      const staged = await runtime.executeAction(acme, "items", "restock", { ids: [1], params: { stock: 5 } });
+      if (staged.status !== "awaiting_human_confirmation") {
+        throw new Error(`Expected a confirmation but got ${staged.status}`);
+      }
+      return staged.confirmation.confirmationId;
+    };
+    const updates = () => engine.dataSql().filter((statement) => /^update/i.test(statement));
+
+    const revoked = await stage();
+    hasAccess = false;
+    await expectDenied(() => runtime.confirmAction(acme, revoked));
+    expect(updates()).toEqual([]);
+
+    hasAccess = true;
+    asked = 0;
+    // The denial came before the confirmation was spent, so whoever gets the access back can still approve it.
+    expect(await runtime.confirmAction(acme, revoked)).toMatchObject({ status: "executed", ids: [1] });
+    expect(asked).toBe(1);
+    expect(updates()).toHaveLength(1);
   });
 
   it("still reads the base rows when a broken relation scope is not part of the query", async () => {
@@ -143,17 +193,18 @@ describe.each(DIALECTS)("fail-closed scope on $dialect", ({ open }) => {
   });
 
   it("denies tools, expand and actions before any SQL, and leaves no ledger entry", async () => {
+    const denied: TalvyContext = { ...acme, sessionId: "denied-session" };
     const runtime = createRuntime({ rootScope: () => undefined });
     const restock = { ids: [3], params: { stock: 0 } };
 
-    await expectDenied(() => runtime.query(acme, "items", {}));
-    await expectDenied(() => runtime.callTool(acme, "talvy_query", { entity: "items" }));
-    await expectDenied(() => runtime.expand(acme, "items", { ids: [1], relations: ["notes"] }));
-    await expectDenied(() => runtime.executeAction(acme, "items", "restock", restock));
-    await expectDenied(() => runtime.callTool(acme, "talvy_act", { entity: "items", ...restock, action: "restock" }));
+    await expectDenied(() => runtime.query(denied, "items", {}));
+    await expectDenied(() => runtime.callTool(denied, "talvy_query", { entity: "items" }));
+    await expectDenied(() => runtime.expand(denied, "items", { ids: [1], relations: ["notes"] }));
+    await expectDenied(() => runtime.executeAction(denied, "items", "restock", restock));
+    await expectDenied(() => runtime.callTool(denied, "talvy_act", { entity: "items", ...restock, action: "restock" }));
 
     expect(engine.dataSql()).toEqual([]);
-    expect(await runtime.store.listLedgerEntries(acme, {})).toEqual([]);
+    expect(await runtime.store.listLedgerEntries(denied, {})).toEqual([]);
   });
 
   it("keeps a raw OR scope from cancelling the filters and ids it is combined with", async () => {

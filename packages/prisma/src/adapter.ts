@@ -6,6 +6,7 @@ import {
   resolveFilterConditions,
   resolvePage,
   findUndefinedField,
+  getScopeRequest,
   isPlainScopeObject,
   resolveScope,
   type ActionDefinition,
@@ -21,7 +22,8 @@ import {
   type PageInfo,
   type RelationCardinality,
   type RelationExposeConfig,
-  type ScopeResult,
+  type ScopeQuestion,
+  type ScopeRequest,
   type TalvyContext,
 } from "@talvy/core";
 import { invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
@@ -52,9 +54,10 @@ export interface PrismaRelationConfig {
    * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
    * Return `{}` to allow every row on purpose.
    *
-   * It runs on every read, and again inside the transaction of an action, so keep a remote call short.
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext) => ScopeResult<PrismaWhereInput>;
+  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
 }
 
 export interface PrismaEntityConfig<
@@ -76,9 +79,10 @@ export interface PrismaEntityConfig<
    * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
    * Return `{}` to allow every row on purpose.
    *
-   * It runs on every read, and again inside the transaction of an action, so keep a remote call short.
+   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+   * a remote lookup with the other scopes of the same call.
    */
-  readonly scope?: (ctx: TalvyContext) => ScopeResult<PrismaWhereInput>;
+  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -105,7 +109,7 @@ interface CompiledPrismaRelation {
   readonly orderByField: string | undefined;
   readonly expose: readonly string[];
   /** Returns the checked scope, or `undefined` when the relation has no scope. */
-  readonly resolveScope: (ctx: TalvyContext) => Promise<PrismaWhereInput | undefined>;
+  readonly resolveScope: (request: ScopeRequest) => Promise<PrismaWhereInput | undefined>;
 }
 
 interface ScopedPrismaRelation {
@@ -149,7 +153,7 @@ function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<Pri
 /** Separates relations Prisma may load inline from those that need their own scoped query, and checks each scope. */
 async function splitByScope(
   relations: readonly CompiledPrismaRelation[],
-  ctx: TalvyContext,
+  request: ScopeRequest,
 ): Promise<{
   readonly inline: readonly CompiledPrismaRelation[];
   readonly scoped: readonly ScopedPrismaRelation[];
@@ -157,7 +161,7 @@ async function splitByScope(
   const inline: CompiledPrismaRelation[] = [];
   const scoped: ScopedPrismaRelation[] = [];
   const resolved = await Promise.all(
-    relations.map(async (rel) => ({ rel, scope: await rel.resolveScope(ctx) })),
+    relations.map(async (rel) => ({ rel, scope: await rel.resolveScope(request) })),
   );
   for (const { rel, scope } of resolved) {
     if (scope === undefined) {
@@ -378,10 +382,10 @@ function compileRelation(
     maxItemsPerParent,
     orderByField,
     expose: [...relConfig.expose],
-    resolveScope: async (ctx) =>
+    resolveScope: async (request) =>
       scopeFn === undefined
         ? undefined
-        : resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => scopeFn(ctx)),
+        : resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => request.once(scopeFn)),
   };
 }
 
@@ -507,10 +511,10 @@ export function createPrismaEntity<
   };
 
   const scopeFn = config.scope;
-  const resolveRootScope = async (ctx: TalvyContext): Promise<readonly PrismaWhereInput[]> =>
+  const resolveRootScope = async (request: ScopeRequest): Promise<readonly PrismaWhereInput[]> =>
     scopeFn === undefined
       ? []
-      : [await resolvePrismaScope(`entity "${config.name}"`, () => scopeFn(ctx))];
+      : [await resolvePrismaScope(`entity "${config.name}"`, () => request.once(scopeFn))];
 
   const computeIntoDraft = (
     rawRow: Readonly<Record<string, unknown>>,
@@ -654,7 +658,9 @@ export function createPrismaEntity<
   };
 
   const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
-    async select({ ctx, filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx }) {
+    async select(input) {
+      const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
+      const request = getScopeRequest(input);
       const entity = requireCompiled();
       const activeClient: object = tx ?? config.prisma;
       const delegate = resolveModelDelegate(
@@ -662,7 +668,7 @@ export function createPrismaEntity<
         config.model,
         `entity "${entity.name}"`,
       );
-      const rootScope = await resolveRootScope(ctx);
+      const rootScope = await resolveRootScope(request);
       const conditions: PrismaWhereInput[] = [...rootScope];
       const relationConditions: { readonly relationName: string; readonly relCond: PrismaWhereInput }[] = [];
       const referencedRelations = new Set<string>();
@@ -784,7 +790,7 @@ export function createPrismaEntity<
       });
 
       // Hydrate scoped to-one relations via batched scoped queries so cross-tenant rows never leak.
-      const { inline: inlineRelations, scoped: scopedRelations } = await splitByScope(activeRelations, ctx);
+      const { inline: inlineRelations, scoped: scopedRelations } = await splitByScope(activeRelations, request);
       for (const { relationName, relCond } of relationConditions) {
         const relScope = scopedRelations.find(({ rel }) => rel.name === relationName)?.scope;
         conditions.push({
@@ -1052,11 +1058,12 @@ export function createPrismaEntity<
       return toResult(total);
     },
 
-    async loadByIds({ ctx, ids, tx }) {
+    async loadByIds({ ids, tx, ...call }) {
       if (ids.length === 0) {
         return [];
       }
 
+      const request = getScopeRequest(call);
       const entity = requireCompiled();
       const client: object = tx ?? config.prisma;
       const delegate = resolveModelDelegate(
@@ -1065,8 +1072,8 @@ export function createPrismaEntity<
         `entity "${entity.name}"`,
       );
 
-      const conditions = [{ [keyName]: { in: [...ids] } }, ...(await resolveRootScope(ctx))];
-      const { inline: inlineEager, scoped: scopedEager } = await splitByScope(eagerRelations, ctx);
+      const conditions = [{ [keyName]: { in: [...ids] } }, ...(await resolveRootScope(request))];
+      const { inline: inlineEager, scoped: scopedEager } = await splitByScope(eagerRelations, request);
       const selectClause = buildBaseSelect(config.expose, inlineEager, {
         extraBaseColumns: allComputedSourceCols,
       });
@@ -1094,13 +1101,14 @@ export function createPrismaEntity<
       return hydrated.drafts.map((draft) => entity.parseRow(draft));
     },
 
-    async expand({ ctx, parentIds, relations, limitPerParent, relationFields }): Promise<EntityExpandResult> {
+    async expand({ parentIds, relations, limitPerParent, relationFields, ...call }): Promise<EntityExpandResult> {
       if (parentIds.length === 0) {
         return { expandedByParentId: {}, sqlQueries: 0 };
       }
 
       // Every scope is checked before the first query, including the entity's own when no base row has to be read.
-      const rootScope = await resolveRootScope(ctx);
+      const request = getScopeRequest(call);
+      const rootScope = await resolveRootScope(request);
       const requestedRelations = await Promise.all(
         relations.map(async (relName) => {
           const rel = relationByName.get(relName);
@@ -1110,7 +1118,7 @@ export function createPrismaEntity<
               `Unknown relation "${relName}" for entity "${config.name}"`,
             );
           }
-          return { rel, scope: await rel.resolveScope(ctx) };
+          return { rel, scope: await rel.resolveScope(request) };
         }),
       );
 

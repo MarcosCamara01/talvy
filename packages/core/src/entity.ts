@@ -4,6 +4,7 @@ import type { OptimizationConfig } from "./budget.js";
 import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
+import type { ScopeRequest } from "./scope.js";
 import {
   ROW_ACTIONS_KEY,
   type ActionRisk,
@@ -127,6 +128,8 @@ export interface ParsedFilterQuery {
 
 export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
   readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly filters: Readonly<Record<string, unknown>>;
   readonly conditions?: readonly ParsedFilterCondition[];
   /** Optional subset of exposed field paths (base, computed, or one-relation dot-paths) to project in SQL. */
@@ -156,12 +159,16 @@ export interface EntitySelectResult<TRow> {
 
 export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
   readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly ids: readonly EntityId[];
   readonly tx?: TTx;
 }
 
 export interface EntityExpandInput<TCtx extends TalvyContext = TalvyContext> {
   readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly parentIds: readonly EntityId[];
   readonly relations: readonly string[];
   readonly limitPerParent?: number;

@@ -650,6 +650,20 @@ describe("row-level isolation", () => {
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
+      "ids that the scopes of one request share",
+      `const listOrders = async (ctx) => (await fga.listObjects({ user: ctx.userId, type: "order" })).objects;
+       const scope = async (ctx, table, request) => inArray(table.id, await request.once(listOrders));`,
+      null,
+      [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
+    ],
+    [
+      "an owner filter next to ids that the scopes of one request share",
+      `const listOrders = async (ctx) => (await fga.listObjects({ user: ctx.userId, type: "order" })).objects;
+       const scope = async (ctx, table, request) => and(${OWN_ROWS}, inArray(table.id, await request.once(listOrders)));`,
+      "1/1",
+      [],
+    ],
+    [
       "an async scope that filters by its owners",
       `const ownRows = async (ctx, table) => { await audit(ctx); return ${OWN_ROWS}; };
        const scope = async (ctx, table) => await ownRows(ctx, table);`,

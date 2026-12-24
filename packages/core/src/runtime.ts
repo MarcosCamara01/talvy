@@ -25,6 +25,7 @@ import { TalvyError } from "./errors.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
+import { createScopeRequest, type ScopeRequest } from "./scope.js";
 import type { StandaloneActionDefinition } from "./standalone-action.js";
 import type {
   CreateConfirmationInput,
@@ -373,13 +374,16 @@ function parseValidatedIds<TCtx extends TalvyContext>(
 
 async function loadAndValidateRows<TCtx extends TalvyContext>(
   entity: AnyCompiledEntity<TCtx>,
-  ctx: TCtx,
+  request: ScopeRequest<TCtx>,
   ids: readonly EntityId[],
   tx?: unknown,
 ): Promise<readonly Record<string, unknown>[]> {
-  const rawRows = await entity.adapter.loadByIds(
-    tx !== undefined ? { ctx, ids, tx } : { ctx, ids },
-  );
+  const rawRows = await entity.adapter.loadByIds({
+    ctx: request.ctx,
+    request,
+    ids,
+    ...(tx !== undefined ? { tx } : {}),
+  });
 
   const rowMap = new Map<EntityId, Record<string, unknown>>();
   for (const rawRow of rawRows) {
@@ -728,7 +732,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
   const expandRelationsForIds = async (
     entity: AnyCompiledEntity<TCtx>,
-    ctx: TCtx,
+    request: ScopeRequest<TCtx>,
     ids: readonly EntityId[],
     relations: readonly string[],
     limitPerParent?: number,
@@ -757,7 +761,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       limitPerParent !== undefined ? Math.min(limitPerParent, maxRelationCap) : undefined;
 
     const expandResult = await expandAdapter({
-      ctx,
+      ctx: request.ctx,
+      request,
       parentIds: ids,
       relations,
       ...(cappedLimitPerParent !== undefined ? { limitPerParent: cappedLimitPerParent } : {}),
@@ -811,7 +816,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   };
 
   const runQueryInternal = async (
-    ctx: TCtx,
+    request: ScopeRequest<TCtx>,
     entityName: string,
     rawParams?: unknown,
     options?: QueryOptions,
@@ -830,6 +835,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     readonly relationFields?: Readonly<Record<string, readonly string[]>>;
     readonly wireObjectRows: readonly Readonly<Record<string, unknown>>[];
   }> => {
+    const { ctx } = request;
     const entity = requireEntity(entityName);
 
     if (entity.authorizeRead !== undefined) {
@@ -842,6 +848,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const parsedQuery = entity.parseFilter(rawParams);
     const selectResult = await entity.adapter.select({
       ctx,
+      request,
       filters: parsedQuery.filters,
       ...(parsedQuery.conditions !== undefined ? { conditions: parsedQuery.conditions } : {}),
       ...(parsedQuery.fields !== undefined ? { fields: parsedQuery.fields } : {}),
@@ -870,7 +877,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     if (parsedQuery.include !== undefined && parsedQuery.include.length > 0) {
       const expanded = await expandRelationsForIds(
         entity,
-        ctx,
+        request,
         ids,
         parsedQuery.include,
         parsedQuery.limitPerParent,
@@ -1022,7 +1029,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   };
 
   const runSelectToolCallDetailed = async (
-    ctx: TCtx,
+    request: ScopeRequest<TCtx>,
     entityName: string,
     rawParams?: unknown,
     selectOptions?: { readonly deferLedger?: boolean },
@@ -1030,6 +1037,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     readonly output: SelectToolResult;
     readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
   }> => {
+    const { ctx } = request;
     const entity = requireEntity(entityName);
     const maxResponseTokens =
       entity.optimization?.maxResponseTokens ?? runtimeOptimization?.maxResponseTokens;
@@ -1051,7 +1059,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       relationFields,
       wireObjectRows,
     } = await runQueryInternal(
-      ctx,
+      request,
       entityName,
       rawParams,
       { actor: "agent", recordUiEvent: false },
@@ -1163,7 +1171,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     entityName: string,
     rawParams: unknown,
   ): Promise<SelectToolResult> => {
-    const { output } = await runSelectToolCallDetailed(ctx, entityName, rawParams);
+    const { output } = await runSelectToolCallDetailed(createScopeRequest(ctx), entityName, rawParams);
     return output;
   };
 
@@ -1173,7 +1181,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     rawParams?: unknown,
     options?: QueryOptions,
   ): Promise<QueryResult> => {
-    const { result } = await runQueryInternal(ctx, entityName, rawParams, options, false);
+    const { result } = await runQueryInternal(createScopeRequest(ctx), entityName, rawParams, options, false);
     return result;
   };
 
@@ -1182,6 +1190,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     entityName: string,
     input: ExpandInput,
   ): Promise<ExpandToolResult> => {
+    const request = createScopeRequest(ctx);
     const entity = requireEntity(entityName);
 
     if (entity.authorizeRead !== undefined) {
@@ -1279,11 +1288,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     // Re-verify parent visibility under the caller's scope before expanding child relations.
-    await loadAndValidateRows(entity, ctx, ids);
+    await loadAndValidateRows(entity, request, ids);
 
     const expanded = await expandRelationsForIds(
       entity,
-      ctx,
+      request,
       ids,
       input.relations,
       input.limitPerParent,
@@ -1576,6 +1585,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       return executeStandaloneAction(ctx, actionName, input, options);
     }
 
+    const request = createScopeRequest(ctx);
     const entity = requireEntity(entityName);
     const compiledAction = getOwnAction(entity, actionName);
     const key = toSessionKey(ctx);
@@ -1669,6 +1679,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
       const matched = await entity.adapter.select({
         ctx,
+        request,
         filters: {},
         conditions,
         orderBy: entity.defaultOrderBy,
@@ -1716,7 +1727,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     const params = parseActionParams(compiledAction, input.params);
 
-    const rows = await loadAndValidateRows(entity, ctx, ids);
+    const rows = await loadAndValidateRows(entity, request, ids);
 
     const authorized = await compiledAction.authorize({ ctx, rows, params });
     if (!authorized) {
@@ -1796,6 +1807,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         if (whereConditions !== undefined) {
           const txMatched = await entity.adapter.select({
             ctx,
+            request,
             filters: {},
             conditions: whereConditions,
             orderBy: entity.defaultOrderBy,
@@ -1822,7 +1834,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           effectiveIds = [entity.getPrimaryId(txSingle)];
         }
 
-        const freshRows = await loadAndValidateRows(entity, ctx, effectiveIds, tx);
+        const freshRows = await loadAndValidateRows(entity, request, effectiveIds, tx);
 
         const txAuthorized = await compiledAction.authorize({
           ctx,
@@ -1919,6 +1931,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       return confirmStandaloneAction(ctx, existing, currentMs);
     }
 
+    // A new request, so the scope answers again now that the person has approved. Access can end while they decide.
+    const request = createScopeRequest(ctx);
     const entity = requireEntity(existing.entity);
     const compiledAction = getOwnAction(entity, existing.action);
     const ids = parseValidatedIds(entity, existing.ids);
@@ -1937,7 +1951,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const params = parsedParams.data;
 
     // Pre-check row integrity, unique filter, authorization, and guards before consuming so transient failures do not burn the confirmation.
-    const preRows = await loadAndValidateRows(entity, ctx, ids);
+    const preRows = await loadAndValidateRows(entity, request, ids);
     const preRowHash = await computePayloadHash({
       entity: existing.entity,
       action: existing.action,
@@ -1959,6 +1973,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     if (uniqueWhereConditions !== undefined) {
       const preMatched = await entity.adapter.select({
         ctx,
+        request,
         filters: {},
         conditions: uniqueWhereConditions,
         orderBy: entity.defaultOrderBy,
@@ -2017,6 +2032,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         if (uniqueWhereConditions !== undefined) {
           const txMatched = await entity.adapter.select({
             ctx,
+            request,
             filters: {},
             conditions: uniqueWhereConditions,
             orderBy: entity.defaultOrderBy,
@@ -2038,7 +2054,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           }
         }
 
-        const freshRows = await loadAndValidateRows(entity, ctx, ids, tx);
+        const freshRows = await loadAndValidateRows(entity, request, ids, tx);
 
         const freshHash = await computePayloadHash({
           entity: record.entity,
@@ -2178,8 +2194,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       readonly label?: string;
       readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
     }> = [];
+    const request = createScopeRequest(ctx);
     for (const item of validatedItems) {
-      const detail = await runSelectToolCallDetailed(ctx, item.entityName, item.queryParams, {
+      const detail = await runSelectToolCallDetailed(request, item.entityName, item.queryParams, {
         deferLedger: true,
       });
       detailedResults.push({
