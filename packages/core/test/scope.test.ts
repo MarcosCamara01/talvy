@@ -54,6 +54,7 @@ describe("requireScope", () => {
   });
 
   it("denies access when the scope throws, and keeps the reason on the server", () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const cause = new Error("connect postgres://admin:hunter2@db");
     const error = catchTalvyError(() =>
       resolve(() => {
@@ -63,6 +64,9 @@ describe("requireScope", () => {
     expect(error.code).toBe("FORBIDDEN");
     expect(error.cause).toBe(cause);
     expect(JSON.stringify([error.toPublicJson(), error.toJSON()])).not.toContain("hunter2");
+    // Handlers answer a 403 without printing it, so nobody would notice that the permission service is down.
+    expect(logged).toHaveBeenCalledExactlyOnceWith(error);
+    logged.mockRestore();
   });
 
   it("passes on a TalvyError that the scope threw on purpose", () => {

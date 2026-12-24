@@ -130,10 +130,13 @@ export function requireScope<TScope>(input: RequireScopeInput<TScope>): TScope {
     if (isTalvyError(cause)) {
       throw cause;
     }
-    throw new TalvyError("FORBIDDEN", `Row-level scope for ${input.owner} failed, so access is denied`, {
+    const denial = new TalvyError("FORBIDDEN", `Row-level scope for ${input.owner} failed, so access is denied`, {
       cause,
-      hint: "The scope callback threw an error. Its details are in the server-side cause.",
+      hint: "The scope callback threw an error. Its details are in the server log.",
     });
+    // Handlers don't print a 403, so a permission service that is down would look like missing permissions.
+    console.error(denial);
+    throw denial;
   }
 
   if (!result.ok) {
