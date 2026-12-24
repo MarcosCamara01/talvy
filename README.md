@@ -306,6 +306,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 pnpm install
 pnpm verify
 pnpm verify --e2e
+pnpm verify:pack                           # installs the packed tarballs in projects outside the repository
 node packages/cli/dist/cli.js init --dir examples/next-store --dry-run
 node packages/cli/dist/cli.js audit --dir examples/next-store
 node packages/cli/dist/cli.js skill print

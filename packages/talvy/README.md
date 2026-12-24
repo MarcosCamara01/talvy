@@ -74,6 +74,8 @@ npx @talvy/cli init --dry-run
 
 Inside `package.json` scripts the command is called `talvy`. The files that `init` writes import from `@talvy/*`. npm finds those packages through this one. With pnpm, install them yourself or change the imports to `talvy/*`.
 
+`audit` in 0.5 finds an entity only when its factory, such as `drizzleEntity`, is imported from `@talvy/*`. It scores entities from `talvy/*` as missing.
+
 For a smaller install, use the scoped packages. This one brings the command line, which needs TypeScript, the AI SDK and the MCP SDK.
 
 ESM only. Needs Node 22.12 or later and Zod 4.5 or later.
