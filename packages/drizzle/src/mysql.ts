@@ -1,5 +1,6 @@
 export {
   createDrizzleMysqlEntity,
+  type DrizzleFieldName,
   type DrizzleJoinType,
   type DrizzleMysqlEntityConfig,
   type DrizzleMysqlRelationConfig,

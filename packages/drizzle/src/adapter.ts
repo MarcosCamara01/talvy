@@ -78,12 +78,18 @@ import {
   type DrizzleTx,
   type TalvySqlDialect,
 } from "./dialect.js";
+import { completeEntitySchema } from "./infer-schema.js";
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
 const COUNT_PROJECTION_KEY = "__count";
 
 export type DrizzleJoinType = "left" | "inner";
+
+/** A column of the table, or a field the schema declares. `NoInfer` keeps a misspelled name from defining the schema. */
+export type DrizzleFieldName<TTable extends DrizzleTable, TShape extends z.ZodRawShape> = NoInfer<
+  (keyof TTable["_"]["columns"] | keyof TShape) & string
+>;
 
 export interface DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTable> {
   readonly table: TRelTable;
@@ -113,7 +119,7 @@ export type DrizzleRelationsConfig<
 
 export interface DrizzleEntityConfig<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -123,9 +129,13 @@ export interface DrizzleEntityConfig<
   readonly dialect?: "sqlite";
   readonly db: DrizzleSqliteDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleRelationsConfig<TRelTables>;
   /**
@@ -181,7 +191,7 @@ export type DrizzlePgRelationsConfig<
 
 export interface DrizzlePgEntityConfig<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -191,9 +201,13 @@ export interface DrizzlePgEntityConfig<
   readonly dialect?: "postgresql";
   readonly db: DrizzlePgDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
   /**
@@ -249,7 +263,7 @@ export type DrizzleMysqlRelationsConfig<
 
 export interface DrizzleMysqlEntityConfig<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -259,9 +273,13 @@ export interface DrizzleMysqlEntityConfig<
   readonly dialect?: "mysql";
   readonly db: DrizzleMysqlDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
   /**
@@ -319,9 +337,13 @@ interface GenericEntityConfig<
   readonly dialect?: TalvySqlDialect;
   readonly db: TDb;
   readonly table: TTable;
-  readonly schema: z.ZodObject<TShape>;
-  readonly expose: readonly (keyof TShape & string)[];
-  readonly key?: keyof TShape & string;
+  /**
+   * Zod schema of the exposed fields. Every exposed column and relation it leaves out is inferred from the table, so
+   * omit it, or declare only the fields that need a refinement.
+   */
+  readonly schema?: z.ZodObject<TShape>;
+  readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
   /**
@@ -1926,9 +1948,15 @@ function compileDrizzleEntityWithDriver<
     },
   };
 
-  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+  compiled = defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
     name: config.name,
-    schema: config.schema,
+    schema: completeEntitySchema({
+      entityName: config.name,
+      schema: config.schema,
+      expose: config.expose,
+      columns: baseColumns,
+      relations: compiledRelations,
+    }),
     expose: config.expose,
     ...(config.key !== undefined ? { key: config.key } : {}),
     ...(config.computed !== undefined ? { computed: config.computed } : {}),
@@ -1996,7 +2024,7 @@ function normalizeRelationConfigs<
 
 export function createDrizzlePgEntity<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -2037,7 +2065,7 @@ export function createDrizzlePgEntity<
 
 export function createDrizzleMysqlEntity<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -2078,7 +2106,7 @@ export function createDrizzleMysqlEntity<
 
 function createDrizzleSqliteEntity<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -2224,7 +2252,7 @@ function isMysqlDispatchConfig<
 
 export function drizzleEntity<
   TTable extends SQLiteTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
@@ -2234,7 +2262,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>;
 export function drizzleEntity<
   TTable extends PgTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
@@ -2244,7 +2272,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx>;
 export function drizzleEntity<
   TTable extends MySqlTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
@@ -2254,7 +2282,7 @@ export function drizzleEntity<
 ): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx>;
 export function drizzleEntity<
   TTable extends DrizzleTable,
-  TShape extends z.ZodRawShape,
+  TShape extends z.ZodRawShape = Record<never, never>,
   TCtx extends TalvyContext = TalvyContext,
   TRelTables extends Readonly<Record<string, DrizzleTable>> = Readonly<
     Record<string, DrizzleTable>

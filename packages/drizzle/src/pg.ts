@@ -1,5 +1,6 @@
 export {
   createDrizzlePgEntity,
+  type DrizzleFieldName,
   type DrizzleJoinType,
   type DrizzlePgEntityConfig,
   type DrizzlePgRelationConfig,
