@@ -1394,6 +1394,45 @@ describe("reading a project", () => {
   });
 });
 
+describe("the umbrella package", () => {
+  const entityFrom = (module: string) => ({
+    "src/talvy/entities.ts": `${ENTITY_IMPORTS.replace("@talvy/drizzle", module)}
+      export const entity = drizzleEntity({
+        name: "products", table: products, expose: ["id", "name"],
+        relations: { lines: { table: lines, cardinality: "many", lazy: true, maxItemsPerParent: 5, expose: ["id"] } },
+      });`,
+  });
+
+  it.each(["talvy", "talvy/drizzle"])("scores entities from %s like those from @talvy/drizzle", async (module) => {
+    const scoped = await auditEntity("", entityFrom("@talvy/drizzle"));
+    const umbrella = await auditEntity("", entityFrom(module));
+
+    expect(umbrella.project?.entities).toBe(1);
+    expect(umbrella.score).toBe(scoped.score);
+    expect(umbrella.categories).toEqual(scoped.categories);
+  });
+
+  it.each(["talvy-drizzle", "talvyx", "@talvyx/drizzle", "./talvy/drizzle"])(
+    "does not take drizzleEntity from %s for a Talvy factory",
+    async (module) => {
+      expect((await auditEntity("", entityFrom(module))).project?.entities).toBe(0);
+    },
+  );
+});
+
+describe("standalone actions", () => {
+  it.each(["@talvy/core", "talvy"])("count as actions when they come from %s", async (module) => {
+    const config = 'name: "products", table: products, expose: ["id", "name"],';
+    expect(readCheck(await auditEntity(config), "discovery-actions").units).toBe("0/1");
+
+    const report = await auditEntity(config, {
+      "src/talvy/runtime.ts": `import { createTalvyRuntime, defineStandaloneAction } from "${module}";
+        export const runtime = createTalvyRuntime({ entities, store, actions: { sync: defineStandaloneAction(options) } });`,
+    });
+    expect(readCheck(report, "discovery-actions").units).toBe("1/1");
+  });
+});
+
 describe("context efficiency", () => {
   it("asks for lazy one-to-many relations with an explicit limit", async () => {
     const report = await auditEntity("", {
