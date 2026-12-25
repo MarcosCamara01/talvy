@@ -332,6 +332,12 @@ function findTableCall(index: CodeIndex, expr: ts.Expression): TableCall | null 
     if (dialect !== null) {
       return { call: current, dialect };
     }
+    const callee: ts.Expression = unwrapExpression(current.expression);
+    if (ts.isPropertyAccessExpression(callee) && ts.isCallExpression(unwrapExpression(callee.expression))) {
+      // `pgTable(...).enableRLS()` returns the table.
+      current = unwrapExpression(callee.expression);
+      continue;
+    }
     const returned: ts.Expression | null = canMakeTable(index, current) ? index.expandCall(current) : null;
     current = returned === null ? null : unwrapExpression(returned);
   }
@@ -374,13 +380,20 @@ function listNamedValues(index: CodeIndex, file: ProjectFile, onlyExported: bool
   });
 }
 
-function readTables(index: CodeIndex, file: ProjectFile, onlyExported: boolean): readonly RawParsedTable[] {
+function readTables(
+  index: CodeIndex,
+  file: ProjectFile,
+  onlyExported: boolean,
+  /** Collects the calls that became a table. */
+  read: Set<ts.Node> = new Set(),
+): readonly RawParsedTable[] {
   return listNamedValues(index, file, onlyExported).flatMap(({ name: exportName, value }): readonly RawParsedTable[] => {
     const found = findTableCall(index, value);
     const [nameArg, columnsArg, extrasArg] = found?.call.arguments ?? [];
     if (found === null || nameArg === undefined || columnsArg === undefined) {
       return [];
     }
+    read.add(ts.getOriginalNode(found.call));
     const { dialect } = found;
     const { properties, complete } = readColumnsObject(index, columnsArg);
     const columns = [...properties].map(([name, definition]) => readColumn(index, dialect, name, definition));
@@ -551,10 +564,11 @@ export function scanDrizzleTables(index: CodeIndex): {
   const files = index.files.filter(
     (file) => TABLE_FILE_PATTERN.test(file.text) || /[tT]able\w*\s*\(/.test(file.text),
   );
-  const exported = files.flatMap((file) => readTables(index, file, true));
+  const read = new Set<ts.Node>();
+  const exported = files.flatMap((file) => readTables(index, file, true, read));
   const sqlNames = new Set(exported.map((table) => table.sqlName));
   const local = files
-    .flatMap((file) => readTables(index, file, false))
+    .flatMap((file) => readTables(index, file, false, read))
     .filter((table) => !sqlNames.has(table.sqlName));
 
   const unread: UnreadTable[] = [];
@@ -563,9 +577,8 @@ export function scanDrizzleTables(index: CodeIndex): {
     const visit = (node: ts.Node, parents: readonly ts.Node[]): void => {
       if (ts.isCallExpression(node) && node.arguments.length >= 2 && findDialect(index, node.expression) !== null) {
         const helper = parents.findLast(isFunctionNode);
-        const isTopLevel = !parents.some((parent) => ts.isFunctionLike(parent) || ts.isObjectLiteralExpression(parent));
         const isTemplate = helper !== undefined && node.arguments.some((item) => index.usesParametersOf(item, helper));
-        if (!isTopLevel && !isTemplate) {
+        if (!read.has(node) && !isTemplate) {
           unread.push(locate(node));
         }
         return;

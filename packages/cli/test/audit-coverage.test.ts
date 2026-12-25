@@ -198,6 +198,20 @@ describe("tables that no static reading finds", () => {
     expect(report.score).toBeNull();
   });
 
+  it("include every table call that did not become a table", async () => {
+    const report = await audit({
+      "src/schema.ts": `${SCHEMA} export default pgTable("crews", { id: text("id").primaryKey() });`,
+    });
+    expect(report.coverage.tables.found).toBe(2);
+    expect(report.notJudged).toEqual(["1 place in the code makes a table in a way that only running it can show."]);
+  });
+
+  it("do not include a table with row-level security", async () => {
+    const report = await audit({ "src/schema.ts": SCHEMA.replaceAll("});", "}).enableRLS();") });
+    expect(report.coverage.tables).toEqual({ found: 2, judged: 2 });
+    expect(report.coverage.gaps).toEqual([]);
+  });
+
   it("also block the score next to tables that were read", async () => {
     const report = await audit({
       "src/schema.ts": SCHEMA,
