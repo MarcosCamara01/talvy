@@ -99,6 +99,7 @@ import { db } from "@/db";
 import { products, reviews, suppliers } from "@/db/schema";
 
 // timestamp() columns arrive as Date, and entities can only expose JSON scalars.
+// references/databases.md shows how to filter them by day.
 const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() : v), z.string());
 
 export const productsEntity = createDrizzlePgEntity({

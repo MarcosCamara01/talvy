@@ -2,6 +2,7 @@
 
 - [Session tables](#session-tables)
 - [Column types](#column-types)
+- [Row level security](#row-level-security)
 - [Relations](#relations)
 - [Totals](#totals)
 - [SQLite and libSQL](#sqlite-and-libsql)
@@ -71,7 +72,7 @@ An exposed field must be a string, number, integer, boolean or enum once parsed,
 
 | Column | Driver returns | Zod field | Filters that work |
 | --- | --- | --- | --- |
-| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | none, sort by it instead |
+| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | none, see [Filter by date](#filter-by-date) |
 | Drizzle `timestamp({ mode: "string" })`, `date()` | `string` | `z.string()` | `eq` |
 | Prisma `DateTime` | `Date` | `isoDate` | `eq` with a full ISO string |
 | Postgres and MySQL `numeric`, `decimal` | `string` | `z.coerce.number()` | `eq`, `gte`, `lte` |
@@ -89,8 +90,49 @@ export const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() 
 
 - `z.date()` is rejected with `INVALID_ENTITY`. `z.coerce.string()` compiles but returns a string in the server's local time zone.
 - Add `.nullable()` for nullable columns: `isoDate.nullable()`.
-- There is no date range filter. To offer one, store or generate an integer epoch column and expose that.
 - To expose something from a JSON column, add a generated scalar column or a view.
+
+### Filter by date
+
+People ask about "last week", and a `Date` column has no range filters. Add its day as a number, which has them. It needs no migration, and works in Drizzle and Prisma entities.
+
+```ts
+// src/talvy/day.ts
+import { TalvyError } from "@talvy/core";
+import { z } from "zod";
+
+/** The UTC day of a timestamp as a number, such as 20261224. */
+export const dayOf = (column: string) => ({
+  schema: z.number().int(),
+  from: [column],
+  compute: (row: Readonly<Record<string, unknown>>) =>
+    Number((row[column] as Date).toISOString().slice(0, 10).replaceAll("-", "")),
+  mapFilter: {
+    column,
+    toSourceValue: (value: unknown, operator: string) => {
+      const day = String(value).replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3");
+      const date = new Date(`${day}T${operator === "lte" ? "23:59:59.999" : "00:00:00.000"}Z`);
+      if (Number.isNaN(date.getTime())) throw new TalvyError("INVALID_INPUT", "Write days as 20261224");
+      return date;
+    },
+  },
+});
+```
+
+```ts
+// in the entity
+  computed: { createdDay: dayOf("createdAt") },
+  filters: { createdDay: ["gte", "lte"] },
+```
+
+Leave `eq` out, because one day is a range. Computed fields don't go in `expose`. For a nullable column, return `null` from `compute` and add `.nullable()` to the schema.
+
+
+## Row level security
+
+Talvy doesn't set the variables that policies of Postgres read, such as `app.current_user_id`. If the app's role is subject to policies, reads come back empty, or with only the rows that a policy lets everyone read. In development it often works, because the owner of a table skips its policies.
+
+Give Talvy its own Drizzle or Prisma client, with a role that skips the policies, and let `scope` decide. Every entity and relation needs one then, because no policy stands behind it. Repeat the condition of the policies there, except the ones for rows that are public.
 
 ## Relations
 

@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { PGlite } from "@electric-sql/pglite";
+import { createMemorySessionStore, createTalvyRuntime, type ComputedFieldConfig } from "@talvy/core";
+import { createDrizzlePgEntity } from "@talvy/drizzle/pg";
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SKILL_TARGET_PRESETS,
@@ -219,6 +224,44 @@ describe("@talvy/cli skill commands", () => {
 });
 
 describe("skills/talvy content", () => {
+  it("filters by date with the helper from databases.md", async () => {
+    const guide = await readFile(join(canonicalSkillDir, "references/databases.md"), "utf8");
+    const dir = await makeTempDir();
+    await symlink(resolve(testDir, "../node_modules"), join(dir, "node_modules"), "dir");
+    await writeFile(join(dir, "day.ts"), /```ts\n(\/\/ src\/talvy\/day\.ts\n[\s\S]*?)```/.exec(guide)?.[1] ?? "");
+    const { dayOf } = (await import(join(dir, "day.ts"))) as {
+      dayOf: (column: string) => ComputedFieldConfig;
+    };
+
+    const client = new PGlite();
+    await client.exec(`create table notes (id text primary key, created_at timestamptz not null);
+      insert into notes values ('before', '2026-12-23T23:59:59Z'), ('first', '2026-12-24T00:00:00Z'),
+        ('last', '2026-12-25T23:59:59Z'), ('after', '2026-12-26T00:00:00Z')`);
+    const notes = pgTable("notes", { id: text("id").primaryKey(), createdAt: timestamp("created_at", { withTimezone: true }).notNull() });
+    const runtime = createTalvyRuntime({
+      entities: [
+        createDrizzlePgEntity({
+          name: "notes",
+          db: drizzle(client),
+          table: notes,
+          expose: ["id"],
+          computed: { createdDay: dayOf("createdAt") },
+          filters: { createdDay: ["gte", "lte"] },
+        }),
+      ],
+      store: createMemorySessionStore(),
+    });
+    const ctx = { tenantId: "t", userId: "u", sessionId: "s", roles: [] };
+    const { card } = await runtime.query(ctx, "notes", { createdDay_gte: 20261224, createdDay_lte: 20261225, orderBy: "createdDay:asc" });
+
+    expect(card.rows).toMatchObject([
+      { id: "first", createdDay: 20261224 },
+      { id: "last", createdDay: 20261225 },
+    ]);
+    await expect(runtime.query(ctx, "notes", { createdDay_gte: 7 })).rejects.toThrow("Write days as 20261224");
+    await client.close();
+  });
+
   it("has frontmatter that agents can load", async () => {
     const skill = await readFile(canonicalSkillPath, "utf8");
     const description = /^---\nname: talvy\ndescription: (.+)\n---\n/.exec(skill)?.[1] ?? "";

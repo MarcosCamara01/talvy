@@ -52,7 +52,7 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `INVALID_ENTITY: The source of entity ... returned` | A `query` of `createSourceEntity` returned a page that doesn't fit the request. See [services.md](services.md#reading-from-an-api) |
 | Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
-| No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
+| No rows | The tenant in the context doesn't match the data, or the database has [row level security](databases.md#row-level-security). Print `ctx`; don't remove the scope |
 | Results truncated before `limit` | The response hit `optimization.maxResponseTokens`. Ask for fewer columns with `fields`, raise `maxResponseTokens`, or page with `offset` |
 | Rows moved into `seenIds` | `optimization.deduplicate` is on and those rows were sent earlier in the same session. Turn it off for MCP |
 | Children missing from an expanded record | The list is longer than `maxItemsPerParent`, 10 by default |
