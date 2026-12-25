@@ -85,7 +85,7 @@ function findWholeApp(rootDir: string): AuditCoverage["gaps"] {
             {
               area: "code",
               blocksTotal: true,
-              message: `This folder has no package.json, so it is only a part of an app. The app starts at ${app}. Point --dir there.`,
+              message: `This folder has no package.json, so it is only a part of an app. The app starts in "${app}". Point --dir there.`,
             },
           ];
     }
