@@ -1,8 +1,8 @@
 {
-  "measuredOn": "2026-12-24",
+  "measuredOn": "2026-12-25",
   "definitions": {
     "browser": 1989,
-    "talvy": 2444
+    "talvy": 2729
   },
   "tasks": [
     {
@@ -125,7 +125,7 @@
         {
           "tool": "talvy_act",
           "target": "",
-          "chars": 331
+          "chars": 403
         }
       ]
     }
