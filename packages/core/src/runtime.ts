@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { acceptStoredParams, parseActionParams } from "./action-params.js";
 import { describeCall, keepReadingOrder } from "./approval-text.js";
 import { createReceiptId, readApproval, type ApprovalReport } from "./approval.js";
 import { describeIssues, strictArguments } from "./arguments.js";
@@ -573,19 +574,10 @@ interface ExecutionRecord {
   };
 }
 
-function parseActionParams<TCtx extends TalvyContext>(
-  action: RuntimeAction<TCtx>,
-  rawParams: Readonly<Record<string, unknown>> | undefined,
-): Record<string, unknown> {
-  const parsed = action.paramSchema.safeParse(rawParams ?? {});
-  if (!parsed.success) {
-    throw new TalvyError("INVALID_INPUT", `Invalid parameters for action "${action.name}"`, {
-      details: parsed.error.issues,
-      hint: describeIssues(parsed.error),
-    });
-  }
-  return parsed.data;
-}
+const parseCallParams = <TCtx extends TalvyContext>(
+  { name, paramSchema }: RuntimeAction<TCtx>,
+  rawParams: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> => parseActionParams(paramSchema, rawParams, `Invalid parameters for action "${name}"`);
 
 const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
 
@@ -1586,7 +1578,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const key = toSessionKey(ctx);
-    const params = parseActionParams(action, rawParams);
+    const params = parseCallParams(action, rawParams);
     const input = { ctx, rows: [], params };
     const rejection = await checkStandaloneAction(action, input);
     if (rejection !== undefined) {
@@ -1618,9 +1610,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   ): Promise<ActionExecutionResult> => {
     const { confirmationId } = pending;
     const action = requireStandaloneAction(pending.action);
-    const parsed = action.paramSchema.safeParse(pending.params);
-    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: parsed.data ?? {} };
-    if (!parsed.success || (await computePayloadHash(call)) !== pending.payloadHash) {
+    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: pending.params };
+    if (
+      !acceptStoredParams(action.paramSchema, pending.params) ||
+      (await computePayloadHash(call)) !== pending.payloadHash
+    ) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Confirmation "${confirmationId}" no longer matches the parameters a person was shown`,
@@ -1745,7 +1739,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
 
       // Bad parameters fail before the filter costs a query.
-      parseActionParams(compiledAction, input.params);
+      parseCallParams(compiledAction, input.params);
 
       const matched = await entity.adapter.select({
         ctx,
@@ -1795,7 +1789,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       );
     }
 
-    const params = parseActionParams(compiledAction, input.params);
+    const params = parseCallParams(compiledAction, input.params);
 
     const rows = await loadAndValidateRows(entity, request, ids);
 
@@ -2016,15 +2010,13 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const uniqueWhereConditions =
       unpacked.uniqueWhere !== undefined ? entity.parseWhere(unpacked.uniqueWhere) : undefined;
 
-    const parsedParams = compiledAction.paramSchema.safeParse(unpacked.params);
-    if (!parsedParams.success) {
+    const { params } = unpacked;
+    if (!acceptStoredParams(compiledAction.paramSchema, params)) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Stored parameters for confirmation "${confirmationId}" are invalid`,
-        { details: parsedParams.error.issues },
       );
     }
-    const params = parsedParams.data;
 
     // Pre-check row integrity, unique filter, authorization, and guards before consuming so transient failures do not burn the confirmation.
     const preRows = await loadAndValidateRows(entity, request, ids);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
 import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
@@ -305,17 +306,8 @@ export function defineAction<
   def: ActionDefinition<TRow, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
   const strictSchema = z.strictObject(def.params);
-  const parseTyped = (
-    rawParams: Readonly<Record<string, unknown>>,
-  ): z.infer<z.ZodObject<TParams>> => {
-    const parsed = strictSchema.safeParse(rawParams);
-    if (!parsed.success) {
-      throw new TalvyError("INVALID_INPUT", "Invalid action parameters", {
-        details: parsed.error.issues,
-      });
-    }
-    return parsed.data;
-  };
+  const parseTyped = (rawParams: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
+    parseActionParams(strictSchema, rawParams);
 
   const guardFn = def.guard;
   const summarizeFn = def.summarize;

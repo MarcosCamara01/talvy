@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { parseActionParams } from "./action-params.js";
 import { strictArguments } from "./arguments.js";
 import type {
   ActionDefinition,
@@ -33,19 +34,8 @@ export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
   }
 
   const paramSchema = strictArguments(action.params ?? {});
-  const parseParams = (
-    rawParams: Readonly<Record<string, unknown>>,
-  ): Record<string, unknown> => {
-    const parsed = paramSchema.safeParse(rawParams);
-    if (!parsed.success) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `Invalid parameters for action "${actionName}"`,
-        { details: parsed.error.issues },
-      );
-    }
-    return parsed.data;
-  };
+  const parseParams = (rawParams: Readonly<Record<string, unknown>>): Record<string, unknown> =>
+    parseActionParams(paramSchema, rawParams, `Invalid parameters for action "${actionName}"`);
 
   const guardFn = action.guard;
   const summarizeFn = action.summarize;
