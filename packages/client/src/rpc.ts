@@ -1,5 +1,6 @@
 import {
   DEFAULT_HTTP_STATUS_BY_CODE,
+  STANDALONE_ENTITY,
   TalvyError,
   type EntityId,
   type TalvyErrorCode,
@@ -62,7 +63,8 @@ export interface TalvyClientOptions {
 }
 
 export interface TalvyActionInput {
-  readonly entity: string;
+  /** Leave it out for a standalone action, which takes only `params`. */
+  readonly entity?: string;
   readonly action: string;
   readonly ids?: readonly EntityId[];
   readonly ref?: string;
@@ -363,7 +365,7 @@ function normalizeQueryRequest(
 
 function normalizeActionRequest(input: TalvyActionInput): TalvyActionRequest {
   return {
-    entity: input.entity,
+    entity: input.entity ?? STANDALONE_ENTITY,
     action: input.action,
     ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
     ...(input.ref !== undefined ? { ref: input.ref } : {}),

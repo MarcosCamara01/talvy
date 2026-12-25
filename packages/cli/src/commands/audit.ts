@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { inspectPage, parsePageUrl, type PageInspection } from "@talvy/benchmark";
 import { checkPage, checkProject, type ProjectScan } from "../audit/checks.js";
-import { scanEntities } from "../audit/entities.js";
+import { hasStandaloneActions, scanEntities } from "../audit/entities.js";
 import { formatAuditHtml } from "../audit/report-html.js";
 import { formatAuditText } from "../audit/report-text.js";
 import { EXPRESS_IMPORT_PATTERN, scanRoutes } from "../audit/routes.js";
@@ -63,7 +63,12 @@ function auditProject(
     );
   }
 
-  const scan: ProjectScan = { tables, entities, ...scanRoutes(index, tables, files.staticManifest) };
+  const scan: ProjectScan = {
+    tables,
+    entities,
+    hasStandaloneActions: hasStandaloneActions(index),
+    ...scanRoutes(index, tables, files.staticManifest),
+  };
   const app = readAppPackage(rootDir);
   const framework = detectFramework(app.dependencies);
   const isExpress = files.code.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text));

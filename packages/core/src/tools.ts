@@ -5,7 +5,9 @@ import { MAX_QUERY_OFFSET } from "./pagination.js";
 import { reportsRowActions } from "./row-actions.js";
 import {
   ROW_ACTIONS_KEY,
+  STANDALONE_ENTITY,
   entityIdSchema,
+  type ActionRisk,
   type TalvyContext,
 } from "./types.js";
 
@@ -37,8 +39,16 @@ export interface BuildToolDescriptorOptions {
   readonly compose?: boolean;
 }
 
+export interface StandaloneActionSummary {
+  readonly name: string;
+  readonly risk: ActionRisk;
+  readonly description?: string;
+  readonly paramSchema: z.ZodObject<z.ZodRawShape>;
+}
+
 export interface BuildCompactToolDescriptorOptions {
   readonly describeThreshold?: number;
+  readonly standaloneActions?: readonly StandaloneActionSummary[];
 }
 
 function toCleanJsonSchema(schema: z.ZodObject<z.ZodRawShape>): Record<string, unknown> {
@@ -234,6 +244,41 @@ export function formatEntityDescribeDetail<
   };
 }
 
+function formatStandaloneActionLines(actions: readonly StandaloneActionSummary[]): string {
+  return actions
+    .map(({ name, risk, description, paramSchema }) => {
+      const signature = formatActionSignature(name, risk, paramSchema, true);
+      return `- ${signature}${description !== undefined ? `: ${description}` : ""}`;
+    })
+    .join("\n");
+}
+
+/** Builds the tool for actions that belong to no entity. One `talvy_act` covers them all, however many there are. */
+export function buildStandaloneToolDescriptors(
+  actions: readonly StandaloneActionSummary[],
+): readonly TalvyToolDescriptor[] {
+  if (actions.length === 0) {
+    return [];
+  }
+  const inputSchema = strictArguments({
+    action: z.enum(toNonEmptyTuple(actions.map(({ name }) => name))),
+    params: z.looseObject({}).exactOptional(),
+  });
+  return [
+    {
+      name: "talvy_act",
+      entity: STANDALONE_ENTITY,
+      kind: "act",
+      description: [
+        "Run an action of the app: {action,params:{...}}. Returns {status,data}. [confirm] stages approval.",
+        formatStandaloneActionLines(actions),
+      ].join("\n"),
+      inputSchema,
+      jsonSchema: toCleanJsonSchema(inputSchema),
+    },
+  ];
+}
+
 function toNonEmptyTuple(values: readonly string[]): [string, ...string[]] {
   const [first, ...rest] = values;
   if (first === undefined) {
@@ -254,8 +299,9 @@ export function buildCompactToolDescriptors<
   entities: readonly CompiledEntity<TRow, TCtx, TTx>[],
   options?: BuildCompactToolDescriptorOptions,
 ): readonly TalvyToolDescriptor[] {
+  const standaloneActions = options?.standaloneActions ?? [];
   if (entities.length === 0) {
-    return [];
+    return buildStandaloneToolDescriptors(standaloneActions);
   }
 
   const threshold = options?.describeThreshold ?? DEFAULT_DESCRIBE_THRESHOLD;
@@ -316,10 +362,16 @@ export function buildCompactToolDescriptors<
   });
 
   const entitiesWithActions = entities.filter((e) => e.actionNames.length > 0);
-  if (entitiesWithActions.length > 0) {
-    const actEntityEnum = z.enum(toNonEmptyTuple(entitiesWithActions.map((e) => e.name)));
+  if (entitiesWithActions.length === 0) {
+    descriptors.push(...buildStandaloneToolDescriptors(standaloneActions));
+  } else {
+    const hasStandalone = standaloneActions.length > 0;
+    const actEntityNames = entitiesWithActions.map((e) => e.name);
     const actSchema = strictArguments({
-      entity: actEntityEnum,
+      // Results name STANDALONE_ENTITY, so a model may send it back instead of leaving the entity out.
+      entity: hasStandalone
+        ? z.enum(toNonEmptyTuple([...actEntityNames, STANDALONE_ENTITY])).exactOptional()
+        : z.enum(toNonEmptyTuple(actEntityNames)),
       action: z.string(),
       where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
       expect: z.literal("unique").exactOptional(),
@@ -335,6 +387,9 @@ export function buildCompactToolDescriptors<
     const actDescription = [
       `Run an action. Prefer where+expect:"unique" (same filter fields as talvy_query; aborts with 0 writes if !=1 match) over querying for an id first, or target ids/ref. Returns {status,ids,data}. [confirm] stages approval.`,
       actionLines,
+      ...(hasStandalone
+        ? ["Without entity, pass only action and params:", formatStandaloneActionLines(standaloneActions)]
+        : []),
     ].join("\n");
 
     descriptors.push({

@@ -1,6 +1,6 @@
 {
   "name": "@talvy/mcp",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Serve Talvy entities over MCP, through Streamable HTTP or stdio.",
   "keywords": [
     "talvy",
@@ -14,6 +14,7 @@
   ],
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "engines": {
     "node": ">=22.12.0"
   },
@@ -39,6 +40,11 @@
   "peerDependencies": {
     "@modelcontextprotocol/sdk": "^1.25.0",
     "zod": "^4.5.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@libsql/client": "^0.18.0",

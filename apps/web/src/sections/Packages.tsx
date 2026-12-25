@@ -12,7 +12,7 @@ const PACKAGES = [
   { name: "react", does: "Provider, card and hooks for React 19", needs: "client, core" },
   { name: "next", does: "App Router handler with server-side auth", needs: "client, core" },
   { name: "ai-sdk", does: "Tools, prompt building and result checks for the Vercel AI SDK", needs: "core, react" },
-  { name: "mcp", does: "MCP server over HTTP and stdio", needs: "client, core" },
+  { name: "mcp", does: "MCP server over HTTP and stdio", needs: "core" },
   { name: "cli", does: "Writes entities from your schema, audits an app and installs the agent skill", needs: "benchmark" },
   { name: "benchmark", does: "Runs your tasks through a browser and through Talvy, side by side", needs: "ai, MCP SDK" },
 ] as const;
@@ -23,7 +23,7 @@ const STACKS: readonly { readonly title: string; readonly install: readonly Pack
   { title: "Next.js", install: ["core", "drizzle", "next", "react"], pulls: ["client"] },
   { title: "Next.js with AI SDK", install: ["core", "drizzle", "next", "ai-sdk"], pulls: ["client", "react"] },
   { title: "Astro, Vue or HTML", install: ["core", "drizzle", "client"], pulls: [] },
-  { title: "MCP only", install: ["core", "drizzle", "mcp"], pulls: ["client"] },
+  { title: "MCP only", install: ["core", "drizzle", "mcp"], pulls: [] },
 ];
 
 const install = (stack: (typeof STACKS)[number]): string => `pnpm add ${stack.install.map((name) => `@talvy/${name}`).join(" ")}`;
@@ -36,7 +36,7 @@ export function Packages(): ReactElement {
     <section id="packages" className="section">
       <header className="section-head">
         <h2>Ten packages. Take the ones you need.</h2>
-        <p className="lead">The core depends on zod and nothing else.</p>
+        <p className="lead">The core depends on zod and nothing else. <code>talvy</code> installs all ten at once.</p>
       </header>
       <div className="row stack-picker" role="group" aria-label="Your stack">
         {STACKS.map((s, i) => (

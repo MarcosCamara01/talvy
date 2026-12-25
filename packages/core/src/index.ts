@@ -1,3 +1,4 @@
+export type { ApprovalReport, ApprovalStatus } from "./approval.js";
 export * from "./arguments.js";
 export * from "./budget.js";
 export * from "./card.js";
@@ -9,9 +10,12 @@ export * from "./entity.js";
 export * from "./errors.js";
 export * from "./json.js";
 export * from "./ledger.js";
+export * from "./memory-store.js";
 export * from "./pagination.js";
 export * from "./runtime.js";
 export * from "./scope.js";
+export * from "./source-entity.js";
+export * from "./standalone-action.js";
 export * from "./store.js";
 export * from "./tools.js";
 export * from "./types.js";

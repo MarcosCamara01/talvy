@@ -35,7 +35,11 @@ const PRISMA_READS = new Set([
   "findUniqueOrThrow",
 ]);
 const MANIFEST_PATH = "/.well-known/talvy.json";
-const MANIFEST_FUNCTIONS = new Set(["createDiscoveryManifest", "createTalvyWellKnownHandler"]);
+const MANIFEST_FUNCTIONS = new Set([
+  "createDiscoveryManifest",
+  "createTalvyWellKnownFetchHandler",
+  "createTalvyWellKnownHandler",
+]);
 const MCP_FUNCTIONS = new Set([
   "createMcpHandler",
   "createTalvyMcpHttpHandler",

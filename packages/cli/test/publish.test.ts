@@ -44,8 +44,8 @@ function findInheritedPeers({ dependencies = {} }: PackageManifest): readonly st
 }
 
 describe("packages on npm", () => {
-  it("are ten and share one version", () => {
-    expect(packages.map(({ manifest }) => manifest.name)).toHaveLength(10);
+  it("are eleven and share one version", () => {
+    expect(packages.map(({ manifest }) => manifest.name)).toHaveLength(11);
     expect(new Set(packages.map(({ manifest }) => manifest.version)).size).toBe(1);
   });
 
@@ -69,6 +69,11 @@ describe("packages on npm", () => {
   it.each(packages)("$manifest.name declares exactly the packages that it needs", ({ dir, manifest }) => {
     const declared = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies });
     const needed = new Set([...findImportedPackages(join(dir, "dist")), ...findInheritedPeers(manifest)]);
+    // The umbrella finds the command through import.meta.resolve and repeats the optional peers of the libraries.
+    if (manifest.name === "talvy") {
+      needed.add("@talvy/cli");
+      for (const name of Object.keys(manifest.peerDependenciesMeta ?? {})) needed.add(name);
+    }
     expect(declared.sort()).toEqual([...needed].sort());
   });
 

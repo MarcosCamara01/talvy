@@ -13,6 +13,8 @@
 
 Talvy keeps refs, chat history, clicks, selections and pending approvals in six `talvy_*` tables in the app's database. Without them, the first query fails with a missing table error.
 
+Only `createMemorySessionStore()` from `@talvy/core` needs no tables. Use it in tests and to try Talvy out. It keeps everything in one process, so a restart, a second server or a serverless host loses refs and pending approvals. In Next.js, keep it on `globalThis` as `npx @talvy/cli init --memory` does, because the page and the routes load the runtime separately.
+
 ### Drizzle
 
 If the project uses `drizzle-kit`, export Talvy's tables from the schema file it reads. Then create and run a migration as usual, with `npx drizzle-kit generate` and `npx drizzle-kit migrate`.
@@ -63,6 +65,8 @@ npx prisma generate
 
 ## Column types
 
+With Drizzle, leave `schema` out, or declare in it only some fields. Talvy reads the rest from the table and its relations, for the names in `expose` and nothing else. It handles text, enums, `uuid`, whole and decimal numbers and booleans, and makes nullable columns `.nullable()`. For any other column, such as a timestamp or a Postgres `numeric`, the entity fails at startup with `cannot infer a schema for column`. Declare those from this table. Prisma entities always need the whole `schema`.
+
 An exposed field must be a string, number, integer, boolean or enum once parsed, and the Zod schema must accept what the driver returns. A mismatch fails at read time, not at compile time, with `INTERNAL_ERROR: Row failed exposed schema validation`. The server log names the field.
 
 | Column | Driver returns | Zod field | Filters that work |
@@ -73,7 +77,7 @@ An exposed field must be a string, number, integer, boolean or enum once parsed,
 | Postgres and MySQL `numeric`, `decimal` | `string` | `z.coerce.number()` | `eq`, `gte`, `lte` |
 | Prisma `Decimal`, `BigInt` | object, `bigint` | `z.coerce.number()` | `eq`, `gte`, `lte` |
 | Postgres enum, Prisma enum | `string` | `z.enum([...])` | `eq` |
-| Postgres `uuid` | `string` | `z.string()` | `eq` |
+| Postgres `uuid` | `string` | `z.guid()` | `eq` |
 | JSON, arrays, bytes | object | can't be exposed | none |
 
 ```ts
@@ -90,13 +94,13 @@ export const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() 
 
 ## Relations
 
-A relation needs an entry in `relations` and a key with the same name in the Zod schema.
+A relation needs an entry in `relations` and, if you declare the whole `schema`, a key with the same name in it.
 
 | | One | Many |
 | --- | --- | --- |
 | Zod | `z.object({...}).nullable()` | `z.array(z.object({...}))` |
 | Config | `localKey`, `targetKey` (default `"id"`) | `cardinality: "many"`, `localKey`, `targetKey` (required) |
-| Loaded | Joined into every row, or on demand with `lazy: true` | On demand only, through `{entity}_expand` |
+| Loaded | Joined into every row, or on demand with `lazy: true` | On demand only, with `include` in `talvy_query` or `client.expand` |
 | Size limit | | `maxItemsPerParent`, default 10, maximum 100 |
 
 - **Child tables without a tenant column** (invoice lines, order items) need no `scope` as a relation of the record that owns them, because `expand` only accepts parents the user can see. Say so in a comment. As a relation of anything else, such as the order lines of a product, and as an entity of their own, they need one: `exists(db.select(...).from(invoices).where(and(eq(invoices.id, table.invoiceId), eq(invoices.orgId, ctx.tenantId))))` in Drizzle, `{ invoice: { orgId: ctx.tenantId } }` in Prisma.
@@ -262,4 +266,4 @@ export const invoicesRuntime = createTalvyRuntime({
 
 ## Other data sources
 
-`defineEntity` from `@talvy/core` accepts a custom `adapter` with `select`, `loadByIds`, `transaction` and `expand`. The adapter has to apply `ctx` scoping itself. Use the ORM adapters whenever the data is in a SQL database.
+For rows that come from an API or a service, use `createSourceEntity`, as in [services.md](services.md). `defineEntity` from `@talvy/core` accepts a custom `adapter` with `select`, `loadByIds`, `transaction` and `expand`, when you want to build SQL yourself. Either way your code applies the scope. Use the ORM adapters whenever they fit your database.

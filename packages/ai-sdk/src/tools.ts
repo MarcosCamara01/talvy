@@ -1,10 +1,12 @@
 import {
+  STANDALONE_ENTITY,
   TalvyError,
   omitCard,
   toPublicError,
   type TalvyContext,
   type TalvyPublicErrorJson,
   type TalvyRuntime,
+  type TalvyToolDescriptor,
   type ToolCallOutput,
 } from "@talvy/core";
 import { tool, type Tool } from "ai";
@@ -12,6 +14,7 @@ import { tool, type Tool } from "ai";
 export interface TalvyToAiToolsInput<TCtx extends TalvyContext = TalvyContext> {
   readonly runtime: TalvyRuntime<TCtx>;
   readonly ctx: TCtx;
+  /** Only the tools of these entities. Standalone actions need `STANDALONE_ENTITY` in the list. */
   readonly entities?: readonly string[];
 }
 
@@ -25,6 +28,26 @@ export type TalvyAiToolSet = Record<
   string,
   Tool<Record<string, unknown>, TalvyAiToolOutput>
 >;
+
+/** Every entity that a call reaches. The runtime knows all entities, so a filtered tool set has to check them itself. */
+function listRequestedEntities(
+  { entity, kind }: TalvyToolDescriptor,
+  args: Readonly<Record<string, unknown>>,
+): readonly string[] {
+  if (entity !== "*") {
+    return [entity];
+  }
+  const listed: unknown = args["entities"];
+  const batch: unknown = args["batch"];
+  const candidates: readonly unknown[] = [
+    args["entity"] ?? (kind === "act" ? STANDALONE_ENTITY : undefined),
+    ...(Array.isArray(listed) ? listed : []),
+    ...(Array.isArray(batch)
+      ? batch.map((item: unknown) => (typeof item === "object" && item !== null && "entity" in item ? item.entity : undefined))
+      : []),
+  ];
+  return candidates.filter((name) => typeof name === "string");
+}
 
 export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   input: TalvyToAiToolsInput<TCtx>,
@@ -54,48 +77,11 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       }),
       execute: async (args): Promise<TalvyAiToolOutput> => {
         try {
-          if (allowedEntities !== undefined && descriptor.entity === "*") {
-            const requestedEntity = typeof args["entity"] === "string" ? args["entity"] : undefined;
-            if (requestedEntity !== undefined && !allowedEntities.has(requestedEntity)) {
-              throw new TalvyError(
-                "FORBIDDEN",
-                `Entity "${requestedEntity}" is not enabled for this tool set`,
-              );
-            }
-            if (Array.isArray(args["entities"])) {
-              for (const name of args["entities"]) {
-                if (typeof name === "string" && !allowedEntities.has(name)) {
-                  throw new TalvyError(
-                    "FORBIDDEN",
-                    `Entity "${name}" is not enabled for this tool set`,
-                  );
-                }
-              }
-            }
-            if (Array.isArray(args["batch"])) {
-              for (const item of args["batch"]) {
-                const subEntity =
-                  typeof item === "object" && item !== null && "entity" in item && typeof item.entity === "string"
-                    ? item.entity
-                    : undefined;
-                if (subEntity !== undefined && !allowedEntities.has(subEntity)) {
-                  throw new TalvyError(
-                    "FORBIDDEN",
-                    `Entity "${subEntity}" is not enabled for this tool set`,
-                  );
-                }
-              }
-            }
-            if (Array.isArray(args["entities"])) {
-              for (const item of args["entities"]) {
-                if (typeof item === "string" && !allowedEntities.has(item)) {
-                  throw new TalvyError(
-                    "FORBIDDEN",
-                    `Entity "${item}" is not enabled for this tool set`,
-                  );
-                }
-              }
-            }
+          const forbidden = listRequestedEntities(descriptor, args).find(
+            (name) => allowedEntities?.has(name) === false,
+          );
+          if (forbidden !== undefined) {
+            throw new TalvyError("FORBIDDEN", `Entity "${forbidden}" is not enabled for this tool set`);
           }
           return await runtime.callTool(ctx, descriptor.name, args);
         } catch (error) {

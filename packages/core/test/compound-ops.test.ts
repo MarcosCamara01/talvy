@@ -378,6 +378,46 @@ describe("batched reads in query", () => {
     expect(selectSpy).not.toHaveBeenCalled();
   });
 
+  it("uses a top-level entity as the default for batch items and keeps rejecting other top-level options", async () => {
+    const { runtime, selectSpy } = createCompoundFixture();
+
+    const out = await runtime.callTool(buyerCtx, "talvy_query", {
+      entity: "products",
+      batch: [
+        { entity: "products", where: { name: { contains: "Q1" } }, fields: ["id"] },
+        { where: { name: { contains: "Sony" } }, fields: ["id"] },
+      ],
+    });
+    if (!("results" in out)) {
+      throw new Error("Expected BatchSelectToolResult");
+    }
+    expect(out.results.map((r) => [r.entity, r.rows])).toEqual([
+      ["products", [[1]]],
+      ["products", [[3]]],
+    ]);
+
+    selectSpy.mockClear();
+    await expectErrorCode(
+      runtime.callTool(buyerCtx, "talvy_query", {
+        entity: "products",
+        batch: [{ where: { category: "audio" } }, { entity: "audits" }],
+      }),
+      "FORBIDDEN",
+    );
+    for (const extra of [{ where: { category: "audio" } }, { limit: 5 }, { orderBy: "price:asc" }]) {
+      await expect(
+        runtime.callTool(buyerCtx, "talvy_query", { entity: "products", batch: [{}], ...extra }),
+      ).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        message: `Cannot combine "batch" with single-query option(s): ${Object.keys(extra).join()}`,
+      });
+    }
+    await expect(
+      runtime.callTool(buyerCtx, "talvy_query", { batch: [{ where: { category: "audio" } }] }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT", message: expect.stringContaining('requires an "entity"') });
+    expect(selectSpy).not.toHaveBeenCalled();
+  });
+
   it("rejects mixing batch with top-level single-query arguments and enforces entity isolation in entity mode", async () => {
     const { runtime } = createCompoundFixture({ toolMode: "entity" });
 

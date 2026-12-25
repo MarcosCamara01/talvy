@@ -11,7 +11,7 @@ import type {
   SecurityClassification,
 } from "./types.js";
 
-export interface PlanInitFilesInput {
+export interface PlanSourceFilesInput {
   readonly framework: DetectedFramework;
   /** The name that MCP clients see. */
   readonly appName: string;
@@ -19,7 +19,12 @@ export interface PlanInitFilesInput {
   readonly sourceFolder: string;
   /** Whether relative imports have to end in `.js`. */
   readonly importExtensions: boolean;
+}
+
+export interface PlanInitFilesInput extends PlanSourceFilesInput {
   readonly database: DatabaseExport;
+  /** Where sessions live. Memory needs no tables, and forgets everything on a restart. Defaults to the database. */
+  readonly sessionStore?: "database" | "memory";
   /** Tables of one app and one database. */
   readonly tables: readonly IntrospectedTable[];
   readonly classifications: readonly SecurityClassification[];
@@ -328,18 +333,36 @@ function renderEntitiesFile(path: string, { input, adapter, entities, importPath
   ].join("\n");
 }
 
-function renderRuntimeFile(path: string, { input, adapter, entities, importPath }: RenderContext, entitiesPath: string): string {
-  const names = entities.map(({ table }) => `${toVariableName(table)}Entity`);
+/** The session store of the generated runtime. */
+interface StoreCode {
+  readonly imports: readonly ImportLine[];
+  /** Code that comes before the runtime. */
+  readonly setup: string;
+  /** The `store` option of the runtime. */
+  readonly option: string;
+}
+
+const MEMORY_STORE: StoreCode = {
+  imports: [{ module: "@talvy/core", names: ["createMemorySessionStore", "type SessionStore"] }],
+  // Next.js builds a page and a route into separate modules, and the page approves what the route left in the store.
+  setup: `// Sessions live in the memory of this process. A restart forgets them, and other servers don't see them.
+// globalThis keeps one store when the framework loads this file more than once.
+const shared = globalThis as typeof globalThis & { talvySessionStore?: SessionStore };
+const store = (shared.talvySessionStore ??= createMemorySessionStore());
+`,
+  option: "store",
+};
+
+function renderRuntimeFile(entityVariables: readonly string[], entitiesModule: string, store: StoreCode): string {
   return `${renderImports([
     { module: "@talvy/core", names: ["createTalvyRuntime"] },
-    { module: adapter.module, names: [adapter.createStore] },
-    importDatabase(input.database, importPath(path, input.database.file), adapter.client),
-    { module: importPath(path, entitiesPath), names },
+    ...store.imports,
+    { module: entitiesModule, names: entityVariables },
   ])}
-export const talvyRuntime = createTalvyRuntime({
+${store.setup === "" ? "" : `${store.setup}\n`}export const talvyRuntime = createTalvyRuntime({
   entities: [
-${names.map((name) => `    ${name},\n`).join("")}  ],
-  store: ${adapter.createStore}(${adapter.client}),
+${entityVariables.map((name) => `    ${name},\n`).join("")}  ],
+  ${store.option},
 });
 `;
 }
@@ -407,6 +430,20 @@ export const { GET, POST } = createTalvyHandler({
 `;
 }
 
+function renderWellKnownRoute({ runtime }: RouteImports, appName: string): string {
+  return `import { createTalvyWellKnownHandler } from "@talvy/next";
+import { talvyRuntime } from ${quote(runtime)};
+
+// Agents look here to find out what the app offers. Anyone can read it. It has the names of entities, fields and
+// actions, and never a row.
+export const GET = createTalvyWellKnownHandler({
+  runtime: talvyRuntime,
+  name: ${quote(appName)},
+  endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
+});
+`;
+}
+
 function renderMcpRoute({ mcpContext, runtime }: RouteImports, appName: string): string {
   return `import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { getMcpContext } from ${quote(mcpContext)};
@@ -440,7 +477,10 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
   CONFIRMATION_CONSUMED: "This request was already used.",
   FORBIDDEN: "Not done. You don't have permission to approve this.",
+  NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
+  CONFLICT: "Not done. The app refused it.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
+  UNKNOWN: "Nobody knows whether all of this was done. Check the record before you ask for it again.",
 };
 
 function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
@@ -478,6 +518,7 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     try {
       const { status } = await talvyRuntime.confirmAction(caller, id);
       if (status === "guard_rejected") outcome = "GUARD";
+      if (status === "outcome_unknown") outcome = "UNKNOWN";
     } catch (error) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
@@ -640,9 +681,105 @@ ${entities.map((entity) => `  registerTalvyView(${quote(entity)}, renderStarterC
 `;
 }
 
+const STARTER_ENTITY = "tasks";
+
+const STARTER_ENTITIES_FILE = `import { createSourceEntity, type TalvyContext } from "@talvy/core";
+import { z } from "zod";
+
+interface Task {
+  id: string;
+  title: string;
+  status: "open" | "done";
+}
+
+// TODO: Call your own API or service here, and return only the rows of this tenant.
+async function fetchTasks(tenantId: string): Promise<Task[]> {
+  return [
+    { id: "1", title: \`Replace these sample rows of \${tenantId}\`, status: "open" },
+    { id: "2", title: "Return who is signed in from context.ts", status: "open" },
+    { id: "3", title: "Run talvy init", status: "done" },
+  ];
+}
+
+export const ${STARTER_ENTITY}Entity = createSourceEntity({
+  name: "${STARTER_ENTITY}",
+  schema: z.object({
+    id: z.string(),
+    title: z.string(),
+    status: z.enum(["open", "done"]),
+  }),
+  // Agents only see these fields. Leave out what they should never read.
+  expose: ["id", "title", "status"],
+  filters: {
+    title: ["eq", "contains"],
+    status: ["eq"],
+  },
+  // Whose rows a caller can read. It can ask another service, and undefined denies the read.
+  scope: (ctx: TalvyContext) => ({ tenantId: ctx.tenantId }),
+  source: {
+    // Returns every row in scope, and Talvy filters, sorts and pages them. For a long list, pass "query" and "byIds"
+    // instead, which leave that to your service.
+    list: ({ scope }) => fetchTasks(scope.tenantId),
+  },
+});
+`;
+
+interface AppFilesInput extends PlanSourceFilesInput {
+  readonly runtimePath: string;
+  readonly importPath: (from: string, to: string) => string;
+  readonly entities: readonly string[];
+  /** The entity of the starter card. */
+  readonly mainEntity: string;
+}
+
+/** The files around the runtime, which depend on the framework and not on where the rows come from. */
+function planAppFiles(input: AppFilesInput): readonly GeneratedFile[] {
+  const { framework, sourceFolder, runtimePath, importPath, entities, mainEntity } = input;
+  const cardFile = {
+    relativePath: `${sourceFolder}components/talvy/StarterCard.tsx`,
+    content: renderReactCard(mainEntity),
+  };
+
+  switch (framework) {
+    case "nextjs": {
+      const contextPath = `${sourceFolder}talvy/context.ts`;
+      const mcpContextPath = `${sourceFolder}talvy/mcp-context.ts`;
+      const apiPath = `${sourceFolder}app/api/talvy/[...talvy]/route.ts`;
+      const wellKnownPath = `${sourceFolder}app/.well-known/talvy.json/route.ts`;
+      const mcpPath = `${sourceFolder}app/api/mcp/route.ts`;
+      const approvalPath = `${sourceFolder}app/approvals/[id]/page.tsx`;
+      const importsOf = (path: string): RouteImports => ({
+        context: importPath(path, contextPath),
+        mcpContext: importPath(path, mcpContextPath),
+        runtime: importPath(path, runtimePath),
+      });
+      return [
+        { relativePath: contextPath, content: CONTEXT_FILE },
+        { relativePath: mcpContextPath, content: renderMcpContext(importsOf(mcpContextPath)) },
+        { relativePath: apiPath, content: renderApiRoute(importsOf(apiPath)) },
+        { relativePath: wellKnownPath, content: renderWellKnownRoute(importsOf(wellKnownPath), input.appName) },
+        { relativePath: mcpPath, content: renderMcpRoute(importsOf(mcpPath), input.appName) },
+        { relativePath: approvalPath, content: renderApprovalPage(importsOf(approvalPath)) },
+        cardFile,
+      ];
+    }
+    case "react":
+      return [cardFile];
+    case "astro":
+    case "angular":
+    case "vue":
+    case "vanilla":
+      return [{ relativePath: `${sourceFolder}talvy/register-views.ts`, content: renderElementViews(entities) }];
+    default: {
+      const _exhaustive: never = framework;
+      return _exhaustive;
+    }
+  }
+}
+
 /** Plans every file that `talvy init` writes, with the ones that others import first. No entities means no files. */
 export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile[] {
-  const { framework, sourceFolder, classifications, tables } = input;
+  const { sourceFolder, classifications, tables } = input;
   const entities = tables.flatMap((table) => {
     const review = classifications.find((item) => item.table === table.exportName);
     return review === undefined || review.notQueryable !== null
@@ -661,8 +798,19 @@ export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile
 
   const entitiesPath = `${sourceFolder}talvy/entities.ts`;
   const runtimePath = `${sourceFolder}talvy/runtime.ts`;
-  const files: GeneratedFile[] = [
-    ...(adapter.sessionTables.length === 0
+  const isInMemory = input.sessionStore === "memory";
+  const store: StoreCode = isInMemory
+    ? MEMORY_STORE
+    : {
+        imports: [
+          { module: adapter.module, names: [adapter.createStore] },
+          importDatabase(input.database, importPath(runtimePath, input.database.file), adapter.client),
+        ],
+        setup: "",
+        option: `store: ${adapter.createStore}(${adapter.client})`,
+      };
+  return [
+    ...(isInMemory || adapter.sessionTables.length === 0
       ? []
       : [
           {
@@ -671,53 +819,41 @@ export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile
           },
         ]),
     { relativePath: entitiesPath, content: renderEntitiesFile(entitiesPath, context) },
-    { relativePath: runtimePath, content: renderRuntimeFile(runtimePath, context, entitiesPath) },
+    {
+      relativePath: runtimePath,
+      content: renderRuntimeFile(
+        entities.map(({ table }) => `${toVariableName(table)}Entity`),
+        importPath(runtimePath, entitiesPath),
+        store,
+      ),
+    },
+    ...planAppFiles({
+      ...input,
+      runtimePath,
+      importPath,
+      entities: entities.map(({ table }) => toEntityName(table)),
+      mainEntity: toEntityName(main.table),
+    }),
   ];
+}
 
-  const names = entities.map(({ table }) => toEntityName(table));
-  const cardFile = {
-    relativePath: `${sourceFolder}components/talvy/StarterCard.tsx`,
-    content: renderReactCard(toEntityName(main.table)),
-  };
-
-  switch (framework) {
-    case "nextjs": {
-      const contextPath = `${sourceFolder}talvy/context.ts`;
-      const mcpContextPath = `${sourceFolder}talvy/mcp-context.ts`;
-      const apiPath = `${sourceFolder}app/api/talvy/[...talvy]/route.ts`;
-      const mcpPath = `${sourceFolder}app/api/mcp/route.ts`;
-      const approvalPath = `${sourceFolder}app/approvals/[id]/page.tsx`;
-      const importsOf = (path: string): RouteImports => ({
-        context: importPath(path, contextPath),
-        mcpContext: importPath(path, mcpContextPath),
-        runtime: importPath(path, runtimePath),
-      });
-      files.push(
-        { relativePath: contextPath, content: CONTEXT_FILE },
-        { relativePath: mcpContextPath, content: renderMcpContext(importsOf(mcpContextPath)) },
-        { relativePath: apiPath, content: renderApiRoute(importsOf(apiPath)) },
-        { relativePath: mcpPath, content: renderMcpRoute(importsOf(mcpPath), input.appName) },
-        { relativePath: approvalPath, content: renderApprovalPage(importsOf(approvalPath)) },
-        cardFile,
-      );
-      break;
-    }
-    case "react":
-      files.push(cardFile);
-      break;
-    case "astro":
-    case "angular":
-    case "vue":
-    case "vanilla":
-      files.push({
-        relativePath: `${sourceFolder}talvy/register-views.ts`,
-        content: renderElementViews(names),
-      });
-      break;
-    default: {
-      const _exhaustive: never = framework;
-      return _exhaustive;
-    }
-  }
-  return files;
+/** Plans the files of an app whose rows come from an API or a service, with one entity of sample rows to replace. */
+export function planSourceFiles(input: PlanSourceFilesInput): readonly GeneratedFile[] {
+  const importPath = createImportPath(input.importExtensions);
+  const entitiesPath = `${input.sourceFolder}talvy/entities.ts`;
+  const runtimePath = `${input.sourceFolder}talvy/runtime.ts`;
+  return [
+    { relativePath: entitiesPath, content: STARTER_ENTITIES_FILE },
+    {
+      relativePath: runtimePath,
+      content: renderRuntimeFile([`${STARTER_ENTITY}Entity`], importPath(runtimePath, entitiesPath), MEMORY_STORE),
+    },
+    ...planAppFiles({
+      ...input,
+      runtimePath,
+      importPath,
+      entities: [STARTER_ENTITY],
+      mainEntity: STARTER_ENTITY,
+    }),
+  ];
 }

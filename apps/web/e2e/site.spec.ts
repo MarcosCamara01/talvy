@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
+import heldout from "../src/heldout/heldout.json" with { type: "json" };
 import race from "../src/race/race.json" with { type: "json" };
 
 const count = (n: number): string => n.toLocaleString("en-US");
@@ -37,6 +38,19 @@ test("the race ends on the measured totals", async ({ page }) => {
   await expect(browser).toContainText(`${task.browser.length} calls`, { timeout: 10_000 });
   await expect(browser).toContainText(`${total(task.browser)} characters read`);
   await expect(page.locator('[data-runner="talvy"]')).toContainText(`${total(task.talvy)} characters read`);
+});
+
+test("the held-out benchmark shows where Talvy lost", async ({ page }) => {
+  await page.goto("/");
+  const section = page.locator("#held-out");
+  const rowsOf = (label: string) => section.getByRole("row", { name: new RegExp(`^${label}`) });
+  await expect(rowsOf("Cost of all runs")).toHaveCount(heldout.length);
+  for (const [i, { runners }] of heldout.entries()) {
+    await expect(rowsOf("Cost of all runs").nth(i).getByRole("cell")).toHaveText(runners.map((r) => `$${r.costUsd.toFixed(4)}`));
+    await expect(rowsOf("Tasks passed").nth(i).getByRole("cell")).toHaveText(runners.map((r) => `${r.passed} of ${r.runs}`));
+    await expect(rowsOf("Failed tool calls").nth(i).getByRole("cell")).toHaveText(runners.map((r) => String(r.failedCalls)));
+  }
+  await expect(section).toContainText("It still took 21.7% longer and cost 19.4% more.");
 });
 
 test("the line still follows the ball down the page once the race is over", async ({ page }) => {

@@ -38,6 +38,8 @@ export interface LedgerMutationEntry {
   readonly ids: readonly EntityId[];
   readonly total: number | null;
   readonly actor: ExecutionActor;
+  /** Present when nobody knows whether the service did all of it. Without it, the action ran. */
+  readonly outcome?: "unknown";
 }
 
 export interface LedgerSnapshot {
@@ -84,6 +86,7 @@ export const ledgerMutationEntrySchema: z.ZodType<LedgerMutationEntry> = z.stric
   ids: z.array(entityIdSchema),
   total: z.number().nullable(),
   actor: executionActorSchema,
+  outcome: z.literal("unknown").exactOptional(),
 } satisfies SchemaShape<LedgerMutationEntry>);
 
 export const ledgerSnapshotSchema: z.ZodType<LedgerSnapshot> = z.strictObject({

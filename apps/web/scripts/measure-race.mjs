@@ -113,7 +113,7 @@ const tasks = [
       await agent.select("Category", "audio");
     },
     async talvy(call) {
-      const found = await call("products_select", { category: "audio" });
+      const found = await call("talvy_query", { entity: "products", where: { category: "audio" } });
       assert.equal(found.count, 2, "Talvy found both audio products");
       return found;
     },
@@ -129,8 +129,8 @@ const tasks = [
       await agent.click("Add to cart");
     },
     async talvy(call) {
-      const found = await call("products_select", { category: "keyboards", limit: 1 });
-      const added = await call("products_apply_selection", { ref: found.ref, action: "addToCart", params: { quantity: 1 } });
+      const found = await call("talvy_query", { entity: "products", where: { category: "keyboards" }, limit: 1 });
+      const added = await call("talvy_act", { entity: "products", ref: found.ref, action: "addToCart", params: { quantity: 1 } });
       assert.equal(added.status, "executed", "Talvy added the keyboard");
       return added;
     },
@@ -148,10 +148,10 @@ const tasks = [
       await agent.click("Checkout");
     },
     async talvy(call) {
-      const found = await call("products_select", { category: "audio", limit: 1 });
-      await call("products_apply_selection", { ref: found.ref, action: "addToCart", params: { quantity: 1 } });
-      const cart = await call("cartItems_select", {});
-      const staged = await call("cartItems_apply_selection", { ref: cart.ref, action: "checkout" });
+      const found = await call("talvy_query", { entity: "products", where: { category: "audio" }, limit: 1 });
+      await call("talvy_act", { entity: "products", ref: found.ref, action: "addToCart", params: { quantity: 1 } });
+      const cart = await call("talvy_query", { entity: "cartItems" });
+      const staged = await call("talvy_act", { entity: "cartItems", ref: cart.ref, action: "checkout" });
       assert.equal(staged.status, "awaiting_human_confirmation", "Talvy stopped for a person");
       return staged;
     },
@@ -173,7 +173,7 @@ async function confirmTwice({ result, cookie }) {
   assert.equal(first.status, 200, "the first confirmation runs");
   assert.equal(replay.status, 409, "the replay is refused");
   return {
-    tool: "cartItems_apply_selection",
+    tool: "talvy_act",
     status: result.status,
     summary: result.confirmation.summary,
     confirmed: first.body.result.status,

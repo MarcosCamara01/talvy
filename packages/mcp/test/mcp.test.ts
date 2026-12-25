@@ -369,7 +369,7 @@ describe("@talvy/mcp", () => {
 
     const toolsResult = await client.listTools();
     const toolNames = toolsResult.tools.map((tool) => tool.name);
-    expect(toolNames).toEqual(["talvy_query", "talvy_act"]);
+    expect(toolNames).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
 
     const resourcesResult = await client.listResources();
     expect(resourcesResult.resources).toEqual([
@@ -596,7 +596,7 @@ describe("@talvy/mcp", () => {
         ),
       })
       .parse(listJson.result);
-    expect(listResult.tools.map((t) => t.name)).toEqual(["talvy_query", "talvy_act"]);
+    expect(listResult.tools.map((t) => t.name)).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
 
     const [acmeCallRes, globexCallRes] = await Promise.all([
       handler(
@@ -773,13 +773,17 @@ describe("@talvy/mcp", () => {
 
     const staged = await commit({ ids: [1], action: "discontinue" });
     const { confirmation } = awaitingConfirmationSchema.parse(staged.text);
-    const link = { approvalUrl: `https://shop.test/approvals/${confirmation.confirmationId}` };
+    const link = {
+      approvalUrl: `https://shop.test/approvals/${confirmation.confirmationId}`,
+      next: expect.stringContaining("talvy_check"),
+    };
     expect(staged.text).toMatchObject(link);
     expect(staged.structuredContent).toMatchObject(link);
 
     const executed = await commit({ ids: [1], action: "restock", params: { stock: 3 } });
     expect(executed.text).toMatchObject({ status: "executed" });
     expect(executed.text).not.toHaveProperty("approvalUrl");
+    expect(executed.text).not.toHaveProperty("next");
   });
 
   it("hides unexpected errors from the agent and prints them on the server", async () => {
@@ -881,9 +885,11 @@ describe("@talvy/mcp", () => {
         ),
       })
       .parse(jsonRpcSuccessSchema.parse(await listRes.json()).result);
-    expect(listResult.tools.map((t) => t.name)).toEqual(["products_select", "products_act"]);
-    for (const tool of listResult.tools) {
-      expect(tool._meta?.ui.resourceUri).toBe("ui://talvy/entity/products");
-    }
+    expect(listResult.tools.map((t) => t.name)).toEqual(["products_select", "products_act", "talvy_check"]);
+    expect(listResult.tools.map((tool) => tool._meta?.ui.resourceUri)).toEqual([
+      "ui://talvy/entity/products",
+      "ui://talvy/entity/products",
+      undefined,
+    ]);
   });
 });

@@ -10,7 +10,7 @@ import {
 
 export type ScannedScope =
   | { readonly kind: "missing" }
-  /** `defineEntity` has no scope option. Its own adapter has to filter the rows. */
+  /** Code outside the entity has to filter the rows: the adapter of `defineEntity` or the source of `createSourceEntity`. */
   | { readonly kind: "adapter" }
   | { readonly kind: "unreadable" }
   /** Lets no row through, with `sql\`1 = 0\`` or by returning nothing, which Talvy answers with FORBIDDEN. */
@@ -67,6 +67,10 @@ function findContextArguments(call: ts.CallExpression, contextNames: ReadonlySet
 
 function isDrizzleModule(module: string | null | undefined): boolean {
   return module?.startsWith("drizzle-orm") === true;
+}
+
+function awaitsAnswer(node: ts.Node): boolean {
+  return ts.isAwaitExpression(node) || ts.forEachChild(node, awaitsAnswer) === true;
 }
 
 /** Reads what a scope filters by, without running it. */
@@ -143,9 +147,11 @@ class ScopeReader {
     visited: ReadonlySet<ts.Node>,
   ): readonly ConditionKind[] {
     const contextNames = nameContext(fn, contextPositions);
-    return listReturnedValues(fn).flatMap((value) =>
-      value === null ? ["nothing"] : this.#readCondition(value, contextNames, visited),
+    const kinds = listReturnedValues(fn).flatMap((value) =>
+      value === null ? ["nothing" as const] : this.#readCondition(value, contextNames, visited),
     );
+    // A scope that awaits asks a service such as OpenFGA which rows to allow, and only that service knows its rules.
+    return awaitsAnswer(fn) ? kinds.map((kind) => (kind === "filter" ? "unknown" : kind)) : kinds;
   }
 
   #readCondition(
@@ -172,6 +178,9 @@ class ScopeReader {
 
     if (isUndefined(condition) || condition.kind === ts.SyntaxKind.NullKeyword) {
       return ["nothing"];
+    }
+    if (ts.isAwaitExpression(condition)) {
+      return read(condition.expression);
     }
     if (ts.isConditionalExpression(condition)) {
       return [...read(condition.whenTrue), ...read(condition.whenFalse)];

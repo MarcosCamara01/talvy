@@ -6,7 +6,7 @@ The browser side of [Talvy](https://www.npmjs.com/package/@talvy/core). It queri
 npm install @talvy/client
 ```
 
-It calls the routes from `@talvy/next`, by default at `/api/talvy`. For any other server, write the handler with the request schemas from `@talvy/client/protocol`.
+It calls the routes from `@talvy/next`, by default at `/api/talvy`. On any other server, `createTalvyFetchHandler` from `@talvy/core/http` serves the same routes.
 
 ```ts
 // src/archive-cheapest.ts
@@ -52,7 +52,7 @@ console.log(supported, registeredTools);
 ```
 
 - The card shows a table, and a Confirm button when an action waits for approval. `registerTalvyView(entity, render)` replaces the table with your own markup. In React, use `@talvy/react`.
-- WebMCP reads `/.well-known/talvy.json`, which `@talvy/next` can serve. Browsers without WebMCP get `supported: false` and nothing else happens.
+- WebMCP reads `/.well-known/talvy.json`, which `@talvy/next` and `@talvy/core/http` can serve. Browsers without WebMCP get `supported: false` and nothing else happens.
 - In a React effect, pass the `signal` of an `AbortController` and abort it in the cleanup.
 
 ## Exports

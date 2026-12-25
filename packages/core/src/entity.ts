@@ -1,8 +1,10 @@
 import { z } from "zod";
-import { describeIssues, strictArguments } from "./arguments.js";
+import { describeIssues } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
+import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
+import type { ScopeRequest } from "./scope.js";
 import {
   ROW_ACTIONS_KEY,
   type ActionRisk,
@@ -13,7 +15,6 @@ import {
   type TalvyContext,
 } from "./types.js";
 
-const IDENTIFIER_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*$/;
 const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate"]);
 const QUERY_OPTION_KEYS = new Set([
   "where",
@@ -125,8 +126,10 @@ export interface ParsedFilterQuery {
   readonly aggregateName: string;
 }
 
-export interface EntitySelectInput<TTx = unknown> {
-  readonly ctx: TalvyContext;
+export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly filters: Readonly<Record<string, unknown>>;
   readonly conditions?: readonly ParsedFilterCondition[];
   /** Optional subset of exposed field paths (base, computed, or one-relation dot-paths) to project in SQL. */
@@ -154,14 +157,18 @@ export interface EntitySelectResult<TRow> {
   readonly hasMore?: boolean;
 }
 
-export interface EntityLoadByIdsInput<TTx = unknown> {
-  readonly ctx: TalvyContext;
+export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly ids: readonly EntityId[];
   readonly tx?: TTx;
 }
 
-export interface EntityExpandInput {
-  readonly ctx: TalvyContext;
+export interface EntityExpandInput<TCtx extends TalvyContext = TalvyContext> {
+  readonly ctx: TCtx;
+  /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
+  readonly request?: ScopeRequest<TCtx>;
   readonly parentIds: readonly EntityId[];
   readonly relations: readonly string[];
   readonly limitPerParent?: number;
@@ -178,14 +185,14 @@ export interface EntityTransactionOptions {
   readonly isolation?: "serializable";
 }
 
-export interface EntityAdapter<TRow, TTx = unknown> {
-  select(input: EntitySelectInput<TTx>): Promise<EntitySelectResult<TRow>>;
-  loadByIds(input: EntityLoadByIdsInput<TTx>): Promise<readonly TRow[]>;
+export interface EntityAdapter<TRow, TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+  select(input: EntitySelectInput<TTx, TCtx>): Promise<EntitySelectResult<TRow>>;
+  loadByIds(input: EntityLoadByIdsInput<TTx, TCtx>): Promise<readonly TRow[]>;
   transaction<TResult>(
     fn: (tx: TTx) => Promise<TResult>,
     options?: EntityTransactionOptions,
   ): Promise<TResult>;
-  expand?(input: EntityExpandInput): Promise<EntityExpandResult>;
+  expand?(input: EntityExpandInput<TCtx>): Promise<EntityExpandResult>;
 }
 
 export type GuardResult =
@@ -217,15 +224,16 @@ export interface ActionExecuteInput<
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
   readonly params: z.infer<z.ZodObject<TParams>>;
+  /**
+   * Names this run for a service that must not repeat it, for example in an `Idempotency-Key` header. It is the receipt
+   * id of the result and of the ledger entry. One confirmation always gives the same key, and any other call a new one.
+   */
+  readonly idempotencyKey: string;
   readonly tx: TTx;
 }
 
-export interface ActionDefinition<
-  TRow,
-  TParams extends z.ZodRawShape = z.ZodRawShape,
-  TCtx extends TalvyContext = TalvyContext,
-  TTx = unknown,
-> {
+/** What an action declares, whoever executes it. */
+export interface ActionRules<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext> {
   readonly risk: ActionRisk;
   readonly description?: string;
   readonly discoverable?: boolean;
@@ -246,10 +254,47 @@ export interface ActionDefinition<
     input: ActionCallbackInput<TRow, TParams, TCtx>,
   ) => GuardResult | Promise<GuardResult>;
   readonly summarize?: (input: ActionCallbackInput<TRow, TParams, TCtx>) => string;
-  readonly execute: (
-    input: ActionExecuteInput<TRow, TParams, TCtx, TTx>,
-  ) => Promise<unknown>;
 }
+
+/** Runs in a transaction of the adapter, which undoes everything when `execute` throws. */
+export interface TransactionActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext, TTx>
+  extends ActionRules<TRow, TParams, TCtx> {
+  readonly execution?: "transaction";
+  readonly execute: (input: ActionExecuteInput<TRow, TParams, TCtx, TTx>) => Promise<unknown>;
+}
+
+/**
+ * Runs in another service, such as an API that commits on its own. Talvy opens no transaction, so no database
+ * connection waits for that service.
+ *
+ * `authorize` and `guard` run right before `execute`, but nothing holds the rows still. The service has to refuse by
+ * itself what must never happen.
+ */
+export interface ExternalActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext>
+  extends ActionRules<TRow, TParams, TCtx> {
+  readonly execution: "external";
+  /**
+   * Throw a `TalvyError` when you know that nothing happened, for example because the service answered with a 4xx.
+   * After any other error, such as a timeout, nobody knows. The result is then `outcome_unknown`, and the ledger says so.
+   * With several rows, a `TalvyError` gives that result too, unless you set `allOrNothing`.
+   *
+   * Talvy sets no time limit. Give the call one, shorter than that of your host.
+   */
+  readonly execute: (input: Omit<ActionExecuteInput<TRow, TParams, TCtx, never>, "tx">) => Promise<unknown>;
+  /**
+   * Set it when the service changes every row of a call or none, for example because it takes all `ids` in one request.
+   * A `TalvyError` then means that nothing happened to any of them. With a request per row, the service may have
+   * changed some before it refused one.
+   */
+  readonly allOrNothing?: boolean;
+}
+
+export type ActionDefinition<
+  TRow,
+  TParams extends z.ZodRawShape = z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+> = TransactionActionDefinition<TRow, TParams, TCtx, TTx> | ExternalActionDefinition<TRow, TParams, TCtx>;
 
 export function defineAction<
   TParams extends z.ZodRawShape,
@@ -257,9 +302,7 @@ export function defineAction<
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
 >(
-  def: Omit<ActionDefinition<TRow, TParams, TCtx, TTx>, "params"> & {
-    readonly params: TParams;
-  },
+  def: ActionDefinition<TRow, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
   const strictSchema = z.strictObject(def.params);
   const parseTyped = (
@@ -277,7 +320,7 @@ export function defineAction<
   const guardFn = def.guard;
   const summarizeFn = def.summarize;
 
-  return {
+  const rules: ActionRules<TRow, z.ZodRawShape, TCtx> = {
     risk: def.risk,
     ...(def.description !== undefined ? { description: def.description } : {}),
     ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
@@ -309,15 +352,20 @@ export function defineAction<
             }),
         }
       : {}),
-    execute: (input) =>
-      def.execute({
-        ctx: input.ctx,
-        rows: input.rows,
-        ids: input.ids,
-        params: parseTyped(input.params),
-        tx: input.tx,
-      }),
   };
+
+  return def.execution === "external"
+    ? {
+        ...rules,
+        execution: "external",
+        ...(def.allOrNothing !== undefined ? { allOrNothing: def.allOrNothing } : {}),
+        execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+      }
+    : {
+        ...rules,
+        ...(def.execution !== undefined ? { execution: def.execution } : {}),
+        execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+      };
 }
 
 export interface CompiledActionCallbackInput<TRow, TCtx extends TalvyContext> {
@@ -331,14 +379,11 @@ export interface CompiledActionExecuteInput<TRow, TCtx extends TalvyContext, TTx
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
   readonly params: Readonly<Record<string, unknown>>;
+  readonly idempotencyKey: string;
   readonly tx: TTx;
 }
 
-export interface CompiledAction<
-  TRow = Record<string, unknown>,
-  TCtx extends TalvyContext = TalvyContext,
-  TTx = unknown,
-> {
+export interface CompiledActionRules<TRow, TCtx extends TalvyContext> {
   readonly name: string;
   readonly risk: ActionRisk;
   readonly description?: string;
@@ -352,10 +397,25 @@ export interface CompiledAction<
     input: CompiledActionCallbackInput<TRow, TCtx>,
   ) => GuardResult | Promise<GuardResult>;
   readonly summarize?: (input: CompiledActionCallbackInput<TRow, TCtx>) => string;
-  readonly execute: (
-    input: CompiledActionExecuteInput<TRow, TCtx, TTx>,
-  ) => Promise<unknown>;
 }
+
+export interface CompiledTransactionAction<TRow, TCtx extends TalvyContext, TTx>
+  extends CompiledActionRules<TRow, TCtx> {
+  readonly execution: "transaction";
+  readonly execute: (input: CompiledActionExecuteInput<TRow, TCtx, TTx>) => Promise<unknown>;
+}
+
+export interface CompiledExternalAction<TRow, TCtx extends TalvyContext> extends CompiledActionRules<TRow, TCtx> {
+  readonly execution: "external";
+  readonly allOrNothing?: boolean;
+  readonly execute: (input: Omit<CompiledActionExecuteInput<TRow, TCtx, never>, "tx">) => Promise<unknown>;
+}
+
+export type CompiledAction<
+  TRow = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+> = CompiledTransactionAction<TRow, TCtx, TTx> | CompiledExternalAction<TRow, TCtx>;
 
 export interface RelationExposeConfig {
   readonly expose: readonly string[];
@@ -385,7 +445,7 @@ export interface EntityConfig<
   readonly key?: keyof TShape & string;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly relations?: Readonly<Record<string, RelationExposeConfig>>;
-  readonly adapter: EntityAdapter<TRow, TTx>;
+  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
   readonly actions?: Readonly<Record<string, ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
@@ -427,7 +487,7 @@ export interface CompiledEntity<
   readonly actionSchemas: Readonly<Record<string, z.ZodObject<z.ZodRawShape>>>;
   readonly actions: Readonly<Record<string, CompiledAction<TRow, TCtx, TTx>>>;
   readonly actionNames: readonly string[];
-  readonly adapter: EntityAdapter<TRow, TTx>;
+  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
   readonly optimization?: OptimizationConfig;
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
@@ -698,79 +758,6 @@ function toNonEmptyTuple(values: readonly string[], label: string): [string, ...
     throw new TalvyError("INVALID_ENTITY", `Expected at least one ${label}`);
   }
   return [first, ...rest];
-}
-
-function compileAction<TRow, TCtx extends TalvyContext, TTx>(
-  actionName: string,
-  action: ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>,
-): CompiledAction<TRow, TCtx, TTx> {
-  if (!IDENTIFIER_PATTERN.test(actionName)) {
-    throw new TalvyError(
-      "INVALID_ENTITY",
-      `Action name "${actionName}" must match ${IDENTIFIER_PATTERN.source}`,
-    );
-  }
-
-  const paramSchema = strictArguments(action.params ?? {});
-  const parseParams = (
-    rawParams: Readonly<Record<string, unknown>>,
-  ): Record<string, unknown> => {
-    const parsed = paramSchema.safeParse(rawParams);
-    if (!parsed.success) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `Invalid parameters for action "${actionName}"`,
-        { details: parsed.error.issues },
-      );
-    }
-    return parsed.data;
-  };
-
-  const guardFn = action.guard;
-  const summarizeFn = action.summarize;
-
-  return {
-    name: actionName,
-    risk: action.risk,
-    ...(action.description !== undefined ? { description: action.description } : {}),
-    discoverable: action.discoverable ?? true,
-    paramSchema,
-    ...(action.available !== undefined ? { available: action.available } : {}),
-    authorize: (input) =>
-      action.authorize({
-        ctx: input.ctx,
-        rows: input.rows,
-        params: parseParams(input.params),
-      }),
-    ...(guardFn !== undefined
-      ? {
-          guard: (input) =>
-            guardFn({
-              ctx: input.ctx,
-              rows: input.rows,
-              params: parseParams(input.params),
-            }),
-        }
-      : {}),
-    ...(summarizeFn !== undefined
-      ? {
-          summarize: (input) =>
-            summarizeFn({
-              ctx: input.ctx,
-              rows: input.rows,
-              params: parseParams(input.params),
-            }),
-        }
-      : {}),
-    execute: (input) =>
-      action.execute({
-        ctx: input.ctx,
-        rows: input.rows,
-        ids: input.ids,
-        params: parseParams(input.params),
-        tx: input.tx,
-      }),
-  };
 }
 
 /** The cause repeats the issues, because printing an error cuts its nested details to "path: [Array]". */

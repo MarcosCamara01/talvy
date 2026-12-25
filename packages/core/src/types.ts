@@ -84,6 +84,12 @@ export const aggregateSpecSchema = z.discriminatedUnion("kind", [
  */
 export const ROW_ACTIONS_KEY = "_actions";
 
+/**
+ * Stands where requests, results, confirmations and the ledger name an entity, when the action belongs to none.
+ * No entity can have this name.
+ */
+export const STANDALONE_ENTITY = "$app";
+
 /** Whether a row accepts an action, according to its `_actions` list. */
 export function isActionAvailable(row: object, action: string): boolean {
   const listed: unknown = ROW_ACTIONS_KEY in row ? row[ROW_ACTIONS_KEY] : undefined;
@@ -167,6 +173,16 @@ export type ActionExecutionResult =
       readonly card?: CardDescriptor;
     }
   | {
+      /** Another service was asked, and nobody knows whether it did all of it. The ledger holds the same receipt. */
+      readonly status: "outcome_unknown";
+      readonly done: false;
+      readonly receiptId: string;
+      readonly entity: string;
+      readonly action: string;
+      readonly ids: readonly EntityId[];
+      readonly reason: string;
+    }
+  | {
       readonly status: "awaiting_human_confirmation";
       readonly done: false;
       readonly confirmation: PendingConfirmationView;
@@ -206,6 +222,15 @@ export const actionExecutionResultSchema = z.discriminatedUnion("status", [
     total: z.number().nullable().exactOptional(),
     data: z.unknown().exactOptional(),
     card: cardDescriptorSchema.exactOptional(),
+  }),
+  z.strictObject({
+    status: z.literal("outcome_unknown"),
+    done: z.literal(false),
+    receiptId: z.string().min(1),
+    entity: z.string().min(1),
+    action: z.string().min(1),
+    ids: z.array(entityIdSchema),
+    reason: z.string().min(1),
   }),
   z.strictObject({
     status: z.literal("awaiting_human_confirmation"),

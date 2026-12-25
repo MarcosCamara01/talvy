@@ -61,13 +61,13 @@ describe("15-entity SaaS/ops scale benchmark", () => {
     await servers.reset();
   });
 
-  it("exposes 40 tools on hand-written baseline vs 3 bounded tools on Talvy compact mode", async () => {
+  it("exposes 40 tools on hand-written baseline vs 4 bounded tools on Talvy compact mode", async () => {
     const baseline = await servers.inspectTools("/baseline-mcp");
     const talvy = await servers.inspectTools("/talvy-mcp");
 
     expect(baseline.toolCount).toBe(40);
-    expect(talvy.toolCount).toBe(3);
-    expect(talvy.toolNames).toEqual(["talvy_query", "talvy_act", "talvy_describe"]);
+    expect(talvy.toolCount).toBe(4);
+    expect(talvy.toolNames).toEqual(["talvy_query", "talvy_act", "talvy_describe", "talvy_check"]);
     expect(talvy.totalChars).toBeLessThan(baseline.totalChars * 0.35);
   });
 

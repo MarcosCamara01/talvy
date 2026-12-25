@@ -78,7 +78,8 @@ async function typecheck(dir: string): Promise<void> {
         skipLibCheck: true,
         noEmit: true,
       },
-      include: ["**/*.ts", "**/*.tsx"],
+      // A wildcard skips folders that start with a dot.
+      include: ["**/*.ts", "**/*.tsx", "**/.well-known/**/*.ts"],
     }),
   });
   await run(process.execPath, [tscBin, "-p", dir]).catch((error: { stdout?: string }) => {
@@ -564,6 +565,63 @@ describe("the files of talvy init", () => {
   });
 });
 
+interface WellKnownRouteModule {
+  readonly GET: () => Promise<Response>;
+}
+
+describe("talvy init without a migration", () => {
+  /** The generated runtime leaves its store on globalThis. */
+  function dropSharedStore(): void {
+    closers.push(async () => void Reflect.deleteProperty(globalThis, "talvySessionStore"));
+  }
+
+  it("--memory reads the tables of an app and keeps sessions out of the database", async () => {
+    dropSharedStore();
+    const dir = await createApp(POSTGRES_APP);
+    const { files, nextSteps } = await runInitCommand({ dir, memory: true });
+    const { client }: PostgresModule = await import(join(dir, "db/index.ts"));
+    closers.push(() => client.close());
+    await client.exec(POSTGRES_ROWS);
+    const { talvyRuntime }: GeneratedRuntime = await import(join(dir, "talvy/runtime.ts"));
+
+    const { card } = await talvyRuntime.query(ana, "products", {}, { actor: "human" });
+    expect(card.ids).toEqual([1]);
+    expect((await talvyRuntime.ledger.getSnapshot(ana)).recentUiEvents).toHaveLength(1);
+
+    expect(files.map((file) => file.relativePath)).not.toContain("db/talvy-schema.ts");
+    expect(nextSteps.join("\n")).not.toContain("drizzle-kit");
+    expect(nextSteps.at(-1)).toContain('createDrizzlePgSessionStore(db) from "@talvy/drizzle/pg"');
+    await typecheck(dir);
+  }, 60_000);
+
+  it("--source serves sample rows of the caller, the same store everywhere and a manifest", async () => {
+    dropSharedStore();
+    const dir = await createApp({
+      "package.json": packageJson("next", "react"),
+      "app/page.tsx": "export default function Page() { return null; }",
+    });
+    const { stack, files } = await runInitCommand({ dir, source: true });
+    const { talvyRuntime }: GeneratedRuntime = await import(join(dir, "talvy/runtime.ts"));
+    const { GET }: WellKnownRouteModule = await import(join(dir, "app/.well-known/talvy.json/route.ts"));
+
+    const { card } = await talvyRuntime.query(ana, "tasks", { status: "open", title_contains: "sample" });
+    expect(card).toMatchObject({ totalCount: 1, rows: [{ title: `Replace these sample rows of ${ana.tenantId}` }] });
+    expect(await (await GET()).json()).toMatchObject({
+      name: "corner-shop",
+      endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
+      entities: [{ name: "tasks" }],
+    });
+
+    const { talvyRuntime: ofAnotherBundle }: GeneratedRuntime = await import(`${join(dir, "talvy/runtime.ts")}?page`);
+    expect(ofAnotherBundle).not.toBe(talvyRuntime);
+    expect(ofAnotherBundle.store).toBe(talvyRuntime.store);
+
+    expect(stack).toEqual({ framework: "nextjs", orm: null, schemaFiles: [] });
+    expect(files.map((file) => file.relativePath)).toContain("app/approvals/[id]/page.tsx");
+    await typecheck(dir);
+  }, 60_000);
+});
+
 describe("the approvals page that talvy init writes", () => {
   it("lets a person approve what an agent asked for, although each signs in their own way", async () => {
     const dir = await createApp({
@@ -589,7 +647,7 @@ describe("the approvals page that talvy init writes", () => {
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     const agentContext = await readFile(join(dir, "talvy/mcp-context.ts"), "utf8");
     await writeFiles(dir, {
-      "talvy/entities.ts": `import { defineAction } from "@talvy/core";\n${entities.replace(
+      "talvy/entities.ts": `import { defineAction, TalvyError } from "@talvy/core";\n${entities.replace(
         /\n\}\);\n$/,
         `
           actions: {
@@ -598,6 +656,20 @@ describe("the approvals page that talvy init writes", () => {
               params: {},
               authorize: ({ ctx }) => ctx.roles.includes("admin"),
               execute: async ({ tx }) => void (await tx.delete(products)),
+            }),
+            recall: defineAction({
+              execution: "external",
+              risk: "irreversible",
+              params: {},
+              authorize: () => true,
+              execute: async () => { throw new Error("The warehouse did not answer"); },
+            }),
+            refund: defineAction({
+              execution: "external",
+              risk: "irreversible",
+              params: {},
+              authorize: () => true,
+              execute: async () => { throw new TalvyError("CONFLICT", "Already refunded"); },
             }),
           },
         });`,
@@ -625,24 +697,34 @@ describe("the approvals page that talvy init writes", () => {
     await ensureTalvySessionStoreSchema(client);
 
     const { POST }: McpRouteModule = await import(join(dir, "app/api/mcp/route.ts"));
-    const answer = await POST(
-      new Request("http://localhost:3000/api/mcp", {
-        method: "POST",
-        headers: {
-          authorization: "Bearer token-of-ana",
-          accept: "application/json, text/event-stream",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "talvy_act", arguments: { entity: "products", action: "remove", ids: [1] } },
+    const callTool = async (name: string, args: Readonly<Record<string, unknown>>): Promise<string> => {
+      const answer = await POST(
+        new Request("http://localhost:3000/api/mcp", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer token-of-ana",
+            accept: "application/json, text/event-stream",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name, arguments: args },
+          }),
         }),
-      }),
-    );
-    const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(await answer.text())?.[1];
-    expect(link).toBeDefined();
+      );
+      return answer.text();
+    };
+    const ask = async (action: string): Promise<string> => {
+      const answer = await callTool("talvy_act", { entity: "products", action, ids: [1] });
+      const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(answer)?.[1];
+      if (link === undefined) {
+        throw new Error(`The agent got no link to approve "${action}"`);
+      }
+      return link;
+    };
+    const link = await ask("remove");
 
     let cookie = "";
     vi.doMock("next/headers", () => ({ headers: async () => new Headers({ cookie }) }));
@@ -659,20 +741,46 @@ describe("the approvals page that talvy init writes", () => {
       vi.doUnmock("next/navigation");
     });
     const { default: ApprovalPage }: ApprovalPageModule = await import(join(dir, "app/approvals/[id]/page.tsx"));
-    const open = (as: string) => {
+    const open = (as: string, id = link, result?: string) => {
       cookie = as;
       const { type: Approval, props } = ApprovalPage({
-        params: Promise.resolve({ id: link ?? "" }),
-        searchParams: Promise.resolve({}),
+        params: Promise.resolve({ id }),
+        searchParams: Promise.resolve(result === undefined ? {} : { result }),
       }).props.children;
       return Approval(props);
     };
 
     await expect(open("")).rejects.toThrow("404");
     await expect(open("session=bo")).rejects.toThrow("404");
+
+    const recall = await ask("recall");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect((await open("session=ana", recall)).props.action()).rejects.toThrow(`/approvals/${recall}?result=UNKNOWN`);
+    logged.mockRestore();
+    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether all of this was done");
+
+    const refund = await ask("refund");
+    await expect((await open("session=ana", refund)).props.action()).rejects.toThrow(`/approvals/${refund}?result=CONFLICT`);
+    expect(JSON.stringify((await open("session=ana", refund, "CONFLICT")).props)).toContain("Not done. The app refused it.");
+
+    const orphan = await ask("recall");
+    await client.execute("update products set org_id = 'globex'");
+    await expect((await open("session=ana", orphan)).props.action()).rejects.toThrow(`/approvals/${orphan}?result=NOT_FOUND`);
+    expect(JSON.stringify((await open("session=ana", orphan, "NOT_FOUND")).props)).toContain("Not done. The record is gone");
+    await client.execute("update products set org_id = 'acme'");
+
     const form = await open("session=ana");
     await expect(form.props.action()).rejects.toThrow(`/approvals/${link}?result=done`);
     expect(await client.execute("select * from products")).toMatchObject({ rows: [] });
+
+    // The agent that asked can tell the person what came of it. The service refused the refund after the approval.
+    const reports = await Promise.all([link, recall, refund, orphan].map((id) => callTool("talvy_check", { confirmationId: id })));
+    expect(reports.map((report) => /\\"status\\":\\"(\w+)/.exec(report)?.[1])).toEqual([
+      "executed",
+      "outcome_unknown",
+      "no_receipt",
+      "waiting",
+    ]);
     await typecheck(dir);
   }, 60_000);
 });
@@ -854,6 +962,7 @@ describe("the layout that talvy init writes for", () => {
       `${base}talvy/context.ts`,
       `${base}talvy/mcp-context.ts`,
       `${base}app/api/talvy/[...talvy]/route.ts`,
+      `${base}app/.well-known/talvy.json/route.ts`,
       `${base}app/api/mcp/route.ts`,
       `${base}app/approvals/[id]/page.tsx`,
       `${base}components/talvy/StarterCard.tsx`,
@@ -939,12 +1048,34 @@ describe("what talvy init tells people", () => {
     expect(output).toMatch(/productCategories.*key/);
   });
 
+  it("--source needs no tables, and says what to replace", async () => {
+    const { code, output } = await init({ "package.json": packageJson("hono") }, "--source");
+
+    expect(code).toBe(0);
+    expect(output).not.toContain("Security review");
+    expect(output).toContain("  - talvy/entities.ts\n  - talvy/runtime.ts\n  - talvy/register-views.ts");
+    expect(output).toContain('createTalvyFetchHandler from "@talvy/core/http"');
+    expect(output).toContain("Replace the sample rows in talvy/entities.ts");
+  });
+
+  it("points an app without tables to --source instead of writing files that nobody asked for", async () => {
+    const { code, errors, output } = await init({ "package.json": packageJson("next") }, "--memory");
+
+    expect(code).toBe(1);
+    expect(errors).toContain("add --source");
+    expect(output).toBe("");
+  });
+
   it("asks for the database when it can't find one", async () => {
     const { "db/index.ts": _db, ...rest } = POSTGRES_APP;
     const { output } = await init(rest);
 
     expect(output).toContain("talvy/entities.ts and talvy/runtime.ts");
     expect(output).toMatch(/import.*database/i);
+
+    // The runtime doesn't import the database when it keeps sessions in memory.
+    const inMemory = await init(rest, "--memory");
+    expect(inMemory.output).toContain("Correct the import of the database in talvy/entities.ts. No file");
   });
 
   it.each([

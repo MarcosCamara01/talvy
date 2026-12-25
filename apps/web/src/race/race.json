@@ -1,8 +1,8 @@
 {
-  "measuredOn": "2026-12-23",
+  "measuredOn": "2026-12-25",
   "definitions": {
     "browser": 1989,
-    "talvy": 9623
+    "talvy": 2729
   },
   "tasks": [
     {
@@ -17,19 +17,19 @@
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 6954
+          "chars": 6948
         },
         {
           "tool": "browser_select",
           "target": "audio",
-          "chars": 3612
+          "chars": 3606
         }
       ],
       "talvy": [
         {
-          "tool": "products_select",
+          "tool": "talvy_query",
           "target": "",
-          "chars": 1267
+          "chars": 360
         }
       ]
     },
@@ -45,29 +45,29 @@
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 6954
+          "chars": 6948
         },
         {
           "tool": "browser_select",
           "target": "keyboards",
-          "chars": 3651
+          "chars": 3645
         },
         {
           "tool": "browser_click",
           "target": "Add to cart",
-          "chars": 3651
+          "chars": 3645
         }
       ],
       "talvy": [
         {
-          "tool": "products_select",
+          "tool": "talvy_query",
           "target": "",
-          "chars": 912
+          "chars": 310
         },
         {
-          "tool": "products_apply_selection",
+          "tool": "talvy_act",
           "target": "",
-          "chars": 281
+          "chars": 264
         }
       ]
     },
@@ -83,55 +83,55 @@
         {
           "tool": "browser_click",
           "target": "Browse catalog",
-          "chars": 6954
+          "chars": 6948
         },
         {
           "tool": "browser_select",
           "target": "audio",
-          "chars": 3612
+          "chars": 3606
         },
         {
           "tool": "browser_click",
           "target": "Add to cart",
-          "chars": 3612
+          "chars": 3606
         },
         {
           "tool": "browser_click",
           "target": "What is in my cart?",
-          "chars": 4374
+          "chars": 4368
         },
         {
           "tool": "browser_click",
           "target": "Checkout",
-          "chars": 5817
+          "chars": 5811
         }
       ],
       "talvy": [
         {
-          "tool": "products_select",
+          "tool": "talvy_query",
           "target": "",
-          "chars": 882
+          "chars": 297
         },
         {
-          "tool": "products_apply_selection",
+          "tool": "talvy_act",
           "target": "",
-          "chars": 281
+          "chars": 264
         },
         {
-          "tool": "cartItems_select",
+          "tool": "talvy_query",
           "target": "",
-          "chars": 836
+          "chars": 199
         },
         {
-          "tool": "cartItems_apply_selection",
+          "tool": "talvy_act",
           "target": "",
-          "chars": 1539
+          "chars": 403
         }
       ]
     }
   ],
   "gate": {
-    "tool": "cartItems_apply_selection",
+    "tool": "talvy_act",
     "status": "awaiting_human_confirmation",
     "summary": "Place order for 1 item(s) totaling $149.00",
     "confirmed": "executed",

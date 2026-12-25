@@ -1,6 +1,6 @@
 {
   "name": "@talvy/core",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Define database entities with an explicit expose list and run them as typed, permission-checked tools for AI agents.",
   "keywords": [
     "talvy",
@@ -14,6 +14,7 @@
   ],
   "license": "MIT",
   "type": "module",
+  "sideEffects": false,
   "engines": {
     "node": ">=22.12.0"
   },
@@ -25,6 +26,10 @@
     "./client": {
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "default": "./dist/http.js"
     }
   },
   "files": [

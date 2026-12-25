@@ -13,12 +13,14 @@ import {
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
   talvyDiscoveryManifestSchema,
+  type TalvyActionResponse,
   type TalvyDiscoveryAction,
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
 } from "./protocol.js";
 import {
   createTalvyClient,
+  type TalvyActionInput,
   type TalvyClient,
   type TalvyRequestOptions,
 } from "./rpc.js";
@@ -339,6 +341,20 @@ function buildActionInputSchema(action: TalvyDiscoveryAction): Record<string, un
   };
 }
 
+function describeActionTool(
+  { description, risk }: TalvyDiscoveryAction,
+  fallback: string,
+): Pick<WebMcpToolDefinition, "description" | "annotations"> {
+  const isIrreversible = risk === "irreversible";
+  const riskNote = isIrreversible
+    ? " Irreversible action: stages a server confirmation for human approval."
+    : "";
+  return {
+    description: `${description ?? fallback}.${riskNote}`,
+    annotations: { readOnlyHint: false, destructiveHint: isIrreversible },
+  };
+}
+
 /** Browsers report a tool that throws as failed and drop the reason, so an agent could not correct its call. */
 function answerErrors(tool: WebMcpToolDefinition): WebMcpToolDefinition {
   return {
@@ -362,6 +378,14 @@ function buildToolsForManifest(
   onConfirmationRequired: ((confirmation: PendingConfirmationView) => void) | undefined,
 ): readonly WebMcpToolDefinition[] {
   const tools: WebMcpToolDefinition[] = [];
+
+  const act = async (input: TalvyActionInput): Promise<TalvyActionResponse> => {
+    const response = await client.act(input, WEBMCP_REQUEST_OPTIONS);
+    if (response.result.status === "awaiting_human_confirmation") {
+      emitConfirmationRequired(response.result.confirmation, onConfirmationRequired);
+    }
+    return response;
+  };
 
   for (const entity of manifest.entities) {
     const entityIntro =
@@ -413,23 +437,10 @@ function buildToolsForManifest(
     }
 
     for (const action of entity.actions) {
-      const actionDesc =
-        action.description !== undefined
-          ? action.description
-          : `Execute "${action.name}" on "${entity.name}" records`;
-      const riskNote =
-        action.risk === "irreversible"
-          ? " Irreversible action: stages a server confirmation for human approval."
-          : "";
-
       tools.push({
+        ...describeActionTool(action, `Execute "${action.name}" on "${entity.name}" records`),
         name: `${entity.name}_${action.name}`,
-        description: `${actionDesc}.${riskNote}`,
         inputSchema: buildActionInputSchema(action),
-        annotations: {
-          readOnlyHint: false,
-          destructiveHint: action.risk === "irreversible",
-        },
         async execute(input) {
           const parsed = actionToolInputSchema.safeParse(input);
           if (!parsed.success) {
@@ -440,26 +451,27 @@ function buildToolsForManifest(
             );
           }
           const { ids, ref, params } = parsed.data;
-          const response = await client.act(
-            {
-              entity: entity.name,
-              action: action.name,
-              ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
-              ...(ref !== undefined ? { ref } : {}),
-              ...(params !== undefined ? { params } : {}),
-            },
-            WEBMCP_REQUEST_OPTIONS,
-          );
-          if (response.result.status === "awaiting_human_confirmation") {
-            emitConfirmationRequired(
-              response.result.confirmation,
-              onConfirmationRequired,
-            );
-          }
-          return response;
+          return act({
+            entity: entity.name,
+            action: action.name,
+            ...(ids !== undefined ? { ids: ids as readonly EntityId[] } : {}),
+            ...(ref !== undefined ? { ref } : {}),
+            ...(params !== undefined ? { params } : {}),
+          });
         },
       });
     }
+  }
+
+  for (const action of manifest.actions ?? []) {
+    tools.push({
+      ...describeActionTool(action, `Execute "${action.name}"`),
+      name: action.name,
+      inputSchema: action.paramsSchema,
+      async execute(params) {
+        return act({ action: action.name, params });
+      },
+    });
   }
 
   return tools.map(answerErrors);

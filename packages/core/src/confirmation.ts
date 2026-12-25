@@ -29,6 +29,8 @@ export type ConfirmationOutcome =
       readonly kind: "awaiting_human_confirmation";
       readonly confirmation: PendingConfirmationView;
     }
+  /** The action may have run, and nobody knows. Don't run it again before someone has checked. */
+  | { readonly kind: "outcome_unknown"; readonly receiptId: string; readonly reason: string }
   | { readonly kind: "rejected"; readonly reason: string }
   | { readonly kind: "unconfirmed"; readonly retried: boolean };
 
@@ -103,6 +105,7 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
         readonly confirmation: PendingConfirmationView;
       }
     | undefined;
+  let unknownOutcome: Extract<ConfirmationOutcome, { kind: "outcome_unknown" }> | undefined;
   let rejectedOutcome: { readonly kind: "rejected"; readonly reason: string } | undefined;
 
   for (let i = input.calls.length - 1; i >= 0; i -= 1) {
@@ -141,6 +144,9 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
             status: "executed",
           },
         };
+      case "outcome_unknown":
+        unknownOutcome ??= { kind: "outcome_unknown", receiptId: result.receiptId, reason: result.reason };
+        break;
       case "awaiting_human_confirmation":
         if (awaitingOutcome === undefined) {
           awaitingOutcome = {
@@ -166,6 +172,9 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
     }
   }
 
+  if (unknownOutcome !== undefined) {
+    return unknownOutcome;
+  }
   if (awaitingOutcome !== undefined) {
     return awaitingOutcome;
   }

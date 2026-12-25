@@ -444,13 +444,16 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
             this._card = nextCard;
           }
           if (isRecord(response) && isRecord(response.result)) {
-            if (response.result.status === "executed") {
+            var status = response.result.status;
+            if (status === "executed") {
               this._status = "Action executed (" + String(response.result.action || "done") + ").";
-              if (this._card && this._card.pendingConfirmation) {
-                this._card = Object.assign({}, this._card, { pendingConfirmation: undefined });
-              }
-            } else if (response.result.status === "guard_rejected") {
+            } else if (status === "outcome_unknown") {
+              this._error = String(response.result.reason);
+            } else if (status === "guard_rejected") {
               this._error = String(response.result.reason || "Action was rejected by guard.");
+            }
+            if ((status === "executed" || status === "outcome_unknown") && this._card && this._card.pendingConfirmation) {
+              this._card = Object.assign({}, this._card, { pendingConfirmation: undefined });
             }
           }
         }

@@ -10,7 +10,10 @@ import { afterAll, beforeAll, beforeEach } from "vitest";
 import { z } from "zod";
 import {
   defineAction,
+  type ActionRisk,
   type AnyCompiledEntity,
+  type ScopeRequest,
+  type ScopeResult,
   type SessionStore,
   type TalvyContext,
 } from "@talvy/core";
@@ -42,7 +45,7 @@ export const acme: TalvyContext = {
 interface ScopeColumns {
   readonly tenantId: Parameters<typeof eq>[0];
 }
-export type ScopeCallback = (ctx: TalvyContext, table: ScopeColumns) => SQL | undefined;
+export type ScopeCallback = (ctx: TalvyContext, table: ScopeColumns, request: ScopeRequest) => ScopeResult<SQL>;
 
 export const byTenant: ScopeCallback = (ctx, table) => sql`${table.tenantId} = ${ctx.tenantId}`;
 
@@ -51,6 +54,8 @@ export interface ItemsOptions {
   readonly relationScope?: ScopeCallback;
   /** How `supplier` is loaded. Defaults to lazy. */
   readonly supplier?: "lazy" | "left" | "inner";
+  /** Risk of `restock`. Defaults to reversible. */
+  readonly risk?: ActionRisk;
 }
 
 export interface Engine {
@@ -108,9 +113,12 @@ function itemsConfig({ rootScope = byTenant, relationScope = byTenant, supplier 
   };
 }
 
-function restockAction<TTx>(setStock: (tx: TTx, id: number, stock: number) => PromiseLike<unknown>) {
+function restockAction<TTx>(
+  risk: ActionRisk | undefined = "reversible",
+  setStock: (tx: TTx, id: number, stock: number) => PromiseLike<unknown>,
+) {
   return defineAction<{ stock: z.ZodNumber }, Record<string, unknown>, TalvyContext, TTx>({
-    risk: "reversible",
+    risk,
     params: { stock: z.number().int() },
     authorize: () => true,
     execute: async ({ ids, params, tx }) => {
@@ -160,7 +168,7 @@ async function openSqlite(seed: readonly string[]): Promise<OpenEngine> {
           notes: { ...config.notes, table: notes },
         },
         actions: {
-          restock: restockAction((tx: DrizzleSqliteTx, id, stock) =>
+          restock: restockAction(options?.risk, (tx: DrizzleSqliteTx, id, stock) =>
             tx.update(items).set({ stock }).where(eq(items.id, id)),
           ),
         },
@@ -210,7 +218,7 @@ async function openPg(seed: readonly string[]): Promise<OpenEngine> {
           notes: { ...config.notes, table: notes },
         },
         actions: {
-          restock: restockAction((tx: DrizzlePgTx, id, stock) =>
+          restock: restockAction(options?.risk, (tx: DrizzlePgTx, id, stock) =>
             tx.update(items).set({ stock }).where(eq(items.id, id)),
           ),
         },
@@ -282,7 +290,7 @@ async function openMysql(seed: readonly string[]): Promise<OpenEngine> {
           notes: { ...config.notes, table: notes },
         },
         actions: {
-          restock: restockAction((tx: DrizzleMysqlTx, id, stock) =>
+          restock: restockAction(options?.risk, (tx: DrizzleMysqlTx, id, stock) =>
             tx.update(items).set({ stock }).where(eq(items.id, id)),
           ),
         },

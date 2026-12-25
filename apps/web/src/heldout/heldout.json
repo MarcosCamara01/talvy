@@ -1,0 +1,66 @@
+[
+  {
+    "model": "Claude Sonnet 5.6",
+    "runners": [
+      {
+        "runner": "browser",
+        "passed": 14,
+        "runs": 16,
+        "tokens": 51617,
+        "milliseconds": 10036,
+        "costUsd": 1.0857,
+        "failedCalls": 0
+      },
+      {
+        "runner": "baseline-mcp",
+        "passed": 16,
+        "runs": 16,
+        "tokens": 11540,
+        "milliseconds": 4067,
+        "costUsd": 0.164,
+        "failedCalls": 0
+      },
+      {
+        "runner": "talvy",
+        "passed": 16,
+        "runs": 16,
+        "tokens": 7311,
+        "milliseconds": 4073,
+        "costUsd": 0.1771,
+        "failedCalls": 0
+      }
+    ]
+  },
+  {
+    "model": "Claude Haiku 5.5",
+    "runners": [
+      {
+        "runner": "browser",
+        "passed": 24,
+        "runs": 24,
+        "tokens": 59378,
+        "milliseconds": 7551,
+        "costUsd": 0.0995,
+        "failedCalls": 4
+      },
+      {
+        "runner": "baseline-mcp",
+        "passed": 24,
+        "runs": 24,
+        "tokens": 12802,
+        "milliseconds": 3828,
+        "costUsd": 0.0151,
+        "failedCalls": 0
+      },
+      {
+        "runner": "talvy",
+        "passed": 23,
+        "runs": 24,
+        "tokens": 12651,
+        "milliseconds": 5202,
+        "costUsd": 0.0206,
+        "failedCalls": 13
+      }
+    ]
+  }
+]

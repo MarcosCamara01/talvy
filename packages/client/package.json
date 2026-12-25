@@ -1,6 +1,6 @@
 {
   "name": "@talvy/client",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Browser client for Talvy. Queries, actions and confirmations without a model call, the <talvy-card> element, and WebMCP tools.",
   "keywords": [
     "talvy",
@@ -13,6 +13,9 @@
   ],
   "license": "MIT",
   "type": "module",
+  "sideEffects": [
+    "./dist/index.js"
+  ],
   "engines": {
     "node": ">=22.12.0"
   },

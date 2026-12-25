@@ -2,7 +2,7 @@
 
 You build a small shop that Claude Code can read. It never sees what the products cost you, and it can only archive one after you approve it. That takes about five minutes.
 
-If you already have an app with Drizzle, start at [step 2](#2-write-the-entities).
+If you already have an app with Drizzle, start at [step 2](#2-write-the-entities), or [try Talvy there without a migration](try-in-memory.md).
 
 ## 1. Create a shop
 
@@ -103,6 +103,8 @@ npx @talvy/cli init
 npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/drizzle @talvy/mcp @talvy/next @talvy/react zod
 ```
 
+Talvy needs Zod 4.5 or later. In an app that still uses Zod 3, install Zod 4 anyway and change the existing imports to `zod/v3`. [More about Zod versions](zod-compatibility.md).
+
 `init` reads your schema and writes the files that agents and pages go through. Add `--dry-run` to see what it would do first.
 
 | File | What it does |
@@ -113,6 +115,7 @@ npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/drizzle @
 | `talvy/mcp-context.ts` | Says who an agent works for |
 | `app/api/talvy/[...talvy]/route.ts` | Serves your pages |
 | `app/api/mcp/route.ts` | Serves agents |
+| `app/.well-known/talvy.json/route.ts` | Tells agents what the shop offers |
 | `app/approvals/[id]/page.tsx` | Lets a person approve what an agent asked for |
 | `components/talvy/StarterCard.tsx` | Shows the rows on a page |
 | `db/talvy-schema.ts` | Adds the tables for sessions and approvals |

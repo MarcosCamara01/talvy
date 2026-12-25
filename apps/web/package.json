@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start -p 3200",
     "typecheck": "tsc --noEmit",
-    "measure": "node scripts/measure-race.mjs",
+    "measure": "pnpm --filter @talvy/next-store build && node scripts/measure-race.mjs",
     "posters": "node scripts/render-posters.mjs",
     "test:e2e": "playwright test"
   },

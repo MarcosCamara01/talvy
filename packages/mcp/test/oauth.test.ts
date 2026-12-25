@@ -154,6 +154,7 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
     expect(Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]))).toEqual({
       talvy_query: reads,
       talvy_act: irreversible,
+      talvy_check: reads,
     });
 
     const entityRuntime = createTalvyRuntime({
@@ -181,6 +182,7 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
       drafts_act: reversible,
       products_select: reads,
       products_act: irreversible,
+      talvy_check: reads,
     });
   });
 });
