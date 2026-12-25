@@ -152,6 +152,9 @@ import { getTalvyContext } from "@/talvy/context";
 import { MCP_SESSION_ID } from "@/talvy/mcp-context";
 import { talvyRuntime } from "@/talvy/runtime";
 
+// Under "no-referrer", which some sites send with every page, browsers hide where a form comes from and Next.js refuses it.
+export const metadata = { referrer: "same-origin" } as const;
+
 // Only a code travels in the URL, so nobody can craft a link that shows their own text here.
 const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",
@@ -225,7 +228,7 @@ export default function ApprovalPage(props: ApprovalProps) {
 ```
 
 - The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
-- With `Referrer-Policy: no-referrer`, which some apps send with every page, browsers post a form with `Origin: null`. A server action or `validateOrigin` then refuses the person's own click. Send `same-origin` for this page, or put `<meta name="referrer" content="same-origin">` in it.
+- On another server, put `<meta name="referrer" content="same-origin">` in this page. If the app sends `Referrer-Policy: no-referrer`, browsers post the form with `Origin: null`, and `validateOrigin` refuses the person's own click.
 - Approvals expire after 5 minutes. MCP users have to switch apps, so raise `confirmationTtlMs` in `createTalvyRuntime`, for example to `15 * 60_000`.
 - The approval is only as strong as the web login. An agent with a shell or a browser can approve its own request if it can sign in as the person, for example through a demo login. Tell the user when that's the case.
 - Don't rely on the Confirm button inside MCP Apps cards. A card in someone else's MCP host runs on another origin, where it has no session cookie and the RPC route refuses it.

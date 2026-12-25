@@ -471,6 +471,9 @@ import { getTalvyContext } from ${quote(context)};
 import { MCP_SESSION_ID } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
 
+// Under "no-referrer", which some sites send with every page, browsers hide where a form comes from and Next.js refuses it.
+export const metadata = { referrer: "same-origin" } as const;
+
 // Only a code travels in the URL, so nobody can craft a link that shows their own text here.
 const PROBLEMS: Readonly<Record<string, string>> = {
   CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",

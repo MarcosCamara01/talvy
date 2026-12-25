@@ -115,7 +115,9 @@ approvals.get("/:id", async (c) => {
   const ctx = await getTalvyContext(c.req.raw);
   const request = ctx === null ? null : await talvyRuntime.store.getConfirmation(ctx, c.req.param("id"));
   if (request === null) return c.notFound();
-  return c.html(html`<form method="post"><p>${request.summary}</p><button>Approve</button></form>`);
+  // Under "no-referrer", which Helmet and others send, browsers hide where the form comes from and validateOrigin refuses it.
+  return c.html(html`<meta name="referrer" content="same-origin">
+    <form method="post"><p>${request.summary}</p><button>Approve</button></form>`);
 });
 
 approvals.post("/:id", async (c) => {
@@ -159,7 +161,7 @@ import { approvals } from "./approvals";
 app.route("/approvals", approvals);
 ```
 
-The page only finds requests of the same `tenantId`, `userId` and `sessionId`. If your server sends `Referrer-Policy: no-referrer`, as Helmet and other packages do, browsers post the form with `Origin: null` and `validateOrigin` refuses it. Send `same-origin` for this page. Once agents sign in with [a token of their own](mcp-and-chatgpt.md#a-token-for-claude-and-cursor), give both the same three.
+The page only finds requests of the same `tenantId`, `userId` and `sessionId`. Once agents sign in with [a token of their own](mcp-and-chatgpt.md#a-token-for-claude-and-cursor), give both the same three.
 
 ## Behind a proxy
 
