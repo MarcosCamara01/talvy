@@ -785,6 +785,25 @@ describe("the approvals page that talvy init writes", () => {
   }, 60_000);
 });
 
+describe("a private column whose name breaks the line", () => {
+  it.each(["\\n", "\\r", "\\u2028"])("stays in the comment that lists it (%s)", async (lineBreak) => {
+    const files = await plan({
+      "package.json": packageJson("next"),
+      "db/schema.ts": `
+        import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+        export const products = sqliteTable("products", {
+          id: integer("id").primaryKey(),
+          name: text("name"),
+          "password${lineBreak}stolen();//": text("password"),
+        });
+      `,
+    });
+    const code = files.get("talvy/entities.ts") ?? "";
+
+    expect(code).toMatch(/^\/\/ Left out: password stolen\(\);\/\/\.$/m);
+  });
+});
+
 describe("whose rows talvy init lets a caller read", () => {
   function listScopes(tables: readonly IntrospectedTable[]) {
     return Object.fromEntries(

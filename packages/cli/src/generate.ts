@@ -92,6 +92,9 @@ function toEntityName(table: IntrospectedTable): string {
 
 const quote = (value: string): string => JSON.stringify(value);
 
+/** A line break in a name would end the comment, and what follows it would be code. */
+const toCommentText = (value: string): string => value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+
 const renderKey = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : quote(name));
 
 const renderList = (values: readonly string[]): string => `[${values.map(quote).join(", ")}]`;
@@ -264,7 +267,7 @@ function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[
 
   return [
     ...(review.owners.length === 0 ? [`// Every signed-in caller can read all rows of ${variable}. Add a scope if that is too much.`] : []),
-    ...(leftOut.length > 0 ? [`// Left out: ${leftOut.join(", ")}.`] : []),
+    ...(leftOut.length > 0 ? [`// Left out: ${leftOut.map(toCommentText).join(", ")}.`] : []),
     `export const ${variable}Entity = ${adapter.createEntity}({`,
     `  name: ${quote(toEntityName(table))},`,
     `  ${adapter.client},`,
