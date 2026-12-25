@@ -38,6 +38,8 @@ import type {
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
+/** Some reads are filtered or sorted here and not in SQL. Without a limit, one search for "_" loads the whole table. */
+const MAX_ROWS_IN_MEMORY = 10_000;
 
 export type PrismaContainsMode = "insensitive" | "default";
 
@@ -202,13 +204,26 @@ async function splitByScope(
   return { inline, scoped };
 }
 
+/** The delegate of `model` on this client. One passed as an object belongs to the client outside of a transaction. */
 function resolveModelDelegate(
   client: object,
   model: string | PrismaModelDelegate,
   label: string,
+  inTransaction = false,
 ): PrismaModelDelegate {
   if (typeof model !== "string") {
-    return model;
+    if (!inTransaction) {
+      return model;
+    }
+    const name: unknown = Reflect.get(model, "name");
+    const inside: unknown =
+      typeof name === "string" ? Reflect.get(client, name.charAt(0).toLowerCase() + name.slice(1)) : undefined;
+    if (!isPrismaModelDelegate(inside)) {
+      throw new TalvyError("INVALID_ENTITY", `The Prisma model of ${label} can't be read inside a transaction`, {
+        hint: 'Pass the name of the model, such as model: "orderItem", and not prisma.orderItem.',
+      });
+    }
+    return inside;
   }
   const candidate: unknown = Reflect.get(client, model);
   if (!isPrismaModelDelegate(candidate)) {
@@ -632,6 +647,7 @@ export function createPrismaEntity<
             client,
             rel.model,
             `entity "${entity.name}" relation "${rel.name}"`,
+            client !== config.prisma,
           );
           const relSelect: Record<string, true> = {};
           for (const f of relFields) {
@@ -694,6 +710,7 @@ export function createPrismaEntity<
         activeClient,
         config.model,
         `entity "${entity.name}"`,
+        activeClient !== config.prisma,
       );
       const rootScope = await resolveRootScope(request);
       const conditions: PrismaWhereInput[] = [...rootScope];
@@ -905,8 +922,15 @@ export function createPrismaEntity<
         orderBy: orderByClause,
         ...(!needsPostProcessing
           ? { ...(offset > 0 ? { skip: offset } : {}), take: limit }
-          : {}),
+          : { take: MAX_ROWS_IN_MEMORY + 1 }),
       });
+      if (needsPostProcessing && rawRows.length > MAX_ROWS_IN_MEMORY) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `This query of "${config.name}" has to compare more than ${MAX_ROWS_IN_MEMORY} rows one by one`,
+          { hint: 'Add a filter, sort by a field of the entity itself, or search without "%" and "_".' },
+        );
+      }
 
       const hydratedResult = await hydrateScopedRelations({
         client: activeClient,
@@ -1097,6 +1121,7 @@ export function createPrismaEntity<
         client,
         config.model,
         `entity "${entity.name}"`,
+        client !== config.prisma,
       );
 
       const conditions = [{ [keyName]: { in: [...ids] } }, ...(await resolveRootScope(request))];
