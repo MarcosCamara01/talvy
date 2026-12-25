@@ -101,6 +101,7 @@ describe("column risk", () => {
     column("classNumber"),
     column("shippingStatus"),
     column("emailVerified", { kind: "boolean" }),
+    column("creditorName"),
     column("isPrivate", { kind: "boolean" }),
     column("tokenCount", { kind: "integer" }),
     column("maxTokens", { kind: "integer" }),

@@ -14,7 +14,7 @@ import type {
 } from "./types.js";
 
 export const SENSITIVE_COLUMN_PATTERN =
-  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?<![a-z])ssn(?![a-z])|credit|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
+  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?<![a-z])ssn(?![a-z])|credit(?!or)|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
 
 /** Values that let someone sign in, pay or impersonate a person. Matched against snake_case names. */
 const CREDENTIAL_COLUMN_PATTERN =
