@@ -89,11 +89,22 @@ export async function invokeCreate(
   return raw;
 }
 
+export function isPrismaUniqueError(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return code === "P2002" || /Unique constraint failed|UNIQUE constraint failed|duplicate key/i.test(message);
+}
+
 export async function invokeUpsert(
   delegate: object,
   args: PrismaUpsertArgs,
 ): Promise<Readonly<Record<string, unknown>>> {
-  const raw = await callDelegateMethod(delegate, "upsert", args);
+  // Prisma may look first and insert later. If another call inserts in between, the second try updates that row.
+  const raw = await callDelegateMethod(delegate, "upsert", args).catch((error: unknown) => {
+    if (isPrismaUniqueError(error)) return callDelegateMethod(delegate, "upsert", args);
+    throw error;
+  });
   if (!isPlainRecord(raw)) {
     throw new TalvyError("INTERNAL_ERROR", "Prisma upsert returned a non-object row");
   }
