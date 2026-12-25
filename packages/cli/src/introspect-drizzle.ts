@@ -307,6 +307,20 @@ interface TableCall {
 
 const MAX_TABLE_HELPERS = 4;
 
+/** Most helpers of an app, such as its components, never end in a table. Copying their code would take minutes. */
+function canMakeTable(index: CodeIndex, call: ts.CallExpression): boolean {
+  let current = index.finalCall(call);
+  for (let depth = 0; current !== null && depth < MAX_TABLE_HELPERS; depth += 1) {
+    const callee = unwrapExpression(current.expression);
+    // Without a declaration it can be a parameter, which stands for whatever the caller passes.
+    if (findDialect(index, callee) !== null || (ts.isIdentifier(callee) && index.exportedName(callee) === null)) {
+      return true;
+    }
+    current = index.finalCall(current);
+  }
+  return false;
+}
+
 /** The call that makes a table, through helpers of the app such as `tenantTable("orders", {...})`. */
 function findTableCall(index: CodeIndex, expr: ts.Expression): TableCall | null {
   let current: ts.Expression | null = unwrapExpression(expr);
@@ -318,7 +332,7 @@ function findTableCall(index: CodeIndex, expr: ts.Expression): TableCall | null 
     if (dialect !== null) {
       return { call: current, dialect };
     }
-    const returned = index.expandCall(current);
+    const returned: ts.Expression | null = canMakeTable(index, current) ? index.expandCall(current) : null;
     current = returned === null ? null : unwrapExpression(returned);
   }
   return null;

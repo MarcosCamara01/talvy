@@ -303,6 +303,18 @@ describe("entities that only running the code can show", () => {
     expect(report.notJudged.join("\n")).toMatch(reason);
   });
 
+  it("keep the score away when the app has its own copy of Talvy", async () => {
+    const report = await audit({
+      ...ENTITY_FILES,
+      "src/runtime.ts": `import { createTalvyRuntime, createSourceEntity } from "./vendor/talvy/index.js";
+        export const runtime = createTalvyRuntime({ entities: [createSourceEntity({ name: "boats", expose: ["id"] })], store });`,
+    });
+    expect(report.score).toBeNull();
+    expect(report.notJudged).toEqual([
+      "The app takes createTalvyRuntime from ./vendor/talvy/index.js and not from a Talvy package, so its entities were not judged.",
+    ]);
+  });
+
   it.each<readonly [title: string, entities: string]>([
     ["a list", "[boatsEntity]"],
     ["a function of the app", "listEntities()"],

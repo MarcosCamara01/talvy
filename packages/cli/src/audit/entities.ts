@@ -356,6 +356,9 @@ export interface EntityScan {
 
 const RUNTIME_PATTERN = /\bcreateTalvyRuntime\b/;
 
+/** Some apps keep a copy of Talvy's code. Its factories can differ from the ones that this audit knows. */
+const isCopyOfTalvy = (name: string, module: string): boolean => name === "createTalvyRuntime" && !isTalvyModule(module);
+
 /** The entities that a runtime gets, or null when only running the code can tell. */
 function readRuntimeEntities(index: CodeIndex, runtime: ts.CallExpression): readonly ts.Expression[] | null {
   const [argument] = runtime.arguments;
@@ -395,6 +398,14 @@ function findUnreadEntities(index: CodeIndex, written: ReadonlySet<ts.Node>): re
   for (const file of index.files.filter((item) => RUNTIME_PATTERN.test(item.text))) {
     const visit = (node: ts.Node): void => {
       const callee = ts.isCallExpression(node) ? index.exportedName(node.expression) : null;
+      if (written.size === 0 && callee !== null && callee.module !== null && isCopyOfTalvy(callee.name, callee.module)) {
+        gaps.push({
+          area: "entities",
+          blocksTotal: true,
+          message: `The app takes ${callee.name} from ${callee.module} and not from a Talvy package, so its entities were not judged.`,
+          location: locate(node),
+        });
+      }
       if (ts.isCallExpression(node) && callee?.name === "createTalvyRuntime" && isTalvyModule(callee.module)) {
         const elements = readRuntimeEntities(index, node);
         if (elements === null) {

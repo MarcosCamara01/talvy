@@ -166,7 +166,7 @@ function readOwnScopes(appFolder: string, { root, workspaces }: Repository): Rea
   return new Set([...names.map(scopeOf).filter((scope) => scope !== null), ...registries]);
 }
 
-const packageNameOf = (specifier: string): string | null => PACKAGE_NAME_PATTERN.exec(specifier)?.[0] ?? null;
+export const packageNameOf = (specifier: string): string | null => PACKAGE_NAME_PATTERN.exec(specifier)?.[0] ?? null;
 
 /** Talvy's own code defines no entities of an app, also when both sit in one repository. */
 const isTalvy = (name: string | null): boolean => name !== null && /^@?talvy(?:\/|$)/.test(name);

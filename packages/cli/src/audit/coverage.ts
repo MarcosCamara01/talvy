@@ -2,7 +2,7 @@ import ts from "typescript";
 import type { UnreadTable } from "../introspect-drizzle.js";
 import type { CodeIndex, ProjectFile } from "../source.js";
 import type { IntrospectedTable } from "../types.js";
-import type { AuditSources } from "./sources.js";
+import { packageNameOf, type AuditSources } from "./sources.js";
 import type { AuditGap } from "./types.js";
 
 /** Libraries that define tables in a way this scan does not read, and what one definition looks like. */
@@ -104,9 +104,10 @@ function findForeignTables(index: CodeIndex, tables: readonly IntrospectedTable[
           !known.has(reference.name) &&
           !reference.module.startsWith(".")
         ) {
-          const entry = missing.get(reference.module) ?? { names: new Set<string>(), file: file.path };
+          const name = packageNameOf(reference.module) ?? reference.module;
+          const entry = missing.get(name) ?? { names: new Set<string>(), file: file.path };
           entry.names.add(reference.name);
-          missing.set(reference.module, entry);
+          missing.set(name, entry);
         }
       }
       ts.forEachChild(node, visit);

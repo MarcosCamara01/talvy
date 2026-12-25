@@ -456,6 +456,7 @@ export class CodeIndex {
   readonly #exports = new Map<ts.SourceFile, ModuleExports>();
   readonly #scopes = new Map<ts.Node, ScopeNames | null>();
   readonly #topLevel = new Map<string, Declaration | null>();
+  readonly #callerValues = new Map<FunctionNode, Map<Declaration, boolean>>();
   #declaring: ReadonlyMap<string, readonly ProjectFile[]> | null = null;
   readonly #filesByPath: ReadonlyMap<string, ProjectFile>;
   readonly #resolveModule: ModuleResolver;
@@ -745,9 +746,24 @@ export class CodeIndex {
         local !== null &&
         local !== undefined &&
         isInside(scope, fn) &&
-        this.usesParametersOf(local, fn, depth + 1)
+        this.#dependsOnCaller(local, fn, depth + 1)
       );
     });
+  }
+
+  /** The same question for a value that many places in a function can mention. */
+  #dependsOnCaller(local: Declaration, fn: FunctionNode, depth: number): boolean {
+    let answers = this.#callerValues.get(fn);
+    if (answers === undefined) {
+      answers = new Map();
+      this.#callerValues.set(fn, answers);
+    }
+    let answer = answers.get(local);
+    if (answer === undefined) {
+      answer = this.usesParametersOf(local, fn, depth);
+      answers.set(local, answer);
+    }
+    return answer;
   }
 
   /** Code from the body of a function, with the arguments of one call in place of its parameters. */
@@ -775,7 +791,7 @@ export class CodeIndex {
         return null;
       }
       const local = this.#namesIn(scope)?.get(identifier.text) ?? null;
-      return local === null || ts.isFunctionDeclaration(local) || !this.usesParametersOf(local, fn)
+      return local === null || ts.isFunctionDeclaration(local) || !this.#dependsOnCaller(local, fn, 0)
         ? null
         : substitute(local, (inner) => replace(inner, depth + 1));
     };
@@ -808,11 +824,24 @@ export class CodeIndex {
     }
   }
 
-  /** What a call to a helper of the project returns, or null when that takes running it. */
-  expandCall(call: ts.CallExpression): ts.Expression | null {
+  /** The only value that a helper of the project returns, before a call fills in its parameters. */
+  #readHelper(call: ts.CallExpression): { readonly helper: FunctionNode; readonly returned: ts.Expression } | null {
     const helper = this.resolve(call.expression);
     const returned = isFunctionNode(helper) ? findOnlyReturnedValue(helper) : null;
-    return returned === null || !isFunctionNode(helper) ? null : this.bindArguments(returned, helper, call.arguments);
+    return returned === null || !isFunctionNode(helper) ? null : { helper, returned };
+  }
+
+  /** What a call to a helper of the project returns, or null when that takes running it. */
+  expandCall(call: ts.CallExpression): ts.Expression | null {
+    const found = this.#readHelper(call);
+    return found === null ? null : this.bindArguments(found.returned, found.helper, call.arguments);
+  }
+
+  /** The call that a helper ends in, for a cheap look before `expandCall` copies its code. */
+  finalCall(call: ts.CallExpression): ts.CallExpression | null {
+    const returned = this.#readHelper(call)?.returned;
+    const value = returned === undefined ? null : unwrapExpression(returned);
+    return value !== null && ts.isCallExpression(value) ? value : null;
   }
 
   readString(value: ts.Expression | ts.MethodDeclaration | undefined): string | null {
