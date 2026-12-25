@@ -32,6 +32,7 @@ import type {
   PrismaModelDelegate,
   PrismaOrderByInput,
   PrismaTransactionClientLike,
+  PrismaTransactionOptions,
   PrismaWhereInput,
 } from "./types.js";
 
@@ -130,6 +131,34 @@ function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDele
     typeof Reflect.get(candidate, "findMany") === "function" &&
     typeof Reflect.get(candidate, "count") === "function"
   );
+}
+
+/**
+ * The weakest isolation in which a write fails when another transaction changed the row after this one read it. Without
+ * it, two calls at the same time both pass `guard`. Prisma can't lock a row, and names its database only here.
+ *
+ * MySQL and SQL Server need `Serializable` for it, and lock only the rows they read. PostgreSQL doesn't, and there it
+ * would also refuse calls on different rows of a small table. SQLite and CockroachDB do it by default.
+ */
+function readRowIsolation(client: object): PrismaTransactionOptions["isolationLevel"] {
+  switch (Reflect.get(client, "_activeProvider")) {
+    case "postgresql":
+    case "postgres":
+      return "RepeatableRead";
+    case "mysql":
+    case "sqlserver":
+      return "Serializable";
+    default:
+      return undefined;
+  }
+}
+
+/** P2034 is a conflict that Prisma saw. A raw statement in `execute` fails with P2010, with the code of the database inside. */
+function isWriteConflict(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
+  if (error["code"] === "P2034") return true;
+  const meta = error["meta"];
+  return error["code"] === "P2010" && isPlainRecord(meta) && ["40001", "40P01", "1213"].includes(String(meta["code"]));
 }
 
 function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<PrismaWhereInput> {
@@ -1323,26 +1352,19 @@ export function createPrismaEntity<
       fn: (tx: TTx) => Promise<TResult>,
       options?: EntityTransactionOptions,
     ) {
-      if (options?.isolation === "serializable") {
-        try {
-          return await config.prisma.$transaction(async (tx) => fn(tx), {
-            isolationLevel: "Serializable",
-          });
-        } catch (error) {
-          const code =
-            typeof error === "object" && error !== null && "code" in error
-              ? String((error as { code?: unknown }).code)
-              : "";
-          if (code === "P2034") {
-            throw new TalvyError(
-              "CONFLICT",
-              `Transaction serialization conflict on entity "${config.name}"; retry the operation`,
-            );
-          }
-          throw error;
+      const isolationLevel =
+        options?.isolation === "serializable" ? "Serializable" : readRowIsolation(config.prisma);
+      try {
+        return await config.prisma.$transaction(
+          async (tx) => fn(tx),
+          isolationLevel !== undefined ? { isolationLevel } : undefined,
+        );
+      } catch (error) {
+        if (isWriteConflict(error)) {
+          throw new TalvyError("CONFLICT", "Another change got in the way, and nothing happened. Retry the operation.");
         }
+        throw error;
       }
-      return config.prisma.$transaction(async (tx) => fn(tx));
     },
   };
 
