@@ -113,6 +113,15 @@ function findDialect(index: CodeIndex, tableFunction: ts.Expression): DrizzleDia
     : null;
 }
 
+/** The call that makes the table. `pgTable(…).enableRLS()` returns the same table. */
+function findTableCall(expr: ts.Expression): ts.Expression {
+  const call = unwrapExpression(expr);
+  const callee = ts.isCallExpression(call) ? unwrapExpression(call.expression) : null;
+  return callee !== null && ts.isPropertyAccessExpression(callee) && callee.name.text === "enableRLS"
+    ? findTableCall(callee.expression)
+    : call;
+}
+
 /** The columns of a table are an object, or a callback that returns one. */
 function readColumnsObject(index: CodeIndex, expr: ts.Expression): ConfigObject {
   const value = index.resolve(expr);
@@ -318,7 +327,7 @@ function readTables(index: CodeIndex, file: ProjectFile): readonly RawParsedTabl
       if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) {
         continue;
       }
-      const init = unwrapExpression(decl.initializer);
+      const init = findTableCall(decl.initializer);
       if (!ts.isCallExpression(init)) {
         continue;
       }

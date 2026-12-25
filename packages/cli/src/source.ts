@@ -178,6 +178,11 @@ function readImports(source: ts.SourceFile): ReadonlyMap<string, ImportBinding> 
   return imports;
 }
 
+/** Its code isn't in the project. A constant of the app called `text` has nothing to do with the `text` of Drizzle. */
+function isDrizzleModule(module: string): boolean {
+  return /^drizzle-orm(?:\/|$)/.test(module);
+}
+
 /** How many folders two paths have in common, counted from the root of the project. */
 export function countSharedFolders(file: string, other: string): number {
   const folders = file.split("/");
@@ -318,8 +323,10 @@ export class CodeIndex {
     if (local !== undefined) {
       return local;
     }
-    const exported = this.#importsOf(identifier.getSourceFile()).get(identifier.text)?.exported;
-    return exported === undefined || exported === null ? null : this.#findTopLevel(exported);
+    const binding = this.#importsOf(identifier.getSourceFile()).get(identifier.text);
+    return binding === undefined || binding.exported === null || isDrizzleModule(binding.module)
+      ? null
+      : this.#findTopLevel(binding.exported);
   }
 
   #followProperty(access: ts.PropertyAccessExpression, depth: number): Declaration | null {
@@ -329,7 +336,9 @@ export class CodeIndex {
       return property === undefined || ts.isMethodDeclaration(property) ? null : property;
     }
     const member = this.exportedName(access);
-    return member === null || member.module === null ? null : this.#findTopLevel(member.name);
+    return member === null || member.module === null || isDrizzleModule(member.module)
+      ? null
+      : this.#findTopLevel(member.name);
   }
 
   /** The value behind an expression, or null when this scan cannot tell. */

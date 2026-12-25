@@ -889,6 +889,14 @@ describe("whose rows talvy init lets a caller read", () => {
       scopes: { plants: "hidden" },
     },
     {
+      name: "teams, in tables with row level security",
+      schema: `
+        export const teams = pgTable("teams", { id: text("id").primaryKey() }).enableRLS();
+        export const boards = pgTable("boards", { id: text("id").primaryKey(), teamId: text("team_id").notNull() }).enableRLS();
+      `,
+      scopes: { teams: "eq(table.id, ctx.tenantId)", boards: "eq(table.teamId, ctx.tenantId)" },
+    },
+    {
       name: "a catalog without owners",
       schema: `
         export const makers = pgTable("makers", { id: serial("id").primaryKey() });
@@ -898,6 +906,16 @@ describe("whose rows talvy init lets a caller read", () => {
     },
   ])("follows $name", ({ schema, scopes }) => {
     expect(listScopes(introspectDrizzleSource("schema.ts", schema))).toMatchObject(scopes);
+  });
+
+  it("reads the column types of Drizzle, although the app has constants with the same names", async () => {
+    const files = await plan({
+      "package.json": packageJson("next", "drizzle-orm"),
+      "db/schema.ts": `import { pgTable, text } from "drizzle-orm/pg-core"; export const notes = pgTable("notes", { id: text("id").primaryKey(), userId: text("user_id") });`,
+      "lib/copy.ts": `export const text = (value: string) => value.trim();`,
+    });
+
+    expect(files.get("talvy/entities.ts")).toContain("id: z.string(),");
   });
 
   it("follows Prisma relations by name, with keys of several columns too", () => {

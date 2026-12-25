@@ -19,12 +19,12 @@ export type OwnerCondition =
 export type TableOwners = ReadonlyMap<IntrospectedTable, readonly OwnerCondition[]>;
 
 const OWNER_COLUMN_PATTERNS: Readonly<Record<OwnerField, RegExp>> = {
-  tenantId: /^(?:tenant|org(?:anization)?|workspace)_?id$/i,
+  tenantId: /^(?:tenant|org(?:anization)?|workspace|team)_?id$/i,
   userId: /^(?:user|owner)_?id$/i,
 };
 
 const OWNER_TABLE_PATTERNS: Readonly<Record<OwnerField, RegExp>> = {
-  tenantId: /^(?:tenant|org(?:anization)?|workspace)s?$/i,
+  tenantId: /^(?:tenant|org(?:anization)?|workspace|team)s?$/i,
   userId: /^users?$/i,
 };
 
