@@ -21,7 +21,7 @@ interface ShopOptions {
   readonly now?: () => number;
 }
 
-/** One order, an action on it, and a standalone action. Neither action has a `summarize`. */
+/** One order, an action on it, and a standalone action. `refund` and `sendReport` have no `summarize`. */
 export function openShop({
   risk = "irreversible",
   store,
@@ -46,6 +46,13 @@ export function openShop({
           refunds.push(params.cents);
           return result;
         },
+      }),
+      note: defineAction({
+        risk: "irreversible",
+        params: { text: z.string(), cents: z.number().int() },
+        authorize: () => true,
+        summarize: ({ params }) => `Pay ${params.text} ${params.cents}`,
+        execute: async () => undefined,
       }),
     },
   });

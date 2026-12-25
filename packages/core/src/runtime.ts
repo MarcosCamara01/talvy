@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { describeCall, keepReadingOrder } from "./approval-text.js";
 import { createReceiptId, readApproval, type ApprovalReport } from "./approval.js";
 import { describeIssues, strictArguments } from "./arguments.js";
 import {
@@ -1347,7 +1348,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     key: SessionKey,
     input: Omit<CreateConfirmationInput, "ttlMs">,
   ): Promise<PendingConfirmationView> => {
-    const pending = await store.createConfirmation(key, { ...input, ttlMs: confirmationTtlMs });
+    const pending = await store.createConfirmation(key, {
+      ...input,
+      summary: keepReadingOrder(input.summary),
+      ttlMs: confirmationTtlMs,
+    });
     return {
       confirmationId: pending.confirmationId,
       entity: pending.entity,
@@ -1593,7 +1598,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       const confirmation = await stageConfirmation(key, {
         ...call,
         payloadHash: await computePayloadHash(call),
-        summary: action.summarize?.(input) ?? `Confirm "${action.name}"`,
+        summary: action.summarize?.(input) ?? describeCall(call),
       });
       return { status: "awaiting_human_confirmation", done: false, confirmation };
     }
@@ -1842,9 +1847,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           ...(rawUniqueWhere !== undefined ? { uniqueWhere: rawUniqueWhere } : {}),
         }),
         summary:
-          compiledAction.summarize !== undefined
-            ? compiledAction.summarize({ ctx, rows, params })
-            : `Confirm "${compiledAction.name}" on ${ids.length} "${entity.name}" record(s)`,
+          compiledAction.summarize?.({ ctx, rows, params }) ??
+          describeCall({ entity: entity.name, action: compiledAction.name, ids, params }),
       });
 
       // Who may ask for the action but not read the entity gets the confirmation without the rows.
