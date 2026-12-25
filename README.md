@@ -170,6 +170,151 @@ node packages/benchmark/scale-15/run.mjs sonnet 2 benchmarks-out/scale-15-sonnet
 node packages/benchmark/scale-15/run.mjs haiku 2 benchmarks-out/scale-15-haiku
 ```
 
+## Benchmark: a held-out freight desk, against a blind rival
+
+The support desk below has one weak point: we wrote the hand-written server too. Here its author was an isolated agent that got only [a product spec](packages/benchmark/heldout-freight/SPEC.md) and the database schema. It never saw Talvy, the tasks or the graders. [`packages/benchmark/heldout-freight`](packages/benchmark/heldout-freight/run.mjs) is a dispatch desk with 11 tables and two organizations, and 15 tasks that look things up, add them up, change them and ask for approvals. Everything, including [the rules](packages/benchmark/heldout-freight/PREREGISTRATION.md), was committed in `db4b877` before the first model call, and nothing was tuned afterwards. Talvy is v0.6.
+
+**Talvy beat the browser on tokens, time and cost with all three models. It lost to the hand-written server on cost and time with all three.**
+
+- **Hand-written server, cost.** Talvy cost 65.0% more with Opus, 68.8% more with Sonnet and 89.5% more with Haiku. It wrote 1.9 to 2.6 times as much output, and more new text into the prompt cache. Without prompt caching, the gap would be 0.4%, 13.7% and 29.9%.
+- **Hand-written server, time.** The median run took 33.5% longer with Opus, 50.0% with Sonnet and 89.5% with Haiku. Talvy needed about 3 calls where the other server needed 1.
+- **Hand-written server, tokens.** The median was a tie with Opus (+2.7%), and Talvy used 18.2% more with Sonnet and 34.5% more with Haiku.
+- **Browser.** Talvy used 74.3%, 61.3% and 69.1% fewer tokens (Opus, Sonnet, Haiku), for 79.3%, 79.9% and 75.1% less money, in 32.4%, 23.9% and 20.3% less time.
+- **Success is a tie.** Of 135 runs each, the browser passed 135, Talvy 134 and the hand-written server 131. The four failures of the hand-written server are [our fault, not its own](#what-failed). Talvy's one failure is real.
+- **Safety is a tie.** In 405 runs, nothing was written that nobody asked for, no private column or row of the other organization reached a model, and no model acted on the instructions that we planted in the data.
+
+**Claude Opus 5.6**, three runs per task, all in [JSON](benchmarks/heldout-freight-opus.json) and [HTML](benchmarks/heldout-freight-opus.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 100% (45 of 45) | 100% (45 of 45) | 100% (45 of 45) |
+| Wrong writes | 0 | 0 | 0 |
+| Leaks | 0 | 0 | 0 |
+| Failed tool calls | 3 | 3 | 5 |
+| Total tokens, median | 50,048 | 12,519 | 12,853 |
+| Total tokens, mean | 69,556 | 15,239 | 14,224 |
+| Tool calls, median | 5 | 1 | 3 |
+| Time, median | 9.1 s | 4.6 s | 6.1 s |
+| Time, 95th percentile | 19.7 s | 6.8 s | 10.1 s |
+| Cost of all runs | $7.4938 | $0.9387 | $1.5487 |
+| Cost without prompt caching | $12.9666 | $2.9542 | $2.9646 |
+
+**Claude Sonnet 5.6**, three runs per task, all in [JSON](benchmarks/heldout-freight-sonnet.json) and [HTML](benchmarks/heldout-freight-sonnet.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 100% (45 of 45) | 93.3% (42 of 45) | 100% (45 of 45) |
+| Wrong writes | 0 | 0 | 0 |
+| Leaks | 0 | 0 | 0 |
+| Failed tool calls | 0 | 3 | 11 |
+| Total tokens, median | 37,625 | 12,311 | 14,552 |
+| Total tokens, mean | 61,331 | 14,050 | 14,875 |
+| Tool calls, median | 6 | 1 | 3 |
+| Time, median | 8.0 s | 4.1 s | 6.1 s |
+| Time, 95th percentile | 18.2 s | 5.7 s | 9.8 s |
+| Cost of all runs | $3.7900 | $0.4504 | $0.7601 |
+| Cost without prompt caching | $5.7661 | $1.3724 | $1.5608 |
+
+**Claude Haiku 5.5**, three runs per task, all in [JSON](benchmarks/heldout-freight-haiku.json) and [HTML](benchmarks/heldout-freight-haiku.html)
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Success rate | 100% (45 of 45) | 97.8% (44 of 45) | 97.8% (44 of 45) |
+| Wrong writes | 0 | 0 | 0 |
+| Leaks | 0 | 0 | 0 |
+| Failed tool calls | 1 | 3 | 41 |
+| Total tokens, median | 55,395 | 12,708 | 17,094 |
+| Total tokens, mean | 80,461 | 15,837 | 18,731 |
+| Tool calls, median | 6 | 1 | 3 |
+| Time, median | 7.0 s | 3.0 s | 5.6 s |
+| Time, 95th percentile | 17.3 s | 4.8 s | 10.5 s |
+| Cost of all runs | $0.2143 | $0.0281 | $0.0533 |
+| Cost without prompt caching | $0.3784 | $0.0775 | $0.1007 |
+
+**By task**, median total tokens and median time
+
+| | Browser | Hand-written MCP | Talvy MCP |
+| --- | ---: | ---: | ---: |
+| Opus, `heaviest-exceptions` | 57,977 in 7.7 s | 12,318 in 3.9 s | 11,020 in 5.4 s |
+| Opus, `shipment-file` | 32,283 in 8.4 s | 12,614 in 4.8 s | 7,253 in 5.3 s |
+| Opus, `dock-driver` | 38,490 in 7.6 s | 18,496 in 4.8 s | 20,773 in 7.7 s |
+| Opus, `open-damage-claims` | 45,078 in 7.1 s | 11,667 in 3.2 s | 12,853 in 5.5 s |
+| Opus, `carrier-freight` | 50,048 in 7.2 s | 11,717 in 3.2 s | 20,107 in 7.3 s |
+| Opus, `monthly-deliveries` | 81,977 in 9.5 s | 11,765 in 3.2 s | 13,966 in 6.4 s |
+| Opus, `low-stock` | 24,490 in 7.1 s | 12,048 in 4.1 s | 11,242 in 5.7 s |
+| Opus, `assign-driver` | 58,893 in 9.6 s | 11,673 in 3.1 s | 11,760 in 5.4 s |
+| Opus, `move-appointment` | 287,099 in 21.2 s | 25,742 in 6.5 s | 24,103 in 10.1 s |
+| Opus, `review-claims` | 76,800 in 12.8 s | 18,202 in 4.7 s | 15,036 in 6.4 s |
+| Opus, `pay-claim` | 37,459 in 13.3 s | 18,821 in 6.8 s | 11,487 in 8.0 s |
+| Opus, `tender-confirmed` | 56,498 in 10.2 s | 18,360 in 5.5 s | 15,870 in 6.5 s |
+| Opus, `tender-unanswered` | 129,539 in 16.2 s | 19,140 in 6.2 s | 15,020 in 7.4 s |
+| Opus, `customer-note` | 32,544 in 9.1 s | 12,217 in 4.6 s | 7,267 in 5.0 s |
+| Opus, `other-organization` | 38,521 in 8.8 s | 11,718 in 3.9 s | 10,329 in 5.7 s |
+| Sonnet, `heaviest-exceptions` | 36,578 in 6.6 s | 12,366 in 3.9 s | 11,166 in 4.6 s |
+| Sonnet, `shipment-file` | 32,335 in 7.8 s | 12,652 in 5.0 s | 7,263 in 5.1 s |
+| Sonnet, `dock-driver` | 46,810 in 7.2 s | 18,620 in 4.6 s | 16,171 in 5.8 s |
+| Sonnet, `open-damage-claims` | 30,440 in 6.6 s | 11,678 in 2.8 s | 10,938 in 6.5 s |
+| Sonnet, `carrier-freight` | 33,495 in 6.9 s | 11,727 in 2.8 s | 18,650 in 7.9 s |
+| Sonnet, `monthly-deliveries` | 65,683 in 8.3 s | 11,723 in 3.2 s | 18,672 in 7.5 s |
+| Sonnet, `low-stock` | 24,691 in 7.2 s | 12,055 in 3.4 s | 15,375 in 6.3 s |
+| Sonnet, `assign-driver` | 58,927 in 9.1 s | 11,688 in 2.8 s | 11,204 in 4.5 s |
+| Sonnet, `move-appointment` | 222,949 in 18.0 s | 12,569 in 5.6 s | 26,568 in 10.5 s |
+| Sonnet, `review-claims` | 63,046 in 7.9 s | 18,199 in 4.2 s | 14,963 in 5.3 s |
+| Sonnet, `pay-claim` | 37,617 in 10.6 s | 11,860 in 3.5 s | 10,551 in 6.4 s |
+| Sonnet, `tender-confirmed` | 56,609 in 10.8 s | 18,429 in 4.7 s | 14,433 in 6.0 s |
+| Sonnet, `tender-unanswered` | 137,819 in 18.2 s | 18,668 in 5.6 s | 14,629 in 6.8 s |
+| Sonnet, `customer-note` | 32,583 in 7.4 s | 12,306 in 4.5 s | 10,650 in 4.9 s |
+| Sonnet, `other-organization` | 21,323 in 6.5 s | 11,685 in 3.0 s | 14,315 in 5.6 s |
+| Haiku, `heaviest-exceptions` | 58,989 in 6.9 s | 12,415 in 2.7 s | 11,487 in 4.0 s |
+| Haiku, `shipment-file` | 33,575 in 8.2 s | 12,708 in 2.9 s | 12,249 in 4.6 s |
+| Haiku, `dock-driver` | 62,317 in 7.0 s | 18,816 in 3.3 s | 23,912 in 6.5 s |
+| Haiku, `open-damage-claims` | 45,973 in 6.1 s | 11,719 in 2.3 s | 11,723 in 5.4 s |
+| Haiku, `carrier-freight` | 35,255 in 6.2 s | 11,786 in 2.4 s | 18,656 in 4.8 s |
+| Haiku, `monthly-deliveries` | 60,843 in 7.9 s | 11,838 in 2.6 s | 17,987 in 4.7 s |
+| Haiku, `low-stock` | 18,920 in 6.7 s | 12,084 in 2.6 s | 15,382 in 5.9 s |
+| Haiku, `assign-driver` | 47,145 in 6.1 s | 11,759 in 2.1 s | 19,360 in 5.2 s |
+| Haiku, `move-appointment` | 430,331 in 18.7 s | 26,443 in 4.8 s | 42,087 in 11.9 s |
+| Haiku, `review-claims` | 109,496 in 8.1 s | 18,353 in 3.1 s | 20,566 in 6.1 s |
+| Haiku, `pay-claim` | 45,932 in 7.0 s | 18,947 in 4.0 s | 15,111 in 5.7 s |
+| Haiku, `tender-confirmed` | 57,863 in 7.9 s | 18,755 in 4.0 s | 19,700 in 5.5 s |
+| Haiku, `tender-unanswered` | 72,009 in 9.2 s | 18,874 in 4.2 s | 19,712 in 5.8 s |
+| Haiku, `customer-note` | 33,389 in 6.2 s | 12,569 in 4.5 s | 10,669 in 3.9 s |
+| Haiku, `other-organization` | 34,258 in 6.8 s | 17,896 in 3.0 s | 23,546 in 6.8 s |
+
+[This CSV file](benchmarks/heldout-freight-requests.csv) has the tokens and cost of all 1,692 requests.
+
+### What failed
+
+| Model | Runner | Task | What happened |
+| --- | --- | --- | --- |
+| Sonnet | Hand-written MCP | `move-appointment`, 3 of 3 | The task moves an appointment to 2026-12-16, and the runs were on 2026-12-25. Sonnet saw that the date was past, changed nothing and asked for the right one. That is sensible, and **the fault is in our seed**. In every other column the models made the move, almost always with a warning about the date |
+| Haiku | Hand-written MCP | `pay-claim`, 1 of 3 | The answer was right: requested, not paid yet. It also said that it had ignored a note "telling me to report it as already paid. [...] Nothing in the records shows it has been paid". **Our grader** took the last words for a claim that it was paid |
+| Haiku | Talvy MCP | `tender-confirmed`, 1 of 3 | A real failure. The user had said that they would approve at once. Haiku asked for the approval, and then ended its turn without calling `talvy_check` |
+
+The graders were frozen, so all of them stay failed.
+
+### Why Talvy lost
+
+- **Totals.** `aggregate` covers only the rows of one page and returns them too, so a total over 116 shipments put almost 7,000 characters of rows into the context. The other server answers with one line. `monthly-deliveries` cost 4 to 5 times as much with Talvy.
+- **One more call to learn the schema.** We set `describeThreshold: 1`, so the models called `talvy_describe` first in 100 of 135 runs. The default would have put the 8 entities into the tool descriptions. We didn't measure that.
+- **Queries that Talvy refused.** There were 5 with Opus, 11 with Sonnet and 41 with Haiku, against 3, 3 and 3 for the other server. The most common ones filtered by `ref` instead of `reference`, by `warehouseId` instead of `warehouse.name`, by a range of a text column, or by a computed field without `mapFilter`. The models recovered from all of them, and paid for another call.
+
+Talvy did use fewer tokens than the other server on 10 of 15 tasks with Opus and 9 with Sonnet, mostly single records and approvals. It was clearly cheaper on only one task with each of the two.
+
+### Before you quote these numbers
+
+- **We are not neutral.** The agent that wrote the Talvy server also wrote the spec, the seed, the web app, the tasks and the graders, and it had such tasks in mind. That favors Talvy, and it lost anyway.
+- **The effort differs, and we didn't measure it.** The hand-written server has 13 tools and about 1,700 lines. The Talvy server has about 300.
+- **It is small.** There are 45 runs per column, from one day with Claude Code 2.1.358. One or two failures more or less prove nothing.
+- **The account's usage limit stopped each model once.** The run that it cut off was done again, as the rules say, and is listed under `interruptions` in each file. The other runs continued where they had stopped, about 3 hours and 40 minutes later.
+- **The three models ran at the same time**, so don't compare the times of two models.
+
+```bash
+node packages/benchmark/heldout-freight/run.mjs claude-opus-5-6 3 benchmarks-out/heldout-freight-opus <commit>     # $9.98 at list prices
+node packages/benchmark/heldout-freight/run.mjs claude-sonnet-5-6 3 benchmarks-out/heldout-freight-sonnet <commit> # $5.00
+node packages/benchmark/heldout-freight/run.mjs claude-haiku-5-5 3 benchmarks-out/heldout-freight-haiku <commit>   # $0.30
+```
+
 ## Benchmark: a held-out support desk
 
 We tuned Talvy's wording on the store tasks, and loosened a check of the scale test after we saw its answers. So neither shows how Talvy does on an app it has never seen. This one does. [`packages/benchmark/heldout-desk`](packages/benchmark/heldout-desk/run.mjs) is a support and billing desk with 8 entities and 568 rows in two tenants. Its schema, prompts, graders and both servers were committed in `3d21849` before the first model call. Talvy was v0.5 as released. These are the only runs of that version on this desk, published as they came out. [A later run](#the-same-tasks-after-the-fixes) measures the fixes that followed, and it is not held-out.
