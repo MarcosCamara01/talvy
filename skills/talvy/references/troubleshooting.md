@@ -38,6 +38,7 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `must specify an explicit "targetKey"` | A `cardinality: "many"` relation needs the child's foreign key |
 | `cannot infer a schema for column` | Talvy can't read the type of that column from the table. Declare the field in `schema`. See [databases.md](databases.md#column-types) |
 | `Prisma model delegate ... was not found` | `model` is the client property (`invoiceLine`, not `InvoiceLine`). Run `prisma generate` |
+| `Cannot use import statement` or `Unexpected token 'export'` in Jest | `@talvy/*` are ES modules, and Jest skips `node_modules` when it transforms code. Let it transform them: `transformIgnorePatterns: ["/node_modules/(?!(\\.pnpm/)?@talvy)"]`. With `next/jest`, add them to `transpilePackages` in the Next.js config |
 | `ERR_REQUIRE_ESM` from `drizzle-kit` | The schema file imports `@talvy/drizzle`, and Node is older than 22.12. Update Node |
 
 ## When reading

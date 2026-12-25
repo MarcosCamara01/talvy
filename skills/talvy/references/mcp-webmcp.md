@@ -52,6 +52,54 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
 }
 ```
 
+If the app has no such tokens yet, this is all they need. Put the table in the schema of the app and migrate:
+
+```ts
+// src/lib/mcp-tokens.ts
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { and, eq, gt } from "drizzle-orm";
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { db } from "@/db";
+import { members } from "@/db/schema";
+
+export const mcpTokens = pgTable("mcp_tokens", {
+  id: text("id").primaryKey(),
+  hash: text("hash").notNull().unique(),
+  orgId: text("org_id").notNull(),
+  userId: text("user_id").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+});
+
+const hashOf = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** Show the result once. Only its hash is kept. */
+export async function createMcpToken(owner: { orgId: string; userId: string }): Promise<string> {
+  const token = `mcp_${randomBytes(32).toString("base64url")}`;
+  const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+  await db.insert(mcpTokens).values({ ...owner, id: randomUUID(), hash: hashOf(token), expiresAt });
+  return token;
+}
+
+export async function findMcpToken(token: string) {
+  // The role comes from today's membership, so a token ends when its person leaves the organization.
+  const [found] = await db
+    .select({ orgId: members.orgId, userId: members.userId, role: members.role })
+    .from(mcpTokens)
+    .innerJoin(members, and(eq(members.orgId, mcpTokens.orgId), eq(members.userId, mcpTokens.userId)))
+    .where(and(eq(mcpTokens.hash, hashOf(token)), gt(mcpTokens.expiresAt, new Date())));
+  return found ?? null;
+}
+
+/** With the person's own ids from the web login, so that nobody deletes somebody else's token. */
+export async function deleteMcpToken(owner: { orgId: string; userId: string }, id: string): Promise<void> {
+  await db
+    .delete(mcpTokens)
+    .where(and(eq(mcpTokens.id, id), eq(mcpTokens.orgId, owner.orgId), eq(mcpTokens.userId, owner.userId)));
+}
+```
+
+Then add a page where a signed-in person creates a token, sees it once with the address of `/api/mcp`, and deletes it.
+
 - **Make a token that only opens `/api/mcp`.** Don't hand out the API keys of an app that has them, unless they can only read. With a key that may delete, the agent can call your API directly, and nobody approves anything.
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
@@ -228,6 +276,7 @@ export default function ApprovalPage(props: ApprovalProps) {
 ```
 
 - The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
+- **In an app with the Pages Router,** this page still works, because `app/` can sit next to `pages/`. If it has to live in `pages/`, call `getConfirmation` in `getServerSideProps` and `confirmAction` in an API route that takes only `POST`, with the person's web login in both. Never open that route to API keys or MCP tokens.
 - On another server, put `<meta name="referrer" content="same-origin">` in this page. If the app sends `Referrer-Policy: no-referrer`, browsers post the form with `Origin: null`, and `validateOrigin` refuses the person's own click.
 - Approvals expire after 5 minutes. MCP users have to switch apps, so raise `confirmationTtlMs` in `createTalvyRuntime`, for example to `15 * 60_000`.
 - The approval is only as strong as the web login. An agent with a shell or a browser can approve its own request if it can sign in as the person, for example through a demo login. Tell the user when that's the case.

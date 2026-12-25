@@ -77,6 +77,8 @@ npx prisma migrate dev --name talvy_session
 npx prisma generate
 ```
 
+If the `datasource` lists several `schemas`, every model needs one. Add `@@schema("public")` to each Talvy model.
+
 ## Column types
 
 With Drizzle, leave `schema` out, or declare in it only some fields. Talvy reads the rest from the table and its relations, for the names in `expose` and nothing else. It handles text, enums, `uuid`, whole and decimal numbers and booleans, and makes nullable columns `.nullable()`. For any other column, such as a timestamp or a Postgres `numeric`, the entity fails at startup with `cannot infer a schema for column`. Declare those from this table. Prisma entities always need the whole `schema`.
