@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { introspectDrizzle } from "./introspect-drizzle.js";
+import { introspectDrizzle, scanDrizzleTables, type UnreadTable } from "./introspect-drizzle.js";
 import { introspectPrismaSource } from "./introspect-prisma.js";
 import type { CodeIndex, ProjectFile } from "./source.js";
 import type { IntrospectedTable } from "./types.js";
@@ -58,13 +58,26 @@ function isSessionTable({ orm, sqlName, exportName }: IntrospectedTable): boolea
   return SESSION_TABLES.has(sqlName) || (orm === "prisma" && SESSION_MODELS.has(exportName));
 }
 
+function introspectPrisma(files: readonly ProjectFile[]): readonly IntrospectedTable[] {
+  return groupPrismaFiles(dropGeneratedSchemas(files)).flatMap((group) => introspectPrismaSchema(group));
+}
+
 /** Reads the tables of an app from its code and its Prisma schemas. Agents never read Talvy's own session tables. */
 export function introspectProject(
   index: CodeIndex,
   prismaFiles: readonly ProjectFile[],
 ): readonly IntrospectedTable[] {
-  return [
-    ...introspectDrizzle(index),
-    ...groupPrismaFiles(dropGeneratedSchemas(prismaFiles)).flatMap((group) => introspectPrismaSchema(group)),
-  ].filter((table) => !isSessionTable(table));
+  return [...introspectDrizzle(index), ...introspectPrisma(prismaFiles)].filter((table) => !isSessionTable(table));
+}
+
+/** Like `introspectProject`, for an audit. It takes tables that no file exports too, and says which it can't read. */
+export function scanProjectTables(
+  index: CodeIndex,
+  prismaFiles: readonly ProjectFile[],
+): { readonly tables: readonly IntrospectedTable[]; readonly unread: readonly UnreadTable[] } {
+  const { tables, unread } = scanDrizzleTables(index);
+  return {
+    tables: [...tables, ...introspectPrisma(prismaFiles)].filter((table) => !isSessionTable(table)),
+    unread,
+  };
 }

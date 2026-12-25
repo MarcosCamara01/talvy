@@ -1097,7 +1097,16 @@ describe("how the scan follows names", () => {
     ["nothing behind a member of a parameter", `const make = (options) => ${entity("expose: options.LEAKY")};`, UNKNOWN],
     ["nothing behind a variable that can change", `let fields = ["id"]; ${entity("expose: fields")};`, UNKNOWN],
     ["nothing behind constants that point at each other", `const one = two; const two = one; ${entity("expose: one")};`, UNKNOWN],
-    ["nothing behind a name that two files export", `import { TWICE } from "./fields"; ${entity("expose: TWICE")};`, UNKNOWN],
+    [
+      "the file that an import names, when two files export the name",
+      `import { TWICE } from "../other/fields"; ${entity("expose: TWICE")};`,
+      LEAK,
+    ],
+    [
+      "nothing behind a name that two files export when the import leads to neither",
+      `import { TWICE } from "~/fields"; ${entity("expose: TWICE")};`,
+      UNKNOWN,
+    ],
   ])("reads %s", async (_title, code, finding) => {
     const report = await auditEntity("", {
       "src/talvy/fields.ts": 'export const LEAKY = ["id", "apiKey"]; export const TWICE = ["id"];',
@@ -1228,7 +1237,7 @@ describe("Drizzle schemas written in other ways", () => {
       "a helper that adds columns to the ones it gets",
       `function withTenant(columns) { return { tenantId: uuid("tenant_id"), ...columns }; }
        export const posts = pgTable("posts", withTenant({ id: uuid("id") }));`,
-      [HIDDEN, OWNED],
+      [OWNED],
     ],
     [
       "a helper with two answers",

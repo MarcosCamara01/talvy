@@ -85,8 +85,8 @@ export function hasStandaloneActions(index: CodeIndex): boolean {
 
 const FACTORY_NAME_PATTERN = new RegExp([...ENTITY_FACTORIES.keys()].join("|"));
 
-const EMPTY_OBJECT: ConfigObject = { properties: new Map(), complete: true };
-const UNREADABLE_OBJECT: ConfigObject = { properties: new Map(), complete: false };
+const EMPTY_OBJECT: ConfigObject = { properties: new Map(), complete: true, replaceable: new Set() };
+const UNREADABLE_OBJECT: ConfigObject = { properties: new Map(), complete: false, replaceable: new Set() };
 
 function readOptions(index: CodeIndex, value: ts.Expression | ts.MethodDeclaration | undefined): ConfigObject {
   if (value === undefined) {
