@@ -149,9 +149,9 @@ export const talvyMysqlUiState = mysqlTable(
 
 export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS talvy_sessions (
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     current_turn INT NOT NULL DEFAULT 0,
     current_epoch INT NOT NULL DEFAULT 0,
     epoch_start_turn INT NOT NULL DEFAULT 0,
@@ -161,10 +161,10 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
     PRIMARY KEY (tenant_id, user_id, session_id)
   )`,
   `CREATE TABLE IF NOT EXISTS talvy_refs (
-    ref_id VARCHAR(191) PRIMARY KEY NOT NULL,
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    ref_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     entity VARCHAR(191) NOT NULL,
     ids_json MEDIUMTEXT NOT NULL,
     query_json MEDIUMTEXT NOT NULL,
@@ -177,9 +177,9 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS talvy_ledger_entries (
     seq BIGINT AUTO_INCREMENT PRIMARY KEY,
     id VARCHAR(191) NOT NULL UNIQUE,
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     epoch INT NOT NULL,
     turn INT NOT NULL,
     kind VARCHAR(64) NOT NULL,
@@ -190,9 +190,9 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS talvy_ui_events (
     seq BIGINT AUTO_INCREMENT PRIMARY KEY,
     id VARCHAR(191) NOT NULL UNIQUE,
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     entity VARCHAR(191) NOT NULL,
     event_type VARCHAR(64) NOT NULL,
     summary_json MEDIUMTEXT NOT NULL,
@@ -202,9 +202,9 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
   )`,
   `CREATE TABLE IF NOT EXISTS talvy_confirmations (
     confirmation_id VARCHAR(191) PRIMARY KEY NOT NULL,
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     entity VARCHAR(191) NOT NULL,
     action VARCHAR(191) NOT NULL,
     ids_json MEDIUMTEXT NOT NULL,
@@ -218,9 +218,9 @@ export const TALVY_MYSQL_SESSION_STORE_DDL: readonly string[] = [
     INDEX idx_talvy_confirmations_session_status (tenant_id, user_id, session_id, status)
   )`,
   `CREATE TABLE IF NOT EXISTS talvy_ui_state (
-    tenant_id VARCHAR(191) NOT NULL,
-    user_id VARCHAR(191) NOT NULL,
-    session_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    user_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    session_id VARCHAR(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
     state_key VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     value_json MEDIUMTEXT NOT NULL,
     updated_at BIGINT NOT NULL,

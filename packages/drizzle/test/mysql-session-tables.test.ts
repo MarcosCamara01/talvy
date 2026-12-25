@@ -1,11 +1,14 @@
 import { createClient, type InValue } from "@libsql/client";
-import { createTalvyRuntime, defineEntity, type TalvyContext } from "@talvy/core";
+import { createLedger, createTalvyRuntime, defineEntity, type SessionKey, type TalvyContext } from "@talvy/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { TALVY_MYSQL_SESSION_STORE_DDL, createDrizzleMysqlSessionStore } from "../src/mysql.js";
 import { createMockMysqlDb } from "./helpers/mock-mysql.js";
 
-/** The DDL that Talvy ships, with the size limit of MySQL. A TEXT column holds 65,535 bytes, and strict mode refuses more. */
+/**
+ * Two MySQL rules, applied to the DDL that Talvy ships. A VARCHAR without a collation compares without case, because
+ * the default of MySQL 8 is utf8mb4_0900_ai_ci. A TEXT column holds 65,535 bytes, and strict mode refuses more.
+ */
 function toSqlite(statement: string): string {
   return statement
     .split("\n")
@@ -13,7 +16,9 @@ function toSqlite(statement: string): string {
     .map((line) =>
       line
         .replace("BIGINT AUTO_INCREMENT PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
-        .replace(/ CHARACTER SET \w+ COLLATE \w+/, "")
+        .replace(/VARCHAR\(\d+\)(?: CHARACTER SET \w+)?(?: COLLATE (\w+))?/, (_match, collation?: string) =>
+          collation !== undefined && /_(bin|cs)$/.test(collation) ? "TEXT" : "TEXT COLLATE NOCASE",
+        )
         .replace(/^(\s*)(\w+) TEXT( NOT NULL)?(,?)$/, "$1$2 TEXT$3 CHECK (length(CAST($2 AS BLOB)) <= 65535)$4"),
     )
     .join("\n")
@@ -46,6 +51,22 @@ async function openStore() {
 }
 
 describe("the MySQL session tables", () => {
+  it.each<[string, SessionKey]>([
+    ["user", { tenantId: "acme", userId: "ANA", sessionId: "s1" }],
+    ["tenant", { tenantId: "ACME", userId: "ana", sessionId: "s1" }],
+  ])("keep the chat of a %s apart from one whose id differs only in case", async (_name, stranger) => {
+    const ledger = createLedger(await openStore());
+    await ledger.recordTurn({
+      key: { tenantId: "acme", userId: "ana", sessionId: "s1" },
+      userMessage: "My diagnosis is in the file",
+      assistantText: "Understood",
+    });
+
+    const prompt = await ledger.buildPrompt({ key: stranger, systemPrompt: "Help", userMessage: "Hi" });
+
+    expect(JSON.stringify(prompt.messages)).not.toContain("diagnosis");
+  });
+
   it("let an agent read a page of rows with long texts", async () => {
     const ctx: TalvyContext = { tenantId: "acme", userId: "ana", sessionId: "s1", roles: [] };
     const reviews = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, body: "x".repeat(3_500) }));
