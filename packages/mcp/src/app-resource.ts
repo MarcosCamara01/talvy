@@ -390,6 +390,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           this._busy = false;
           this._error = null;
           this._status = null;
+          this._outcomeUnknown = false;
         }
 
         connectedCallback() {
@@ -402,7 +403,11 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
 
         set card(nextCard) {
           this._card = isCardDescriptor(nextCard) ? nextCard : null;
-          this._error = null;
+          this._status = null;
+          // Only the person can dismiss this warning, by starting something else.
+          if (!this._outcomeUnknown) {
+            this._error = null;
+          }
           this.render();
         }
 
@@ -449,6 +454,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
               this._status = "Action executed (" + String(response.result.action || "done") + ").";
             } else if (status === "outcome_unknown") {
               this._error = String(response.result.reason);
+              this._outcomeUnknown = true;
             } else if (status === "guard_rejected") {
               this._error = String(response.result.reason || "Action was rejected by guard.");
             }
@@ -462,6 +468,8 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           var self = this;
           this._busy = true;
           this._error = null;
+          this._status = null;
+          this._outcomeUnknown = false;
           this.render();
           return invokeTalvy(method, params)
             .then(function (response) {

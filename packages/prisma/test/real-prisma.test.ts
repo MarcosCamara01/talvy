@@ -455,8 +455,8 @@ model Review {
       const globexOnly = await runtime.query(globexCtx, "products", {});
       expect(globexOnly.card.ids).toEqual([20]);
 
-      // MySQL Prisma schema export includes @db.Text annotations
-      expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.Text");
+      // MySQL Prisma schema export includes @db.MediumText annotations
+      expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.MediumText");
       expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.VarChar(191)");
     },
     30_000,

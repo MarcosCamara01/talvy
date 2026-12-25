@@ -105,6 +105,7 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
         readonly confirmation: PendingConfirmationView;
       }
     | undefined;
+  let confirmedOutcome: Extract<ConfirmationOutcome, { kind: "confirmed" }> | undefined;
   let unknownOutcome: Extract<ConfirmationOutcome, { kind: "outcome_unknown" }> | undefined;
   let rejectedOutcome: { readonly kind: "rejected"; readonly reason: string } | undefined;
 
@@ -132,7 +133,7 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
     const result = parsed.data;
     switch (result.status) {
       case "executed":
-        return {
+        confirmedOutcome ??= {
           kind: "confirmed",
           receipt: {
             receiptId: result.receiptId,
@@ -144,6 +145,7 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
             status: "executed",
           },
         };
+        break;
       case "outcome_unknown":
         unknownOutcome ??= { kind: "outcome_unknown", receiptId: result.receiptId, reason: result.reason };
         break;
@@ -172,8 +174,12 @@ export function verifyTurnReceipts(input: VerifyTurnReceiptsInput): Confirmation
     }
   }
 
+  // First, because a receipt of one action must not hide the doubt about another.
   if (unknownOutcome !== undefined) {
     return unknownOutcome;
+  }
+  if (confirmedOutcome !== undefined) {
+    return confirmedOutcome;
   }
   if (awaitingOutcome !== undefined) {
     return awaitingOutcome;

@@ -89,6 +89,11 @@ function createCardControllerInternal<TRow>(
 ): CardController<TRow> {
   const listeners = new Set<() => void>();
   let pendingCount = 0;
+  let lastStarted = 0;
+  /** Queries up to this request answer with rows from before the card on screen. */
+  let supersededUntil = 0;
+  /** Nobody knows what an action did. It stays until the person starts something new, whatever answers in between. */
+  let unknownOutcome: string | null = null;
 
   let snapshot: CardControllerSnapshot<TRow> = Object.freeze({
     card: initialCard,
@@ -103,13 +108,16 @@ function createCardControllerInternal<TRow>(
     }
   }
 
-  function startRequest(): void {
+  function startRequest(): number {
     pendingCount += 1;
+    unknownOutcome = null;
     update({
       card: snapshot.card,
       busy: true,
       error: null,
     });
+    lastStarted += 1;
+    return lastStarted;
   }
 
   function finishRequest(
@@ -120,7 +128,7 @@ function createCardControllerInternal<TRow>(
     update({
       card: nextCard,
       busy: pendingCount > 0,
-      error,
+      error: unknownOutcome ?? error,
     });
   }
 
@@ -129,6 +137,12 @@ function createCardControllerInternal<TRow>(
     responseCard: CardDescriptor<Record<string, unknown>> | undefined,
     confirmedId?: string,
   ): void {
+    if (responseCard !== undefined) {
+      supersededUntil = lastStarted;
+    }
+    if (result.status === "outcome_unknown") {
+      unknownOutcome = result.reason;
+    }
     switch (result.status) {
       case "executed": {
         const updatedRaw = responseCard ?? result.card;
@@ -199,11 +213,13 @@ function createCardControllerInternal<TRow>(
     patch: Readonly<Record<string, unknown>>,
   ): Promise<CardDescriptor<TRow>> {
     const nextParams = mergeQueryParams(snapshot.card.query, patch);
-    startRequest();
+    const request = startRequest();
     try {
       const response = await client.query(snapshot.card.entity, nextParams);
       const nextCard = mapCardRows(response.card, parseRow);
-      finishRequest(nextCard, null);
+      const isSuperseded = request <= supersededUntil;
+      supersededUntil = Math.max(supersededUntil, request);
+      finishRequest(isSuperseded ? snapshot.card : nextCard, isSuperseded ? snapshot.error : null);
       return nextCard;
     } catch (error) {
       finishRequest(snapshot.card, formatErrorMessage(error));

@@ -1,6 +1,6 @@
 import { z } from "zod";
+import { parseActionParams } from "./action-params.js";
 import type { ActionExecuteInput, GuardResult } from "./entity.js";
-import { TalvyError } from "./errors.js";
 import type { ActionRisk, TalvyContext } from "./types.js";
 
 export interface StandaloneActionInput<TParams extends z.ZodRawShape, TCtx extends TalvyContext> {
@@ -44,13 +44,8 @@ export function defineStandaloneAction<
   definition: Omit<StandaloneActionDefinition<TParams, TCtx>, "params"> & { readonly params: TParams },
 ): StandaloneActionDefinition<z.ZodRawShape, TCtx> {
   const paramSchema = z.strictObject(definition.params);
-  const parseTyped = (params: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> => {
-    const parsed = paramSchema.safeParse(params);
-    if (!parsed.success) {
-      throw new TalvyError("INVALID_INPUT", "Invalid action parameters", { details: parsed.error.issues });
-    }
-    return parsed.data;
-  };
+  const parseTyped = (params: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
+    parseActionParams(paramSchema, params);
   const withTypedParams =
     <TResult>(callback: (input: StandaloneActionInput<TParams, TCtx>) => TResult) =>
     ({ ctx, params }: StandaloneActionInput<z.ZodRawShape, TCtx>): TResult =>

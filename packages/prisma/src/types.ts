@@ -126,7 +126,7 @@ export interface PrismaUiStateModelDelegate {
 export type PrismaTransactionClientLike = object;
 
 export interface PrismaTransactionOptions {
-  readonly isolationLevel?: "Serializable";
+  readonly isolationLevel?: "RepeatableRead" | "Serializable";
 }
 
 export interface PrismaClientLike<

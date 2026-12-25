@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { acceptStoredParams, parseActionParams } from "./action-params.js";
+import { describeCall, keepReadingOrder } from "./approval-text.js";
 import { createReceiptId, readApproval, type ApprovalReport } from "./approval.js";
 import { describeIssues, strictArguments } from "./arguments.js";
 import {
@@ -23,6 +25,7 @@ import type {
   ParsedFilterCondition,
 } from "./entity.js";
 import { TalvyError, isTalvyError } from "./errors.js";
+import { toSerializableResult } from "./json-result.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
@@ -47,7 +50,8 @@ import {
 } from "./tools.js";
 import {
   STANDALONE_ENTITY,
-  entityIdSchema,
+  requestIdsSchema,
+  requestNamesSchema,
   type ActionExecutionResult,
   type ActionRisk,
   type AggregateSpec,
@@ -71,22 +75,22 @@ const applySelectionArgsSchema = z.strictObject({
 });
 
 const commitArgsSchema = z.strictObject({
-  ids: z.array(entityIdSchema).min(1),
+  ids: requestIdsSchema,
   action: z.string().min(1),
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });
 
 const expandArgsSchema = z.strictObject({
   ref: z.string().min(1).exactOptional(),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
-  relations: z.array(z.string().min(1)).min(1),
+  ids: requestIdsSchema.exactOptional(),
+  relations: requestNamesSchema,
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
 });
 
 const actArgsSchema = z.strictObject({
   entity: z.string().min(1).exactOptional(),
   action: z.string().min(1),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
+  ids: requestIdsSchema.exactOptional(),
   ref: z.string().min(1).exactOptional(),
   where: z.record(z.string(), z.unknown()).exactOptional(),
   expect: z.literal("unique").exactOptional(),
@@ -102,8 +106,8 @@ const subQueryItemSchema = strictArguments({
   as: z.string().min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),
   where: z.record(z.string(), z.unknown()).exactOptional(),
-  fields: z.array(z.string().min(1)).min(1).exactOptional(),
-  include: z.array(z.string().min(1)).min(1).exactOptional(),
+  fields: requestNamesSchema.exactOptional(),
+  include: requestNamesSchema.exactOptional(),
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
   orderBy: z.string().min(1).exactOptional(),
   limit: z.number().int().min(1).exactOptional(),
@@ -571,19 +575,10 @@ interface ExecutionRecord {
   };
 }
 
-function parseActionParams<TCtx extends TalvyContext>(
-  action: RuntimeAction<TCtx>,
-  rawParams: Readonly<Record<string, unknown>> | undefined,
-): Record<string, unknown> {
-  const parsed = action.paramSchema.safeParse(rawParams ?? {});
-  if (!parsed.success) {
-    throw new TalvyError("INVALID_INPUT", `Invalid parameters for action "${action.name}"`, {
-      details: parsed.error.issues,
-      hint: describeIssues(parsed.error),
-    });
-  }
-  return parsed.data;
-}
+const parseCallParams = <TCtx extends TalvyContext>(
+  { name, paramSchema }: RuntimeAction<TCtx>,
+  rawParams: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> => parseActionParams(paramSchema, rawParams, `Invalid parameters for action "${name}"`);
 
 const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
 
@@ -906,8 +901,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       });
     }
 
-    const querySummary: Record<string, unknown> = {
+    const appliedFilters = {
       ...parsedQuery.filters,
+      ...(parsedQuery.where !== undefined ? { where: parsedQuery.where } : {}),
+    };
+    const querySummary: Record<string, unknown> = {
+      ...appliedFilters,
       orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
       limit: parsedQuery.limit,
       ...(parsedQuery.offset > 0 ? { offset: parsedQuery.offset } : {}),
@@ -992,7 +991,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           turn: session.currentTurn,
           entity: entity.name,
           ...(refId !== undefined ? { refId } : {}),
-          filters: parsedQuery.filters,
+          filters: appliedFilters,
           ids,
           count: safeRows.length,
           total: selectResult.total,
@@ -1009,7 +1008,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         entity: entity.name,
         eventType: "query",
         summary: {
-          filters: parsedQuery.filters,
+          filters: appliedFilters,
           orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
           limit: parsedQuery.limit,
           aggregate: parsedQuery.aggregateName,
@@ -1032,7 +1031,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ...(seenRowFingerprints !== undefined ? { seenRowFingerprints } : {}),
       epoch: session.currentEpoch,
       turn: session.currentTurn,
-      parsedFilters: parsedQuery.filters,
+      parsedFilters: appliedFilters,
       aggregateName: parsedQuery.aggregateName,
       ...(parsedQuery.fields !== undefined ? { requestedFields: parsedQuery.fields } : {}),
       ...(parsedQuery.include !== undefined ? { includedRelations: parsedQuery.include } : {}),
@@ -1346,7 +1345,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     key: SessionKey,
     input: Omit<CreateConfirmationInput, "ttlMs">,
   ): Promise<PendingConfirmationView> => {
-    const pending = await store.createConfirmation(key, { ...input, ttlMs: confirmationTtlMs });
+    const pending = await store.createConfirmation(key, {
+      ...input,
+      summary: keepReadingOrder(input.summary),
+      ttlMs: confirmationTtlMs,
+    });
     return {
       confirmationId: pending.confirmationId,
       entity: pending.entity,
@@ -1358,29 +1361,36 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
   };
 
-  /** Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. */
+  /**
+   * Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. A
+   * failure goes to the log and not to the caller, who would take it for a failed action and run it again.
+   */
   const recordMutation = async (
     key: SessionKey,
     { receiptId, entity, action, ids, actor, uiEvent }: ExecutionRecord,
     outcome: Pick<LedgerMutationEntry, "outcome"> = {},
   ): Promise<void> => {
-    // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
-    await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
-    const session = await store.getOrCreateSession(key);
-
-    await store.appendLedgerEntry(key, {
-      epoch: session.currentEpoch,
-      turn: session.currentTurn,
-      kind: "mutation",
-      payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
-    });
-
-    if (uiEvent !== undefined) {
-      await store.appendUiEvent(key, {
-        entity,
-        eventType: uiEvent.eventType,
-        summary: { ...uiEvent.summary, action, ids, receiptId, ...outcome },
+    try {
+      const session = await store.getOrCreateSession(key);
+      await store.appendLedgerEntry(key, {
+        epoch: session.currentEpoch,
+        turn: session.currentTurn,
+        kind: "mutation",
+        payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
       });
+
+      // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
+      await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
+
+      if (uiEvent !== undefined) {
+        await store.appendUiEvent(key, {
+          entity,
+          eventType: uiEvent.eventType,
+          summary: { ...uiEvent.summary, action, ids, receiptId, ...outcome },
+        });
+      }
+    } catch (error) {
+      console.error(`Action "${action}" ran with receipt "${receiptId}", but the session store failed afterwards.`, error);
     }
   };
 
@@ -1497,12 +1507,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return existing;
   };
 
+  /** Reads the clock again, because the checks before it can outlast the confirmation and `checkApproval` would say so. */
   const consumeConfirmation = async (
     key: SessionKey,
     confirmationId: string,
-    currentMs: number,
   ): Promise<PendingConfirmationRecord> => {
-    const consumed = await store.consumeConfirmation(key, confirmationId, currentMs);
+    const consumed = await store.consumeConfirmation(key, confirmationId, now());
     if (!consumed.ok) {
       switch (consumed.reason) {
         case "not_found":
@@ -1573,7 +1583,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const key = toSessionKey(ctx);
-    const params = parseActionParams(action, rawParams);
+    const params = parseCallParams(action, rawParams);
     const input = { ctx, rows: [], params };
     const rejection = await checkStandaloneAction(action, input);
     if (rejection !== undefined) {
@@ -1585,7 +1595,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       const confirmation = await stageConfirmation(key, {
         ...call,
         payloadHash: await computePayloadHash(call),
-        summary: action.summarize?.(input) ?? `Confirm "${action.name}"`,
+        summary: action.summarize?.(input) ?? describeCall(call),
       });
       return { status: "awaiting_human_confirmation", done: false, confirmation };
     }
@@ -1602,13 +1612,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   const confirmStandaloneAction = async (
     ctx: TCtx,
     pending: PendingConfirmationRecord,
-    currentMs: number,
   ): Promise<ActionExecutionResult> => {
     const { confirmationId } = pending;
     const action = requireStandaloneAction(pending.action);
-    const parsed = action.paramSchema.safeParse(pending.params);
-    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: parsed.data ?? {} };
-    if (!parsed.success || (await computePayloadHash(call)) !== pending.payloadHash) {
+    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: pending.params };
+    if (
+      !acceptStoredParams(action.paramSchema, pending.params) ||
+      (await computePayloadHash(call)) !== pending.payloadHash
+    ) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Confirmation "${confirmationId}" no longer matches the parameters a person was shown`,
@@ -1623,7 +1634,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const key = toSessionKey(ctx);
-    await consumeConfirmation(key, confirmationId, currentMs);
+    await consumeConfirmation(key, confirmationId);
     return runExternalAction(key, action, input, {
       ...call,
       receiptId: createReceiptId(confirmationId),
@@ -1733,7 +1744,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
 
       // Bad parameters fail before the filter costs a query.
-      parseActionParams(compiledAction, input.params);
+      parseCallParams(compiledAction, input.params);
 
       const matched = await entity.adapter.select({
         ctx,
@@ -1783,7 +1794,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       );
     }
 
-    const params = parseActionParams(compiledAction, input.params);
+    const params = parseCallParams(compiledAction, input.params);
 
     const rows = await loadAndValidateRows(entity, request, ids);
 
@@ -1834,20 +1845,22 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           ...(rawUniqueWhere !== undefined ? { uniqueWhere: rawUniqueWhere } : {}),
         }),
         summary:
-          compiledAction.summarize !== undefined
-            ? compiledAction.summarize({ ctx, rows, params })
-            : `Confirm "${compiledAction.name}" on ${ids.length} "${entity.name}" record(s)`,
+          compiledAction.summarize?.({ ctx, rows, params }) ??
+          describeCall({ entity: entity.name, action: compiledAction.name, ids, params }),
       });
 
+      // Who may ask for the action but not read the entity gets the confirmation without the rows.
+      const canRead = entity.authorizeRead === undefined || (await entity.authorizeRead(ctx));
+      const shownRows = canRead ? attachRowActions(rows, await resolveRowActions(entity, ctx, rows)) : [];
       const card: CardDescriptor = {
         kind: "talvy_card",
         entity: entity.name,
         query: {},
-        rows: attachRowActions(rows, await resolveRowActions(entity, ctx, rows)),
+        rows: shownRows,
         ids,
         total: null,
         aggregate: { kind: "count" },
-        count: rows.length,
+        count: shownRows.length,
         pendingConfirmation: confirmation,
       };
 
@@ -1988,10 +2001,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     confirmationId: string,
   ): Promise<ActionExecutionResult> => {
     const key = toSessionKey(ctx);
-    const currentMs = now();
-    const existing = await loadPendingConfirmation(ctx, confirmationId, currentMs);
+    const existing = await loadPendingConfirmation(ctx, confirmationId, now());
     if (existing.entity === STANDALONE_ENTITY) {
-      return confirmStandaloneAction(ctx, existing, currentMs);
+      return confirmStandaloneAction(ctx, existing);
     }
 
     // A new request, so the scope answers again now that the person has approved. Access can end while they decide.
@@ -2003,15 +2015,13 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const uniqueWhereConditions =
       unpacked.uniqueWhere !== undefined ? entity.parseWhere(unpacked.uniqueWhere) : undefined;
 
-    const parsedParams = compiledAction.paramSchema.safeParse(unpacked.params);
-    if (!parsedParams.success) {
+    const { params } = unpacked;
+    if (!acceptStoredParams(compiledAction.paramSchema, params)) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Stored parameters for confirmation "${confirmationId}" are invalid`,
-        { details: parsedParams.error.issues },
       );
     }
-    const params = parsedParams.data;
 
     // Pre-check row integrity, unique filter, authorization, and guards before consuming so transient failures do not burn the confirmation.
     const preRows = await loadAndValidateRows(entity, request, ids);
@@ -2088,7 +2098,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
     }
 
-    const record = await consumeConfirmation(key, confirmationId, currentMs);
+    const record = await consumeConfirmation(key, confirmationId);
     const execution: ExecutionRecord = {
       receiptId: createReceiptId(confirmationId),
       entity: entity.name,
@@ -2366,6 +2376,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return runSelectToolCall(ctx, entityName, queryParams);
   };
 
+  const executeForTool: typeof executeAction = async (...args) => toSerializableResult(await executeAction(...args));
+
   const callTool = async (
     ctx: TCtx,
     toolName: string,
@@ -2410,7 +2422,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         const args = actArgsSchema.parse(parsed.data);
         const targetEntity =
           descriptor.entity === "*" ? (args.entity ?? STANDALONE_ENTITY) : descriptor.entity;
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           targetEntity,
           args.action,
@@ -2433,7 +2445,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
       case "apply_selection": {
         const args = applySelectionArgsSchema.parse(parsed.data);
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           descriptor.entity,
           args.action,
@@ -2453,7 +2465,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
       case "commit": {
         const args = commitArgsSchema.parse(parsed.data);
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           descriptor.entity,
           args.action,

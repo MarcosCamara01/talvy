@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
 import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
@@ -64,7 +65,12 @@ export interface ComputedFieldConfig<
   /** Base table columns required to compute this derived field. */
   readonly from: readonly string[];
   readonly compute: (source: TRaw) => TValue;
-  /** Optional SQL pushdown mapping onto a single base column for filtering, sorting, and aggregates. */
+  /**
+   * Optional SQL pushdown mapping onto a single base column for filtering, sorting, and aggregates.
+   *
+   * Callers can then search and sort by that column, so treat it as exposed. When `compute` hides part of the value,
+   * such as a rounded salary or the last digits of a card, leave `mapFilter` out: a few filters would find the rest.
+   */
   readonly mapFilter?: ComputedFieldFilterMapping;
 }
 
@@ -114,6 +120,8 @@ export interface ParsedFilterCondition {
 
 export interface ParsedFilterQuery {
   readonly filters: Readonly<Record<string, unknown>>;
+  /** The conditions of `where` that `filters` has no name for, as the caller wrote them. */
+  readonly where?: Readonly<Record<string, unknown>>;
   readonly conditions?: readonly ParsedFilterCondition[];
   readonly fields?: readonly string[];
   readonly include?: readonly string[];
@@ -305,17 +313,8 @@ export function defineAction<
   def: ActionDefinition<TRow, TParams, TCtx, TTx> & { readonly params: TParams },
 ): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
   const strictSchema = z.strictObject(def.params);
-  const parseTyped = (
-    rawParams: Readonly<Record<string, unknown>>,
-  ): z.infer<z.ZodObject<TParams>> => {
-    const parsed = strictSchema.safeParse(rawParams);
-    if (!parsed.success) {
-      throw new TalvyError("INVALID_INPUT", "Invalid action parameters", {
-        details: parsed.error.issues,
-      });
-    }
-    return parsed.data;
-  };
+  const parseTyped = (rawParams: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
+    parseActionParams(strictSchema, rawParams);
 
   const guardFn = def.guard;
   const summarizeFn = def.summarize;
@@ -711,6 +710,21 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
       return _exhaustive;
     }
   }
+}
+
+/** Translates a filter value of a computed field for its source column. A value without a translation must not vanish. */
+function mapFilterValue(path: string, mapFilter: ComputedFieldFilterMapping, value: unknown, op: FilterOperator): unknown {
+  if (op === "isNull") {
+    return value;
+  }
+  if (op === "in" && Array.isArray(value)) {
+    return value.map((item) => mapFilterValue(path, mapFilter, item, "eq"));
+  }
+  const sourceValue = mapFilter.toSourceValue(value, op);
+  if (sourceValue === undefined) {
+    throw new TalvyError("INVALID_INPUT", `Computed field "${path}" can't be filtered by ${JSON.stringify(value)}`);
+  }
+  return sourceValue;
 }
 
 function flipComparisonOp(op: FilterOperator): FilterOperator {
@@ -1462,12 +1476,7 @@ export function defineEntity<
         );
       }
       const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(op) : op;
-      const sourceValue =
-        op === "isNull"
-          ? value
-          : op === "in" && Array.isArray(value)
-            ? value.map((item) => mapFilter.toSourceValue(item, "eq"))
-            : mapFilter.toSourceValue(value, op);
+      const sourceValue = mapFilterValue(field.path, mapFilter, value, op);
       return {
         path: field.path,
         column: field.column,
@@ -1802,15 +1811,17 @@ export function defineEntity<
     }
 
     const whereConditions = rawWhere !== undefined ? parseWhere(rawWhere) : [];
-    for (const cond of whereConditions) {
-      const baseName = cond.relationName !== null ? `${cond.relationName}_${cond.column}` : cond.column;
-      if (cond.operator === "eq" && !(baseName in filters)) {
-        filters[baseName] = cond.value;
-      } else if (
-        (cond.operator === "gte" || cond.operator === "lte" || cond.operator === "contains") &&
-        !(`${baseName}_${cond.operator}` in filters)
-      ) {
-        filters[`${baseName}_${cond.operator}`] = cond.value;
+    // A card repeats its query, and `patchQuery` replaces the flat names. What has no free flat name stays in `where`.
+    const where: Record<string, Record<string, unknown>> = {};
+    for (const [path, spec] of Object.entries(isPlainObjectRecord(rawWhere) ? rawWhere : {})) {
+      for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) ? spec : { eq: spec })) {
+        if (value === undefined) continue;
+        const flatName = isFilterOperatorKey(operator) ? filterParamNameForOp(path, operator) : operator;
+        if (getOwnProperty(filterRules, flatName)?.path === path && !(flatName in filters)) {
+          filters[flatName] = value;
+        } else {
+          where[path] = { ...where[path], [operator]: value };
+        }
       }
     }
     const allConditions = [...flatConditions, ...whereConditions];
@@ -1894,6 +1905,7 @@ export function defineEntity<
 
     return {
       filters,
+      ...(Object.keys(where).length > 0 ? { where } : {}),
       ...(rawWhere !== undefined || hasComputedCondition
         ? { conditions: allConditions }
         : {}),
@@ -2138,12 +2150,7 @@ export function resolveFilterConditions<
     if (computed?.mapFilter !== undefined) {
       const mapFilter = computed.mapFilter;
       const effectiveOp = mapFilter.ascending === false ? flipComparisonOp(rule.operator) : rule.operator;
-      const sourceValue =
-        rule.operator === "isNull"
-          ? rawValue
-          : rule.operator === "in" && Array.isArray(rawValue)
-            ? rawValue.map((item) => mapFilter.toSourceValue(item, "eq"))
-            : mapFilter.toSourceValue(rawValue, rule.operator);
+      const sourceValue = mapFilterValue(rule.path, mapFilter, rawValue, rule.operator);
       out.push({
         path: rule.path,
         column: rule.column,

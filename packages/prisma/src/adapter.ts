@@ -32,11 +32,14 @@ import type {
   PrismaModelDelegate,
   PrismaOrderByInput,
   PrismaTransactionClientLike,
+  PrismaTransactionOptions,
   PrismaWhereInput,
 } from "./types.js";
 
 const DEFAULT_MAX_ITEMS_PER_PARENT = 10;
 const MAX_ITEMS_PER_PARENT_CAP = 100;
+/** Some reads are filtered or sorted here and not in SQL. Without a limit, one search for "_" loads the whole table. */
+const MAX_ROWS_IN_MEMORY = 10_000;
 
 export type PrismaContainsMode = "insensitive" | "default";
 
@@ -132,6 +135,34 @@ function isPrismaModelDelegate(candidate: unknown): candidate is PrismaModelDele
   );
 }
 
+/**
+ * The weakest isolation in which a write fails when another transaction changed the row after this one read it. Without
+ * it, two calls at the same time both pass `guard`. Prisma can't lock a row, and names its database only here.
+ *
+ * MySQL and SQL Server need `Serializable` for it, and lock only the rows they read. PostgreSQL doesn't, and there it
+ * would also refuse calls on different rows of a small table. SQLite and CockroachDB do it by default.
+ */
+function readRowIsolation(client: object): PrismaTransactionOptions["isolationLevel"] {
+  switch (Reflect.get(client, "_activeProvider")) {
+    case "postgresql":
+    case "postgres":
+      return "RepeatableRead";
+    case "mysql":
+    case "sqlserver":
+      return "Serializable";
+    default:
+      return undefined;
+  }
+}
+
+/** P2034 is a conflict that Prisma saw. A raw statement in `execute` fails with P2010, with the code of the database inside. */
+function isWriteConflict(error: unknown): boolean {
+  if (!isPlainRecord(error)) return false;
+  if (error["code"] === "P2034") return true;
+  const meta = error["meta"];
+  return error["code"] === "P2010" && isPlainRecord(meta) && ["40001", "40P01", "1213"].includes(String(meta["code"]));
+}
+
 function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<PrismaWhereInput> {
   return resolveScope<PrismaWhereInput>({
     owner,
@@ -173,13 +204,26 @@ async function splitByScope(
   return { inline, scoped };
 }
 
+/** The delegate of `model` on this client. One passed as an object belongs to the client outside of a transaction. */
 function resolveModelDelegate(
   client: object,
   model: string | PrismaModelDelegate,
   label: string,
+  inTransaction = false,
 ): PrismaModelDelegate {
   if (typeof model !== "string") {
-    return model;
+    if (!inTransaction) {
+      return model;
+    }
+    const name: unknown = Reflect.get(model, "name");
+    const inside: unknown =
+      typeof name === "string" ? Reflect.get(client, name.charAt(0).toLowerCase() + name.slice(1)) : undefined;
+    if (!isPrismaModelDelegate(inside)) {
+      throw new TalvyError("INVALID_ENTITY", `The Prisma model of ${label} can't be read inside a transaction`, {
+        hint: 'Pass the name of the model, such as model: "orderItem", and not prisma.orderItem.',
+      });
+    }
+    return inside;
   }
   const candidate: unknown = Reflect.get(client, model);
   if (!isPrismaModelDelegate(candidate)) {
@@ -603,6 +647,7 @@ export function createPrismaEntity<
             client,
             rel.model,
             `entity "${entity.name}" relation "${rel.name}"`,
+            client !== config.prisma,
           );
           const relSelect: Record<string, true> = {};
           for (const f of relFields) {
@@ -665,6 +710,7 @@ export function createPrismaEntity<
         activeClient,
         config.model,
         `entity "${entity.name}"`,
+        activeClient !== config.prisma,
       );
       const rootScope = await resolveRootScope(request);
       const conditions: PrismaWhereInput[] = [...rootScope];
@@ -876,8 +922,15 @@ export function createPrismaEntity<
         orderBy: orderByClause,
         ...(!needsPostProcessing
           ? { ...(offset > 0 ? { skip: offset } : {}), take: limit }
-          : {}),
+          : { take: MAX_ROWS_IN_MEMORY + 1 }),
       });
+      if (needsPostProcessing && rawRows.length > MAX_ROWS_IN_MEMORY) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `This query of "${config.name}" has to compare more than ${MAX_ROWS_IN_MEMORY} rows one by one`,
+          { hint: 'Add a filter, sort by a field of the entity itself, or search without "%" and "_".' },
+        );
+      }
 
       const hydratedResult = await hydrateScopedRelations({
         client: activeClient,
@@ -1068,6 +1121,7 @@ export function createPrismaEntity<
         client,
         config.model,
         `entity "${entity.name}"`,
+        client !== config.prisma,
       );
 
       const conditions = [{ [keyName]: { in: [...ids] } }, ...(await resolveRootScope(request))];
@@ -1323,26 +1377,19 @@ export function createPrismaEntity<
       fn: (tx: TTx) => Promise<TResult>,
       options?: EntityTransactionOptions,
     ) {
-      if (options?.isolation === "serializable") {
-        try {
-          return await config.prisma.$transaction(async (tx) => fn(tx), {
-            isolationLevel: "Serializable",
-          });
-        } catch (error) {
-          const code =
-            typeof error === "object" && error !== null && "code" in error
-              ? String((error as { code?: unknown }).code)
-              : "";
-          if (code === "P2034") {
-            throw new TalvyError(
-              "CONFLICT",
-              `Transaction serialization conflict on entity "${config.name}"; retry the operation`,
-            );
-          }
-          throw error;
+      const isolationLevel =
+        options?.isolation === "serializable" ? "Serializable" : readRowIsolation(config.prisma);
+      try {
+        return await config.prisma.$transaction(
+          async (tx) => fn(tx),
+          isolationLevel !== undefined ? { isolationLevel } : undefined,
+        );
+      } catch (error) {
+        if (isWriteConflict(error)) {
+          throw new TalvyError("CONFLICT", "Another change got in the way, and nothing happened. Retry the operation.");
         }
+        throw error;
       }
-      return config.prisma.$transaction(async (tx) => fn(tx));
     },
   };
 

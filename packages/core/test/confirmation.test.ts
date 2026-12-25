@@ -7,6 +7,22 @@ import {
 } from "../src/index.js";
 
 describe("verifyTurnReceipts", () => {
+  it.each([0, 1])("does not let the receipt of one action hide that nobody knows about another", (unknownAt) => {
+    const base = { entity: "orders", action: "refund", ids: ["o1"] };
+    const calls = [{ toolName: "talvy_act", args: {}, result: { ...base, status: "executed", done: true, receiptId: "r1" } }];
+    calls.splice(unknownAt, 0, {
+      toolName: "talvy_act",
+      args: {},
+      result: { ...base, status: "outcome_unknown", done: false, receiptId: "r2", reason: "Nobody knows" } as never,
+    });
+
+    expect(verifyTurnReceipts({ expectedTools: ["talvy_act"], calls })).toEqual({
+      kind: "outcome_unknown",
+      receiptId: "r2",
+      reason: "Nobody knows",
+    });
+  });
+
   it("confirms when an expected tool returns a valid executed receipt", () => {
     const calls: ToolCallRecord[] = [
       {

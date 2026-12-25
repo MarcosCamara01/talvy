@@ -103,7 +103,7 @@ export const TALVY_PRISMA_MYSQL_SESSION_SCHEMA = `model TalvySession {
   currentEpoch   Int     @default(0) @map("current_epoch")
   epochStartTurn Int     @default(0) @map("epoch_start_turn")
   epochTokensEst Int     @default(0) @map("epoch_tokens_est")
-  milestoneJson  String? @db.Text @map("milestone_json")
+  milestoneJson  String? @db.MediumText @map("milestone_json")
   updatedAt      BigInt  @map("updated_at")
 
   @@id([tenantId, userId, sessionId])
@@ -116,8 +116,8 @@ model TalvyRef {
   userId      String  @db.VarChar(191) @map("user_id")
   sessionId   String  @db.VarChar(191) @map("session_id")
   entity      String  @db.VarChar(191)
-  idsJson     String  @db.Text @map("ids_json")
-  queryJson   String  @db.Text @map("query_json")
+  idsJson     String  @db.MediumText @map("ids_json")
+  queryJson   String  @db.MediumText @map("query_json")
   stale       Boolean @default(false)
   createdTurn Int     @map("created_turn")
   expiresAt   BigInt  @map("expires_at")
@@ -136,7 +136,7 @@ model TalvyLedgerEntry {
   epoch       Int
   turn        Int
   kind        String @db.VarChar(64)
-  payloadJson String @db.Text @map("payload_json")
+  payloadJson String @db.MediumText @map("payload_json")
   createdAt   BigInt @map("created_at")
 
   @@index([tenantId, userId, sessionId, epoch, kind, seq], map: "idx_talvy_ledger_session_epoch_kind")
@@ -151,7 +151,7 @@ model TalvyUiEvent {
   sessionId      String @db.VarChar(191) @map("session_id")
   entity         String @db.VarChar(191)
   eventType      String @db.VarChar(64) @map("event_type")
-  summaryJson    String @db.Text @map("summary_json")
+  summaryJson    String @db.MediumText @map("summary_json")
   consumedAtTurn Int?   @map("consumed_at_turn")
   createdAt      BigInt @map("created_at")
 
@@ -166,10 +166,10 @@ model TalvyConfirmation {
   sessionId      String  @db.VarChar(191) @map("session_id")
   entity         String  @db.VarChar(191)
   action         String  @db.VarChar(191)
-  idsJson        String  @db.Text @map("ids_json")
-  paramsJson     String  @db.Text @map("params_json")
+  idsJson        String  @db.MediumText @map("ids_json")
+  paramsJson     String  @db.MediumText @map("params_json")
   payloadHash    String  @db.VarChar(191) @map("payload_hash")
-  summary        String  @db.Text
+  summary        String  @db.MediumText
   status         String  @default("pending") @db.VarChar(32)
   expiresAt      BigInt  @map("expires_at")
   consumedAt     BigInt? @map("consumed_at")
@@ -184,7 +184,7 @@ model TalvyUiState {
   userId    String @db.VarChar(191) @map("user_id")
   sessionId String @db.VarChar(191) @map("session_id")
   stateKey  String @db.VarChar(64) @map("state_key")
-  valueJson String @db.Text @map("value_json")
+  valueJson String @db.MediumText @map("value_json")
   updatedAt BigInt @map("updated_at")
 
   @@id([tenantId, userId, sessionId, stateKey])

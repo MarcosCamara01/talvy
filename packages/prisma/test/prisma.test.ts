@@ -718,6 +718,6 @@ describe("@talvy/prisma", () => {
       expect(TALVY_PRISMA_SESSION_SCHEMA).toContain(model);
       expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain(model);
     }
-    expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.Text");
+    expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.MediumText");
   });
 });

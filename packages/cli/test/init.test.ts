@@ -757,11 +757,11 @@ describe("the approvals page that talvy init writes", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await expect((await open("session=ana", recall)).props.action()).rejects.toThrow(`/approvals/${recall}?result=UNKNOWN`);
     logged.mockRestore();
-    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether all of this was done");
+    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("nobody knows whether all of it was done");
 
     const refund = await ask("refund");
     await expect((await open("session=ana", refund)).props.action()).rejects.toThrow(`/approvals/${refund}?result=CONFLICT`);
-    expect(JSON.stringify((await open("session=ana", refund, "CONFLICT")).props)).toContain("Not done. The app refused it.");
+    expect(JSON.stringify((await open("session=ana", refund, "CONFLICT")).props)).toContain("nothing says that it ran");
 
     const orphan = await ask("recall");
     await client.execute("update products set org_id = 'globex'");
@@ -783,6 +783,25 @@ describe("the approvals page that talvy init writes", () => {
     ]);
     await typecheck(dir);
   }, 60_000);
+});
+
+describe("a private column whose name breaks the line", () => {
+  it.each(["\\n", "\\r", "\\u2028"])("stays in the comment that lists it (%s)", async (lineBreak) => {
+    const files = await plan({
+      "package.json": packageJson("next"),
+      "db/schema.ts": `
+        import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+        export const products = sqliteTable("products", {
+          id: integer("id").primaryKey(),
+          name: text("name"),
+          "password${lineBreak}stolen();//": text("password"),
+        });
+      `,
+    });
+    const code = files.get("talvy/entities.ts") ?? "";
+
+    expect(code).toMatch(/^\/\/ Left out: password stolen\(\);\/\/\.$/m);
+  });
 });
 
 describe("whose rows talvy init lets a caller read", () => {

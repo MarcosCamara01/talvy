@@ -1,4 +1,5 @@
 import { omitCard } from "./card.js";
+import { clipText } from "./clip-text.js";
 import { TalvyError } from "./errors.js";
 import type {
   LedgerEntryRecord,
@@ -140,19 +141,9 @@ function resolveLedgerConfig(config?: LedgerConfig): ResolvedLedgerConfig {
   };
 }
 
-function clipString(value: string, maxChars: number): string {
-  if (value.length <= maxChars) {
-    return value;
-  }
-  if (maxChars <= 1) {
-    return value.slice(0, maxChars);
-  }
-  return `${value.slice(0, maxChars - 1)}…`;
-}
-
 function clipUnknown(value: unknown, maxChars: number, depth = 0): unknown {
   if (typeof value === "string") {
-    return clipString(value, maxChars);
+    return clipText(value, maxChars);
   }
   if (value === null || typeof value !== "object") {
     return value;
@@ -192,15 +183,15 @@ function clipSelectionEntry(
 
   return {
     turn: entry.turn,
-    entity: clipString(entry.entity, maxChars),
-    ...(entry.refId !== undefined ? { refId: clipString(entry.refId, maxChars) } : {}),
+    entity: clipText(entry.entity, maxChars),
+    ...(entry.refId !== undefined ? { refId: clipText(entry.refId, maxChars) } : {}),
     filters: clipRecord(entry.filters, maxChars),
-    ids: entry.ids.map((id) => (typeof id === "string" ? clipString(id, maxChars) : id)),
+    ids: entry.ids.map((id) => (typeof id === "string" ? clipText(id, maxChars) : id)),
     count: entry.count,
     total: entry.total,
     ...(entry.offset !== undefined ? { offset: entry.offset } : {}),
     ...(entry.totalCount !== undefined ? { totalCount: entry.totalCount } : {}),
-    aggregate: clipString(entry.aggregate, maxChars),
+    aggregate: clipText(entry.aggregate, maxChars),
     ...(clippedPreview !== undefined ? { preview: clippedPreview } : {}),
   };
 }
@@ -208,10 +199,10 @@ function clipSelectionEntry(
 function clipMutationEntry(entry: LedgerMutationEntry, maxChars: number): LedgerMutationEntry {
   return {
     turn: entry.turn,
-    receiptId: clipString(entry.receiptId, maxChars),
-    entity: clipString(entry.entity, maxChars),
-    action: clipString(entry.action, maxChars),
-    ids: entry.ids.map((id) => (typeof id === "string" ? clipString(id, maxChars) : id)),
+    receiptId: clipText(entry.receiptId, maxChars),
+    entity: clipText(entry.entity, maxChars),
+    action: clipText(entry.action, maxChars),
+    ids: entry.ids.map((id) => (typeof id === "string" ? clipText(id, maxChars) : id)),
     total: entry.total,
     actor: entry.actor,
     ...(entry.outcome !== undefined ? { outcome: entry.outcome } : {}),
@@ -223,7 +214,7 @@ function formatUiEventForPrompt(
   maxChars: number,
 ): Record<string, unknown> {
   return {
-    entity: clipString(event.entity, maxChars),
+    entity: clipText(event.entity, maxChars),
     eventType: event.eventType,
     summary: clipRecord(event.summary, maxChars),
     createdAt: event.createdAt,
@@ -254,7 +245,7 @@ function clipUiState(uiState: UiState, maxChars: number): UiState {
   const clipped: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(uiState)) {
     const json = JSON.stringify(value);
-    clipped[key] = json.length > maxChars ? clipString(json, maxChars) : value;
+    clipped[key] = json.length > maxChars ? clipText(json, maxChars) : value;
   }
   return clipped;
 }
@@ -288,7 +279,7 @@ function formatMilestoneBlock(milestone: LedgerSnapshot): string {
 
 function formatToolSummary(toolCall: LedgerToolCallInput, maxChars: number): string {
   if (toolCall.summary !== undefined) {
-    return clipString(toolCall.summary, maxChars);
+    return clipText(toolCall.summary, maxChars);
   }
   const summaryPayload: Record<string, unknown> = {
     toolName: toolCall.toolName,

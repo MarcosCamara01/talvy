@@ -18,7 +18,7 @@ export interface MemorySessionStoreOptions {
   readonly now?: () => number;
   /** Sessions kept at once (default 1000). A new session beyond it drops the least recently used one. */
   readonly maxSessions?: number;
-  /** Refs, ledger entries, UI events and confirmations kept per session, each counted apart (default 1000). */
+  /** Refs, each kind of ledger entry, UI events and confirmations kept per session, counted apart (default 1000). */
   readonly maxEntriesPerSession?: number;
 }
 
@@ -189,7 +189,10 @@ export function createMemorySessionStore(options?: MemorySessionStoreOptions): S
       const { ledger } = open(key);
       const record: LedgerEntryRecord = { ...jsonCopy(entry), id: newId("led"), createdAt: now() };
       ledger.push(record);
-      keepNewest(ledger, maxEntries);
+      // Only entries of the same kind, or a few searches would drop the receipt of an action that ran.
+      if (ledger.filter(({ kind }) => kind === entry.kind).length > maxEntries) {
+        ledger.splice(ledger.findIndex(({ kind }) => kind === entry.kind), 1);
+      }
       return jsonCopy(record);
     },
 

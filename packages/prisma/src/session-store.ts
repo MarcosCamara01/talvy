@@ -36,6 +36,7 @@ import {
   invokeUpdate,
   invokeUpdateMany,
   invokeUpsert,
+  isPrismaUniqueError,
 } from "./invoke.js";
 import type { PrismaSessionStoreClient, PrismaUiStateModelDelegate } from "./types.js";
 
@@ -181,13 +182,6 @@ function toSessionRecord(raw: unknown): SessionRecord {
 }
 
 const MAX_SHORT_REF_RETRIES = 16;
-
-function isPrismaUniqueError(error: unknown): boolean {
-  const code =
-    typeof error === "object" && error !== null && "code" in error ? String(error.code) : "";
-  const message = error instanceof Error ? error.message : String(error);
-  return code === "P2002" || /Unique constraint failed|UNIQUE constraint failed|duplicate key/i.test(message);
-}
 
 function toRefRecord(raw: unknown): SelectionRefRecord {
   const parsed = storedRefRowSchema.safeParse(raw);

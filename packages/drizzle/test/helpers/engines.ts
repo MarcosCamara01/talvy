@@ -230,14 +230,14 @@ async function openPg(seed: readonly string[]): Promise<OpenEngine> {
   };
 }
 
-/** What SQLite spells differently in the inserts of the MySQL session store. Omitted columns there are nullable or autoincrement. */
+/** What SQLite spells differently: row locks, and the inserts of the MySQL session store. Omitted columns there are nullable or autoincrement. */
 const toSqlite = (statement: string) =>
   statement.startsWith("insert ")
     ? statement
         .replace(/^insert ignore /, "insert or ignore ")
         .replace(/\bdefault\b/g, "null")
         .replace(/ on duplicate key update /, " on conflict do update set ")
-    : statement;
+    : statement.replace(/ for update$/, "");
 
 /**
  * MySQL has no embeddable server. SQLite accepts the backticks, `?` parameters and `LIMIT ? OFFSET ?` that Drizzle's

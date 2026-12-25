@@ -92,6 +92,9 @@ function toEntityName(table: IntrospectedTable): string {
 
 const quote = (value: string): string => JSON.stringify(value);
 
+/** A line break in a name would end the comment, and what follows it would be code. */
+const toCommentText = (value: string): string => value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ");
+
 const renderKey = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : quote(name));
 
 const renderList = (values: readonly string[]): string => `[${values.map(quote).join(", ")}]`;
@@ -264,7 +267,7 @@ function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[
 
   return [
     ...(review.owners.length === 0 ? [`// Every signed-in caller can read all rows of ${variable}. Add a scope if that is too much.`] : []),
-    ...(leftOut.length > 0 ? [`// Left out: ${leftOut.join(", ")}.`] : []),
+    ...(leftOut.length > 0 ? [`// Left out: ${leftOut.map(toCommentText).join(", ")}.`] : []),
     `export const ${variable}Entity = ${adapter.createEntity}({`,
     `  name: ${quote(toEntityName(table))},`,
     `  ${adapter.client},`,
@@ -463,7 +466,7 @@ export { handler as DELETE, handler as GET, handler as POST };
 }
 
 function renderApprovalPage({ context, mcpContext, runtime }: RouteImports): string {
-  return `import { isTalvyError, type PendingConfirmationRecord, type TalvyContext } from "@talvy/core";
+  return `import { isTalvyError, type ApprovalReport, type TalvyContext } from "@talvy/core";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -471,25 +474,18 @@ import { getTalvyContext } from ${quote(context)};
 import { MCP_SESSION_ID } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
 
-// Only a code travels in the URL, so nobody can craft a link that shows their own text here.
-const PROBLEMS: Readonly<Record<string, string>> = {
-  CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",
-  CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
-  CONFIRMATION_CONSUMED: "This request was already used.",
-  FORBIDDEN: "Not done. You don't have permission to approve this.",
-  NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
-  CONFLICT: "Not done. The app refused it.",
-  GUARD: "Not done. The record is no longer in a state that allows it.",
-  UNKNOWN: "Nobody knows whether all of this was done. Check the record before you ask for it again.",
-};
+// Why an approval didn't go through. Only a code travels in the URL, so nobody can craft a link with their own text.
+const PROBLEMS: ReadonlyMap<string, string> = new Map([
+  ["CONFIRMATION_INVALID", "Not done. The record changed after this was requested. Ask your assistant to try again."],
+  ["FORBIDDEN", "Not done. You don't have permission to approve this."],
+  ["NOT_FOUND", "Not done. The record is gone, or you can no longer see it."],
+  ["GUARD", "Not done. The record is not in a state that allows it."],
+]);
 
-function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
-  if (result !== undefined && result !== "done") {
-    return PROBLEMS[result] ?? "Something went wrong. Check the record.";
-  }
-  if (request.status !== "consumed") return null;
-  // The approval was used, which doesn't say that the action worked.
-  return result === "done" ? "Approved and done." : "This request was already used.";
+/** Anybody can write the code in the URL, so it only adds a reason while the server says that nothing ran. */
+function describeState({ status, note }: ApprovalReport, result: string | undefined): string | null {
+  if (status !== "waiting") return note;
+  return result === undefined ? null : (PROBLEMS.get(result) ?? "Not done. Try again.");
 }
 
 /** The person who is signed in on this site, in the session where agents leave their requests. */
@@ -508,7 +504,8 @@ async function Approval({ params, searchParams }: ApprovalProps) {
   const { result } = await searchParams;
   const approver = await getApprover();
   const request = approver === null ? null : await talvyRuntime.store.getConfirmation(approver, id);
-  if (request === null) notFound();
+  if (approver === null || request === null) notFound();
+  const report = await talvyRuntime.checkApproval(approver, id);
 
   async function approve() {
     "use server";
@@ -526,14 +523,13 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     redirect(\`/approvals/\${id}?result=\${outcome}\`);
   }
 
-  const message = describeState(request, result);
+  const message = describeState(report, result);
   return (
     <form action={approve} style={{ maxWidth: 480, margin: "64px auto", padding: 16 }}>
       <p style={{ marginBottom: 16 }}>{request.summary}</p>
-      {message === null ? (
+      {message !== null && <p role="status">{message}</p>}
+      {report.status === "waiting" && (
         <button style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}>Approve</button>
-      ) : (
-        <p role="status">{message}</p>
       )}
     </form>
   );
@@ -576,6 +572,7 @@ function StarterCardView({ card, busy, error, confirmAction }: EntityViewProps) 
           {pending.summary}{" "}
           <button
             type="button"
+            disabled={busy}
             onClick={() => void confirmAction(pending.confirmationId).catch(() => undefined)}
             style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}
           >
@@ -645,7 +642,7 @@ function toText(value: unknown): string {
 
 function renderStarterCard(
   container: HTMLElement | ShadowRoot,
-  { card, error, confirmAction }: TalvyCardViewProps,
+  { card, busy, error, confirmAction }: TalvyCardViewProps,
 ): void {
   const title = document.createElement("strong");
   title.textContent = \`\${card.entity} \${card.count} of \${card.totalCount}\`;
@@ -669,6 +666,7 @@ function renderStarterCard(
   if (pending !== undefined) {
     const button = document.createElement("button");
     button.textContent = \`Confirm: \${pending.summary}\`;
+    button.disabled = busy;
     button.addEventListener("click", () => void confirmAction(pending.confirmationId).catch(() => undefined));
     container.append(button);
   }

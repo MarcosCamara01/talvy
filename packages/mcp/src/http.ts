@@ -5,6 +5,7 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
+import { readBodyText } from "@talvy/core/http";
 import {
   clientSupportsMcpApps,
   createTalvyMcpServer,
@@ -58,8 +59,48 @@ export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
    * is how clients such as ChatGPT find out where people sign in.
    */
   readonly resourceMetadataUrl?: string;
+  /** The largest body of a POST, 1 MiB by default. A larger one gets a 413. */
+  readonly maxBodyBytes?: number;
   /** Controls whether UI cards are attached under `CallToolResult._meta.talvyCard` (default `"auto"`). */
   readonly mcpApps?: McpAppsMode;
+}
+
+/** A JSON-RPC batch may hold this many messages, as many as `talvy_query` takes queries in one call. */
+const MAX_BATCH_MESSAGES = 10;
+
+function isCancellation(message: unknown): boolean {
+  return (
+    typeof message === "object" && message !== null && Reflect.get(message, "method") === "notifications/cancelled"
+  );
+}
+
+/** Reads the body before the SDK does, to bound what one request can cost. */
+async function limitRequest(req: Request, maxBodyBytes: number | undefined): Promise<Request> {
+  if (req.method !== "POST") {
+    return req;
+  }
+  const text = await readBodyText(req, maxBodyBytes);
+  const headers = new Headers(req.headers);
+  headers.delete("content-length");
+  const rebuild = (body: string) => new Request(req.url, { method: "POST", headers, body, signal: req.signal });
+
+  let message: unknown;
+  try {
+    message = JSON.parse(text);
+  } catch {
+    // The SDK answers with the JSON-RPC parse error.
+    return rebuild(text);
+  }
+  if (!Array.isArray(message)) {
+    return rebuild(text);
+  }
+  if (message.length > MAX_BATCH_MESSAGES) {
+    throw new TalvyError("INVALID_INPUT", `A batch holds at most ${MAX_BATCH_MESSAGES} messages`);
+  }
+  // Every request has a server of its own, so there is nothing else to cancel than the calls of this batch. The SDK
+  // would wait forever for their answers.
+  const calls = message.filter((item) => !isCancellation(item));
+  return calls.length > 0 ? rebuild(JSON.stringify(calls)) : rebuild(text);
 }
 
 function toErrorResponse(error: unknown, resourceMetadataUrl: string | undefined): Response {
@@ -88,6 +129,13 @@ export function createTalvyMcpHttpHandler<
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), config.resourceMetadataUrl);
     }
 
+    let request: Request;
+    try {
+      request = await limitRequest(req, config.maxBodyBytes);
+    } catch (error) {
+      return toErrorResponse(error, config.resourceMetadataUrl);
+    }
+
     const boundCtx = ctx;
     const server = createTalvyMcpServer({
       name: config.name,
@@ -108,7 +156,7 @@ export function createTalvyMcpHttpHandler<
 
     try {
       await server.connect(transport);
-      const response = await transport.handleRequest(req);
+      const response = await transport.handleRequest(request);
       const caps = server.server.getClientCapabilities();
       if (caps !== undefined) {
         rememberMcpAppsSupport(config.runtime, boundCtx, clientSupportsMcpApps(caps));

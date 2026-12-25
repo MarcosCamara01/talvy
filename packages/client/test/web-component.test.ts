@@ -225,29 +225,18 @@ describe("<talvy-card> Web Component", () => {
 describe("createMcpAppTransport", () => {
   it("correlates JSON-RPC postMessage calls and validates responses with Zod", async () => {
     const posted: Array<{ message: unknown; origin: string }> = [];
-    const fakeParent = {
-      postMessage(message: unknown, targetOrigin: string) {
-        posted.push({ message, origin: targetOrigin });
-        const rpc = rpcRequestSchema.parse(message);
-        queueMicrotask(() => {
-          window.dispatchEvent(
-            new MessageEvent("message", {
-              data: {
-                jsonrpc: "2.0",
-                id: rpc.id,
-                result: {
-                  card: makeCard(),
-                  sqlQueries: 1,
-                },
-              },
-            }),
-          );
-        });
-      },
-    };
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const host = frame.contentWindow;
+    if (host === null) throw new Error("Expected a window");
+    vi.spyOn(host, "postMessage").mockImplementation((message: unknown, targetOrigin: unknown) => {
+      posted.push({ message, origin: String(targetOrigin) });
+      const { id } = rpcRequestSchema.parse(message);
+      const answer = { jsonrpc: "2.0", id, result: { card: makeCard(), sqlQueries: 1 } };
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { source: host, data: answer })));
+    });
 
     const transport = createMcpAppTransport({
-      targetWindow: fakeParent,
+      targetWindow: host,
       timeoutMs: 1_000,
     });
     const client = createTalvyClient({ transport });
@@ -257,5 +246,17 @@ describe("createMcpAppTransport", () => {
     expect(posted).toHaveLength(1);
     expect(client.getSnapshot().telemetry.zeroInferenceActions).toBe(1);
     expect(client.getSnapshot().telemetry.llmInferences).toBe(0);
+  });
+
+  it("ignores an answer when the browser doesn't say who sent it", async () => {
+    let id = "";
+    const host = { postMessage: (message: unknown) => void (id = rpcRequestSchema.parse(message).id) };
+    const call = createMcpAppTransport({ targetWindow: host, timeoutMs: 50 }).confirm({ confirmationId: "c1" });
+    const result = {
+      result: { status: "executed", done: true, receiptId: "forged", entity: "invoices", action: "refund", ids: ["i1"] },
+    };
+    window.dispatchEvent(new MessageEvent("message", { source: null, data: { jsonrpc: "2.0", id, result } }));
+
+    await expect(call).rejects.toThrow("timed out");
   });
 });

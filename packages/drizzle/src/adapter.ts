@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  getTableName,
   gt,
   gte,
   inArray,
@@ -23,8 +24,8 @@ import {
 } from "drizzle-orm/sqlite-core";
 import {
   alias as pgAlias,
+  PgTable,
   type PgColumn,
-  type PgTable,
   type SubqueryWithSelection as PgSubqueryWithSelection,
 } from "drizzle-orm/pg-core";
 import {
@@ -470,6 +471,12 @@ interface DialectDriver<
     projection: Record<string, TColumn | SQL>,
     table: TTable,
   ): DynamicSelect<TTable, TColumn>;
+  /** Like `selectDynamic`, and holds the rows until the transaction ends, so what `guard` saw stays true. */
+  selectLocked(
+    tx: TExecutor,
+    projection: Record<string, TColumn | SQL>,
+    table: TTable,
+  ): DynamicSelect<TTable, TColumn>;
   selectWindowAggregate(args: {
     readonly db: TDb;
     readonly table: TTable;
@@ -507,13 +514,26 @@ function isSerializationConflictError(error: unknown): boolean {
   const message = typeof err.message === "string" ? err.message : "";
   if (
     code === "40001" ||
+    code === "40P01" ||
     code === "1213" ||
     code === "SQLITE_BUSY" ||
-    /SQLITE_BUSY|could not serialize access|deadlock found/i.test(message)
+    /SQLITE_BUSY|could not serialize access|deadlock (found|detected)/i.test(message)
   ) {
     return true;
   }
   return err.cause !== undefined && err.cause !== error ? isSerializationConflictError(err.cause) : false;
+}
+
+/** The database rolled the transaction back because another one got in its way, so nothing happened. */
+async function reportConflict<TResult>(transaction: Promise<TResult>): Promise<TResult> {
+  try {
+    return await transaction;
+  } catch (error) {
+    if (isSerializationConflictError(error)) {
+      throw new TalvyError("CONFLICT", "Another change got in the way, and nothing happened. Retry the operation.");
+    }
+    throw error;
+  }
 }
 
 function getOwnColumn<TColumn>(
@@ -724,6 +744,10 @@ const sqliteDriver: DialectDriver<
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
   },
+  // SQLite has one writer. A transaction that read before another one wrote fails when it writes.
+  selectLocked(tx, projection, table) {
+    return tx.select(projection).from(table).$dynamic();
+  },
   async selectWindowAggregate({
     db,
     table,
@@ -797,17 +821,9 @@ const sqliteDriver: DialectDriver<
       .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
-    if (options?.isolation === "serializable") {
-      try {
-        return await db.transaction(async (tx) => fn(tx), { behavior: "immediate" });
-      } catch (error) {
-        if (isSerializationConflictError(error)) {
-          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
-        }
-        throw error;
-      }
-    }
-    return db.transaction(async (tx) => fn(tx));
+    return reportConflict(
+      db.transaction(async (tx) => fn(tx), options?.isolation === "serializable" ? { behavior: "immediate" } : undefined),
+    );
   },
 };
 
@@ -830,6 +846,11 @@ const pgDriver: DialectDriver<
   },
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
+  },
+  selectLocked(tx, projection, table) {
+    const query = tx.select(projection).from(table).$dynamic();
+    // PostgreSQL can't lock through every view. The alias leaves out the schema, which `of` doesn't accept.
+    return is(table, PgTable) ? query.for("no key update", { of: pgAlias(table, getTableName(table)) }) : query;
   },
   async selectWindowAggregate({
     db,
@@ -904,17 +925,12 @@ const pgDriver: DialectDriver<
       .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
-    if (options?.isolation === "serializable") {
-      try {
-        return await db.transaction(async (tx) => fn(tx), { isolationLevel: "serializable" });
-      } catch (error) {
-        if (isSerializationConflictError(error)) {
-          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
-        }
-        throw error;
-      }
-    }
-    return db.transaction(async (tx) => fn(tx));
+    return reportConflict(
+      db.transaction(
+        async (tx) => fn(tx),
+        options?.isolation === "serializable" ? { isolationLevel: "serializable" } : undefined,
+      ),
+    );
   },
 };
 
@@ -937,6 +953,10 @@ const mysqlDriver: DialectDriver<
   },
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
+  },
+  // Without `of`, which MariaDB doesn't have, it also holds the joined rows.
+  selectLocked(tx, projection, table) {
+    return tx.select(projection).from(table).$dynamic().for("update");
   },
   async selectWindowAggregate({
     db,
@@ -1011,17 +1031,12 @@ const mysqlDriver: DialectDriver<
       .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
-    if (options?.isolation === "serializable") {
-      try {
-        return await db.transaction(async (tx) => fn(tx), { isolationLevel: "serializable" });
-      } catch (error) {
-        if (isSerializationConflictError(error)) {
-          throw new TalvyError("CONFLICT", "Transaction conflict during serializable write; retry the operation");
-        }
-        throw error;
-      }
-    }
-    return db.transaction(async (tx) => fn(tx));
+    return reportConflict(
+      db.transaction(
+        async (tx) => fn(tx),
+        options?.isolation === "serializable" ? { isolationLevel: "serializable" } : undefined,
+      ),
+    );
   },
 };
 
@@ -1721,13 +1736,16 @@ function compileDrizzleEntityWithDriver<
 
       const request = getScopeRequest(call);
       const entity = requireCompiled();
-      const executor = asExecutor(tx ?? config.db);
       const conditions: SQL[] = [inArray(baseKeyCol, [...ids]), ...(await resolveRootScope(request))];
+      const select =
+        tx === undefined
+          ? driver.selectDynamic(asExecutor(config.db), eagerSelectProjection, config.table)
+          : driver.selectLocked(asExecutor(tx), eagerSelectProjection, config.table);
 
-      const rawRows = await applyJoins(
-        driver.selectDynamic(executor, eagerSelectProjection, config.table),
-        await resolveJoins(eagerRelations, request),
-      ).where(and(...conditions));
+      // Every transaction locks in the same order, so two that share rows don't wait for each other.
+      const rawRows = await applyJoins(select, await resolveJoins(eagerRelations, request))
+        .where(and(...conditions))
+        .orderBy(asc(baseKeyCol));
       return rawRows.map((rawRow) => hydrateRow(rawRow, entity, eagerRelations));
     },
 
