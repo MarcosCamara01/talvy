@@ -802,7 +802,7 @@ describe("the approvals page that talvy init writes", () => {
       "executed",
       "outcome_unknown",
       "no_receipt",
-      "waiting",
+      "no_receipt",
     ]);
     await typecheck(dir);
   }, 60_000);

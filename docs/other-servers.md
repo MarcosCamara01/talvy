@@ -125,20 +125,24 @@ approvals.post("/:id", async (c) => {
   if (ctx === null) return c.notFound();
   // Browsers send the cookie of your site from other sites too. Pass allowedOrigins here as well if you need it below.
   if (!validateOrigin(c.req.raw)) return c.text("This request came from another site.", 403);
+  const id = c.req.param("id");
   try {
-    const result = await talvyRuntime.confirmAction(ctx, c.req.param("id"));
+    const result = await talvyRuntime.confirmAction(ctx, id);
     switch (result.status) {
       case "executed":
         return c.text("Approved and done.");
       case "outcome_unknown":
         return c.text("Nobody knows whether this was done. Check the record before you try again.");
       case "guard_rejected":
+        await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
         return c.text(`Not done. ${result.reason}`);
       default:
         return c.text("Not done.");
     }
   } catch (error) {
     if (!isTalvyError(error)) throw error;
+    // Use up a refused request, or its agent hears that nobody has answered yet.
+    await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
     return c.text(`Not done. ${error.message}`, 409);
   }
 });

@@ -253,6 +253,8 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
     }
+    // A refused request would keep telling the agent that nobody has answered. This uses it up, and does nothing after a success.
+    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(approver, id, Date.now());
     redirect(`/approvals/${id}?result=${outcome}`);
   }
 
