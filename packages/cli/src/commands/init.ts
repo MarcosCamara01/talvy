@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { findDatabaseExport, type DatabaseExport } from "../database.js";
 import {
   detectFramework,
@@ -48,6 +48,31 @@ export interface InitCommandResult {
 function joinNames(names: readonly string[]): string {
   const last = names.at(-1) ?? "";
   return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
+}
+
+/** The folder of a package that the app takes from its own monorepo, where package managers put a link to it. */
+function findWorkspacePackage(rootDir: string, name: string): string | null {
+  for (let folder = resolve(rootDir); ; folder = dirname(folder)) {
+    const link = join(folder, "node_modules", name);
+    if (existsSync(link)) {
+      const target = realpathSync(link);
+      return target.split(sep).includes("node_modules") ? null : target;
+    }
+    if (folder === dirname(folder)) return null;
+  }
+}
+
+/** Monorepos often keep the tables in a package that the app only imports. */
+function assertTablesAreHere(rootDir: string, dependencies: AppPackage["dependencies"]): void {
+  for (const name of dependencies) {
+    const folder = findWorkspacePackage(rootDir, name);
+    if (folder === null) continue;
+    const project = readProjectFiles(folder);
+    if (introspectProject(new CodeIndex(project.code), project.prisma).length === 0) continue;
+    throw new Error(
+      `The tables of this app are in the package ${name}, and init can't write entities for another package. To see which columns agents should not read, run "npx @talvy/cli init --dry-run --dir ${relative(process.cwd(), folder) || "."}". Then write the entities in this app and import the tables from ${name}.`,
+    );
+  }
 }
 
 /** One app has one database, and no two tables with the same name. */
@@ -146,6 +171,7 @@ function planFromTables(
   const project = readProjectFiles(rootDir);
   const index = new CodeIndex(project.code);
   const tables = introspectProject(index, project.prisma);
+  if (tables.length === 0) assertTablesAreHere(rootDir, dependencies);
   assertOneApp(tables);
   const [firstTable] = tables;
   if (firstTable === undefined) {

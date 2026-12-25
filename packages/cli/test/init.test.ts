@@ -1119,6 +1119,23 @@ describe("what talvy init tells people", () => {
     expect(inMemory.output).toContain("Correct the import of the database in talvy/entities.ts. No file");
   });
 
+  it("says which package of the monorepo has the tables", async () => {
+    const root = await createApp({
+      "packages/db/package.json": JSON.stringify({ name: "@acme/db" }),
+      "packages/db/schema.ts": `import { pgTable, text } from "drizzle-orm/pg-core"; export const notes = pgTable("notes", { id: text("id").primaryKey() });`,
+      "packages/ui/package.json": JSON.stringify({ name: "@acme/ui" }),
+      "apps/web/package.json": packageJson("next", "@acme/ui", "@acme/db"),
+    });
+    await mkdir(join(root, "apps/web/node_modules/@acme"), { recursive: true });
+    for (const name of ["db", "ui"]) await symlink(join(root, "packages", name), join(root, "apps/web/node_modules/@acme", name), "dir");
+    const errors: string[] = [];
+    const code = await runCli(["init", "--dir", join(root, "apps/web")], { stdout: () => {}, stderr: (line) => errors.push(line) });
+
+    expect(code).toBe(1);
+    expect(errors.join()).toContain("The tables of this app are in the package @acme/db");
+    expect(errors.join()).toMatch(/--dry-run --dir \S*packages\/db"/);
+  });
+
   it.each([
     ["no tables", { "package.json": packageJson("next", "drizzle-orm") }, "No Drizzle tables or Prisma models were found"],
     [
