@@ -54,6 +54,19 @@ process.exit(0); // An open database pool keeps the script running.
 | SQLite, libSQL | `ensureTalvySessionStoreSchema` from `@talvy/drizzle` | the libSQL client, not `db` | `TALVY_SESSION_STORE_DDL` |
 | MySQL | `ensureTalvyMysqlSessionStoreSchema` from `@talvy/drizzle/mysql` | the Drizzle `db` | `TALVY_MYSQL_SESSION_STORE_DDL` |
 
+### What stays in them
+
+Talvy never deletes a row of these tables, and they hold data of your users: the rows that agents read in `talvy_ledger_entries`, and the text that a person approved in `talvy_confirmations`. Run this once a day from the app's own scheduled job.
+
+```sql
+-- Postgres. created_at is in milliseconds.
+delete from talvy_ledger_entries where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+delete from talvy_ui_events where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+delete from talvy_confirmations where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+```
+
+After that, `talvy_check` no longer finds those requests. When a person deletes their account, also delete their rows by `user_id` from all six tables.
+
 ### Prisma
 
 Append the models to `schema.prisma`, then migrate and regenerate the client. On MySQL, use `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`.
@@ -211,7 +224,7 @@ Without such an entity, say it in the `description` of the original one: "Sums o
 
 ## SQLite and libSQL
 
-Use `@libsql/client`. With `better-sqlite3`, reads work but every action fails with `Transaction function cannot return a promise`, because its transactions are synchronous.
+Use `@libsql/client`. With `better-sqlite3`, reads work but every action fails with `Transaction function cannot return a promise`, because its transactions are synchronous. If the app can't change its driver, keep the session store on it, with `createDrizzleSessionStore(db as unknown as DrizzleSqliteDb)`, and give every action `execution: "external"`, which runs outside a transaction. Such an action calls the app's own function for the change.
 
 ```ts
 // src/talvy/sqlite.ts
