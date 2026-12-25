@@ -114,7 +114,7 @@ export function createMcpAppTransport(
       return;
     }
 
-    if (event.source !== null && event.source !== entry.expectedSource) {
+    if (event.source !== entry.expectedSource) {
       return;
     }
 
