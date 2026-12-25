@@ -76,7 +76,7 @@ assert.equal((await callMcp("tools/list", {}, "wrong")).status, 401);
 const listed = z
   .object({ result: z.object({ tools: z.array(z.object({ name: z.string() })) }) })
   .parse(await (await callMcp("tools/list", {})).json());
-assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["talvy_query", "talvy_act"]);
+assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["talvy_query", "talvy_act", "talvy_check"]);
 
 const queried = await (
   await callMcp("tools/call", { name: "talvy_query", arguments: { entity: "invoices", orderBy: "id:asc" } })
