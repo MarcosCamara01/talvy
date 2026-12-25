@@ -310,6 +310,8 @@ A case that the audit finds and can't judge counts as one that did not pass, so 
 - People sign in to the app, and no table says whose its rows are.
 - `--dir` points at a part of an app, or there is only a `--url`. A page doesn't show whose rows an agent can read.
 
+Two things are named and don't keep the total away: a second data store, such as ClickHouse or MongoDB next to your tables, and your own packages that aren't installed when nothing suggests that they hold tables. Look at them before you trust the number.
+
 `--fail-under` exits with 1 when there is no total, also with `--fail-under 0`.
 
 ### What it reads

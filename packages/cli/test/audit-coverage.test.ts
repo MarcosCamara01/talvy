@@ -212,6 +212,15 @@ describe("tables that no static reading finds", () => {
     expect(report.coverage.gaps).toEqual([]);
   });
 
+  it("are named when they sit in a second store, and the score stays", async () => {
+    const report = await audit({
+      "src/schema.ts": SCHEMA,
+      "src/events.ts": `import { createClient } from "@clickhouse/client"; export const events = createClient();`,
+    });
+    expect(gapsOf(report)).toEqual(["The app also keeps data in ClickHouse. Nothing in this report covers that data."]);
+    expect(report.score).not.toBeNull();
+  });
+
   it("also block the score next to tables that were read", async () => {
     const report = await audit({
       "src/schema.ts": SCHEMA,

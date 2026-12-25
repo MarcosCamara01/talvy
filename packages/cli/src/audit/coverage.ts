@@ -30,6 +30,14 @@ const QUERY_LIBRARIES: ReadonlyArray<readonly [name: string, module: RegExp]> = 
   ["a SQLite driver", /^(?:better-sqlite3|node:sqlite|bun:sqlite|@libsql\/client)$/],
 ];
 
+/** Stores with data of their own, next to the tables of Prisma or Drizzle. */
+const OTHER_STORES: ReadonlyArray<readonly [name: string, module: RegExp]> = [
+  ["ClickHouse", /^@clickhouse\/client(?:-web)?$/],
+  ["MongoDB", /^mongodb$/],
+  ["Firestore", /^firebase(?:-admin)?\/firestore$|^@google-cloud\/firestore$/],
+  ["DynamoDB", /^@aws-sdk\/(?:client|lib)-dynamodb$/],
+];
+
 const IMPORT_PATTERN = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']/g;
 const TABLE_METHODS = new Set(["from", "innerJoin", "leftJoin", "rightJoin", "fullJoin", "insert", "update", "delete"]);
 
@@ -61,7 +69,23 @@ function findUnreadOrms(files: readonly ProjectFile[], hasTables: boolean): read
           },
         ];
   });
-  if (hasTables || gaps.length > 0) {
+  if (hasTables) {
+    const stores = OTHER_STORES.flatMap(([name, module]): readonly AuditGap[] => {
+      const user = imports.find(({ modules }) => modules.some((item) => module.test(item)));
+      return user === undefined
+        ? []
+        : [
+            {
+              area: "tables",
+              blocksTotal: false,
+              message: `The app also keeps data in ${name}. Nothing in this report covers that data.`,
+              location: { file: user.file.path },
+            },
+          ];
+    });
+    return [...gaps, ...stores];
+  }
+  if (gaps.length > 0) {
     return gaps;
   }
   return QUERY_LIBRARIES.flatMap(([name, module]): readonly AuditGap[] => {
