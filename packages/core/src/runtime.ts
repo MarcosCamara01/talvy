@@ -23,6 +23,7 @@ import type {
   ParsedFilterCondition,
 } from "./entity.js";
 import { TalvyError, isTalvyError } from "./errors.js";
+import { toSerializableResult } from "./json-result.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
@@ -1358,29 +1359,36 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
   };
 
-  /** Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. */
+  /**
+   * Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. A
+   * failure goes to the log and not to the caller, who would take it for a failed action and run it again.
+   */
   const recordMutation = async (
     key: SessionKey,
     { receiptId, entity, action, ids, actor, uiEvent }: ExecutionRecord,
     outcome: Pick<LedgerMutationEntry, "outcome"> = {},
   ): Promise<void> => {
-    // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
-    await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
-    const session = await store.getOrCreateSession(key);
-
-    await store.appendLedgerEntry(key, {
-      epoch: session.currentEpoch,
-      turn: session.currentTurn,
-      kind: "mutation",
-      payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
-    });
-
-    if (uiEvent !== undefined) {
-      await store.appendUiEvent(key, {
-        entity,
-        eventType: uiEvent.eventType,
-        summary: { ...uiEvent.summary, action, ids, receiptId, ...outcome },
+    try {
+      const session = await store.getOrCreateSession(key);
+      await store.appendLedgerEntry(key, {
+        epoch: session.currentEpoch,
+        turn: session.currentTurn,
+        kind: "mutation",
+        payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
       });
+
+      // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
+      await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
+
+      if (uiEvent !== undefined) {
+        await store.appendUiEvent(key, {
+          entity,
+          eventType: uiEvent.eventType,
+          summary: { ...uiEvent.summary, action, ids, receiptId, ...outcome },
+        });
+      }
+    } catch (error) {
+      console.error(`Action "${action}" ran with receipt "${receiptId}", but the session store failed afterwards.`, error);
     }
   };
 
@@ -2366,6 +2374,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return runSelectToolCall(ctx, entityName, queryParams);
   };
 
+  const executeForTool: typeof executeAction = async (...args) => toSerializableResult(await executeAction(...args));
+
   const callTool = async (
     ctx: TCtx,
     toolName: string,
@@ -2410,7 +2420,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         const args = actArgsSchema.parse(parsed.data);
         const targetEntity =
           descriptor.entity === "*" ? (args.entity ?? STANDALONE_ENTITY) : descriptor.entity;
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           targetEntity,
           args.action,
@@ -2433,7 +2443,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
       case "apply_selection": {
         const args = applySelectionArgsSchema.parse(parsed.data);
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           descriptor.entity,
           args.action,
@@ -2453,7 +2463,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
       case "commit": {
         const args = commitArgsSchema.parse(parsed.data);
-        const result = await executeAction(
+        const result = await executeForTool(
           ctx,
           descriptor.entity,
           args.action,

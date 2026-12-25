@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { TruncationInfo } from "./budget.js";
 import { TalvyError } from "./errors.js";
 import { toErrorResponse, validateOrigin } from "./http-security.js";
+import { toSerializableResult } from "./json-result.js";
 import {
   TALVY_ROUTES,
   TALVY_SOURCE_HEADER,
@@ -138,8 +139,18 @@ function toLedgerRecord(snapshot: LedgerSnapshot): Readonly<Record<string, unkno
   };
 }
 
+/** The action has already run here, so an error must not become the answer. The page keeps what it showed. */
+async function readAfterAction<T>(what: string, read: () => Promise<T> | T): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    console.error(`${what} failed after an action, so the answer leaves it out.`, error);
+    return undefined;
+  }
+}
+
 async function buildActionResponse<TCtx extends TalvyContext, TRequest extends Request>(
-  config: TalvyFetchHandlerConfig<TCtx, TRequest>,
+  { afterActionCard, getLiveState }: TalvyFetchHandlerConfig<TCtx, TRequest>,
   ctx: TCtx,
   result: ActionExecutionResult,
 ): Promise<ActionResponsePayload> {
@@ -147,15 +158,15 @@ async function buildActionResponse<TCtx extends TalvyContext, TRequest extends R
   const card =
     (result.status === "executed" || result.status === "outcome_unknown") &&
     result.entity !== STANDALONE_ENTITY &&
-    config.afterActionCard !== undefined
-      ? await config.afterActionCard(ctx, result.entity)
+    afterActionCard !== undefined
+      ? await readAfterAction("afterActionCard", () => afterActionCard(ctx, result.entity))
       : undefined;
 
   const liveState =
-    config.getLiveState !== undefined ? await config.getLiveState(ctx) : undefined;
+    getLiveState !== undefined ? await readAfterAction("getLiveState", () => getLiveState(ctx)) : undefined;
 
   return {
-    result,
+    result: toSerializableResult(result),
     ...(card !== undefined ? { card } : {}),
     ...(liveState !== undefined ? { state: { ...liveState } } : {}),
   };
