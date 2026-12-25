@@ -45,7 +45,7 @@ In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the sch
 
 ## Packages
 
-Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath.
+Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath. In an app on Zod 3, install Zod 4 and change the app's own imports from `zod` to `zod/v3`, which keeps the old API. If `tsc` then runs out of memory, `npm ls zod` names the dependency that still brings Zod 3, so upgrade that one.
 
 | Channel | Packages |
 | --- | --- |

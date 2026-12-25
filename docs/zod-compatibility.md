@@ -33,6 +33,8 @@ import { z } from "zod"; // the schemas you give to Talvy
 
 So the migration is one search and replace, from `"zod"` to `"zod/v3"`. It stops working when another dependency has a peer range of `zod@^3`, because npm then reports the conflict from the other side. The MCP SDK (`^3.25 || ^4.0`) and the AI SDK (`^3.25.76 || ^4.1.8`) accept both.
 
+If `tsc` runs out of memory after that, a dependency still has its own Zod 3, and TypeScript compares both. `npm ls zod` names it. Upgrade that dependency to a version for Zod 4.
+
 ## Where the code depends on Zod 4
 
 24 source files import Zod. 10 of them use something that Zod 3.25.76 doesn't have.
