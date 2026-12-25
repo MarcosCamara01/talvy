@@ -26,7 +26,8 @@ const handler = createTalvyMcpHttpHandler({
   approvalUrl: (id) => `${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/${id}`,
 });
 
-export { handler as DELETE, handler as GET, handler as POST };
+// Clients may also GET a stream of messages from the server. Talvy has none to send, so Next.js answers 405.
+export { handler as POST };
 ```
 
 MCP clients send a bearer token, not the browser's cookie, so they need their own context function. Look the token up on the server and take the tenant, user and roles from that record. Store only a hash of the token.

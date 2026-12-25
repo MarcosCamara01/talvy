@@ -71,7 +71,8 @@ const manifest = createTalvyWellKnownFetchHandler({
 
 const app = new Hono();
 app.all("/api/talvy/*", (c) => pages(c.req.raw));
-app.all("/api/mcp", (c) => agents(c.req.raw));
+// A GET would hold a stream open on which nothing ever arrives.
+app.all("/api/mcp", (c) => (c.req.method === "POST" ? agents(c.req.raw) : c.body(null, 405)));
 app.get("/.well-known/talvy.json", () => manifest());
 
 serve({ fetch: app.fetch, port: 3000 });
