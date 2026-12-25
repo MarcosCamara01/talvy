@@ -107,7 +107,7 @@ Every error is a `TalvyError` with `code`, `message`, and sometimes `hint`. Chec
 | `UNKNOWN_REF`, `STALE_REF` | 404, 409 | Query again and use the new `ref` or `ids` |
 | `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED` | 400, 410 | Reload the record and offer the action again |
 | `CONFIRMATION_CONSUMED` | 409 | Say the request was already used, and reload to see the result |
-| `CONFLICT` | 409 | Show the message. It comes from your own `execute` |
+| `CONFLICT` | 409 | Show the message. It comes from your own `execute`, or another change to the same row got in the way and nothing was done. Then try again |
 | `INTERNAL_ERROR` | 500 | Show a generic message and check the server |
 
 To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500 and goes to the server log. The transaction rolls back either way.

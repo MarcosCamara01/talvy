@@ -1,6 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import ts from "typescript";
 import { findDatabaseExport, type DatabaseExport } from "../database.js";
 import {
   detectFramework,
@@ -101,12 +102,37 @@ function assertOneApp(tables: readonly IntrospectedTable[]): void {
 /** Packages that a generated file needs without importing them. */
 const PEERS: ReadonlyMap<string, string> = new Map([["@talvy/mcp", "@modelcontextprotocol/sdk"]]);
 
+function extractPackageName(specifier: string): string | null {
+  if (specifier.startsWith(".") || specifier.startsWith("/")) {
+    return null;
+  }
+  const match = /^((?:@[^/]+\/)?[^/]+)/.exec(specifier);
+  return match?.[1] ?? null;
+}
+
 function listMissingPackages(files: readonly GeneratedFile[], { dependencies }: AppPackage): readonly string[] {
-  const imported = files.flatMap(({ content }) =>
-    [...content.matchAll(/ from "((?:@[^/"]+\/)?[^./"][^/"]*)/g)].flatMap((match) => match[1] ?? []),
-  );
+  const imported: string[] = [];
+  for (const { relativePath, content } of files) {
+    const source = ts.createSourceFile(relativePath, content, ts.ScriptTarget.Latest, false);
+    for (const statement of source.statements) {
+      if (
+        (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) &&
+        statement.moduleSpecifier !== undefined &&
+        ts.isStringLiteral(statement.moduleSpecifier)
+      ) {
+        const pkg = extractPackageName(statement.moduleSpecifier.text);
+        if (pkg !== null) {
+          imported.push(pkg);
+        }
+      }
+    }
+  }
   const needed = new Set(imported.flatMap((name) => [name, PEERS.get(name) ?? name]));
   return [...needed].filter((name) => !dependencies.has(name)).sort();
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 const ENSURE_SESSION_TABLES: Readonly<Record<Exclude<IntrospectedDialect, "prisma">, string>> = {
@@ -130,7 +156,7 @@ function explainSessionTables(
     return [
       [
         "Add Talvy's session models to your schema, then migrate:",
-        `  node --input-type=module -e 'import { ${models} as models } from "@talvy/prisma"; console.log("\\n" + models)' >> ${schema.sourceFile}`,
+        `  node --input-type=module -e 'import { ${models} as models } from "@talvy/prisma"; console.log("\\n" + models)' >> ${shellQuote(schema.sourceFile)}`,
         "  npx prisma migrate dev --name talvy_session",
         "  npx prisma generate",
       ].join("\n"),
@@ -281,6 +307,25 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
   if (written) {
     for (const file of plan.files) {
       const targetPath = resolve(rootDir, file.relativePath);
+      const rel = relative(rootDir, targetPath);
+      if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new Error(`Refusing to write file outside project directory: "${file.relativePath}".`);
+      }
+      let current = rootDir;
+      for (const segment of rel.split(/[\\/]+/).filter((part) => part.length > 0 && part !== ".")) {
+        current = join(current, segment);
+        try {
+          const stat = await lstat(current);
+          if (stat.isSymbolicLink()) {
+            throw new Error(`Refusing to write through symlink "${current}".`);
+          }
+        } catch (error) {
+          if (typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+            break;
+          }
+          throw error;
+        }
+      }
       // Avoid overwriting customized user files unless --yes is passed explicitly.
       if (existsSync(targetPath) && options.yes !== true) {
         skippedExisting.push(file.relativePath);

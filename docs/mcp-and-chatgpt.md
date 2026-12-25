@@ -200,25 +200,48 @@ import { useEffect, useState } from "react";
 const client = createTalvyClient();
 
 export function WebMcpTools() {
-  const [request, setRequest] = useState<PendingConfirmationView | null>(null);
+  const [requests, setRequests] = useState<readonly PendingConfirmationView[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const page = new AbortController();
-    registerTalvyWebMcp({ client, signal: page.signal, onConfirmationRequired: setRequest }).catch(console.error);
+    registerTalvyWebMcp({
+      client,
+      signal: page.signal,
+      onConfirmationRequired: (next) => setRequests((waiting) => [...waiting, next]),
+    }).catch(console.error);
     return () => page.abort();
   }, []);
 
-  if (request === null) return null;
+  const [request] = requests;
+  if (request === undefined) {
+    return notice === null ? null : <p role="status" className="p-4">{notice}</p>;
+  }
   return (
-    <div role="alertdialog" aria-label="Approve what an agent asked for" className="space-x-2 p-4">
+    <div key={request.confirmationId} role="alertdialog" aria-label="Approve what an agent asked for" className="space-x-2 p-4">
       <p>{request.summary}</p>
       <button
         className="rounded border px-3 py-1"
-        onClick={() => client.confirm(request.confirmationId).finally(() => location.reload())}
+        onClick={async () => {
+          try {
+            const result = await client.confirm(request.confirmationId);
+            setRequests((waiting) => waiting.slice(1));
+            if (result.status === "outcome_unknown") {
+              setNotice("Nobody knows whether this was done. Check the record before you try again.");
+            } else if (result.status === "guard_rejected") {
+              setNotice(`Not done. ${result.reason}`);
+            } else {
+              location.reload();
+            }
+          } catch (error) {
+            setRequests((waiting) => waiting.slice(1));
+            setNotice(error instanceof Error ? error.message : "Not done.");
+          }
+        }}
       >
         Approve
       </button>
-      <button className="rounded border px-3 py-1" onClick={() => setRequest(null)}>
+      <button className="rounded border px-3 py-1" onClick={() => setRequests((waiting) => waiting.slice(1))}>
         Dismiss
       </button>
     </div>

@@ -26,7 +26,8 @@ The score goes from 0 to 100 and comes with what to fix first. The audit finds e
 
 - [ ] No entity or relation exposes credentials, tokens, contact details, costs, margins, internal notes, or the scope column.
 - [ ] Fields you weren't sure about are left out, and you told the user which ones.
-- [ ] `summarize` only shows text the person approving is allowed to see. The model receives it too.
+- [ ] `mapFilter` makes its source column searchable. A caller can find out the value with filters, so don't map a column that must stay private.
+- [ ] `summarize` only shows text the person approving is allowed to see. The model receives it too. Without `summarize`, the person sees the ids and the parameters; print what matters when `execute` reads a private column that could change before approval.
 
 ## Scope
 
@@ -52,7 +53,7 @@ The score goes from 0 to 100 and comes with what to fix first. The audit finds e
 - [ ] `sessionId` is stable between requests, and it isn't the raw session token. Talvy stores it in its own tables.
 - [ ] `allowedOrigins` holds exact origins the team owns.
 - [ ] The token of an agent only opens the MCP route. Try it on the app's own API: a call that changes data has to fail.
-- [ ] Nothing gives an agent a way to call `confirmAction`. Approving belongs to a signed-in person's click.
+- [ ] Nothing gives an agent a way to call `confirmAction`. Approving belongs to a signed-in person's click. Send `Content-Security-Policy: frame-ancestors 'none'` for `/approvals/*`.
 - [ ] The system prompt is static text. Rows can contain instructions planted by other users, so nothing dangerous may depend on the model ignoring them.
 
 ## Prove it

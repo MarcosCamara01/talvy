@@ -453,7 +453,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 - **Compact tool mode is now the default (`toolMode: "compact"`).** `createTalvyRuntime` registers `talvy_query` and `talvy_act` (plus `talvy_describe` above `describeThreshold`, default `8`). Pass `toolMode: "entity"` if existing prompts or tests expect per-entity `{entity}_select` and `{entity}_act` tool names.
 - **MCP cards moved to `_meta.talvyCard`.** `@talvy/mcp` no longer places `_talvyCard` inside `structuredContent` or `content`, and defaults to `mcpApps: "auto"` (omitting card serialization for clients that do not advertise MCP Apps UI support). Pass `mcpApps: "always"` if a custom non-standard MCP client expects `_meta.talvyCard` without advertising `io.modelcontextprotocol/ui`.
 - **LLM tool outputs use columnar `{ cols, rows }`.** UI cards (`_talvyCard` and `client.query()`) continue returning row objects as before. If custom server code parses `runtime.callTool()` output directly, read `{ cols, rows }` or call `decodeColumnarRows` from `@talvy/core`.
-- **Computed numeric aggregates require explicit `fromAggregate`.** A `computed` field with `mapFilter` supports `where` and `orderBy` automatically, and enables `sum_`, `avg_`, `min_`, and `max_` only when `fromAggregate` is provided so private source units never leak raw values.
+- **Computed numeric aggregates require explicit `fromAggregate`.** A `computed` field with `mapFilter` supports `where` and `orderBy` automatically, and enables `sum_`, `avg_`, `min_`, and `max_` only when `fromAggregate` is provided so private source units never leak raw values. `mapFilter` makes its source column searchable, so don't map a column that must stay private.
 
 ## Upgrading from v0.3
 

@@ -14,7 +14,7 @@ import type {
 } from "./types.js";
 
 export const SENSITIVE_COLUMN_PATTERN =
-  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?<![a-z])ssn(?![a-z])|credit(?!or)|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
+  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?:^|_)(?:otp|totp)(?:_|$)|(?:reset|verification|recovery|backup|login|otp)_?codes?|(?<![a-z])ssn(?![a-z])|credit(?!or)|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
 
 /** Values that let someone sign in, pay or impersonate a person. Matched against snake_case names. */
 const CREDENTIAL_COLUMN_PATTERN =
@@ -80,7 +80,10 @@ function holdsSignInCodes({ exportName, sqlName, columns }: IntrospectedTable): 
   const names = [toSnakeCase(exportName), toSnakeCase(sqlName)];
   // `sessions` can be yoga classes too. Those of a login expire.
   const isLoginSession =
-    names.some((name) => /(?:^|_)sessions?$/.test(name)) && columns.some((column) => /^expires/i.test(column.name));
+    names.some((name) => /(?:^|_)sessions?$/.test(name)) &&
+    columns.some((column) =>
+      [toSnakeCase(column.name), toSnakeCase(column.sqlName)].some((name) => /(?:^|_)expires?(?:_|$)/.test(name)),
+    );
   return isLoginSession || names.some((name) => SIGN_IN_TABLE_PATTERN.test(name));
 }
 

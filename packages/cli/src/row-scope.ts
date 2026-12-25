@@ -19,12 +19,12 @@ export type OwnerCondition =
 export type TableOwners = ReadonlyMap<IntrospectedTable, readonly OwnerCondition[]>;
 
 const OWNER_COLUMN_PATTERNS: Readonly<Record<OwnerField, RegExp>> = {
-  tenantId: /^(?:tenant|org(?:anization)?|workspace|team)_?id$/i,
+  tenantId: /^(?:tenant|org(?:ani[sz]ation)?|workspace|team)_?id$/i,
   userId: /^(?:user|owner)_?id$/i,
 };
 
 const OWNER_TABLE_PATTERNS: Readonly<Record<OwnerField, RegExp>> = {
-  tenantId: /^(?:tenant|org(?:anization)?|workspace|team)s?$/i,
+  tenantId: /^(?:tenant|org(?:ani[sz]ation)?|workspace|team)s?$/i,
   userId: /^users?$/i,
 };
 
@@ -161,10 +161,20 @@ export function findOwners(tables: readonly IntrospectedTable[]): TableOwners {
 }
 
 /** The tables whose scopes a scope calls, however far away they are. */
-export function listOwnerTables(table: IntrospectedTable, owners: TableOwners): readonly IntrospectedTable[] {
-  return (owners.get(table) ?? []).flatMap((condition) =>
-    condition.kind === "parent" ? [condition.parent, ...listOwnerTables(condition.parent, owners)] : [],
-  );
+export function listOwnerTables(
+  table: IntrospectedTable,
+  owners: TableOwners,
+  visited: Set<IntrospectedTable> = new Set(),
+): readonly IntrospectedTable[] {
+  const result: IntrospectedTable[] = [];
+  for (const condition of owners.get(table) ?? []) {
+    if (condition.kind !== "parent" || visited.has(condition.parent)) {
+      continue;
+    }
+    visited.add(condition.parent);
+    result.push(condition.parent, ...listOwnerTables(condition.parent, owners, visited));
+  }
+  return result;
 }
 
 /** Whether a scope has to follow a key of several columns. Prisma does that by name, and Drizzle can't. */
@@ -197,13 +207,18 @@ function renderContextValue({ kind }: IntrospectedColumn, field: OwnerField): st
   }
 }
 
+const renderPropertyAccess = (target: string, name: string): string =>
+  /^[A-Za-z_$][\w$]*$/.test(name) ? `${target}.${name}` : `${target}[${JSON.stringify(name)}]`;
+
+const renderObjectKey = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name));
+
 function renderDrizzleCondition(condition: OwnerCondition): string {
   if (condition.kind === "column") {
-    return `eq(table.${condition.column.name}, ${renderContextValue(condition.column, condition.field)})`;
+    return `eq(${renderPropertyAccess("table", condition.column.name)}, ${renderContextValue(condition.column, condition.field)})`;
   }
   const { relation, parent } = condition;
   const name = parent.exportName;
-  return `inArray(table.${relation.localKey}, db.select({ id: ${name}.${relation.targetKey} }).from(${name}).where(${toScopeName(parent)}(ctx, ${name})))`;
+  return `inArray(${renderPropertyAccess("table", relation.localKey)}, db.select({ id: ${renderPropertyAccess(name, relation.targetKey)} }).from(${name}).where(${toScopeName(parent)}(ctx, ${name})))`;
 }
 
 /** What a scope returns, as code that uses `ctx` and, for Drizzle, `table`. */
@@ -211,8 +226,8 @@ export function renderScope(orm: IntrospectedOrm, conditions: readonly OwnerCond
   if (orm === "prisma") {
     const fields = conditions.map((condition) =>
       condition.kind === "column"
-        ? `${condition.column.name}: ${renderContextValue(condition.column, condition.field)}`
-        : `${condition.relation.name}: ${toScopeName(condition.parent)}(ctx)`,
+        ? `${renderObjectKey(condition.column.name)}: ${renderContextValue(condition.column, condition.field)}`
+        : `${renderObjectKey(condition.relation.name)}: ${toScopeName(condition.parent)}(ctx)`,
     );
     return `{ ${fields.join(", ")} }`;
   }

@@ -135,7 +135,7 @@ claude "Order 13 more lamps"
 | Order | What the supplier does | What `execute` does | Result |
 | --- | --- | --- | --- |
 | 5 | Takes it | Returns | `executed` |
-| 500 | Refuses it with a 422 | Throws a `TalvyError` | A `CONFLICT` error. The page says "Not done" |
+| 500 | Refuses it with a 422 | Throws a `TalvyError` | A `CONFLICT` error. The page says that nothing shows that it ran |
 | 13 | Takes it and never answers | Runs into its timeout, which is another error | `outcome_unknown` |
 
 **Throw a `TalvyError` only when you know that nothing happened.** After any other error Talvy says that nobody knows, and the approval page asks the person to check. An action without approval gives the same answer to the agent.

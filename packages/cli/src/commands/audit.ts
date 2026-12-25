@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inspectPage, parsePageUrl, type PageInspection } from "@talvy/benchmark";
 import { checkPage, checkProject, type ProjectScan } from "../audit/checks.js";
 import { findTableGaps } from "../audit/coverage.js";
@@ -231,7 +231,36 @@ const NO_CODE: AuditCoverage = {
   ],
 };
 
-async function writeReport(path: string, content: string): Promise<void> {
+async function writeReport(rootDir: string, path: string, content: string): Promise<void> {
+  const rel = relative(rootDir, path);
+  if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) {
+    let current = rootDir;
+    for (const segment of rel.split(/[\\/]+/).filter((part) => part.length > 0 && part !== ".")) {
+      current = join(current, segment);
+      try {
+        const stat = await lstat(current);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Refusing to write report through symlink "${current}".`);
+        }
+      } catch (error) {
+        if (typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT") {
+          break;
+        }
+        throw error;
+      }
+    }
+  } else {
+    try {
+      const stat = await lstat(path);
+      if (stat.isSymbolicLink()) {
+        throw new Error(`Refusing to write report through symlink "${path}".`);
+      }
+    } catch (error) {
+      if (!(typeof error === "object" && error !== null && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT")) {
+        throw error;
+      }
+    }
+  }
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, content, "utf8");
 }
@@ -267,10 +296,10 @@ export async function runAuditCommand(options: AuditCommandOptions): Promise<Aud
   };
 
   if (options.jsonPath !== undefined) {
-    await writeReport(resolve(cwd, options.jsonPath), `${JSON.stringify(report, null, 2)}\n`);
+    await writeReport(resolve(cwd), resolve(cwd, options.jsonPath), `${JSON.stringify(report, null, 2)}\n`);
   }
   if (options.htmlPath !== undefined) {
-    await writeReport(resolve(cwd, options.htmlPath), formatAuditHtml(report));
+    await writeReport(resolve(cwd), resolve(cwd, options.htmlPath), formatAuditHtml(report));
   }
   return { report, text: formatAuditText(report) };
 }

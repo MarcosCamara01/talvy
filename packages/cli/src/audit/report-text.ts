@@ -33,8 +33,11 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+const singleLine = (text: string): string => text.replace(/[\r\n\u2028\u2029]+/g, " ");
+
 export function formatLocation(location: AuditLocation): string {
-  return location.line === undefined ? location.file : `${location.file}:${location.line}`;
+  const file = singleLine(location.file);
+  return location.line === undefined ? file : `${file}:${location.line}`;
 }
 
 export function formatPassed({ passed, total, notJudged }: AuditCheckReport): string {
@@ -83,7 +86,7 @@ export function describePackages({ packages }: AuditCoverage): string | null {
 export const NOT_JUDGED_NOTE = "This is not a low score. The audit did not see enough of the app to give one.";
 
 export function describeAudit(report: AuditReport): string {
-  return report.project?.name ?? report.page?.url ?? "";
+  return singleLine(report.project?.name ?? report.page?.url ?? "");
 }
 
 export function describeProject(project: AuditedProject): string {
@@ -140,7 +143,7 @@ function listFindings(findings: ReadonlyArray<Pick<AuditFinding, "message" | "lo
     .slice(0, MAX_LISTED)
     .map(
       (finding) =>
-        `${indent}- ${finding.message}${finding.location === undefined ? "" : ` (${formatLocation(finding.location)})`}`,
+        `${indent}- ${singleLine(finding.message)}${finding.location === undefined ? "" : ` (${formatLocation(finding.location)})`}`,
     );
   const hidden = findings.length - lines.length;
   return hidden > 0 ? [...lines, `${indent}- ${hidden} more in the --json and --html reports.`] : lines;

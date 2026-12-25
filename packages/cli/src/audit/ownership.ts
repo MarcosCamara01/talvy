@@ -23,7 +23,7 @@ export type Ownership =
 export type TableOwnership = ReadonlyMap<IntrospectedTable, Ownership>;
 
 const PRINCIPALS =
-  "user|member|customer|tenant|org|organi[sz]ation|workspace|team|project|company|household|merchant|principal|grantee";
+  "user|member|customer|tenant|org|organi[sz]ation|workspace|team|project|company|account|household|merchant|principal|grantee";
 const OWNER_NAME = new RegExp(`(?:^|_)(?:owner|${PRINCIPALS})(?:_?(?:id|uuid|ref|key))$`);
 const PRINCIPAL_TABLE = new RegExp(`^(?:(?:app|auth|better_auth|sys)_)?(?:${PRINCIPALS}|profile)s?$|^(?:people|companies)$`);
 /** Says who did something. That person is the owner only when nothing else says whose the row is. */

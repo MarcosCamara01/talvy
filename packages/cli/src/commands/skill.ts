@@ -51,7 +51,7 @@ async function assertNoSymlinkAlongRelativePath(
   targetPath: string,
 ): Promise<void> {
   const rel = relative(rootDir, targetPath);
-  if (rel.startsWith("..") || isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     return;
   }
   const parts = rel.split(/[\\/]+/).filter((part) => part.length > 0 && part !== ".");

@@ -70,7 +70,7 @@ A <talvy_ui_state> block holds what the user picked on the page. "These" means t
 
 const writeTools = talvyRuntime
   .getToolDescriptors()
-  .filter((tool) => tool.kind === "commit" || tool.kind === "apply_selection")
+  .filter((tool) => tool.kind === "act")
   .map((tool) => tool.name);
 
 export async function POST(req: Request) {

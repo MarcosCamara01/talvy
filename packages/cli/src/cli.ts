@@ -338,8 +338,11 @@ export async function runCli(
     readonly cwd?: string;
   } = {},
 ): Promise<number> {
-  const stdout = io.stdout ?? ((line: string) => console.log(line));
-  const stderr = io.stderr ?? ((line: string) => console.error(line));
+  const rawStdout = io.stdout ?? ((line: string) => console.log(line));
+  const rawStderr = io.stderr ?? ((line: string) => console.error(line));
+  const sanitizeTerminal = (line: string): string => line.replace(/[^\P{Cc}\n]|\p{Cf}/gu, " ");
+  const stdout = (line: string): void => rawStdout(sanitizeTerminal(line));
+  const stderr = (line: string): void => rawStderr(sanitizeTerminal(line));
   const cwd = io.cwd ?? process.cwd();
 
   let command: ParsedCliCommand;
@@ -477,7 +480,7 @@ export async function runCli(
     case "skill_print": {
       try {
         // stdout() ends the line itself, so "skill print > SKILL.md" writes an exact copy.
-        stdout((await runSkillPrintCommand(command.file)).replace(/\n$/, ""));
+        rawStdout((await runSkillPrintCommand(command.file)).replace(/\n$/, ""));
         if (command.file === undefined) {
           // On stderr, to keep that copy clean.
           const references = (await listSkillFiles()).slice(1);

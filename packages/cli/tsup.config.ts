@@ -20,7 +20,6 @@ export default defineConfig([
     format: ["esm"],
     dts: true,
     sourcemap: true,
-    clean: true,
     target: "es2023",
     external: ["typescript", "@talvy/benchmark"],
     onSuccess: async () => {
@@ -34,7 +33,6 @@ export default defineConfig([
     format: ["esm"],
     dts: false,
     sourcemap: true,
-    clean: false,
     target: "es2023",
     external: ["typescript", "@talvy/benchmark"],
     banner: {

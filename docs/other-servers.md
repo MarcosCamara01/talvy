@@ -144,7 +144,8 @@ approvals.post("/:id", async (c) => {
     if (!isTalvyError(error)) throw error;
     // Use up a refused request, or its agent hears that nobody has answered yet.
     await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
-    return c.text(`Not done. ${error.message}`, 409);
+    const { status, note } = await talvyRuntime.checkApproval(ctx, id);
+    return c.text(status === "waiting" ? `Not done. ${error.message}` : note, 409);
   }
 });
 ```

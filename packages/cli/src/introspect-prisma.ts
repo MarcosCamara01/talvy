@@ -170,12 +170,12 @@ function extractBraceBlocks(
 }
 
 function extractMapAttribute(attributes: string): string | null {
-  const match = /@map\(\s*"([^"]+)"\s*\)/.exec(attributes);
+  const match = /@map\(\s*(?:name\s*:\s*)?"([^"]+)"\s*\)/.exec(attributes);
   return match?.[1] ?? null;
 }
 
 function extractModelMapAttribute(body: string): string | null {
-  const match = /@@map\(\s*"([^"]+)"\s*\)/.exec(body);
+  const match = /@@map\(\s*(?:name\s*:\s*)?"([^"]+)"\s*\)/.exec(body);
   return match?.[1] ?? null;
 }
 

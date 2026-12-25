@@ -193,7 +193,7 @@ An irreversible action called over MCP returns `awaiting_human_confirmation` and
 
 ```tsx
 // src/app/approvals/[id]/page.tsx
-import { isTalvyError, type PendingConfirmationRecord, type TalvyContext } from "@talvy/core";
+import { isTalvyError, type ApprovalReport, type TalvyContext } from "@talvy/core";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -204,23 +204,18 @@ import { talvyRuntime } from "@/talvy/runtime";
 // Under "no-referrer", which some sites send with every page, browsers hide where a form comes from and Next.js refuses it.
 export const metadata = { referrer: "same-origin" } as const;
 
-// Only a code travels in the URL, so nobody can craft a link that shows their own text here.
-const PROBLEMS: Readonly<Record<string, string>> = {
-  CONFIRMATION_INVALID: "Not done. The record changed after this was requested. Ask your assistant to try again.",
-  CONFIRMATION_EXPIRED: "Not done. This request has expired. Ask your assistant to try again.",
-  CONFIRMATION_CONSUMED: "This request was already used.",
-  FORBIDDEN: "Not done. You don't have permission to approve this.",
-  NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
-  CONFLICT: "Not done. The app refused it.",
-  GUARD: "Not done. The record is no longer in a state that allows it.",
-  UNKNOWN: "Nobody knows whether all of this was done. Check the record before you ask for it again.",
-};
+// Why an approval didn't go through. Only a code travels in the URL, so nobody can craft a link with their own text.
+const PROBLEMS: ReadonlyMap<string, string> = new Map([
+  ["CONFIRMATION_INVALID", "Not done. The record changed after this was requested. Ask your assistant to try again."],
+  ["FORBIDDEN", "Not done. You don't have permission to approve this."],
+  ["NOT_FOUND", "Not done. The record is gone, or you can no longer see it."],
+  ["GUARD", "Not done. The record is not in a state that allows it."],
+]);
 
-function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {
-  if (result !== undefined && result !== "done") return PROBLEMS[result] ?? "Something went wrong. Check the record.";
-  if (request.status !== "consumed") return null;
-  // The approval was used, which doesn't say that the action worked.
-  return result === "done" ? "Approved and done." : "This request was already used.";
+/** Anybody can write the code in the URL, so it only adds a reason while the server says that nothing ran. */
+function describeState({ status, note }: ApprovalReport, result: string | undefined): string | null {
+  if (status !== "waiting") return note;
+  return result === undefined ? null : (PROBLEMS.get(result) ?? "Not done. Try again.");
 }
 
 // The person's own web login, in the session where agents leave their requests.
@@ -238,15 +233,17 @@ interface ApprovalProps {
 async function Approval({ params, searchParams }: ApprovalProps) {
   const { id } = await params;
   const { result } = await searchParams;
-  const request = await talvyRuntime.store.getConfirmation(await getApprover(), id);
+  const approver = await getApprover();
+  const request = await talvyRuntime.store.getConfirmation(approver, id);
   if (request === null) notFound();
+  const report = await talvyRuntime.checkApproval(approver, id);
 
   async function approve() {
     "use server";
-    const approver = await getApprover();
+    const caller = await getApprover();
     let outcome = "done";
     try {
-      const { status } = await talvyRuntime.confirmAction(approver, id);
+      const { status } = await talvyRuntime.confirmAction(caller, id);
       if (status === "guard_rejected") outcome = "GUARD";
       // Only actions that call another service answer this.
       if (status === "outcome_unknown") outcome = "UNKNOWN";
@@ -255,15 +252,16 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       outcome = error.code;
     }
     // A refused request would keep telling the agent that nobody has answered. This uses it up, and does nothing after a success.
-    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(approver, id, Date.now());
+    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(caller, id, Date.now());
     redirect(`/approvals/${id}?result=${outcome}`);
   }
 
-  const message = describeState(request, result);
+  const message = describeState(report, result);
   return (
     <form action={approve}>
       <p>{request.summary}</p>
-      {message === null ? <button>Approve</button> : <p role="status">{message}</p>}
+      {message !== null && <p role="status">{message}</p>}
+      {report.status === "waiting" && <button>Approve</button>}
     </form>
   );
 }
@@ -277,6 +275,9 @@ export default function ApprovalPage(props: ApprovalProps) {
   );
 }
 ```
+
+- Send `Content-Security-Policy: frame-ancestors 'none'` for `/approvals/*`.
+- `maxBodyBytes` limits a request body on the HTTP and MCP handlers. The default is 1 MiB, and a longer one gets a 413. An MCP batch holds at most ten messages.
 
 - The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
 - **In an app with the Pages Router,** this page still works, because `app/` can sit next to `pages/`. If it has to live in `pages/`, call `getConfirmation` in `getServerSideProps` and `confirmAction` in an API route that takes only `POST`, with the person's web login in both. Never open that route to API keys or MCP tokens.
@@ -349,24 +350,47 @@ import { useEffect, useState } from "react";
 const client = createTalvyClient();
 
 export function WebMcpTools() {
-  const [pending, setPending] = useState<PendingConfirmationView | null>(null);
+  const [requests, setRequests] = useState<readonly PendingConfirmationView[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    registerTalvyWebMcp({ client, signal: controller.signal, onConfirmationRequired: setPending }).catch(
-      (error: unknown) => console.error("WebMCP registration failed", error),
-    );
+    registerTalvyWebMcp({
+      client,
+      signal: controller.signal,
+      onConfirmationRequired: (next) => setRequests((waiting) => [...waiting, next]),
+    }).catch((error: unknown) => console.error("WebMCP registration failed", error));
     return () => controller.abort();
   }, []);
 
-  if (pending === null) return null;
+  const [request] = requests;
+  if (request === undefined) {
+    return notice === null ? null : <p role="status">{notice}</p>;
+  }
   return (
-    <div role="alertdialog" aria-label="Approve agent action">
-      <p>{pending.summary}</p>
-      <button onClick={() => void client.confirm(pending.confirmationId).finally(() => setPending(null))}>
+    <div key={request.confirmationId} role="alertdialog" aria-label="Approve agent action">
+      <p>{request.summary}</p>
+      <button
+        onClick={async () => {
+          try {
+            const result = await client.confirm(request.confirmationId);
+            setRequests((waiting) => waiting.slice(1));
+            if (result.status === "outcome_unknown") {
+              setNotice("Nobody knows whether this was done. Check the record before you try again.");
+            } else if (result.status === "guard_rejected") {
+              setNotice(`Not done. ${result.reason}`);
+            } else {
+              setNotice("Approved and done.");
+            }
+          } catch (error) {
+            setRequests((waiting) => waiting.slice(1));
+            setNotice(error instanceof Error ? error.message : "Not done.");
+          }
+        }}
+      >
         Approve
       </button>
-      <button onClick={() => setPending(null)}>Dismiss</button>
+      <button onClick={() => setRequests((waiting) => waiting.slice(1))}>Dismiss</button>
     </div>
   );
 }

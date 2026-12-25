@@ -65,7 +65,7 @@ delete from talvy_ui_events where created_at < (extract(epoch from now()) - 30 *
 delete from talvy_confirmations where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
 ```
 
-After that, `talvy_check` no longer finds those requests. When a person deletes their account, also delete their rows by `user_id` from all six tables.
+After that, `talvy_check` no longer finds those requests. When a person deletes their account, also delete their rows by `user_id` from all six tables. When you clean up `talvy_refs`, keep the newest ref of each session. Otherwise its name is used again for other rows.
 
 ### Prisma
 
@@ -267,6 +267,8 @@ export const migrateTalvy = () => ensureTalvySessionStoreSchema(client);
 
 Same shape as Postgres, from `@talvy/drizzle/mysql`: `createDrizzleMysqlEntity`, `createDrizzleMysqlSessionStore`, `ensureTalvyMysqlSessionStoreSchema`. MySQL has no `.returning()`. To report a count from an action, return `ids.length`: Talvy has already checked that every id exists and is in scope.
 
+Tables created before 0.6.1 need an update: change `ids_json`, `query_json`, `payload_json`, `summary_json`, `params_json`, `summary`, `value_json` and `milestone_json` to `MEDIUMTEXT`, and `tenant_id`, `user_id`, `session_id` and `ref_id` to `CHARACTER SET utf8mb4 COLLATE utf8mb4_bin`. Prisma can't state a collation, so add that part by hand to the migration.
+
 ## Prisma
 
 Talvy works with Prisma 6 and 7. **Prisma 8 has a different client and doesn't work yet.** It is what a plain `npm install prisma` installs, so pin the version in a new project: `prisma@7` and `@prisma/client@7`.
@@ -333,6 +335,8 @@ export const invoicesRuntime = createTalvyRuntime({
 ```
 
 - **Prisma ignores `undefined` in `where`.** Talvy denies a `scope` that contains it, but nothing checks the `where` you write in `execute`. There, `{ orgId: undefined }` would update every tenant's rows. That is why the context must never contain an empty `tenantId`.
+- Filters on computed fields and lazy relations read rows into memory. Over 10,000 rows Talvy refuses the query.
+- `execute` must write the row that `guard` checked. Otherwise two parallel calls can both pass the guard.
 - `model` is the client property (`prisma.invoiceLine` is `"invoiceLine"`).
 - `contains` is case-sensitive on Postgres unless you set `containsMode: "insensitive"`. Leave it unset on SQLite and MySQL, which reject the option.
 - An eager relation without a `scope` must be named exactly like the Prisma relation field.
