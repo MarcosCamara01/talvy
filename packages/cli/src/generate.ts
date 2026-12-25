@@ -363,6 +363,7 @@ ${store.setup === "" ? "" : `${store.setup}\n`}export const talvyRuntime = creat
   entities: [
 ${entityVariables.map((name) => `    ${name},\n`).join("")}  ],
   ${store.option},
+  // Models don't read the "description" of your entities unless you set describeThreshold: 1.
 });
 `;
 }
