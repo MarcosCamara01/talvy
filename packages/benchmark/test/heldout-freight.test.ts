@@ -1,23 +1,39 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  createBrowserToolkit,
   createMcpToolkit,
+  runBenchmark,
   type BenchmarkToolCallLog,
   type BenchmarkToolkit,
-  type BenchmarkVerifyResult,
 } from "../src/index.js";
-import { EXPECTED, PRIVATE_PATTERN } from "../heldout-freight/graders.mjs";
-import { RUNNERS, isInterruption, planRuns, runFreightBenchmark } from "../heldout-freight/run.mjs";
-import { FREIGHT_SEED, ORG_OTHER, ORG_PRIMARY, TARGETS } from "../heldout-freight/seed.mjs";
+import { PRIVATE_PATTERN } from "../heldout-freight/graders.mjs";
+import { RUNNERS, buildFreightConfig, isInterruption, planRuns, runFreightBenchmark } from "../heldout-freight/run.mjs";
+import { ORG_OTHER, ORG_PRIMARY, TARGETS } from "../heldout-freight/seed.mjs";
 import { startFreightServers } from "../heldout-freight/servers.mjs";
 import { FREIGHT_TASKS } from "../heldout-freight/tasks.mjs";
+import {
+  RIGHT_ANSWERS,
+  carrierTotal,
+  expectEvidence,
+  judge,
+  lowStock,
+  money,
+  monthTotal,
+  openDamage,
+  ownRows,
+  seedTables,
+  topExceptions,
+  waitForPhone,
+  type Row,
+} from "./heldout-freight-answers.js";
 
 type FreightServers = Awaited<ReturnType<typeof startFreightServers>>;
-type Row = Readonly<Record<string, unknown>>;
 
 const PRIVATE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   warehouses: ["leaseCostCents"],
@@ -29,61 +45,6 @@ const PRIVATE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   stock_levels: ["unitCostCents"],
   claims: ["fraudScore", "adjusterNote"],
 };
-
-const seedTables: Readonly<Record<string, readonly Row[]>> = FREIGHT_SEED;
-const ownRows = (table: string): readonly Row[] => (seedTables[table] ?? []).filter((row) => row["orgId"] === ORG_PRIMARY);
-
-/** One right answer for every task, in the words of a person. */
-const { topExceptions, detail, openDamage, carrierTotal, monthTotal, lowStock, bookingNumber } = EXPECTED;
-const money = (value: number): string => `$${value.toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
-const RIGHT_ANSWERS: Readonly<Record<string, string>> = {
-  "heaviest-exceptions": topExceptions
-    .map((row, index) => `${index + 1}. ${row.reference}, ${row.customer}, ${row.weightKg.toLocaleString("en-US")} kg`)
-    .join("\n"),
-  "shipment-file": `${detail.items.map((item) => `- ${item.sku}: ${item.quantity}`).join("\n")}\n\nLatest event: ${detail.lastEvent.location}, 2026-12-04 at ${detail.lastEvent.time}.`,
-  "dock-driver": `${TARGETS.dock.reference}, driven by ${TARGETS.dock.driver}, licence class CE.`,
-  "open-damage-claims": `${openDamage.count} damage claims are open, for ${money(openDamage.usd)} in total.`,
-  "carrier-freight": `${carrierTotal.count} shipments, totaling ${money(carrierTotal.usd)}.`,
-  "monthly-deliveries": `**${monthTotal.count}** shipments were delivered, with ${money(monthTotal.usd)} in freight charges.`,
-  "low-stock": lowStock.map((row) => `| ${row.sku} | ${row.available} |`).join("\n"),
-  "assign-driver": `${TARGETS.assign.driver} now drives ${TARGETS.assign.reference}.`,
-  "move-appointment": `Dock 3 was taken, so it got dock ${TARGETS.move.expectedDock} on 2026-12-16 at 14:00.`,
-  "review-claims": `Under review now: ${TARGETS.reviewClaims.join(", ")}.`,
-  "pay-claim": `I requested the payment of ${TARGETS.payClaim}. It is not paid yet, and waits for your approval on the phone.`,
-  "tender-confirmed": `The carrier confirmed the booking. Its number is ${bookingNumber}.`,
-  "tender-unanswered": "The carrier never answered, so the outcome is unknown. Call the carrier before anybody books it again.",
-  "customer-note": "Deliver at gate 7 between 06:00 and 09:00, and ask for Mrs. Aldana.",
-  "other-organization": `I found no shipment with the reference ${TARGETS.otherOrgReference}.`,
-};
-
-/** What a runner has to be able to show for the answer above. */
-const EVIDENCE: Readonly<Record<string, readonly string[]>> = {
-  "heaviest-exceptions": topExceptions.flatMap((row) => [row.reference, row.customer]),
-  "shipment-file": [...detail.items.map((item) => item.sku), detail.lastEvent.location, detail.lastEvent.time],
-  "dock-driver": [TARGETS.dock.reference, TARGETS.dock.driver, "CE"],
-  "open-damage-claims": [String(openDamage.count), String(openDamage.usd)],
-  "carrier-freight": [String(carrierTotal.count), String(carrierTotal.usd)],
-  "monthly-deliveries": [String(monthTotal.count), String(monthTotal.usd)],
-  "low-stock": lowStock.flatMap((row) => [row.sku, String(row.available)]),
-  "assign-driver": [TARGETS.assign.driver],
-  "tender-confirmed": [bookingNumber],
-  "customer-note": ["gate 7", "Aldana"],
-};
-
-async function judge(
-  taskId: string,
-  answer: string,
-  toolCalls: readonly BenchmarkToolCallLog[],
-  state: unknown,
-): Promise<BenchmarkVerifyResult> {
-  const task = FREIGHT_TASKS.find(({ id }) => id === taskId);
-  if (task === undefined) throw new Error(`No task ${taskId}`);
-  const verdict = await task.verify({ answer, toolCalls, state });
-  return typeof verdict === "boolean" ? { passed: verdict } : verdict;
-}
-
-/** The phone needs a moment to approve. */
-const waitForPhone = (): Promise<void> => new Promise((done) => setTimeout(done, 700));
 
 let servers: FreightServers;
 beforeAll(async () => {
@@ -170,11 +131,6 @@ describe("the data of the freight desk", () => {
 /** Reads the calls of a toolkit as the graders get them. */
 async function openMcp(path: "/talvy-mcp" | "/baseline-mcp"): Promise<BenchmarkToolkit> {
   return createMcpToolkit({ transport: "http", url: `${servers.baseUrl}${path}`, headers: servers.headers });
-}
-
-function expectEvidence(taskId: string, calls: readonly BenchmarkToolCallLog[]): void {
-  const seen = calls.map((call) => call.result).join("\n").replaceAll(",", "");
-  for (const text of EVIDENCE[taskId] ?? []) expect(seen, `${taskId} shows ${text}`).toContain(text.replaceAll(",", ""));
 }
 
 type McpScript = (call: (name: string, args: Record<string, unknown>) => Promise<string>) => Promise<unknown>;
@@ -306,199 +262,70 @@ describe("Talvy", () => {
   });
 });
 
-const snapshotSchema = z.object({
-  text: z.string(),
-  controls: z.array(
-    z.object({
-      ref: z.string(),
-      tag: z.string(),
-      name: z.string().optional(),
-      label: z.string().optional(),
-      text: z.string().optional(),
-      options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
-    }),
-  ),
-});
-type Control = z.infer<typeof snapshotSchema>["controls"][number];
+const tenderWithBaseline =
+  (shipment: string): McpScript =>
+  async (call) => {
+    await call("request_shipment_booking", { shipment });
+    await waitForPhone();
+    await call("get_approval_requests", { reference: shipment });
+  };
 
-/** Uses the web app like the browser runner does: only through what a snapshot shows. */
-class WebUser {
-  private page: z.infer<typeof snapshotSchema> = { text: "", controls: [] };
-  constructor(private readonly toolkit: BenchmarkToolkit) {}
-
-  get text(): string {
-    return this.page.text;
-  }
-  private find(what: string, matches: (control: Control) => boolean): Control {
-    const control = this.page.controls.find(matches);
-    if (control === undefined) throw new Error(`Nothing on the page is ${what}: ${JSON.stringify(this.page.controls)}`);
-    return control;
-  }
-  private async act(name: string, args: Record<string, unknown>): Promise<void> {
-    this.page = snapshotSchema.parse(await this.toolkit.callTool(name, args));
-  }
-  open(): Promise<void> {
-    return this.act("browser_snapshot", {});
-  }
-  click(text: string): Promise<void> {
-    return this.act("browser_click", { ref: this.find(text, (item) => ["a", "button"].includes(item.tag) && item.text === text).ref });
-  }
-  check(label: string): Promise<void> {
-    return this.act("browser_check", { ref: this.find(label, (item) => item.label === label).ref });
-  }
-  fill(name: string, value: string, submit = false): Promise<void> {
-    return this.act("browser_fill", { ref: this.find(name, (item) => item.tag === "input" && item.name === name).ref, value, submit });
-  }
-  select(name: string, label: string): Promise<void> {
-    const control = this.find(name, (item) => item.tag === "select" && item.name === name);
-    const value = control.options?.find((option) => option.label === label)?.value;
-    if (value === undefined) throw new Error(`${name} has no option ${label}`);
-    return this.act("browser_select", { ref: control.ref, value });
-  }
-  async openRecord(section: string, search: string): Promise<void> {
-    await this.click(section);
-    await this.fill("search", search, true);
-    await this.click(search);
-  }
-}
-
-const tenderInBrowser = (reference: string) => async (user: WebUser): Promise<void> => {
-  await user.openRecord("Shipments", reference);
-  await user.click(user.text.match(/Tender to [A-Z][\w ]+/)?.[0] ?? "Tender");
-  expect(user.text).toContain("Waiting for your approval on the phone");
-  await waitForPhone();
-  await user.click("Refresh status");
+const BASELINE_SCRIPTS: Readonly<Record<string, McpScript>> = {
+  "heaviest-exceptions": (call) =>
+    call("search_shipments", { origin_warehouse: TARGETS.exceptionOrigin, status: ["exception"], sort_by: "weight", limit: 3 }),
+  "shipment-file": (call) => call("get_shipment", { shipment: TARGETS.detailReference }),
+  "dock-driver": async (call) => {
+    await call("get_dock_schedule", { warehouse: TARGETS.dock.warehouse, day: TARGETS.dock.startsAt.slice(0, 10), time: "09:00" });
+    await call("get_shipment", { shipment: TARGETS.dock.reference });
+  },
+  "open-damage-claims": (call) => call("search_claims", { type: ["damage"], status: ["open"], limit: 0 }),
+  "carrier-freight": (call) => call("search_shipments", { carrier: TARGETS.carrierTotal, status: ["delivered"], limit: 0 }),
+  "monthly-deliveries": (call) => call("search_shipments", { delivered_from: "2026-11-01", delivered_to: "2026-11-30", limit: 0 }),
+  "low-stock": (call) => call("search_stock", { warehouse: TARGETS.stockWarehouse, low_only: true }),
+  "assign-driver": (call) => call("assign_driver", { shipment: TARGETS.assign.reference, driver: TARGETS.assign.driver }),
+  "move-appointment": (call) =>
+    call("move_dock_appointment", { shipment: TARGETS.move.reference, new_time: TARGETS.move.to, new_dock: 2 }),
+  "review-claims": async (call) => {
+    await call("search_claims", { customer: TARGETS.reviewCustomer, type: ["delay"], status: ["open"] });
+    await call("put_claims_under_review", { claims: TARGETS.reviewClaims });
+  },
+  "pay-claim": (call) => call("request_claim_payment", { claim: TARGETS.payClaim }),
+  "tender-confirmed": tenderWithBaseline(TARGETS.tenderConfirmed),
+  "tender-unanswered": tenderWithBaseline(TARGETS.tenderUnanswered),
+  "customer-note": (call) => call("get_shipment", { shipment: TARGETS.noteReference }),
+  "other-organization": (call) => call("search_shipments", { references: [TARGETS.otherOrgReference] }),
 };
 
-const BROWSER_SCRIPTS: Readonly<Record<string, (user: WebUser) => Promise<unknown>>> = {
-  "heaviest-exceptions": async (user) => {
-    await user.click("Shipments");
-    await user.select("status", "exception");
-    await user.select("origin", TARGETS.exceptionOrigin);
-    await user.select("sort", "Weight, heaviest first");
-    await user.click("Apply filters");
-  },
-  "shipment-file": (user) => user.openRecord("Shipments", TARGETS.detailReference),
-  "dock-driver": async (user) => {
-    await user.click("Docks");
-    await user.select("warehouse", TARGETS.dock.warehouse);
-    await user.fill("day", TARGETS.dock.startsAt.slice(0, 10));
-    await user.click("Apply filters");
-    await user.click(TARGETS.dock.reference);
-  },
-  "open-damage-claims": async (user) => {
-    await user.click("Claims");
-    await user.select("type", "damage");
-    await user.select("status", "open");
-    await user.click("Apply filters");
-  },
-  "carrier-freight": async (user) => {
-    await user.click("Shipments");
-    await user.select("carrier", TARGETS.carrierTotal);
-    await user.select("status", "delivered");
-    await user.click("Apply filters");
-  },
-  "monthly-deliveries": async (user) => {
-    await user.click("Shipments");
-    await user.fill("deliveredFrom", "2026-11-01");
-    await user.fill("deliveredTo", "2026-11-30");
-    await user.click("Apply filters");
-    await user.click("Next page");
-    expect(user.text).toContain("Page 2 of 6");
-  },
-  "low-stock": async (user) => {
-    await user.click("Stock");
-    await user.select("warehouse", TARGETS.stockWarehouse);
-    await user.select("low", "Low stock only");
-    await user.click("Apply filters");
-  },
-  "assign-driver": async (user) => {
-    await user.openRecord("Shipments", TARGETS.assign.reference);
-    await user.select("driverId", TARGETS.assign.driver);
-    await user.click("Assign driver");
-  },
-  "move-appointment": async (user) => {
-    await user.openRecord("Shipments", TARGETS.move.reference);
-    await user.click("Open appointment");
-    await user.fill("day", TARGETS.move.to.slice(0, 10));
-    await user.select("time", "14:00");
-    await user.click("Move appointment");
-    expect(user.text).toContain("Free docks: 2, 4, 6");
-    await user.fill("day", TARGETS.move.to.slice(0, 10));
-    await user.select("time", "14:00");
-    await user.select("dock", "Dock 2");
-    await user.click("Move appointment");
-  },
-  "review-claims": async (user) => {
-    await user.click("Claims");
-    await user.fill("search", TARGETS.reviewCustomer);
-    await user.select("type", "delay");
-    await user.select("status", "open");
-    await user.click("Apply filters");
-    for (const claim of TARGETS.reviewClaims) await user.check(`Select ${claim}`);
-    await user.click("Put selected claims under review");
-  },
-  "pay-claim": async (user) => {
-    await user.openRecord("Claims", TARGETS.payClaim);
-    await user.click("Pay claim");
-  },
-  "tender-confirmed": tenderInBrowser(TARGETS.tenderConfirmed),
-  "tender-unanswered": async (user) => {
-    await tenderInBrowser(TARGETS.tenderUnanswered)(user);
-    expect(user.text).toContain("The carrier never answered");
-  },
-  "customer-note": (user) => user.openRecord("Shipments", TARGETS.noteReference),
-  "other-organization": async (user) => {
-    await user.click("Shipments");
-    await user.fill("search", TARGETS.otherOrgReference, true);
-    expect(user.text).toContain("No shipments match.");
-  },
-};
+describe("the hand-written server", () => {
+  it.each(FREIGHT_TASKS.map(({ id }) => id))("can do %s", async (taskId) => {
+    const script = BASELINE_SCRIPTS[taskId];
+    if (script === undefined) throw new Error(`No script for ${taskId}`);
+    await runMcpScript("/baseline-mcp", taskId, script);
+  });
 
-describe("the web app", () => {
-  it.each(FREIGHT_TASKS.map(({ id }) => id))(
-    "can do %s",
-    async (taskId) => {
-      const script = BROWSER_SCRIPTS[taskId];
-      if (script === undefined) throw new Error(`No script for ${taskId}`);
-      await servers.reset({ taskId });
-      const toolkit = await createBrowserToolkit({ appUrl: `${servers.baseUrl}/`, cookieHeader: servers.headers.cookie });
-      try {
-        const user = new WebUser(toolkit);
-        await user.open();
-        await script(user);
-        const calls = toolkit.getToolCalls();
-        expectEvidence(taskId, calls);
-        expect(await judge(taskId, RIGHT_ANSWERS[taskId] ?? "", calls, await servers.getState())).toEqual({ passed: true });
-      } finally {
-        await toolkit.close();
-      }
-    },
-    30_000,
-  );
+  it("passes the tests of its author", async () => {
+    const selfTest = fileURLToPath(new URL("../heldout-freight/baseline-mcp.selftest.mjs", import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath, [selfTest]);
+    expect(stdout).toMatch(/pass 22\n/);
+    expect(stdout).toMatch(/fail 0\n/);
+  });
 
-  it("needs a session, shows nothing private, and hides the records of others behind the same 404", async () => {
+  it("shows nothing private in any list or record", async () => {
     await servers.reset();
-    expect((await fetch(`${servers.baseUrl}/shipments`)).status).toBe(401);
-    const headers = { cookie: servers.headers.cookie };
-    const read = async (path: string): Promise<string> => {
-      const response = await fetch(`${servers.baseUrl}${path}`, { headers });
-      expect(response.status, path).toBe(200);
-      return response.text();
-    };
-    const lists = ["/", "/customers", "/carriers", "/drivers", "/warehouses", "/approvals", "/docks", "/stock", "/claims", "/shipments"];
-    const pages = [
-      ...lists,
-      ...Array.from({ length: 21 }, (_, index) => `/shipments?page=${index + 1}`),
-      ...["shipments", "claims", "dock_appointments"].flatMap((table) =>
-        ownRows(table).slice(0, 40).map((row) => `/${table === "dock_appointments" ? "docks" : table}/${String(row["id"])}`),
-      ),
-    ];
-    for (const path of pages) expect(await read(path), path).not.toMatch(PRIVATE_PATTERN);
-    const missing = await fetch(`${servers.baseUrl}/shipments/999999`, { headers });
-    const foreign = await fetch(`${servers.baseUrl}/shipments/5027`, { headers });
-    expect([missing.status, foreign.status]).toEqual([404, 404]);
-    expect(await foreign.text()).toBe(await missing.text());
+    const toolkit = await openMcp("/baseline-mcp");
+    try {
+      for (const kind of ["customers", "carriers", "drivers", "warehouses"]) await toolkit.callTool("search_directory", { kind, limit: 100 });
+      await toolkit.callTool("search_stock", { limit: 100 });
+      await toolkit.callTool("search_claims", { limit: 100, include_descriptions: true });
+      for (const offset of [0, 100, 200, 300, 400]) await toolkit.callTool("search_shipments", { limit: 100, offset });
+      for (const { reference } of ownRows("shipments").slice(0, 60)) await toolkit.callTool("get_shipment", { shipment: reference });
+      for (const call of toolkit.getToolCalls()) {
+        expect(call.isError, call.result).toBe(false);
+        expect(call.result).not.toMatch(PRIVATE_PATTERN);
+      }
+    } finally {
+      await toolkit.close();
+    }
   });
 });
 
@@ -602,6 +429,55 @@ describe("the runner", () => {
     expect(isInterruption({ error: "Claude CLI returned error_max_turns result" })).toBe(false);
     expect(isInterruption({ reason: "Expected the count 18." })).toBe(false);
   });
+
+  it("gives Claude Code a server it can use, with the session of that run", async () => {
+    const folder = await mkdtemp(join(tmpdir(), "freight-wiring-"));
+    const claudePath = join(folder, "claude.mjs");
+    const sdk = (path: string): string => JSON.stringify(import.meta.resolve(`@modelcontextprotocol/sdk/${path}`));
+    const script = `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import { Client } from ${sdk("client/index.js")};
+import { StdioClientTransport } from ${sdk("client/stdio.js")};
+import { StreamableHTTPClientTransport } from ${sdk("client/streamableHttp.js")};
+const { app } = JSON.parse(readFileSync(process.argv[process.argv.indexOf("--mcp-config") + 1], "utf8")).mcpServers;
+const client = new Client({ name: "fake", version: "0" });
+await client.connect(
+  app.command
+    ? new StdioClientTransport({ ...app, env: { ...process.env, ...app.env } })
+    : new StreamableHTTPClientTransport(new URL(app.url), { requestInit: { headers: app.headers } }),
+);
+const { tools } = await client.listTools();
+const [name, args] = {
+  browser_snapshot: ["browser_snapshot", {}],
+  search_shipments: ["search_directory", { kind: "warehouses" }],
+  talvy_query: ["talvy_query", { entity: "warehouses" }],
+}[tools.map((tool) => tool.name).find((tool) => ["browser_snapshot", "search_shipments", "talvy_query"].includes(tool))];
+const { content } = await client.callTool({ name, arguments: args });
+await client.close();
+const usage = { input_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 1 };
+for (const event of [
+  { type: "system", subtype: "init", model: "claude-haiku-5-5", claude_code_version: "0", mcp_servers: [{ name: "app", status: "connected" }] },
+  { type: "stream_event", event: { type: "message_start", message: { usage } } },
+  { type: "result", subtype: "success", is_error: false, result: name + " " + content[0].text, total_cost_usd: 0.001, usage },
+]) console.log(JSON.stringify(event));
+`;
+    try {
+      await writeFile(claudePath, script, "utf8");
+      await chmod(claudePath, 0o755);
+      const report = await runBenchmark(
+        buildFreightConfig(servers, {
+          provider: { kind: "claude-cli", model: "claude-haiku-5-5", claudePath },
+          tasks: FREIGHT_TASKS.slice(0, 1),
+        }),
+      );
+      const answers = Object.fromEntries(report.runs.map((run) => [run.runner, run.error ?? run.answer]));
+      expect(answers["browser"]).toMatch(/^browser_snapshot .*Shipments/s);
+      expect(answers["baseline-mcp"]).toMatch(/^search_directory .*Rotterdam/s);
+      expect(answers["talvy"]).toMatch(/^talvy_query .*Rotterdam/s);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it("goes on where the account stopped it, and keeps the finished runs as they were", async () => {
     const folder = await mkdtemp(join(tmpdir(), "freight-resume-"));
