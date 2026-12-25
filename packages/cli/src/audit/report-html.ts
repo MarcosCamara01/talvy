@@ -1,19 +1,24 @@
 import { escapeHtml } from "@talvy/benchmark";
 import {
   describeAudit,
+  describeCoverageCounts,
+  describePackages,
   describePageFacts,
   describePageSaving,
   describeProject,
   ESTIMATE_NOTE,
+  formatCategoryScore,
   formatLocation,
   formatNumber,
   formatPassed,
   formatSaving,
+  NOT_JUDGED_NOTE,
 } from "./report-text.js";
-import { AUDIT_CATEGORIES, CRITICAL_SCORE_CAP } from "./rubric.js";
+import { AUDIT_CATEGORIES, CRITICAL_SCORE_CAP, MIN_JUDGED_SHARE } from "./rubric.js";
 import type { TokenEstimate } from "./tokens.js";
 import type {
   AuditCategoryReport,
+  AuditCoverage,
   AuditedPage,
   AuditFinding,
   AuditReport,
@@ -50,7 +55,11 @@ const STYLES = `
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
   .summary { display: grid; grid-template-columns: 220px 1fr; gap: 32px; margin-top: 24px; }
   .score { font-size: 72px; line-height: 1; font-weight: 700; letter-spacing: -0.02em; }
-  .row { display: grid; grid-template-columns: 190px 1fr 44px; gap: 12px; align-items: center; padding: 5px 0; }
+  .row { display: grid; grid-template-columns: 190px 1fr 74px; gap: 12px; align-items: center; padding: 5px 0; }
+  .score.words { font-size: 34px; }
+  .reasons { margin-top: 10px; }
+  .reasons li, .gaps li { padding: 3px 0; overflow-wrap: anywhere; }
+  .gaps { margin-top: 8px; }
   .value { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
   .meter { height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
   .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--talvy); }
@@ -92,7 +101,7 @@ const STYLES = `
     table { font-size: 13px; }
     th, td { padding: 7px 5px; }
     th:first-child, td:first-child { min-width: 72px; }
-    .row { grid-template-columns: 1fr 44px; }
+    .row { grid-template-columns: 1fr 74px; }
     .row .meter { grid-column: 1 / -1; grid-row: 2; }
     .pair { grid-template-columns: 1fr; gap: 4px; }
   }
@@ -108,22 +117,22 @@ function renderCategoryMeter(category: AuditCategoryReport): string {
   return `<div class="row">
       <span>${title} <span class="muted">${weight}%</span></span>
       ${meter}
-      <span class="value">${score ?? "n/a"}</span>
+      <span class="value">${formatCategoryScore(category)}</span>
     </div>`;
 }
 
 function renderChecks(category: AuditCategoryReport): string {
   const items = category.checks.map((check) => {
-    const isDone = check.passed === check.total;
-    return `<li><span aria-hidden="true">${isDone ? "✓" : "○"}</span><span>${escapeHtml(check.title)}</span><span class="muted">${formatPassed(check)}</span></li>`;
+    const mark = check.passed === check.total ? "✓" : check.passed + check.notJudged === check.total ? "?" : "○";
+    return `<li><span aria-hidden="true">${mark}</span><span>${escapeHtml(check.title)}</span><span class="muted">${formatPassed(check)}</span></li>`;
   });
   return `<section class="card">
       <h3>${category.title}</h3>
-      ${items.length === 0 ? '<p class="muted">Nothing to check here.</p>' : `<ul>${items.join("")}</ul>`}
+      ${items.length === 0 ? `<p class="muted">${category.verdict === "notJudged" ? "Not judged." : "Nothing to check here."}</p>` : `<ul>${items.join("")}</ul>`}
     </section>`;
 }
 
-function renderFindings(findings: readonly AuditFinding[]): string {
+function renderFindings(findings: ReadonlyArray<Pick<AuditFinding, "message" | "location">>): string {
   const items = findings.map(
     ({ message, location }) =>
       `<li>${escapeHtml(message)}${location === undefined ? "" : ` <code>${escapeHtml(formatLocation(location))}</code>`}</li>`,
@@ -135,11 +144,36 @@ function renderStep(step: AuditStep, position: number): string {
   return `<section class="card step">
       <header>
         <h3>${position}. ${escapeHtml(step.title)}${step.severity === "critical" ? ' <span class="tag">⚠ Critical</span>' : ""}</h3>
-        <span class="points">+${step.points} points</span>
+        ${step.points === null ? "" : `<span class="points">+${step.points} points</span>`}
       </header>
       ${renderFindings(step.findings)}
       ${step.example === undefined ? "" : `<pre>${escapeHtml(step.example)}</pre>`}
     </section>`;
+}
+
+function renderCoverage(coverage: AuditCoverage): string {
+  const packages = describePackages(coverage);
+  return `<h2>What the audit saw</h2>
+  <div class="card">
+    <div class="scroll"><table>
+      <thead><tr><th></th><th>Found</th><th>Judged</th></tr></thead>
+      <tbody>${describeCoverageCounts(coverage)
+        .map(([label, found, judged]) => `<tr><td>${label}</td><td>${found}</td><td>${judged}</td></tr>`)
+        .join("")}</tbody>
+    </table></div>
+    ${packages === null ? "" : `<p class="muted">${escapeHtml(packages)}</p>`}
+    ${coverage.gaps.length === 0 ? "" : `<h3>Not seen</h3><div class="gaps">${renderFindings(coverage.gaps)}</div>`}
+  </div>`;
+}
+
+function renderScore({ score, uncappedScore, notJudged }: AuditReport): string {
+  if (score === null || uncappedScore === null) {
+    return `<p><span class="score words">Not judged</span></p>
+      <ul class="reasons">${notJudged.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul>
+      <p class="muted">${NOT_JUDGED_NOTE}</p>`;
+  }
+  return `<p><span class="score">${score}</span> of 100</p>
+      ${score < uncappedScore ? `<p class="muted">A critical finding keeps the score at ${CRITICAL_SCORE_CAP} or less. Without it the score would be ${uncappedScore}.</p>` : ""}`;
 }
 
 function renderTokens(tokens: readonly TokenEstimate[]): string {
@@ -203,11 +237,12 @@ export function formatAuditHtml(report: AuditReport): string {
   <h1>Talvy audit: ${name}</h1>
   <p class="muted">${project === null ? "" : `${escapeHtml(describeProject(project))}. `}${report.generatedAt.slice(0, 10)}</p>
 
+  ${renderCoverage(report.coverage)}
+
   <div class="card summary">
     <div>
       <p class="muted">Agent Readiness Score</p>
-      <p><span class="score">${report.score}</span> of 100</p>
-      ${report.score < report.uncappedScore ? `<p class="muted">A critical finding keeps the score at ${CRITICAL_SCORE_CAP} or less. Without it the score would be ${report.uncappedScore}.</p>` : ""}
+      ${renderScore(report)}
     </div>
     <div>${report.categories.map(renderCategoryMeter).join("")}</div>
   </div>
@@ -221,7 +256,7 @@ export function formatAuditHtml(report: AuditReport): string {
   ${report.notes.length === 0 ? "" : `<h2>Worth knowing</h2><div class="card">${renderFindings(report.notes)}</div>`}
 
   <h2>How the score works</h2>
-  <p class="muted">The 100 points are split into ${new Intl.ListFormat("en").format(AUDIT_CATEGORIES.map(({ title, weight }) => `${title.toLowerCase()} (${weight})`))}. Each check earns the share of its cases that pass. Categories with nothing to check are left out, and the others share their points. While an agent can read private data, the score is ${CRITICAL_SCORE_CAP} or less. The code was read, not run.</p>
+  <p class="muted">The 100 points are split into ${new Intl.ListFormat("en").format(AUDIT_CATEGORIES.map(({ title, weight }) => `${title.toLowerCase()} (${weight})`))}. Each check earns the share of its cases that pass. A case that the audit found and could not judge counts as one that did not pass. Categories with nothing to check are left out, and the others share their points. There is no total when the audit knows of tables or entities that it could not read, or when it could judge less than ${MIN_JUDGED_SHARE * 100}% of the tables, of the lists of fields or of the places with rows that belong to someone. While an agent can read private data, the score is ${CRITICAL_SCORE_CAP} or less. The code was read, not run.</p>
 </main>
 </body>
 </html>

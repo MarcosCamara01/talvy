@@ -116,3 +116,11 @@ export function createUndefined(position: ts.Node): ts.Expression {
   setParent(value, position);
   return value;
 }
+
+/** What `const { name } = owner` takes out: `owner.name`. The owner keeps its place in the code. */
+export function createPropertyRead(owner: ts.Expression, name: string, position: ts.Node): ts.Expression {
+  const read = ts.setTextRange(ts.factory.createPropertyAccessExpression(owner, name), position);
+  setParent(read, position);
+  setParent(read.name, read);
+  return read;
+}

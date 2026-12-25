@@ -1,8 +1,16 @@
 import ts from "typescript";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
 import { readScope, type ScannedScope } from "./scope.js";
-import { findClosestTable, locate, type CodeIndex, type ConfigObject } from "../source.js";
-import type { AuditLocation } from "./types.js";
+import {
+  findClosestTable,
+  isFunctionNode,
+  locate,
+  type CodeIndex,
+  type ConfigObject,
+  type FunctionNode,
+} from "../source.js";
+import { getPropertyNameText, unwrapExpression } from "../ast.js";
+import type { AuditGap, AuditLocation } from "./types.js";
 
 export type ScannedExpose =
   | { readonly kind: "fields"; readonly fields: readonly string[] }
@@ -97,7 +105,7 @@ function readOptions(index: CodeIndex, value: ts.Expression | ts.MethodDeclarati
 
 function readExpose(index: CodeIndex, config: ConfigObject): ScannedExpose {
   const value = config.properties.get("expose");
-  if (value === undefined || ts.isMethodDeclaration(value)) {
+  if (value === undefined || ts.isMethodDeclaration(value) || config.replaceable.has("expose")) {
     return { kind: "unreadable" };
   }
 
@@ -145,8 +153,10 @@ function findTable(
   if (reference === undefined || ts.isMethodDeclaration(reference)) {
     return null;
   }
-  const name = factory === "drizzle" ? index.exportedName(reference)?.name : index.readString(reference);
-  return findClosestTable(tables, reference.getSourceFile().fileName, (table) => {
+  const drizzleTable = factory === "drizzle" ? index.exportedName(reference) : null;
+  const name = factory === "drizzle" ? drizzleTable?.name : index.readString(reference);
+  const declared = tables.find((table) => table.sourceFile === drizzleTable?.file && table.exportName === name);
+  return declared ?? findClosestTable(tables, reference.getSourceFile().fileName, (table) => {
     switch (factory) {
       case "drizzle":
         return table.orm === "drizzle" && table.exportName === name;
@@ -226,12 +236,227 @@ function readComputed(
   return { computedFields, computedSources };
 }
 
+interface EntityCall {
+  readonly call: ts.CallExpression;
+  /** Where the app writes this entity: the call of the factory, or that of the helper around it. */
+  readonly writtenAt: ts.Node;
+}
+
+interface CallSite {
+  readonly node: ts.Node;
+  readonly args: readonly ts.Expression[];
+}
+
+/** The options that make one entity different from another. A helper that only passes the database makes one entity. */
+const DEFINING_OPTIONS = new Set(["name", "table", "model", "expose", "scope", "relations"]);
+const LIST_METHODS = new Set(["map", "flatMap", "forEach"]);
+const MAX_HELPER_DEPTH = 5;
+
+function listDefiningCode(call: ts.CallExpression): readonly ts.Node[] {
+  const argument = call.arguments[0];
+  const config = argument === undefined ? null : unwrapExpression(argument);
+  if (config === null || !ts.isObjectLiteralExpression(config)) {
+    return config === null ? [] : [config];
+  }
+  return config.properties.flatMap((property): readonly ts.Node[] => {
+    if (ts.isSpreadAssignment(property)) {
+      return [property.expression];
+    }
+    if (!DEFINING_OPTIONS.has(getPropertyNameText(property.name) ?? "")) {
+      return [];
+    }
+    return ts.isPropertyAssignment(property) ? [property.initializer] : [property.name];
+  });
+}
+
+/** Finds the entities behind helpers, such as `tenantEntity({ name, table })`, by putting in what each call passes. */
+class EntityFinder {
+  readonly #sites = new Map<FunctionNode, readonly CallSite[]>();
+
+  constructor(readonly index: CodeIndex) {}
+
+  /** Null when nobody can tell without running the code which entities a call makes. */
+  expand(call: ts.CallExpression, from: ts.Node = call, depth = 0): readonly EntityCall[] | null {
+    const helper = this.#findHelper(call, from);
+    if (helper === null) {
+      return [{ call, writtenAt: from }];
+    }
+    const sites = depth >= MAX_HELPER_DEPTH ? [] : this.#listSites(helper);
+    if (sites.length === 0) {
+      return null;
+    }
+    const entities = sites.map(({ node, args }) => {
+      const bound = this.index.bindArguments(call, helper, args);
+      return ts.isCallExpression(bound) ? this.expand(bound, node, depth + 1) : null;
+    });
+    return entities.every((item) => item !== null) ? entities.flat() : null;
+  }
+
+  /** The closest function around a place whose parameters decide what the entity is. */
+  #findHelper(call: ts.CallExpression, from: ts.Node): FunctionNode | null {
+    const code = listDefiningCode(call);
+    for (let node: ts.Node | undefined = from.parent; node !== undefined; node = node.parent) {
+      if (isFunctionNode(node)) {
+        const fn = node;
+        if (code.some((part) => this.index.usesParametersOf(part, fn))) {
+          return fn;
+        }
+      }
+    }
+    return null;
+  }
+
+  #listSites(fn: FunctionNode): readonly CallSite[] {
+    let sites = this.#sites.get(fn);
+    if (sites === undefined) {
+      sites = this.#findSites(fn);
+      this.#sites.set(fn, sites);
+    }
+    return sites;
+  }
+
+  #findSites(fn: FunctionNode): readonly CallSite[] {
+    const { parent } = fn;
+    if (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression)) {
+      const list = LIST_METHODS.has(parent.expression.name.text)
+        ? this.index.resolve(parent.expression.expression)
+        : null;
+      return list === null || !ts.isArrayLiteralExpression(list) || list.elements.some(ts.isSpreadElement)
+        ? []
+        : list.elements.map((element) => ({ node: element, args: [element] }));
+    }
+    const name = ts.isFunctionDeclaration(fn)
+      ? fn.name?.text
+      : ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)
+        ? parent.name.text
+        : undefined;
+    if (name === undefined) {
+      return [];
+    }
+    const sites: CallSite[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && this.index.resolve(node.expression) === fn) {
+        sites.push({ node, args: node.arguments });
+      }
+      ts.forEachChild(node, visit);
+    };
+    for (const file of this.index.files) {
+      if (file.text.includes(name)) {
+        visit(this.index.parse(file));
+      }
+    }
+    return sites;
+  }
+}
+
+export interface EntityScan {
+  readonly entities: readonly ScannedEntity[];
+  readonly gaps: readonly AuditGap[];
+}
+
+const RUNTIME_PATTERN = /\bcreateTalvyRuntime\b/;
+
+/** The entities that a runtime gets, or null when only running the code can tell. */
+function readRuntimeEntities(index: CodeIndex, runtime: ts.CallExpression): readonly ts.Expression[] | null {
+  const [argument] = runtime.arguments;
+  const config = argument === undefined ? null : index.readObject(argument);
+  const option = config?.properties.get("entities");
+  if (config === null || option === undefined || ts.isMethodDeclaration(option)) {
+    return config?.complete === true && option === undefined ? [] : null;
+  }
+  return readElements(index, option);
+}
+
+/** The items of a list, also behind `Object.values(entities)` or a function of the app that returns the list. */
+function readElements(index: CodeIndex, expr: ts.Expression, depth = 0): readonly ts.Expression[] | null {
+  const value = index.resolve(expr);
+  if (value === null || depth > MAX_HELPER_DEPTH) {
+    return null;
+  }
+  if (ts.isArrayLiteralExpression(value)) {
+    return value.elements;
+  }
+  if (!ts.isCallExpression(value)) {
+    return null;
+  }
+  const [argument] = value.arguments;
+  if (value.expression.getText() !== "Object.values" || argument === undefined) {
+    const returned = index.expandCall(value);
+    return returned === null ? null : readElements(index, returned, depth + 1);
+  }
+  const values = index.readObject(argument);
+  const entries = [...(values?.properties.values() ?? [])].flatMap((item) => (ts.isMethodDeclaration(item) ? [] : [item]));
+  return values?.complete === true && entries.length === values.properties.size ? entries : null;
+}
+
+/** Entities that a runtime lists and that the scan did not find. */
+function findUnreadEntities(index: CodeIndex, written: ReadonlySet<ts.Node>): readonly AuditGap[] {
+  const gaps: AuditGap[] = [];
+  for (const file of index.files.filter((item) => RUNTIME_PATTERN.test(item.text))) {
+    const visit = (node: ts.Node): void => {
+      const callee = ts.isCallExpression(node) ? index.exportedName(node.expression) : null;
+      if (ts.isCallExpression(node) && callee?.name === "createTalvyRuntime" && isTalvyModule(callee.module)) {
+        const elements = readRuntimeEntities(index, node);
+        if (elements === null) {
+          gaps.push({
+            area: "entities",
+            blocksTotal: true,
+            message:
+              written.size === 0
+                ? "The app creates a Talvy runtime, and none of its entities is written where this audit can read it."
+                : "This runtime takes its entities from code this audit can't follow, so there can be more of them than it found. Write the list where the runtime is created.",
+            location: locate(node),
+          });
+        }
+        for (const element of elements ?? []) {
+          const entity = ts.isSpreadElement(element) ? null : index.resolve(element);
+          if (entity === null || !written.has(ts.getOriginalNode(entity))) {
+            gaps.push({
+              area: "entities",
+              blocksTotal: true,
+              message: `The runtime lists ${element.getText().slice(0, 60)}, and this audit can't read what it exposes.`,
+              location: locate(element),
+            });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(index.parse(file));
+  }
+  return gaps;
+}
+
 /** Finds every Talvy entity in the code and reads its configuration without running it. */
-export function scanEntities(
-  index: CodeIndex,
-  tables: readonly IntrospectedTable[],
-): readonly ScannedEntity[] {
+export function scanEntities(index: CodeIndex, tables: readonly IntrospectedTable[]): EntityScan {
   const entities: ScannedEntity[] = [];
+  const gaps: AuditGap[] = [];
+  const written = new Set<ts.Node>();
+  const finder = new EntityFinder(index);
+
+  const add = ({ call, writtenAt }: EntityCall, factory: EntityFactory): void => {
+    const [argument] = call.arguments;
+    const config = readOptions(index, argument);
+    const relations = readOptions(index, config.properties.get("relations"));
+    const table = findTable(index, config, factory, tables);
+    const label = index.readString(config.properties.get("name")) ?? table?.exportName ?? "unnamed entity";
+    const { computedFields, computedSources } = readComputed(index, config);
+    entities.push({
+      label,
+      location: locate(writtenAt),
+      table,
+      factory,
+      expose: readExpose(index, config),
+      scope: factory === "custom" ? { kind: "adapter" } : readScope(index, config),
+      hasActions: config.properties.has("actions"),
+      hasCompactPreview: config.properties.has("compactPreview"),
+      hasReadGuard: config.properties.has("authorizeRead"),
+      hasHiddenOptions: !config.complete || !relations.complete,
+      computedFields,
+      computedSources,
+      relations: readRelations(index, relations, label, factory, table, tables),
+    });
+  };
 
   for (const file of index.files) {
     if (!FACTORY_NAME_PATTERN.test(file.text)) {
@@ -242,28 +467,21 @@ export function scanEntities(
         const callee = index.exportedName(node.expression);
         const factory =
           callee !== null && isTalvyModule(callee.module) ? ENTITY_FACTORIES.get(callee.name) : undefined;
-        const argument = node.arguments[0];
-        if (factory !== undefined && argument !== undefined) {
-          const config = readOptions(index, argument);
-          const relations = readOptions(index, config.properties.get("relations"));
-          const table = findTable(index, config, factory, tables);
-          const label = index.readString(config.properties.get("name")) ?? table?.exportName ?? "unnamed entity";
-          const { computedFields, computedSources } = readComputed(index, config);
-          entities.push({
-            label,
-            location: locate(node),
-            table,
-            factory,
-            expose: readExpose(index, config),
-            scope: factory === "custom" ? { kind: "adapter" } : readScope(index, config),
-            hasActions: config.properties.has("actions"),
-            hasCompactPreview: config.properties.has("compactPreview"),
-            hasReadGuard: config.properties.has("authorizeRead"),
-            hasHiddenOptions: !config.complete || !relations.complete,
-            computedFields,
-            computedSources,
-            relations: readRelations(index, relations, label, factory, table, tables),
-          });
+        if (factory !== undefined && node.arguments[0] !== undefined) {
+          const calls = finder.expand(node);
+          written.add(node);
+          for (const call of calls ?? [{ call: node, writtenAt: node }]) {
+            written.add(call.writtenAt);
+            add(call, factory);
+          }
+          if (calls === null) {
+            gaps.push({
+              area: "entities",
+              blocksTotal: true,
+              message: "This code makes entities out of values that only exist while the app runs, so nobody can count them here.",
+              location: locate(node),
+            });
+          }
         }
       }
       ts.forEachChild(node, visit);
@@ -271,5 +489,5 @@ export function scanEntities(
     visit(index.parse(file));
   }
 
-  return entities;
+  return { entities, gaps: [...gaps, ...findUnreadEntities(index, written)] };
 }

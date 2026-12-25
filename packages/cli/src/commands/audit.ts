@@ -1,19 +1,21 @@
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { inspectPage, parsePageUrl, type PageInspection } from "@talvy/benchmark";
 import { checkPage, checkProject, type ProjectScan } from "../audit/checks.js";
+import { findTableGaps } from "../audit/coverage.js";
 import { hasStandaloneActions, scanEntities } from "../audit/entities.js";
 import { formatAuditHtml } from "../audit/report-html.js";
 import { formatAuditText } from "../audit/report-text.js";
 import { EXPRESS_IMPORT_PATTERN, scanRoutes } from "../audit/routes.js";
 import { scoreAudit } from "../audit/score.js";
+import { readAuditSources } from "../audit/sources.js";
 import { MEASURED_ANSWER_TOKENS, estimateTokens, listRowColumns, toTokens } from "../audit/tokens.js";
-import type { AuditedPage, AuditedProject, AuditReport } from "../audit/types.js";
+import type { AuditCoverage, AuditedPage, AuditedProject, AuditReport } from "../audit/types.js";
 import { detectFramework, readAppPackage } from "../detect.js";
-import { introspectProject } from "../introspect.js";
+import { scanProjectTables } from "../introspect.js";
 import { classifyTables } from "../security.js";
-import { CodeIndex, readProjectFiles } from "../source.js";
+import { CodeIndex } from "../source.js";
 import type { DetectedFramework } from "../types.js";
 
 export interface AuditCommandOptions {
@@ -44,20 +46,75 @@ const FRAMEWORK_NAMES: Readonly<Record<DetectedFramework, string>> = {
   vanilla: "JavaScript",
 };
 
-function auditProject(
-  cwd: string,
-  dir: string,
-): { readonly scan: ProjectScan; readonly project: AuditedProject } {
+/** Libraries that sign people in. An app with one of them has rows that belong to someone. */
+const SIGN_IN_PATTERN =
+  /^(?:next-auth|better-auth|lucia|passport|iron-session|express-session|firebase-admin|jsonwebtoken|@(?:auth|clerk|auth0|workos-inc|workos|kinde-oss|supabase|stytch|descope|logto)\/.+)$/;
+
+function describeCoverage(scan: ProjectScan, gaps: AuditCoverage["gaps"], packages: readonly string[]): AuditCoverage {
+  const lists = scan.entities.flatMap((entity) => [entity, ...entity.relations]);
+  const scopes = lists.map(({ scope }) => scope).filter((scope) => scope.kind !== "missing");
+  const unread = new Set(scan.unreadRoutes.map((route) => route.file));
+  // A query on a table that nobody knows looks like any other call.
+  const knowsTables = !gaps.some((gap) => gap.area === "tables" && gap.blocksTotal);
+  const countJudged = <T>(items: readonly T[], isJudged: (item: T) => boolean) => ({
+    found: items.length,
+    judged: items.filter(isJudged).length,
+  });
+  return {
+    tables: countJudged(scan.tables, (table) => table.hasHiddenColumns !== true),
+    entities: countJudged(scan.entities, (entity) => entity.table !== null && entity.expose.kind !== "unreadable"),
+    routes: countJudged(scan.routes, (route) => knowsTables && !unread.has(route.file)),
+    handlers: { found: scan.handlers.found, judged: knowsTables ? scan.handlers.judged : 0 },
+    scopes: countJudged(
+      scopes,
+      (scope) => scope.kind !== "adapter" && scope.kind !== "unreadable" && !(scope.kind === "filters" && scope.delegates),
+    ),
+    packages,
+    gaps,
+  };
+}
+
+/** Part of an app looks better than the whole, because its routes, its sign-in or its MCP endpoint can be outside. */
+function findWholeApp(rootDir: string): AuditCoverage["gaps"] {
+  for (let folder = rootDir; ; folder = dirname(folder)) {
+    if (existsSync(join(folder, "package.json"))) {
+      const app = relative(rootDir, folder).split(sep).join("/");
+      return app === ""
+        ? []
+        : [
+            {
+              area: "code",
+              blocksTotal: true,
+              message: `This folder has no package.json, so it is only a part of an app. The app starts at ${app}. Point --dir there.`,
+            },
+          ];
+    }
+    if (existsSync(join(folder, ".git")) || folder === dirname(folder)) {
+      return [];
+    }
+  }
+}
+
+interface ProjectAudit {
+  readonly scan: ProjectScan;
+  readonly project: AuditedProject;
+  readonly coverage: AuditCoverage;
+  readonly hasSignIn: boolean;
+}
+
+/** Reads an app and says what it holds. It never runs the app's code. */
+export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
   const rootDir = resolve(cwd, dir);
   if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
     throw new Error(`There is no folder at ${dir}.`);
   }
 
-  const files = readProjectFiles(rootDir);
-  const index = new CodeIndex(files.code);
-  const tables = introspectProject(index, files.prisma);
-  const entities = scanEntities(index, tables);
-  if (tables.length === 0 && entities.length === 0) {
+  const files = readAuditSources(rootDir);
+  const index = new CodeIndex(files.code, files.resolveModule);
+  const { tables, unread } = scanProjectTables(index, files.prisma);
+  const { entities, gaps: entityGaps } = scanEntities(index, tables);
+  const tableGaps = findTableGaps(files, index, tables, unread);
+  if (tables.length === 0 && entities.length === 0 && ![...tableGaps, ...entityGaps].some((gap) => gap.blocksTotal)) {
     throw new Error(
       `No Drizzle tables, Prisma models or Talvy entities were found in ${dir === "." ? "this folder" : dir}. Point --dir at the app, for example --dir apps/web.`,
     );
@@ -67,11 +124,11 @@ function auditProject(
     tables,
     entities,
     hasStandaloneActions: hasStandaloneActions(index),
-    ...scanRoutes(index, tables, files.staticManifest),
+    ...scanRoutes(index, tables, files.staticManifest, files.appFiles),
   };
   const app = readAppPackage(rootDir);
   const framework = detectFramework(app.dependencies);
-  const isExpress = files.code.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text));
+  const isExpress = files.appFiles.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text));
   const tokens =
     entities.length === 0
       ? classifyTables(tables).flatMap(({ exposed }, position) => {
@@ -90,6 +147,18 @@ function auditProject(
 
   return {
     scan,
+    coverage: describeCoverage(scan, [
+      ...findWholeApp(rootDir),
+      ...tableGaps,
+      ...entityGaps,
+      ...scan.unreadStyles.map(({ name, amount, location }) => ({
+        area: "routes" as const,
+        blocksTotal: false,
+        message: `The app also answers requests with ${name} (about ${amount}). This audit doesn't look at what they return.`,
+        location,
+      })),
+    ], files.packages),
+    hasSignIn: [...app.dependencies].some((name) => SIGN_IN_PATTERN.test(name)),
     project: {
       name: app.name,
       framework: framework === "vanilla" && isExpress ? "Express" : FRAMEWORK_NAMES[framework],
@@ -146,6 +215,22 @@ function describePage(page: PageInspection, project: AuditedProject | null): Aud
   };
 }
 
+const NO_CODE: AuditCoverage = {
+  tables: { found: 0, judged: 0 },
+  entities: { found: 0, judged: 0 },
+  routes: { found: 0, judged: 0 },
+  handlers: { found: 0, judged: 0 },
+  scopes: { found: 0, judged: 0 },
+  packages: [],
+  gaps: [
+    {
+      area: "page",
+      blocksTotal: true,
+      message: "Only a page was read, and no code. A page doesn't show whose rows an agent can read. Add --dir for that.",
+    },
+  ],
+};
+
 async function writeReport(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, content, "utf8");
@@ -159,19 +244,24 @@ export async function runAuditCommand(options: AuditCommandOptions): Promise<Aud
 
   const cwd = options.cwd ?? process.cwd();
   const dir = options.dir ?? (options.url === undefined ? "." : undefined);
-  const audited = dir === undefined ? null : auditProject(cwd, dir);
+  const audited = dir === undefined ? null : scanProject(dir, cwd);
   const page =
     options.url === undefined
       ? null
       : cleanInspection(await (options.inspect ?? inspectPage)({ url: options.url }));
 
+  const coverage = audited?.coverage ?? NO_CODE;
   const report: AuditReport = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     generatedAt: (options.now?.() ?? new Date()).toISOString(),
-    ...scoreAudit([
-      ...(audited === null ? [] : checkProject(audited.scan)),
-      ...(page === null ? [] : checkPage(page)),
-    ]),
+    coverage,
+    ...scoreAudit(
+      [
+        ...(audited === null ? [] : checkProject(audited.scan)),
+        ...(page === null ? [] : checkPage(page)),
+      ],
+      { coverage, project: audited },
+    ),
     project: audited?.project ?? null,
     page: page === null ? null : describePage(page, audited?.project ?? null),
   };

@@ -6,12 +6,15 @@ import {
   savedShare,
 } from "./tokens.js";
 import type {
+  AuditCategoryReport,
   AuditCheckReport,
+  AuditCoverage,
   AuditedPage,
   AuditedProject,
   AuditFinding,
   AuditLocation,
   AuditReport,
+  AuditStep,
 } from "./types.js";
 
 const MAX_LISTED = 5;
@@ -34,10 +37,50 @@ export function formatLocation(location: AuditLocation): string {
   return location.line === undefined ? location.file : `${location.file}:${location.line}`;
 }
 
-export function formatPassed({ passed, total }: AuditCheckReport): string {
+export function formatPassed({ passed, total, notJudged }: AuditCheckReport): string {
   // A page earns part of its only unit, so a count would read "0.5 of 1".
-  return Number.isInteger(passed) ? `${passed} of ${total}` : `${Math.floor((passed / total) * 100)}%`;
+  const share = Number.isInteger(passed) ? `${passed} of ${total}` : `${Math.floor((passed / total) * 100)}%`;
+  return notJudged === 0 ? share : `${share}, ${notJudged} not judged`;
 }
+
+export function formatCategoryScore({ score, verdict }: AuditCategoryReport): string {
+  switch (verdict) {
+    case "scored":
+      return String(score);
+    case "notJudged":
+      return "not judged";
+    case "notApplicable":
+      return "nothing to check";
+    default: {
+      const _exhaustive: never = verdict;
+      return _exhaustive;
+    }
+  }
+}
+
+const COVERAGE_ROWS = [
+  ["tables", "Tables"],
+  ["entities", "Talvy entities"],
+  ["scopes", "Row filters"],
+  ["routes", "API routes"],
+  ["handlers", "Other handlers"],
+] as const;
+
+export function describeCoverageCounts(
+  coverage: AuditCoverage,
+): ReadonlyArray<readonly [label: string, found: string, judged: string]> {
+  return COVERAGE_ROWS.map(([key, label]) => [
+    label,
+    formatNumber(coverage[key].found),
+    coverage[key].found === 0 ? "-" : formatNumber(coverage[key].judged),
+  ]);
+}
+
+export function describePackages({ packages }: AuditCoverage): string | null {
+  return packages.length === 0 ? null : `Packages read too: ${packages.join(", ")}.`;
+}
+
+export const NOT_JUDGED_NOTE = "This is not a low score. The audit did not see enough of the app to give one.";
 
 export function describeAudit(report: AuditReport): string {
   return report.project?.name ?? report.page?.url ?? "";
@@ -92,7 +135,7 @@ function formatTable(rows: ReadonlyArray<readonly string[]>): readonly string[] 
   );
 }
 
-function listFindings(findings: readonly AuditFinding[], indent: string): readonly string[] {
+function listFindings(findings: ReadonlyArray<Pick<AuditFinding, "message" | "location">>, indent: string): readonly string[] {
   const lines = findings
     .slice(0, MAX_LISTED)
     .map(
@@ -103,6 +146,15 @@ function listFindings(findings: readonly AuditFinding[], indent: string): readon
   return hidden > 0 ? [...lines, `${indent}- ${hidden} more in the --json and --html reports.`] : lines;
 }
 
+function formatMark({ passed, total, notJudged }: AuditCheckReport): string {
+  return passed === total ? "[ok]" : passed + notJudged === total ? "[??]" : "[  ]";
+}
+
+/** Without a total there is nothing to add points to. */
+function formatPoints({ points }: AuditStep): string {
+  return points === null ? "" : ` (+${points} points)`;
+}
+
 export function formatAuditText(report: AuditReport): string {
   const title = `Talvy audit: ${describeAudit(report)}`;
   const lines = [title, "=".repeat(title.length)];
@@ -110,8 +162,21 @@ export function formatAuditText(report: AuditReport): string {
     lines.push(describeProject(report.project));
   }
 
-  lines.push("", `Agent Readiness Score: ${report.score} of 100`);
-  if (report.score < report.uncappedScore) {
+  lines.push("", "What the audit saw", ...formatTable([["", "Found", "Judged"], ...describeCoverageCounts(report.coverage)]));
+  const packages = describePackages(report.coverage);
+  if (packages !== null) {
+    lines.push(packages);
+  }
+  if (report.coverage.gaps.length > 0) {
+    lines.push("Not seen:", ...report.coverage.gaps.flatMap((gap) => listFindings([gap], "")));
+  }
+
+  if (report.score === null) {
+    lines.push("", "Agent Readiness Score: not judged", ...report.notJudged.map((reason) => `- ${reason}`), NOT_JUDGED_NOTE);
+  } else {
+    lines.push("", `Agent Readiness Score: ${report.score} of 100`);
+  }
+  if (report.score !== null && report.uncappedScore !== null && report.score < report.uncappedScore) {
     lines.push(
       `A critical finding keeps the score at ${CRITICAL_SCORE_CAP} or less. Without it the score would be ${report.uncappedScore}.`,
     );
@@ -123,20 +188,20 @@ export function formatAuditText(report: AuditReport): string {
       ["Category", "Score", "Weight"],
       ...report.categories.map((category) => [
         category.title,
-        category.score === null ? "n/a" : String(category.score),
+        formatCategoryScore(category),
         String(category.weight),
       ]),
     ]),
   );
   for (const check of report.categories.flatMap((category) => category.checks)) {
-    lines.push(`${check.passed === check.total ? "[ok]" : "[  ]"} ${check.title}: ${formatPassed(check)}`);
+    lines.push(`${formatMark(check)} ${check.title}: ${formatPassed(check)}`);
   }
 
   if (report.steps.length > 0) {
     lines.push("", "What to do next");
     for (const [index, step] of report.steps.entries()) {
       lines.push(
-        `${index + 1}. ${step.severity === "critical" ? "CRITICAL: " : ""}${step.title} (+${step.points} points)`,
+        `${index + 1}. ${step.severity === "critical" ? "CRITICAL: " : ""}${step.title}${formatPoints(step)}`,
         ...listFindings(step.findings, "   "),
         ...(step.example?.split("\n").map((line) => `       ${line}`) ?? []),
       );

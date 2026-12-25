@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
 import { getPropertyNameText, getStringLiteralValue, unwrapExpression } from "./ast.js";
-import { createObject, createUndefined, mentions, substitute } from "./substitute.js";
+import { createObject, createPropertyRead, createUndefined, mentions, substitute } from "./substitute.js";
 
 export interface ProjectFile {
   /** Tells files apart and names them in findings. `readProjectFiles` makes it relative, with forward slashes. */
@@ -146,8 +146,19 @@ function readScopeNames(node: ts.Node): ScopeNames | null {
       }
       if (isConst && initializer !== undefined && ts.isIdentifier(name)) {
         names.set(name.text, initializer);
-      } else {
-        hide(name);
+        continue;
+      }
+      hide(name);
+      if (isConst && initializer !== undefined && ts.isObjectBindingPattern(name)) {
+        for (const element of name.elements) {
+          if (!ts.isIdentifier(element.name) || element.initializer !== undefined || element.dotDotDotToken !== undefined) {
+            continue;
+          }
+          const property = getPropertyNameText(element.propertyName ?? element.name);
+          if (property !== null) {
+            names.set(element.name.text, createPropertyRead(initializer, property, element));
+          }
+        }
       }
     }
   };
@@ -184,6 +195,7 @@ interface ImportBinding {
   readonly module: string;
 }
 
+const DECLARATION_PATTERN = /\b(?:const|let|var|function)\s+([\w$]+)/g;
 const COMPILED_FILE_PATTERN = /\.[cm]?js$/;
 
 /** The module of `require("module")`, also inside a helper such as `__importStar(...)`. */
@@ -316,8 +328,9 @@ function readExports(source: ts.SourceFile): ModuleExports {
       addValue(assigned.name, assigned.value);
     } else if (ts.isVariableStatement(statement) && hasExportModifier(statement)) {
       for (const { name } of statement.declarationList.declarations) {
-        if (ts.isIdentifier(name)) {
-          names.set(name.text, { kind: "local", name: name.text });
+        const bound = ts.isObjectBindingPattern(name) ? name.elements.map((element) => element.name) : [name];
+        for (const item of bound.filter(ts.isIdentifier)) {
+          names.set(item.text, { kind: "local", name: item.text });
         }
       }
     } else if (ts.isFunctionDeclaration(statement) && statement.name !== undefined && hasExportModifier(statement)) {
@@ -443,6 +456,7 @@ export class CodeIndex {
   readonly #exports = new Map<ts.SourceFile, ModuleExports>();
   readonly #scopes = new Map<ts.Node, ScopeNames | null>();
   readonly #topLevel = new Map<string, Declaration | null>();
+  #declaring: ReadonlyMap<string, readonly ProjectFile[]> | null = null;
   readonly #filesByPath: ReadonlyMap<string, ProjectFile>;
   readonly #resolveModule: ModuleResolver;
 
@@ -597,14 +611,62 @@ export class CodeIndex {
     return module !== null && file === null && this.#resolveModule(expr.getSourceFile().fileName, module).kind === "outside";
   }
 
+  /** Whether the project gives a name its value, and not a caller, the platform or the result of another call. */
+  isDeclared(identifier: ts.Identifier): boolean {
+    const local = this.#findLocal(identifier);
+    if (local === undefined) {
+      return this.#importsOf(identifier.getSourceFile()).has(identifier.text);
+    }
+    let owner: ts.Node | null = local;
+    while (owner !== null && ts.isPropertyAccessExpression(owner)) {
+      owner = unwrapExpression(owner.expression);
+    }
+    return owner !== null && !ts.isCallExpression(owner) && !ts.isAwaitExpression(owner);
+  }
+
+  /** Whether a package made a value, as in `const t = initTRPC.create()` and then `t.router`. */
+  comesFromOutside(expr: ts.Expression, depth = 0): boolean {
+    let root = unwrapReference(expr);
+    while (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root) || ts.isNewExpression(root) || ts.isAwaitExpression(root)) {
+      root = unwrapReference(root.expression);
+    }
+    if (!ts.isIdentifier(root) || depth > MAX_REFERENCE_DEPTH) {
+      return false;
+    }
+    if (this.isOutside(root)) {
+      return true;
+    }
+    const declared = this.#followIdentifier(root);
+    return declared !== null && !isFunctionNode(declared) && this.comesFromOutside(declared, depth + 1);
+  }
+
+  /** The files that declare a name, at any level. */
+  #filesByName(): ReadonlyMap<string, readonly ProjectFile[]> {
+    if (this.#declaring === null) {
+      const declaring = new Map<string, ProjectFile[]>();
+      for (const file of this.files) {
+        const names = new Set([...file.text.matchAll(DECLARATION_PATTERN)].flatMap((match) => match[1] ?? []));
+        for (const name of names) {
+          const others = declaring.get(name);
+          if (others === undefined) {
+            declaring.set(name, [file]);
+          } else {
+            others.push(file);
+          }
+        }
+      }
+      this.#declaring = declaring;
+    }
+    return this.#declaring;
+  }
+
   /** Without a path to follow, a name that only one file declares is that one. */
   #findTopLevel(name: string): Declaration | null {
     const known = this.#topLevel.get(name);
     if (known !== undefined) {
       return known;
     }
-    const found = this.files
-      .filter((file) => file.text.includes(name))
+    const found = (this.#filesByName().get(name) ?? [])
       .map((file) => this.#namesIn(this.parse(file))?.get(name))
       .filter((declaration) => declaration !== undefined);
     const only = found.length === 1 ? (found[0] ?? null) : null;
