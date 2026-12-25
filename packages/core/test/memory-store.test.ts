@@ -36,6 +36,21 @@ describe("memory store limits", () => {
     expect(await store.getRef(session("a"), "r1")).toBeNull();
   });
 
+  it("keeps the receipt of an action however many searches follow", async () => {
+    const store = createMemorySessionStore({ maxEntriesPerSession: 2 });
+    const mutation = { turn: 0, receiptId: "rcpt_1", entity: "orders", action: "refund", ids: [1], total: null, actor: "human" } as const;
+    const selection = { turn: 0, entity: "orders", filters: {}, ids: [1], count: 1, total: 1, aggregate: "count" } as const;
+    await store.appendLedgerEntry(session("a"), { epoch: 0, turn: 0, kind: "mutation", payload: mutation });
+    for (let i = 0; i < 5; i += 1) {
+      await store.appendLedgerEntry(session("a"), { epoch: 0, turn: 0, kind: "selection", payload: selection });
+    }
+    expect((await store.listLedgerEntries(session("a"), {})).map(({ kind }) => kind)).toEqual([
+      "mutation",
+      "selection",
+      "selection",
+    ]);
+  });
+
   it("reads of an unknown session do not create one", async () => {
     const store = createMemorySessionStore({ maxSessions: 1 });
     await store.saveRef(session("a"), REF);
