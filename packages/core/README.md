@@ -108,6 +108,7 @@ An action that calls another service has no transaction to undo it. Declare `exe
 ```ts
 close: defineAction({
   execution: "external",
+  allOrNothing: true, // One request holds all ids, so a refusal covers every case.
   risk: "irreversible",
   params: {},
   authorize: ({ ctx }) => ctx.roles.includes("lawyer"),
@@ -124,7 +125,9 @@ close: defineAction({
 }),
 ```
 
-`AbortSignal.timeout` matters, because Talvy sets no limit of its own. Throw a `TalvyError` only when you know that nothing happened. After any other error the result is `outcome_unknown`, and the ledger keeps its receipt, which is the same text as the key. Check in the service before anyone runs it again. The entry is written after the service answered, so a process that dies in between leaves none.
+`AbortSignal.timeout` matters, because Talvy sets no limit of its own. Throw a `TalvyError` only when you know that nothing happened. Without `allOrNothing`, Talvy believes that for one row only, because a service that gets a request per row can refuse the second after it took the first. After any other error the result is `outcome_unknown`, and the ledger keeps its receipt, which is the same text as the key. Check in the service before anyone runs it again. The entry is written after the service answered, so a process that dies in between leaves none. `runtime.checkApproval(ctx, confirmationId)` reads what became of an approval.
+
+The actions of `createSourceEntity` are external on their own, unless its source has `runInTransaction`.
 
 ## Serve it
 

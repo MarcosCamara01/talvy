@@ -35,7 +35,7 @@ It gives a score from 0 to 100 and says what to fix first. It finds exposed cred
 
 - [ ] Every `authorize` checks a real role or permission. `() => true` is only right when every signed-in user may do it.
 - [ ] Anything a person couldn't undo from the UI is `irreversible`, including emails and webhooks.
-- [ ] Actions that call another service have `execution: "external"`, a timeout, and throw a `TalvyError` only when nothing happened.
+- [ ] Actions that call another service have `execution: "external"`, a timeout, and throw a `TalvyError` only when nothing happened. `allOrNothing: true` is only on those whose service changes every row or none.
 - [ ] `params` have limits: maximum amounts, enums instead of free strings, text lengths.
 - [ ] Rules about state ("only open invoices") are in `guard`, which runs again at approval time. `available` alone only hides a button.
 

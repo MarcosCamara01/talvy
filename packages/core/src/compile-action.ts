@@ -89,6 +89,7 @@ export function compileAction<TRow, TCtx extends TalvyContext, TTx>(
     ? {
         ...rules,
         execution: "external",
+        ...(action.allOrNothing !== undefined ? { allOrNothing: action.allOrNothing } : {}),
         execute: (input) => action.execute({ ...input, params: parseParams(input.params) }),
       }
     : {

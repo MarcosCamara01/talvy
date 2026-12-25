@@ -2,6 +2,7 @@ import type { z } from "zod";
 import {
   defineEntity,
   resolveFilterConditions,
+  type ActionDefinition,
   type CompiledEntity,
   type EntityConfig,
   type EntityExpandResult,
@@ -106,9 +107,10 @@ export type EntitySource<
     input: SourceExpandInput<TScope, TCtx>,
   ) => Promise<Readonly<Record<string, unknown>>>;
   /**
-   * Runs the checks and the `execute` of an action as one transaction, and passes them `tx`. Without it, another
-   * write can land between the checks and `execute`, so your service has to reject a write that no longer applies.
-   * Declare `execution: "external"` in those actions, so a call that times out is not reported as if nothing happened.
+   * Runs the checks and the `execute` of an action as one transaction, and passes them `tx`.
+   *
+   * Without it, every action has `execution: "external"`, because nothing undoes what your service did. Another write
+   * can land between the checks and `execute`, so the service has to reject a write that no longer applies.
    */
   readonly runInTransaction?: <TResult>(
     run: (tx: TTx) => Promise<TResult>,
@@ -138,6 +140,10 @@ export interface SourceEntityConfig<
 }
 
 type SourceRow = Readonly<Record<string, unknown>>;
+
+type SourceActions<TCtx extends TalvyContext, TTx> = Readonly<
+  Record<string, ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
+>;
 
 interface LoadedRow {
   /** The exposed fields, checked against the schema. */
@@ -260,6 +266,36 @@ function toLoadByIds<TScope, TCtx extends TalvyContext, TTx>(
   source: SourceReads<TScope, TCtx, TTx>,
 ): LoadByIds<TScope, TCtx, TTx> {
   return source.query !== undefined ? source.byIds : (source.byIds ?? source.list);
+}
+
+/** Without a transaction an error undoes nothing, so an action must not report one as if nothing had happened. */
+function toExternalActions<TCtx extends TalvyContext, TTx>(
+  entityName: string,
+  actions: SourceActions<TCtx, TTx>,
+): SourceActions<TCtx, TTx> {
+  return Object.fromEntries(
+    Object.entries(actions).map(([actionName, action]) => {
+      if (action.execution === "external") {
+        return [actionName, action];
+      }
+      const { execution, execute, ...rules } = action;
+      if (execution === "transaction") {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Action "${actionName}" of entity "${entityName}" needs a transaction, and its source has no "runInTransaction"`,
+        );
+      }
+      return [
+        actionName,
+        {
+          ...rules,
+          execution: "external",
+          // Without runInTransaction TTx is undefined, and actions receive exactly that.
+          execute: (input) => execute({ ...input, tx: undefined as TTx }),
+        },
+      ];
+    }),
+  );
 }
 
 function isSourcePage(answer: readonly object[] | SourcePage): answer is SourcePage {
@@ -426,6 +462,9 @@ export function createSourceEntity<
 
   const entity: CompiledEntity<Record<string, unknown>, TCtx, TTx> = defineEntity({
     ...entityConfig,
+    ...(config.actions !== undefined && source.runInTransaction === undefined
+      ? { actions: toExternalActions(name, config.actions) }
+      : {}),
     adapter: {
       async select(input): Promise<EntitySelectResult<Record<string, unknown>>> {
         const { filters, conditions, limit, offset = 0, aggregate, tx } = input;

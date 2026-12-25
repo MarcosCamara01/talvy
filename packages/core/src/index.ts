@@ -1,3 +1,4 @@
+export type { ApprovalReport, ApprovalStatus } from "./approval.js";
 export * from "./arguments.js";
 export * from "./budget.js";
 export * from "./card.js";

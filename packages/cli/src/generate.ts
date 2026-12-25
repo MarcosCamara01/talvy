@@ -480,7 +480,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
   CONFLICT: "Not done. The app refused it.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
-  UNKNOWN: "Nobody knows whether this was done, because the service failed without a clear answer. Check the record.",
+  UNKNOWN: "Nobody knows whether all of this was done. Check the record before you ask for it again.",
 };
 
 function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {

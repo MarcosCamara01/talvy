@@ -165,6 +165,7 @@ Data that everyone may read needs none of this. Return the same context for ever
 An irreversible action changes nothing by itself. The agent gets a link to `app/approvals/[id]/page.tsx` and passes it on. That page asks `getTalvyContext` who is signed in on your site, and only shows requests that this person's agents made.
 
 - Return the same `tenantId` and `userId` from `talvy/context.ts` and `talvy/mcp-context.ts`. Otherwise the page finds no request.
+- After you approve, ask the agent what happened. It has a tool for that, `talvy_check`, which approves nothing.
 - Requests expire after five minutes. `confirmationTtlMs: 15 * 60_000` in `talvy/runtime.ts` leaves people more time to switch apps.
 - An agent that controls a browser where the person is signed in can press the button itself. No code in your app can tell the difference.
 

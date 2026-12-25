@@ -173,7 +173,7 @@ export type ActionExecutionResult =
       readonly card?: CardDescriptor;
     }
   | {
-      /** Another service was asked, and never said whether it did it. The ledger holds the same receipt. */
+      /** Another service was asked, and nobody knows whether it did all of it. The ledger holds the same receipt. */
       readonly status: "outcome_unknown";
       readonly done: false;
       readonly receiptId: string;

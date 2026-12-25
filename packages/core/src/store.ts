@@ -38,7 +38,7 @@ export interface LedgerMutationEntry {
   readonly ids: readonly EntityId[];
   readonly total: number | null;
   readonly actor: ExecutionActor;
-  /** Present when the service that ran the action never said whether it did. Without it, the action ran. */
+  /** Present when nobody knows whether the service did all of it. Without it, the action ran. */
   readonly outcome?: "unknown";
 }
 

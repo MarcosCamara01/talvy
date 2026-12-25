@@ -697,7 +697,7 @@ describe("the approvals page that talvy init writes", () => {
     await ensureTalvySessionStoreSchema(client);
 
     const { POST }: McpRouteModule = await import(join(dir, "app/api/mcp/route.ts"));
-    const ask = async (action: string): Promise<string> => {
+    const callTool = async (name: string, args: Readonly<Record<string, unknown>>): Promise<string> => {
       const answer = await POST(
         new Request("http://localhost:3000/api/mcp", {
           method: "POST",
@@ -710,11 +710,15 @@ describe("the approvals page that talvy init writes", () => {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: "talvy_act", arguments: { entity: "products", action, ids: [1] } },
+            params: { name, arguments: args },
           }),
         }),
       );
-      const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(await answer.text())?.[1];
+      return answer.text();
+    };
+    const ask = async (action: string): Promise<string> => {
+      const answer = await callTool("talvy_act", { entity: "products", action, ids: [1] });
+      const link = /http:\/\/localhost:3000\/approvals\/([\w-]+)/.exec(answer)?.[1];
       if (link === undefined) {
         throw new Error(`The agent got no link to approve "${action}"`);
       }
@@ -753,7 +757,7 @@ describe("the approvals page that talvy init writes", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await expect((await open("session=ana", recall)).props.action()).rejects.toThrow(`/approvals/${recall}?result=UNKNOWN`);
     logged.mockRestore();
-    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether this was done");
+    expect(JSON.stringify((await open("session=ana", recall, "UNKNOWN")).props)).toContain("Nobody knows whether all of this was done");
 
     const refund = await ask("refund");
     await expect((await open("session=ana", refund)).props.action()).rejects.toThrow(`/approvals/${refund}?result=CONFLICT`);
@@ -768,6 +772,15 @@ describe("the approvals page that talvy init writes", () => {
     const form = await open("session=ana");
     await expect(form.props.action()).rejects.toThrow(`/approvals/${link}?result=done`);
     expect(await client.execute("select * from products")).toMatchObject({ rows: [] });
+
+    // The agent that asked can tell the person what came of it. The service refused the refund after the approval.
+    const reports = await Promise.all([link, recall, refund, orphan].map((id) => callTool("talvy_check", { confirmationId: id })));
+    expect(reports.map((report) => /\\"status\\":\\"(\w+)/.exec(report)?.[1])).toEqual([
+      "executed",
+      "outcome_unknown",
+      "no_receipt",
+      "waiting",
+    ]);
     await typecheck(dir);
   }, 60_000);
 });

@@ -402,7 +402,8 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 - **Entities without an ORM.** `createSourceEntity` reads from an API or a service, and `talvy init --source` writes a first one. `defineStandaloneAction` adds actions that belong to no row, such as sending a report. [Guide](docs/without-an-orm.md).
 - **Any server with standard requests.** `createTalvyFetchHandler` and `createTalvyWellKnownFetchHandler` from `@talvy/core/http` serve the routes that needed Next.js. [Guide](docs/other-servers.md).
 - **Permissions from another service.** A `scope` can be async, and `request.once` asks a question once for all scopes of a call. A failure denies access and goes to the server log. [Guide](docs/other-services.md#permissions).
-- **Writes in another service.** `execution: "external"` runs an action without a transaction and gives it an `idempotencyKey`. When the service fails without a clear answer, the result is `outcome_unknown`. [Guide](docs/other-services.md#writes).
+- **Writes in another service.** `execution: "external"` runs an action without a transaction and gives it an `idempotencyKey`. When the service fails without a clear answer, or refuses some of several rows, the result is `outcome_unknown`. [Guide](docs/other-services.md#writes).
+- **Agents learn what came of an approval.** MCP servers with irreversible actions have one more tool, `talvy_check`, which reads it and approves nothing. The benchmarks above ran without it. [Guide](docs/other-services.md#find-out-what-happened).
 - **Shorter Drizzle entities.** Leave out `schema`, and Talvy reads the types from `table` and `expose`. Declare only the columns that it can't read, such as timestamps.
 - **`talvy init` writes `/.well-known/talvy.json`** in Next.js apps.
 - **One package for everything.** `talvy` has all the libraries under subpaths such as `talvy/drizzle`. Of the peers, only `zod` is required. The scoped packages stay.

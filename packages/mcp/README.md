@@ -36,17 +36,18 @@ export { handler as DELETE, handler as GET, handler as POST };
 claude mcp add --transport http acme http://localhost:3000/api/mcp --header "Authorization: Bearer $TOKEN"
 ```
 
-However many entities you have, agents get two tools, and a third one above eight entities.
+However many entities you have, agents get two tools. Irreversible actions add a third one, and so do more than eight entities.
 
 | Tool | Use |
 | --- | --- |
 | `talvy_query` | Filter, sort, page and sum the rows of an entity, with its lazy relations in `include`. `batch` runs several queries in one call. Returns the rows and a `ref` to them |
 | `talvy_act` | Run an action on a list of `ids`, on the rows of an earlier `ref`, or on the only row that matches `where`. Without `entity`, it runs an action that belongs to no entity |
 | `talvy_describe` | Read the fields and action parameters of some entities. Above eight entities, `talvy_query` summarizes each one instead of listing every field |
+| `talvy_check` | Tell what became of an irreversible action, by its `confirmationId`: `waiting`, `executed`, `outcome_unknown`, `no_receipt`, `expired` or `cancelled`. It approves nothing |
 
 For one `{entity}_select` and one `{entity}_act` per entity instead, pass `toolMode: "entity"` to `createTalvyRuntime`.
 
-An irreversible action returns `awaiting_human_confirmation`. There is no tool to approve it, so your app needs a page where the signed-in person can. `npx @talvy/cli init` writes that page for Next.js.
+An irreversible action returns `awaiting_human_confirmation`. There is no tool to approve it, so your app needs a page where the signed-in person can. Afterwards the agent reads the result with `talvy_check`. `npx @talvy/cli init` writes that page for Next.js.
 
 ChatGPT takes no fixed token. It signs people in with OAuth, which it finds through a header on every 401. Set `resourceMetadataUrl` to the address of your [protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728) to send it, and check the tokens in `getContext`.
 

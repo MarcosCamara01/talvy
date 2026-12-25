@@ -1,9 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
 import {
   STANDALONE_ENTITY,
   extractCard,
   omitCard,
+  strictArguments,
   toPublicError,
   type TalvyContext,
   type TalvyRuntime,
@@ -17,6 +19,11 @@ import {
 } from "./app-resource.js";
 
 export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui" as const;
+
+/** Tells an agent what became of an action that waited for a person. Only servers with irreversible actions have it. */
+export const TALVY_CHECK_TOOL = "talvy_check" as const;
+
+const checkInputSchema = strictArguments({ confirmationId: z.string().min(1) });
 
 export type McpAppsMode = "auto" | "always" | "never";
 
@@ -75,11 +82,14 @@ function toToolResult(
   toolMeta: Readonly<Record<string, unknown>>,
 ): CallToolResult {
   const card = includeUiCard ? extractCard(output) : undefined;
-  const link =
-    approvalUrl !== undefined && "status" in output && output.status === "awaiting_human_confirmation"
-      ? { approvalUrl: approvalUrl(output.confirmation.confirmationId) }
+  const approval =
+    "status" in output && output.status === "awaiting_human_confirmation"
+      ? {
+          ...(approvalUrl !== undefined ? { approvalUrl: approvalUrl(output.confirmation.confirmationId) } : {}),
+          next: `Once the person has answered, ${TALVY_CHECK_TOOL} tells what happened.`,
+        }
       : {};
-  const cleanPayload = { ...toRecordPayload(omitCard(output)), ...link };
+  const cleanPayload = { ...toRecordPayload(omitCard(output)), ...approval };
   const meta: Record<string, unknown> = {
     ...(includeUiCard ? toolMeta : {}),
     ...(card !== undefined ? { talvyCard: card } : {}),
@@ -225,6 +235,30 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             includeUiCard,
             callMeta,
           );
+        } catch (error) {
+          return toToolErrorResult(error);
+        }
+      },
+    );
+  }
+
+  const actions = [
+    ...[...config.runtime.entities.values()].flatMap((entity) => Object.values(entity.actions)),
+    ...config.runtime.actions.values(),
+  ];
+  // In a chat, the ledger tells the model what the person approved. An MCP client never sees the ledger.
+  if (actions.some((action) => action.risk === "irreversible")) {
+    server.registerTool(
+      TALVY_CHECK_TOOL,
+      {
+        description: "Tell what became of a [confirm] action, by its confirmationId. It never approves anything.",
+        inputSchema: checkInputSchema,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ confirmationId }): Promise<CallToolResult> => {
+        try {
+          const report = toRecordPayload(await config.runtime.checkApproval(await config.resolveContext(), confirmationId));
+          return { content: [{ type: "text", text: JSON.stringify(report) }], structuredContent: report };
         } catch (error) {
           return toToolErrorResult(error);
         }

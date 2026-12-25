@@ -75,7 +75,7 @@ describe.each([
     const { client, call } = await open("ana");
 
     const { tools } = await client.listTools();
-    expect(tools.map(({ name }) => name)).toEqual(["talvy_query", "talvy_act"]);
+    expect(tools.map(({ name }) => name)).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
     expect(tools[0]?.annotations?.readOnlyHint).toBe(true);
     expect(tools[1]?.annotations?.destructiveHint).toBe(true);
 
@@ -100,10 +100,13 @@ describe.each([
       data: { sent: true },
     });
 
-    expect((await call("talvy_act", { action: "purgeClosed" })).output).toMatchObject({
+    const { output: staged } = await call("talvy_act", { action: "purgeClosed" });
+    expect(staged).toMatchObject({
       status: "awaiting_human_confirmation",
       confirmation: { summary: "Delete every closed ticket" },
     });
+    const { confirmationId } = staged.confirmation;
+    expect((await call("talvy_check", { confirmationId })).output).toMatchObject({ confirmationId, status: "waiting" });
   });
 
   it("keeps the rows of another queue out of reach", async () => {
@@ -124,14 +127,25 @@ describe.each([
   });
 });
 
-it("runs an irreversible standalone action after a person confirms it", async () => {
+it("runs an irreversible standalone action after a person confirms it, and tells only the agent that asked", async () => {
   const app = createServiceApp();
   const { call } = await openHttp("ana", app);
   const { output } = await call("talvy_act", { action: "purgeClosed" });
+  const { confirmationId } = output.confirmation;
 
-  const result = await app.runtime.confirmAction(app.contextFor("ana"), output.confirmation.confirmationId);
+  const result = await app.runtime.confirmAction(app.contextFor("ana"), confirmationId);
 
   expect(result).toMatchObject({ status: "executed", entity: STANDALONE_ENTITY, data: { purged: 1 } });
+  expect((await call("talvy_check", { confirmationId })).output).toMatchObject({
+    status: "executed",
+    action: "purgeClosed",
+    receiptId: `rcpt_${confirmationId}`,
+  });
+  const stranger = await openHttp("leo", app);
+  expect(await stranger.call("talvy_check", { confirmationId })).toMatchObject({
+    isError: true,
+    output: { error: { code: "NOT_FOUND" } },
+  });
 });
 
 it("offers no interactive card for a standalone action", async () => {

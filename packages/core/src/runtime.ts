@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createReceiptId, readApproval, type ApprovalReport } from "./approval.js";
 import { describeIssues, strictArguments } from "./arguments.js";
 import {
   budgetBatchOutput,
@@ -133,6 +134,7 @@ interface RuntimeActionRules<TCtx extends TalvyContext> {
 /** Its `execute` needs no transaction. An action without an entity never has one. */
 type ExternalRuntimeAction<TCtx extends TalvyContext> = RuntimeActionRules<TCtx> & {
   readonly execution: "external";
+  readonly allOrNothing?: boolean;
   execute(
     input: Omit<CompiledActionExecuteInput<Readonly<Record<string, unknown>>, TCtx, never>, "tx">,
   ): Promise<unknown>;
@@ -298,6 +300,8 @@ export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
     options?: ExecuteActionOptions,
   ): Promise<ActionExecutionResult>;
   confirmAction(ctx: TCtx, confirmationId: string): Promise<ActionExecutionResult>;
+  /** Tells what became of an action that waits for a person. It approves nothing, so agents may call it. */
+  checkApproval(ctx: TCtx, confirmationId: string): Promise<ApprovalReport>;
   callTool(ctx: TCtx, toolName: string, rawArgs?: unknown): Promise<ToolCallOutput>;
 }
 
@@ -307,14 +311,6 @@ function toSessionKey(ctx: TalvyContext): SessionKey {
     userId: ctx.userId,
     sessionId: ctx.sessionId,
   };
-}
-
-/**
- * An approval takes its receipt from the confirmation. If a store ever let one confirmation through twice, both runs
- * would give the other service the same idempotency key.
- */
-function createReceiptId(confirmationId: string = globalThis.crypto.randomUUID()): string {
-  return `rcpt_${confirmationId}`;
 }
 
 function assertPositiveFinite(value: number, name: string): number {
@@ -1418,8 +1414,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     try {
       data = await compiledAction.execute({ ...input, ids, idempotencyKey: receiptId });
     } catch (error) {
-      if (isTalvyError(error)) {
-        throw error;
+      const refusal = isTalvyError(error) ? error : undefined;
+      // Only one record, or a service that changes all or none, leaves no doubt about what a refusal covers.
+      if (refusal !== undefined && (ids.length < 2 || compiledAction.allOrNothing === true)) {
+        throw refusal;
       }
       console.error(error);
       await recordMutation(key, record, { outcome: "unknown" });
@@ -1430,7 +1428,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         entity,
         action,
         ids,
-        reason: `Nobody knows whether "${action}" ran, because its service failed without a clear answer. Check there before you run it again.`,
+        reason:
+          refusal !== undefined
+            ? `"${action}" stopped before it finished, with "${refusal.message}". Some of the ${ids.length} records may have changed already. Check them before you run it again.`
+            : `Nobody knows whether "${action}" ran, because its service failed without a clear answer. Check there before you run it again.`,
       };
     }
     return recordExecution(key, record, data);
@@ -2489,6 +2490,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     expand,
     executeAction,
     confirmAction,
+    checkApproval: (ctx, confirmationId) => readApproval(store, toSessionKey(ctx), confirmationId, now()),
     callTool,
   };
 }

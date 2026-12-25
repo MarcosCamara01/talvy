@@ -220,8 +220,8 @@ describe("heldout-desk 3-way server, E2E sanity, and security boundaries", () =>
     const baselineDef = await servers.inspectTools("/baseline-mcp");
     const talvyDef = await servers.inspectTools("/talvy-mcp");
     expect(baselineDef.toolCount).toBe(11);
-    expect(talvyDef.toolCount).toBe(2);
-    expect(talvyDef.toolNames).toEqual(["talvy_query", "talvy_act"]);
+    expect(talvyDef.toolCount).toBe(3);
+    expect(talvyDef.toolNames).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
 
     for (const [entity, secretCol] of [
       ["customers", "internalRiskScore"],

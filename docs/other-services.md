@@ -92,6 +92,7 @@ import { z } from "zod";
 
 export const orderMore = defineAction({
   execution: "external",
+  allOrNothing: true,
   risk: "irreversible",
   description: "Order more of some products from the supplier. quantity is a number from 1 to 1000",
   params: { quantity: z.number().int().min(1).max(1_000) },
@@ -139,13 +140,22 @@ claude "Order 13 more lamps"
 
 **Throw a `TalvyError` only when you know that nothing happened.** After any other error Talvy says that nobody knows, and the approval page asks the person to check. An action without approval gives the same answer to the agent.
 
-**Call the service once.** An action over several rows should send all of them in one request, like this one. With a request per row, the second can fail after the first went through, and no result says that. If the service takes one row at a time, refuse more in `guard`.
+**Say `allOrNothing: true` when the service changes every row or none.** This order holds all products in one request, so a refusal covers all of them. Leave it out when you send a request per row. The service can take the first and refuse the second, so with several rows Talvy then answers a `TalvyError` with `outcome_unknown` too, and tells what the service said.
 
 **Set a timeout.** Talvy has none. Without `AbortSignal.timeout`, the third order would wait until your host stops the request. Pick a time that is shorter than the limit of your host.
 
 ### Find out what happened
 
-Your service got a key with every order, and Talvy knows the same key. For an approved action it is `rcpt_` and the id at the end of the approval link. Ask the service for it.
+Claude can tell you what came of an order that you approved. Ask it in the same chat, and it calls `talvy_check`, which reads the ledger and approves nothing.
+
+| What it reads | What it means |
+| --- | --- |
+| `waiting`, `expired` | Nobody approved it, so nothing happened |
+| `executed` | The service took it |
+| `outcome_unknown` | Nobody knows |
+| `no_receipt` | You approved it, and Talvy has no entry for it. The service refused it, your server stopped, or it is still running |
+
+For the last two, ask the service. It got a key with every order, and Talvy knows the same one. For an approved action it is `rcpt_` and the id at the end of the approval link. Ask the service for it.
 
 ```bash
 curl http://localhost:4000/orders --header "Idempotency-Key: rcpt_conf_..."

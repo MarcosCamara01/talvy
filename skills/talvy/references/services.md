@@ -37,12 +37,11 @@ const ticketsEntity = createSourceEntity({
   },
   actions: {
     close: defineAction({
-      execution: "external",
       risk: "reversible",
       description: "Close one open ticket",
       params: {},
       authorize: ({ ctx }) => ctx.roles.includes("admin"),
-      // This API takes one ticket per call, and no result can say that half of a list was closed.
+      // This API takes one ticket per call, so it could close half of a list and refuse the rest.
       guard: ({ rows }) => (rows.length === 1 ? { ok: true } : { ok: false, reason: "Close one ticket at a time." }),
       execute: async ({ ctx, rows: [ticket], idempotencyKey }) => {
         const response = await patchTicket(ctx.tenantId, String(ticket?.["id"]), { status: "closed" }, idempotencyKey);
@@ -91,10 +90,10 @@ export const visibleProducts = async (ctx: TalvyContext, table: typeof products,
 
 ## Writing to another service
 
-`execution: "external"` runs `execute` without a transaction and without `tx`, because nothing can undo what another service did.
+`execution: "external"` runs `execute` without a transaction and without `tx`, because nothing can undo what another service did. Set it on every action of a Drizzle or Prisma entity that calls a service. Actions of `createSourceEntity` have it on their own, unless the source has `runInTransaction`.
 
 - **Throw a `TalvyError` only when you know that nothing happened,** for example after a 4xx. After any other error, the result is `outcome_unknown`. Tell the person to check in that service before they try again.
-- **Make one call per action.** Send all `ids` in it, or accept one row in `guard`. With a call per row, a refusal of the second would claim that nothing happened.
+- **Make one call per action.** Send all `ids` in it and set `allOrNothing: true` if the service changes all of them or none. Otherwise accept one row in `guard`. Without either, a `TalvyError` over several rows gives `outcome_unknown`, because the service may have changed some before it refused one.
 - **Set a timeout,** such as `signal: AbortSignal.timeout(5_000)`, shorter than the limit of the host. Talvy has none.
 - **Pass on `idempotencyKey`.** It is the `receiptId` of the result, and for an approved action `rcpt_` plus the id of the confirmation. Talvy never repeats a call. If you retry inside `execute`, the key stays the same. Another approval has another key.
 - The rows can change between `guard` and the call. The service has to refuse what must never happen.

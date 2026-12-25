@@ -276,10 +276,17 @@ export interface ExternalActionDefinition<TRow, TParams extends z.ZodRawShape, T
   /**
    * Throw a `TalvyError` when you know that nothing happened, for example because the service answered with a 4xx.
    * After any other error, such as a timeout, nobody knows. The result is then `outcome_unknown`, and the ledger says so.
+   * With several rows, a `TalvyError` gives that result too, unless you set `allOrNothing`.
    *
    * Talvy sets no time limit. Give the call one, shorter than that of your host.
    */
   readonly execute: (input: Omit<ActionExecuteInput<TRow, TParams, TCtx, never>, "tx">) => Promise<unknown>;
+  /**
+   * Set it when the service changes every row of a call or none, for example because it takes all `ids` in one request.
+   * A `TalvyError` then means that nothing happened to any of them. With a request per row, the service may have
+   * changed some before it refused one.
+   */
+  readonly allOrNothing?: boolean;
 }
 
 export type ActionDefinition<
@@ -351,10 +358,12 @@ export function defineAction<
     ? {
         ...rules,
         execution: "external",
+        ...(def.allOrNothing !== undefined ? { allOrNothing: def.allOrNothing } : {}),
         execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
       }
     : {
         ...rules,
+        ...(def.execution !== undefined ? { execution: def.execution } : {}),
         execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
       };
 }
@@ -398,6 +407,7 @@ export interface CompiledTransactionAction<TRow, TCtx extends TalvyContext, TTx>
 
 export interface CompiledExternalAction<TRow, TCtx extends TalvyContext> extends CompiledActionRules<TRow, TCtx> {
   readonly execution: "external";
+  readonly allOrNothing?: boolean;
   readonly execute: (input: Omit<CompiledActionExecuteInput<TRow, TCtx, never>, "tx">) => Promise<unknown>;
 }
 

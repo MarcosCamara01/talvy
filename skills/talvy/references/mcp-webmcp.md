@@ -139,7 +139,7 @@ The user connects it at chatgpt.com/plugins with the plus button and **Add custo
 
 ## Approving actions staged over MCP
 
-An irreversible action called over MCP returns `awaiting_human_confirmation` and stops. There is no confirm tool, on purpose: the agent must not approve its own request. So the app needs a page where the signed-in person can.
+An irreversible action called over MCP returns `awaiting_human_confirmation` and stops. There is no confirm tool, on purpose: the agent must not approve its own request. With `talvy_check` it can only read what came of it. So the app needs a page where the signed-in person can.
 
 ```tsx
 // src/app/approvals/[id]/page.tsx
@@ -160,7 +160,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   NOT_FOUND: "Not done. The record is gone, or you can no longer see it.",
   CONFLICT: "Not done. The app refused it.",
   GUARD: "Not done. The record is no longer in a state that allows it.",
-  UNKNOWN: "Nobody knows whether this was done, because the service failed without a clear answer. Check the record.",
+  UNKNOWN: "Nobody knows whether all of this was done. Check the record before you ask for it again.",
 };
 
 function describeState(request: PendingConfirmationRecord, result: string | undefined): string | null {

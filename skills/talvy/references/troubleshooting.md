@@ -68,10 +68,10 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `NOT_FOUND: Confirmation ...` | Someone approves with a different tenant, user or `sessionId` than the one that staged it, or the memory store lost it in a restart. For MCP, use the approval page in [mcp-webmcp.md](mcp-webmcp.md#approving-actions-staged-over-mcp) |
 | `CONFIRMATION_INVALID` | The record changed after staging, so the approval no longer matches. Stage it again. If it happens every time, an exposed field changes on each read |
 | `CONFIRMATION_EXPIRED` | More than 5 minutes passed. Raise `confirmationTtlMs` in `createTalvyRuntime` |
-| `CONFIRMATION_CONSUMED` | A double click or a retry. The action already ran once |
+| `CONFIRMATION_CONSUMED` | A double click or a retry. The approval was used once, which doesn't say that the action worked. `talvy_check` or `runtime.checkApproval` does |
 | `Transaction function cannot return a promise` | `better-sqlite3`. Switch to `@libsql/client` |
 | `guard_rejected` | Not an error. Show `reason` to the person |
-| `outcome_unknown` | An action called another service, which failed without a clear answer. The log has the error. Look for the `receiptId` in that service, where it arrived as the idempotency key. See [services.md](services.md#writing-to-another-service) |
+| `outcome_unknown` | An action called another service, which failed without a clear answer, or refused some of several rows. `reason` says which. The log has the error. Look for the `receiptId` in that service, where it arrived as the idempotency key. See [services.md](services.md#writing-to-another-service) |
 
 ## HTTP, MCP and cards
 
@@ -110,4 +110,4 @@ Every error is a `TalvyError` with `code`, `message`, and sometimes `hint`. Chec
 
 To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500 and goes to the server log. The transaction rolls back either way.
 
-Actions with `execution: "external"` and standalone actions have no transaction, so nothing rolls back. There, throw a `TalvyError` only when you know that nothing happened. Any other error returns `outcome_unknown` instead of a 500. Tell the person to check the other service before trying again.
+Actions with `execution: "external"` and standalone actions have no transaction, so nothing rolls back. There, throw a `TalvyError` only when you know that nothing happened. Any other error returns `outcome_unknown` instead of a 500, and so does a `TalvyError` over several rows without `allOrNothing: true`. Tell the person to check the other service before trying again.

@@ -353,16 +353,16 @@ describe("createSourceEntity actions", () => {
   }
 
   it.each([
-    [true, "tx-1"],
-    [false, "none"],
-  ])("checks the row again before it writes (runInTransaction: %s)", async (hasTransaction, handle) => {
+    ["checks the row again in the transaction that writes", true, ["list:tx-1", "list:tx-1", "execute:tx-1"]],
+    ["checks the row once when no transaction would hold it still", false, ["execute:none"]],
+  ])("%s", async (_name, hasTransaction, afterChecks) => {
     const { rows, calls, runtime } = openMarkPaid(hasTransaction);
 
     const result = await runtime.executeAction(acme, "invoices", "markPaid", { where: { number: "INV-1" }, expect: "unique" });
 
     expect(result).toMatchObject({ status: "executed", ids: ["a1"] });
     expect(rows.find(({ id }) => id === "a1")?.status).toBe("paid");
-    expect(calls).toEqual(["list:none", "list:none", `list:${handle}`, `list:${handle}`, `execute:${handle}`]);
+    expect(calls).toEqual(["list:none", "list:none", ...afterChecks]);
   });
 
   it("reports a guard and an ambiguous filter without writing", async () => {
@@ -371,6 +371,50 @@ describe("createSourceEntity actions", () => {
     expect(await runtime.executeAction(acme, "invoices", "markPaid", { ids: ["a2"] })).toMatchObject({ status: "guard_rejected", reason: "Already settled" });
     expect(await runtime.executeAction(acme, "invoices", "markPaid", { where: { status: "open" }, expect: "unique" })).toMatchObject({ status: "ambiguous_match", matchCount: 2 });
     expect(calls.some((call) => call.startsWith("execute"))).toBe(false);
+  });
+});
+
+describe("createSourceEntity actions without runInTransaction", () => {
+  const scoped = { ...options, scope: (ctx: TalvyContext) => ({ tenantId: ctx.tenantId }) };
+  const rename = {
+    risk: "reversible",
+    params: {},
+    authorize: () => true,
+    execute: async (): Promise<void> => {
+      throw new Error("socket hang up");
+    },
+  } as const;
+
+  it("admit that nobody knows the outcome of a failed call, although they do not say that they are external", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const store = createMemorySessionStore();
+    const invoices = createSourceEntity({ ...scoped, source: listSource, actions: { rename: defineAction(rename) } });
+    const runtime = createTalvyRuntime({ entities: [invoices], store });
+
+    const result = await runtime.executeAction(acme, "invoices", "rename", { ids: ["a1"] });
+
+    expect(result).toMatchObject({ status: "outcome_unknown", ids: ["a1"] });
+    expect(await store.listLedgerEntries(acme, { kind: "mutation" })).toMatchObject([{ payload: { outcome: "unknown" } }]);
+    logged.mockRestore();
+  });
+
+  it("report an error as a failure when a transaction undid it", async () => {
+    const invoices = createSourceEntity({
+      ...scoped,
+      source: { ...listSource, runInTransaction: (run) => run(undefined) },
+      actions: { rename: defineAction(rename) },
+    });
+    const runtime = createTalvyRuntime({ entities: [invoices], store: createMemorySessionStore() });
+
+    await expect(runtime.executeAction(acme, "invoices", "rename", { ids: ["a1"] })).rejects.toThrow("socket hang up");
+  });
+
+  it("cannot ask for a transaction", () => {
+    const actions = { rename: defineAction({ ...rename, execution: "transaction" }) };
+
+    expect(() => createSourceEntity({ ...scoped, source: listSource, actions })).toThrow(
+      'Action "rename" of entity "invoices" needs a transaction, and its source has no "runInTransaction"',
+    );
   });
 });
 

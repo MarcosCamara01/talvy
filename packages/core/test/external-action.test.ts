@@ -229,6 +229,79 @@ describe("external actions of an entity", () => {
     expect(answer).toHaveBeenCalledTimes(1);
   });
 
+  describe("over several rows", () => {
+    /** Two cases that close with one request each. The service closes the first and refuses the second. */
+    function openHalfway(allOrNothing?: boolean) {
+      const closed: unknown[] = [];
+      const store = createMemorySessionStore();
+      const cases = createSourceEntity({
+        name: "cases",
+        schema: z.object({ id: z.string() }),
+        expose: ["id"],
+        source: { list: async () => [{ id: "c1" }, { id: "c2" }] },
+        actions: {
+          close: defineAction({
+            execution: "external",
+            ...(allOrNothing !== undefined ? { allOrNothing } : {}),
+            risk: "reversible",
+            params: {},
+            authorize: () => true,
+            execute: async ({ ids }) => {
+              for (const id of ids) {
+                if (id === "c2") {
+                  throw new TalvyError("CONFLICT", "Case c2 is locked");
+                }
+                closed.push(id);
+              }
+            },
+          }),
+        },
+      });
+      const runtime = createTalvyRuntime({ entities: [cases], store });
+      const close = (ids: readonly string[]) => runtime.executeAction(ana, "cases", "close", { ids });
+      return { close, closed, store };
+    }
+
+    it("never say that nothing happened after a refusal in the middle", async () => {
+      const { close, closed, store } = openHalfway();
+
+      const result = await close(["c1", "c2"]);
+
+      expect(closed).toEqual(["c1"]);
+      expect(result).toMatchObject({
+        status: "outcome_unknown",
+        done: false,
+        ids: ["c1", "c2"],
+        reason:
+          '"close" stopped before it finished, with "Case c2 is locked". Some of the 2 records may have changed already. Check them before you run it again.',
+      });
+      expect(await store.listLedgerEntries(ana, { kind: "mutation" })).toMatchObject([
+        { payload: { ids: ["c1", "c2"], outcome: "unknown" } },
+      ]);
+    });
+
+    it.each([
+      ["one row", undefined, ["c2"]],
+      ["a service that changes all or none", true, ["c1", "c2"]],
+    ])("pass on a refusal of %s", async (_name, allOrNothing, ids) => {
+      const { close, store } = openHalfway(allOrNothing);
+
+      await expect(close(ids)).rejects.toMatchObject({ code: "CONFLICT", message: "Case c2 is locked" });
+
+      expect(await store.listLedgerEntries(ana, { kind: "mutation" })).toEqual([]);
+    });
+
+    it("do not know the outcome of a timeout, even if the service changes all or none", async () => {
+      const { runtime, answer } = openOffice("reversible");
+      answer.mockImplementation(timeOut);
+
+      expect(await runtime.executeAction(ana, "cases", "close", { ids: ["c1", "c2"] })).toMatchObject({
+        status: "outcome_unknown",
+        reason: expect.stringContaining('Nobody knows whether "close" ran'),
+      });
+    });
+  });
+
   it("have no tx, which every other action has next to the key", () => {
     defineAction<{ note: z.ZodString }, Record<string, unknown>, TalvyContext, { txId: string }>({
       execution: "external",
@@ -269,7 +342,7 @@ describe("external actions of an entity", () => {
       name: "cases",
       schema: z.object({ id: z.string() }),
       expose: ["id"],
-      source: { list: async () => [{ id: "c1" }] },
+      source: { list: async () => [{ id: "c1" }], runInTransaction: (run) => run(undefined) },
       actions: {
         archive: defineAction({
           risk: "irreversible",

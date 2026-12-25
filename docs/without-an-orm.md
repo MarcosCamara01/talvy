@@ -132,7 +132,6 @@ export const tasksEntity = createSourceEntity({
   },
   actions: {
     complete: defineAction({
-      execution: "external",
       risk: "reversible",
       description: "Mark one open task as done",
       params: {},
@@ -153,8 +152,8 @@ export const tasksEntity = createSourceEntity({
 - **`list` returns every task that the caller may read.** Talvy filters, sorts and pages them in memory. That is fine for a few hundred rows.
 - **`scope` says whose rows those are, and you apply it.** `list` gets what `scope` returned. With a database, Talvy adds the scope to the query itself. Here it can't check that your API used it.
 - **`expose` still decides what leaves the server.** The API sends `note`, and no agent ever sees it.
-- **`execution: "external"` belongs on every action that calls an API.** Without it, Talvy reports a timeout as if nothing had happened. [Permissions and writes in another service](other-services.md#writes) explains the rest.
-- **One call to the API per action.** Agents can pass several ids. If the API took the first task and refused the second, no result could say that half of it happened. The `guard` accepts one at a time. If your API takes a list, send all `ids` in one call instead.
+- **Nothing undoes what an API did.** After a timeout nobody knows whether it completed the task, and Talvy says so with `outcome_unknown`. Throw a `TalvyError` only when the API refused. [Permissions and writes in another service](other-services.md#writes) explains the rest.
+- **One task at a time.** Agents can pass several ids, and the API could complete the first task and refuse the second. The `guard` rules that out. If your API takes a list, send all `ids` in one call instead and set `allOrNothing: true`.
 
 Reload http://localhost:3000. Two tasks of Acme take the place of the sample rows.
 
