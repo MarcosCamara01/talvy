@@ -1847,15 +1847,18 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
             : `Confirm "${compiledAction.name}" on ${ids.length} "${entity.name}" record(s)`,
       });
 
+      // Who may ask for the action but not read the entity gets the confirmation without the rows.
+      const canRead = entity.authorizeRead === undefined || (await entity.authorizeRead(ctx));
+      const shownRows = canRead ? attachRowActions(rows, await resolveRowActions(entity, ctx, rows)) : [];
       const card: CardDescriptor = {
         kind: "talvy_card",
         entity: entity.name,
         query: {},
-        rows: attachRowActions(rows, await resolveRowActions(entity, ctx, rows)),
+        rows: shownRows,
         ids,
         total: null,
         aggregate: { kind: "count" },
-        count: rows.length,
+        count: shownRows.length,
         pendingConfirmation: confirmation,
       };
 
