@@ -281,29 +281,60 @@ node packages/benchmark/heldout-desk/run.mjs haiku 3 benchmarks-out/heldout-desk
 
 ## Audit an app
 
-`talvy audit` scores from 0 to 100 how ready an app is for agents, and lists what to fix first. It reads the code and never runs it.
+`talvy audit` says how much of an app it could read, scores from 0 to 100 how ready that app is for agents, and lists what to fix first. It reads the code and never runs it.
 
 ```bash
 npx @talvy/cli audit                                  # the current folder
 npx @talvy/cli audit --dir apps/shop --fail-under 80  # exits with 1 below 80, for CI
 npx @talvy/cli audit --json audit.json --html audit.html
-npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
+npx -p @talvy/cli -p playwright talvy audit --dir . --url https://shop.example
 ```
 
 | Category | Points | What it checks |
 | --- | ---: | --- |
 | Exposure hygiene | 30 | `expose` lists, `computed` source columns, queries in API routes and the public manifest leave private columns out |
-| Row-level isolation | 30 | Rows with an owner column, such as `tenantId`, `workspaceId` or `userId`, are filtered by it in `scope`, and no `scope` denies every read |
+| Row-level isolation | 30 | Rows that belong to a person, a team or a tenant are filtered by their owner in `scope`, and no `scope` denies every read |
 | Context efficiency | 20 | One-to-many relations are lazy and set `maxItemsPerParent`, rows stay under 150 tokens, and a live page is short or offers typed tools |
 | Discovery and actions | 20 | There are entities, actions, `/.well-known/talvy.json` and an MCP endpoint, and a live page registers WebMCP tools |
 
 Each check earns the share of its cases that pass. A category with nothing to check is left out, and the others share its points. A critical finding keeps the score at 49 or less. It means that any caller can read a credential, such as `apiKey`, or the rows of another owner.
 
-- The audit reads Drizzle tables, Prisma models, Talvy entities, and the routes of Next.js and Express apps. Without entities it judges the raw tables.
-- It follows constants, helpers and imports inside the folder. Code it cannot follow, such as a policy from a package, does not change the score. The report lists it under "Worth knowing", so you can check it by hand.
-- It recognizes private columns by their names, and it looks at queries in route files, not in the modules they call. A full score is not a security review.
+### What it could not read
+
+Every report starts with the tables, entities, row filters, routes and other handlers that the audit found, how many of them it could judge, and what it knows that it did not read.
+
+A case that the audit finds and can't judge counts as one that did not pass, so knowing less never raises a score. The report has no total at all, and says "not judged" with the reason, when:
+
+- The app has tables or entities that the audit can't read, such as a schema in a package that isn't installed, another ORM, or a runtime whose list of entities comes from other code.
+- It could judge fewer than 80% of the tables, of the lists of exposed fields, or of the places with rows that belong to someone.
+- People sign in to the app, and no table says whose its rows are.
+- `--dir` points at a part of an app, or there is only a `--url`. A page doesn't show whose rows an agent can read.
+
+Two things are named and don't keep the total away: a second data store, such as ClickHouse or MongoDB next to your tables, and your own packages that aren't installed when nothing suggests that they hold tables. Look at them before you trust the number.
+
+`--fail-under` exits with 1 when there is no total, also with `--fail-under 0`.
+
+### What it reads
+
+- Drizzle tables, Prisma models, Talvy entities, the routes of Next.js, Express, Hono, Fastify and Koa apps, and Server Actions, tRPC procedures and loaders. Without entities it judges the raw tables.
+- The packages of your workspace, and compiled packages of your own team in `node_modules`. It takes a package for yours when it has the npm scope of your app, comes from a registry in your `.npmrc`, or is private. Install your dependencies first.
+- Constants, imports, and helpers around `drizzleEntity`, `createSourceEntity` and the table functions, as long as the code says what each call passes. It follows a route through the functions that it calls, but not into the methods of a class, and says which routes it lost. A query that names a private column passes, because someone chose to read it.
+- Private columns and owners by their names and their foreign keys. A column such as `config` or `notes` can hold anything. A full score is not a security review.
 - Token figures are estimates from column names and types, calibrated to Talvy v0.5's columnar wire format. For `examples/next-store` they are within 15% of real tool output.
 - `--url` opens one `http://` or `https://` page in headless Chromium and stops after 45 seconds. It measures the page as an agent sees it, reads the site's manifest, and asks the browser which WebMCP tools the page offers.
+
+### The JSON report
+
+`schemaVersion` is 2. Read `coverage` before `score`.
+
+| Field | Meaning |
+| --- | --- |
+| `coverage` | `found` and `judged` for `tables`, `entities`, `scopes`, `routes` and `handlers`, the `packages` that were read, and the `gaps` that were not |
+| `score`, `uncappedScore` | A number, or `null` without a total |
+| `notJudged` | Why there is no total. Empty when there is one |
+| `categories[].verdict` | `scored`, `notJudged` or `notApplicable`. Only the first has a `score` |
+| `categories[].checks[].notJudged` | Cases that nobody could judge. They are part of `total` |
+| `steps[].points` | Points to win, or `null` without a total |
 
 ## Paging
 

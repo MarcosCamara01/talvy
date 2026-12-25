@@ -33,10 +33,14 @@ Read `talvy/entities.ts` before you deploy. `init` finds private columns and own
 ```bash
 npx @talvy/cli audit --dir apps/shop --fail-under 80   # exits with 1 below 80, for CI
 npx @talvy/cli audit --json audit.json --html audit.html
-npx -p @talvy/cli -p playwright talvy audit --url https://shop.example
+npx -p @talvy/cli -p playwright talvy audit --dir . --url https://shop.example
 ```
 
-It scores exposure of private columns, isolation between owners, the size of what agents read, and discovery. A score from 0 to 100 comes with a list of what to fix first. With `--url` it opens the page in headless Chromium instead of reading code. A full score is not a security review.
+It scores exposure of private columns, isolation between owners, the size of what agents read, and discovery. A score from 0 to 100 comes with a list of what to fix first. With `--url` it also opens the page in headless Chromium.
+
+The report starts with what the audit found and how much of it it could judge. What it can't judge counts as not passed. When it can't see enough of the tables, the exposed fields or the owners, it gives no total and says why, and `--fail-under` exits with 1. A page alone never gets a total.
+
+Install the dependencies of the app first, because the audit also reads the packages of your own team. A full score is not a security review.
 
 ## skill
 

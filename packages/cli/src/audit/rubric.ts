@@ -102,6 +102,9 @@ export type AuditCheckId = keyof typeof AUDIT_CHECKS;
 /** A critical finding means an agent can read private data today, so the score cannot look like a pass. */
 export const CRITICAL_SCORE_CAP = 49;
 
+/** The share of tables, allowlists and owned rows that the audit has to judge before it gives a total. */
+export const MIN_JUDGED_SHARE = 0.8;
+
 export const MAX_ROW_TOKENS = 150;
 
 /** Share of the check that a page without typed tools earns, by the tokens of its accessibility snapshot. */

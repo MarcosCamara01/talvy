@@ -252,6 +252,9 @@ export function readScope(index: CodeIndex, config: ConfigObject): ScannedScope 
   if (value === undefined) {
     return { kind: config.complete ? "missing" : "unreadable" };
   }
+  if (config.replaceable.has("scope")) {
+    return { kind: "unreadable" };
+  }
   const fn = ts.isMethodDeclaration(value) ? value : index.resolve(value);
   if (!isFunctionNode(fn)) {
     return { kind: fn !== null && isUndefined(fn) ? "missing" : "unreadable" };

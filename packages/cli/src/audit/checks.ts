@@ -1,8 +1,9 @@
 import type { PageInspection } from "@talvy/benchmark";
-import { findOwners, isOwnerColumn, renderScope, type OwnerCondition, type TableOwners } from "../row-scope.js";
-import { classifyColumnRisk } from "../security.js";
+import { findOwners, isOwnerColumn, renderScope, type TableOwners } from "../row-scope.js";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
 import { listExposedColumns, type ScannedAllowlist, type ScannedEntity } from "./entities.js";
+import { ownershipOf, type Ownership, type TableOwnership } from "./ownership.js";
+import { classifyColumnRisk } from "./privacy.js";
 import type { RouteScan } from "./routes.js";
 import { MAX_ROW_TOKENS, PAGE_TOKEN_STEPS, type AuditCheckId } from "./rubric.js";
 import type { ScannedScope } from "./scope.js";
@@ -31,11 +32,12 @@ interface Failure {
   readonly earned?: number;
 }
 
-/** Counts what passed and what did not. Things that cannot be judged only leave a note. */
+/** Counts what passed, what did not and what nobody can judge from the code. */
 function openCheck(id: AuditCheckId) {
   const findings: AuditFinding[] = [];
   let passed = 0;
   let total = 0;
+  let notJudged = 0;
   let example: string | undefined;
 
   const report = (severity: AuditSeverity, message: string, location?: AuditLocation): void => {
@@ -53,11 +55,17 @@ function openCheck(id: AuditCheckId) {
       example ??= failure.example;
       report(failure.severity ?? "warning", failure.message, failure.location);
     },
+    /** Not knowing never helps an app, so this takes part in the total like a failure. */
+    doubt(message: string, location?: AuditLocation, cases = 1): void {
+      total += cases;
+      notJudged += cases;
+      report("info", message, location);
+    },
     note(message: string, location?: AuditLocation): void {
       report("info", message, location);
     },
     close(): CheckResult {
-      return { id, passed, total, findings, ...(example !== undefined ? { example } : {}) };
+      return { id, passed, total, notJudged, findings, ...(example !== undefined ? { example } : {}) };
     },
   };
 }
@@ -77,20 +85,20 @@ const namesOf = (columns: readonly IntrospectedColumn[]): readonly string[] =>
 
 type JudgedColumn = Parameters<typeof classifyColumnRisk>[0];
 
-const hasCredential = (columns: readonly JudgedColumn[]): boolean =>
-  columns.some((column) => classifyColumnRisk(column) === "credential");
+const hasCredential = (columns: readonly JudgedColumn[], table?: IntrospectedTable): boolean =>
+  columns.some((column) => classifyColumnRisk(column, table) === "credential");
 
 /** Names of the columns that agents should not read, credentials first. */
-function listRiskyNames(columns: readonly JudgedColumn[]): readonly string[] {
+function listRiskyNames(columns: readonly JudgedColumn[], table?: IntrospectedTable): readonly string[] {
   return (["credential", "sensitive"] as const).flatMap((risk) =>
-    columns.filter((column) => classifyColumnRisk(column) === risk).map((column) => column.name),
+    columns.filter((column) => classifyColumnRisk(column, table) === risk).map((column) => column.name),
   );
 }
 
 /** An allowlist that Talvy accepts, so it holds the key and is never empty. */
-function exposeExample(columns: readonly IntrospectedColumn[]): string {
+function exposeExample(columns: readonly IntrospectedColumn[], table?: IntrospectedTable): string {
   const safe = columns
-    .filter((column) => classifyColumnRisk(column) === null)
+    .filter((column) => classifyColumnRisk(column, table) === null)
     .sort((a, b) => Number(b.isPrimaryKey) - Number(a.isPrimaryKey));
   const names = safe.length === 0 ? ["id"] : namesOf(safe.slice(0, 6));
   return `expose: [${names.map((name) => `"${name}"`).join(", ")}],`;
@@ -105,14 +113,16 @@ function checkAllowlists({ entities, tables }: ProjectScan): CheckResult {
 
   if (entities.length === 0) {
     for (const table of tables) {
-      const risky = listRiskyNames(table.columns);
+      const risky = listRiskyNames(table.columns, table);
       if (risky.length > 0) {
         check.fail({
           message: `Raw rows of ${table.exportName} let agents read ${joinNames(risky)}.`,
           location: tableLocation(table),
-          example: exposeExample(table.columns),
+          example: exposeExample(table.columns, table),
         });
-      } else if (table.hasHiddenColumns !== true) {
+      } else if (table.hasHiddenColumns === true) {
+        check.doubt(hiddenColumns(table), tableLocation(table));
+      } else {
         check.pass();
       }
     }
@@ -122,7 +132,7 @@ function checkAllowlists({ entities, tables }: ProjectScan): CheckResult {
   for (const allowlist of entities.flatMap((entity) => [entity, ...entity.relations])) {
     const { label, location, expose } = allowlist;
     if (expose.kind === "unreadable") {
-      check.note(`${label} takes expose from code this scan cannot follow. Check that list by hand.`, location);
+      check.doubt(`${label} takes expose from code this scan cannot follow. Check that list by hand.`, location);
       continue;
     }
     if (allowlist.hasHiddenOptions) {
@@ -132,58 +142,88 @@ function checkAllowlists({ entities, tables }: ProjectScan): CheckResult {
       check.fail({
         message: `${label} builds expose with code, so a new column reaches agents without a review.`,
         location,
-        example: exposeExample(allowlist.table?.columns ?? []),
+        example: exposeExample(allowlist.table?.columns ?? [], allowlist.table ?? undefined),
       });
       continue;
     }
 
     const columns = listExposedColumns(allowlist);
-    const risky = listRiskyNames(columns);
+    const table = allowlist.table ?? undefined;
+    const risky = listRiskyNames(columns, table);
     if (risky.length === 0) {
       check.pass();
       continue;
     }
     check.fail({
-      ...(hasCredential(columns)
+      ...(hasCredential(columns, table)
         ? { severity: "critical", message: `${label} lets agents read ${joinNames(risky)}.` }
         : { message: `${label} exposes data that looks private (${joinNames(risky)}).` }),
       location,
-      example: exposeExample(columns),
+      example: exposeExample(columns, table),
     });
   }
   return check.close();
 }
 
-function checkRoutes({ directReads }: ProjectScan): CheckResult {
+const hiddenColumns = (table: IntrospectedTable): string =>
+  `${table.exportName} has columns in code this scan cannot follow. Check them for owners and private data.`;
+
+function checkRoutes({ reads, unreadRoutes, unreadStyles }: ProjectScan): CheckResult {
   const check = openCheck("exposure-routes");
-  for (const { table, location, readsEveryColumn } of directReads) {
-    const risky = listRiskyNames(table.columns);
+  const routesByQuery = new Map<string, Set<string>>();
+  const queryOf = ({ location, table }: RouteScan["reads"][number]): string =>
+    `${location.file}:${location.line}:${table.exportName}`;
+  for (const read of reads) {
+    routesByQuery.set(queryOf(read), (routesByQuery.get(queryOf(read)) ?? new Set()).add(read.route));
+  }
+  const queries = new Map(
+    // A query that sits in a route counts as such, also when other routes reach it.
+    [...reads].sort((a, b) => Number(a.isInRoute) - Number(b.isInRoute)).map((read) => [queryOf(read), read] as const),
+  );
+  for (const [query, { table, location, readsEveryColumn, isInRoute }] of queries) {
+    const risky = listRiskyNames(table.columns, table);
     if (risky.length === 0) {
       continue;
     }
-    if (readsEveryColumn) {
+    if (readsEveryColumn === false) {
+      check.pass();
+    } else if (readsEveryColumn === null) {
+      check.doubt(`This query on ${table.exportName} takes its columns from code this scan cannot follow.`, location);
+    } else if (isInRoute) {
       check.fail({
         message: `This query reads every column of ${table.exportName}, with ${joinNames(risky)}.`,
         location,
       });
     } else {
-      check.pass();
+      const routes = [...(routesByQuery.get(query) ?? [])];
+      check.doubt(
+        `This query reads every column of ${table.exportName}, with ${joinNames(risky)}. Check what ${joinNames(routes, 2)} ${routes.length === 1 ? "returns" : "return"}.`,
+        location,
+      );
     }
+  }
+  for (const { name, amount, location } of unreadStyles) {
+    check.doubt(`This audit doesn't look at what ${name} return (about ${amount}).`, location, amount);
+  }
+  for (const { file, reason, location } of unreadRoutes) {
+    check.doubt(`Not every query of ${file} is known, because ${reason}.`, location);
   }
   return check.close();
 }
 
-function ownerColumnsOf(table: IntrospectedTable | null): readonly IntrospectedColumn[] {
-  return table?.columns.filter(isOwnerColumn) ?? [];
-}
+const UNKNOWN_OWNER: Ownership = { kind: "unknown", columns: [] };
 
 /** The owner columns that a condition reads: by property, in raw SQL, or through the relation that holds them. */
-function readOwnerColumns(scope: ScannedScope, table: IntrospectedTable): readonly IntrospectedColumn[] {
+function readOwnerColumns(
+  scope: ScannedScope,
+  table: IntrospectedTable,
+  owners: readonly IntrospectedColumn[],
+): readonly IntrospectedColumn[] {
   if (scope.kind !== "filters") {
     return [];
   }
   const words = new Set(scope.text.split(/\W+/));
-  return ownerColumnsOf(table).filter(
+  return owners.filter(
     (column) =>
       scope.names.includes(column.name) ||
       words.has(column.sqlName) ||
@@ -195,44 +235,64 @@ function readOwnerColumns(scope: ScannedScope, table: IntrospectedTable): readon
 
 /** Whether this scan can say which rows of an entity its filter lets through. */
 function canFollowScope({ scope, table }: ScannedEntity): boolean {
-  return scope.kind === "filters" ? table !== null && !scope.delegates : scope.kind !== "unreadable";
+  return scope.kind === "filters" ? table !== null && !scope.delegates : scope.kind !== "unreadable" && scope.kind !== "adapter";
 }
 
-function scopeExample(table: IntrospectedTable, tableOwners: TableOwners): string {
-  const condition = renderScope(table.orm, tableOwners.get(table) ?? []);
+/** Undefined when nothing that `talvy init` knows can filter the rows. */
+function scopeExample(table: IntrospectedTable, tableOwners: TableOwners): string | undefined {
+  const conditions = tableOwners.get(table) ?? [];
+  if (conditions.length === 0) {
+    return undefined;
+  }
+  const condition = renderScope(table.orm, conditions);
   return table.orm === "prisma" ? `scope: (ctx) => (${condition}),` : `scope: (ctx, table) => ${condition},`;
 }
 
 function describeMissingScope(
   { label, hasReadGuard }: ScannedEntity,
   owners: string,
+  isCertain: boolean,
   relation?: string,
 ): Pick<Failure, "severity" | "message"> {
   const subject = `${relation ?? label} has no scope`;
   const effect = `reads the rows of all owners (${owners})${relation === undefined ? "" : ` through ${label}`}.`;
-  return hasReadGuard
-    ? { message: `${subject}. Every caller that authorizeRead lets in ${effect}` }
-    : { severity: "critical", message: `${subject}, so every caller ${effect}` };
+  if (hasReadGuard) {
+    return { message: `${subject}. Every caller that authorizeRead lets in ${effect}` };
+  }
+  return { ...(isCertain ? { severity: "critical" } : {}), message: `${subject}, so every caller ${effect}` };
 }
 
-function checkScope({ entities, tables }: ProjectScan): CheckResult {
+function describeOwnedTable(table: IntrospectedTable, ownership: Ownership): string {
+  const names = joinNames(namesOf(ownership.columns));
+  switch (ownership.kind) {
+    case "parent":
+      return `${table.exportName} has rows that belong to someone through another table (${names}).`;
+    case "self":
+      return `${table.exportName} has a row for each person, team or project (${names}).`;
+    default:
+      return `${table.exportName} has rows with an owner (${names}).`;
+  }
+}
+
+function checkScope({ entities, tables }: ProjectScan, ownership: TableOwnership): CheckResult {
   const check = openCheck("isolation-scope");
   const tableOwners = findOwners(tables);
-  for (const table of tables.filter((item) => item.hasHiddenColumns === true)) {
-    check.note(
-      `${table.exportName} has columns in code this scan cannot follow. Check them for owners and private data.`,
-      tableLocation(table),
-    );
-  }
+  const ownershipFor = (table: IntrospectedTable): Ownership => ownership.get(table) ?? UNKNOWN_OWNER;
+  const exampleFor = (table: IntrospectedTable): Pick<Failure, "example"> => {
+    const example = scopeExample(table, tableOwners);
+    return example === undefined ? {} : { example };
+  };
 
   if (entities.length === 0) {
     for (const table of tables) {
-      const owners = ownerColumnsOf(table);
-      if (owners.length > 0) {
+      const owner = ownershipFor(table);
+      if (owner.kind === "unknown") {
+        check.doubt(hiddenColumns(table), tableLocation(table));
+      } else if (owner.kind !== "none") {
         check.fail({
-          message: `${table.exportName} has rows with an owner (${joinNames(namesOf(owners))}). Without a scope, an agent reads the rows of every owner.`,
+          message: `${describeOwnedTable(table, owner)} Without a scope, an agent reads the rows of every owner.`,
           location: tableLocation(table),
-          example: scopeExample(table, tableOwners),
+          ...exampleFor(table),
         });
       }
     }
@@ -243,59 +303,70 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
     { label, location, scope, table }: ScannedAllowlist,
     /** The table whose readable rows lead to these. */
     parent: IntrospectedTable | null,
-    judgeMissing: (owners: string, failure: Pick<Failure, "location" | "example">) => void,
+    judgeMissing: (owner: Ownership, failure: Pick<Failure, "location" | "example">) => void,
   ): void => {
-    const owners = namesOf(ownerColumnsOf(table));
+    const owner = table === null ? UNKNOWN_OWNER : ownershipFor(table);
     if (scope.kind === "denies") {
       const message = `${label} denies every read, because its scope lets no row through.`;
-      const hasNoOwner = table !== null && owners.length === 0;
       check.fail({
         location,
-        message: hasNoOwner ? `${message} Remove scope if every caller may read these rows.` : message,
-        ...(table !== null && owners.length > 0 ? { example: scopeExample(table, tableOwners) } : {}),
+        message: owner.kind === "none" ? `${message} Remove scope if every caller may read these rows.` : message,
+        ...(table === null ? {} : exampleFor(table)),
       });
       return;
     }
     if (table === null) {
+      if (scope.kind === "everyRow") {
+        check.pass();
+        return;
+      }
+      check.doubt(`No table was found for ${label}, so its row-level scope was not checked.`, location);
       return;
     }
-    if (owners.length === 0) {
-      // An order line has no owner of its own. The order that it belongs to has one.
-      const leadsToParent = (owner: OwnerCondition): boolean =>
-        owner.kind === "parent"
-          ? owner.parent === parent
-          : table.relations.some((item) => item.localKey === owner.column.name && item.targetTable === parent?.exportName);
-      const distantOwners = (tableOwners.get(table) ?? []).filter((owner) => !leadsToParent(owner));
-      if (scope.kind === "missing" && distantOwners.length > 0) {
-        const paths = distantOwners.map((owner) => (owner.kind === "column" ? owner.column.name : owner.relation.name));
-        check.note(
-          `${label} has no scope, and its rows seem to belong to someone, through ${joinNames(paths)}. Check that every caller may read them all.`,
-          location,
-        );
+    if (owner.kind === "none") {
+      return;
+    }
+    if (owner.kind === "unknown") {
+      if (scope.kind === "everyRow") {
+        check.pass();
+      } else {
+        check.doubt(hiddenColumns(table), tableLocation(table));
       }
       return;
     }
-    const failure = { location, example: scopeExample(table, tableOwners) };
-    const cannotFollow = `${label} filters its rows with code this scan cannot follow. Check that it uses ${joinNames(owners)}.`;
+
+    const names = joinNames(namesOf(owner.columns));
+    const failure = { location, ...exampleFor(table) };
+    const cannotFollow = `${label} filters its rows with code this scan cannot follow. Check that it uses ${names}.`;
 
     switch (scope.kind) {
       case "adapter":
       case "unreadable":
-        check.note(cannotFollow, location);
+        check.doubt(cannotFollow, location);
         return;
-      case "missing":
-        judgeMissing(joinNames(owners), failure);
+      case "missing": {
+        // The lines of an order that a caller may read need no filter of their own.
+        const leadsToParent = table.relations.some(
+          (item) =>
+            item.cardinality === "one" &&
+            item.targetTable === parent?.exportName &&
+            owner.columns.some((column) => column.name === item.localKey),
+        );
+        if (owner.kind !== "parent" || !leadsToParent) {
+          judgeMissing(owner, failure);
+        }
         return;
+      }
       case "everyRow":
         check.pass();
         check.note(
-          `${label} allows every row on purpose, although its rows have an owner (${joinNames(owners)}).`,
+          `${label} allows every row on purpose, although its rows have an owner (${names}).`,
           location,
         );
         break;
       case "filters": {
-        const read = namesOf(readOwnerColumns(scope, table));
-        const missed = owners.filter((name) => !read.includes(name));
+        const read = namesOf(readOwnerColumns(scope, table, owner.columns));
+        const missed = namesOf(owner.columns).filter((name) => !read.includes(name));
         if (read.length > 0) {
           check.pass();
           if (missed.length > 0) {
@@ -305,11 +376,11 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
             );
           }
         } else if (scope.delegates) {
-          check.note(cannotFollow, location);
+          check.doubt(cannotFollow, location);
         } else {
           check.fail({
             ...failure,
-            message: `${label} has a scope that does not use its owner (${joinNames(owners)}), so callers can read the rows of others.`,
+            message: `${label} has a scope that does not use its owner (${names}), so callers can read the rows of others.`,
           });
         }
         break;
@@ -324,38 +395,43 @@ function checkScope({ entities, tables }: ProjectScan): CheckResult {
     }
   };
 
+  /** Other names than these, such as `projectId`, can mean something else than an owner. */
+  const isCertain = (owner: Ownership): boolean => owner.columns.some(isOwnerColumn);
+
   for (const entity of entities) {
-    judge(entity, null, (owners, failure) => {
-      check.fail({ ...failure, ...describeMissingScope(entity, owners) });
+    judge(entity, null, (owner, failure) => {
+      check.fail({
+        ...failure,
+        ...describeMissingScope(entity, joinNames(namesOf(owner.columns)), isCertain(owner)),
+      });
     });
     if (entity.scope.kind === "denies") {
       // Nobody reaches the rows of its relations either.
       continue;
     }
-    if (entity.table === null) {
-      check.note(`No table was found for ${entity.label}, so its row-level scope was not checked.`, entity.location);
-    }
 
     for (const relation of entity.relations) {
-      judge(relation, entity.table, (owners, failure) => {
-        const parentReads = entity.table === null ? [] : readOwnerColumns(entity.scope, entity.table);
-        const sharesOwner = parentReads.some((column) =>
-          ownerColumnsOf(relation.table).some((owner) => owner.name === column.name),
-        );
+      judge(relation, entity.table, (owner, failure) => {
+        const names = joinNames(namesOf(owner.columns));
+        const parentReads =
+          entity.table === null
+            ? []
+            : readOwnerColumns(entity.scope, entity.table, ownershipFor(entity.table).columns);
+        const sharesOwner = parentReads.some((column) => owner.columns.some((item) => item.name === column.name));
         if (sharesOwner) {
           check.pass();
         } else if (!canFollowScope(entity)) {
-          check.note(
+          check.doubt(
             `${relation.label} has no scope of its own, and this scan cannot follow the one of ${entity.label}.`,
             relation.location,
           );
         } else if (parentReads.length > 0) {
           check.fail({
             ...failure,
-            message: `${relation.label} has no scope of its own. Only the filter of ${entity.label} keeps out other owners (${owners}).`,
+            message: `${relation.label} has no scope of its own. Only the filter of ${entity.label} keeps out other owners (${names}).`,
           });
         } else {
-          check.fail({ ...failure, ...describeMissingScope(entity, owners, relation.label) });
+          check.fail({ ...failure, ...describeMissingScope(entity, names, isCertain(owner), relation.label) });
         }
       });
     }
@@ -391,6 +467,7 @@ function checkRelations({ entities, tables }: ProjectScan): CheckResult {
       continue;
     }
     if (relation.hasHiddenOptions) {
+      check.doubt(`${relation.label} takes options from code this scan cannot follow. Check that it is lazy and limited.`, relation.location);
       continue;
     }
     check.fail({
@@ -428,15 +505,21 @@ function checkRowSize({ entities, tables }: ProjectScan): CheckResult {
         }));
 
   for (const { name, columns, location, isCompact, canBeLonger, canBeShorter } of rows) {
+    const cannotEstimate = `The size of a row of ${name} is unknown, because this scan cannot follow all its fields.`;
     if (columns.length === 0) {
+      check.doubt(cannotEstimate, location);
       continue;
     }
     const tokens = toTokens(estimateRowChars(columns));
     if (isCompact || tokens <= MAX_ROW_TOKENS) {
-      if (!canBeLonger) {
+      if (canBeLonger) {
+        check.doubt(cannotEstimate, location);
+      } else {
         check.pass();
       }
-    } else if (!canBeShorter) {
+    } else if (canBeShorter) {
+      check.doubt(cannotEstimate, location);
+    } else {
       check.fail({
         message: `${name} costs about ${tokens} tokens per row.`,
         location,
@@ -499,7 +582,9 @@ function checkDiscovery(project: ProjectScan): readonly CheckResult[] {
   }
   if (project.hasStandaloneActions || project.entities.some((entity) => entity.hasActions)) {
     actions.pass();
-  } else if (!project.entities.some((entity) => entity.hasHiddenOptions)) {
+  } else if (project.entities.some((entity) => entity.hasHiddenOptions)) {
+    actions.doubt("Some entities take options from code this scan cannot follow, so their actions are unknown.");
+  } else {
     actions.fail({
       message: "No entity has actions, so agents can read but not act.",
       example: ACTION_EXAMPLE,
@@ -510,10 +595,11 @@ function checkDiscovery(project: ProjectScan): readonly CheckResult[] {
 }
 
 export function checkProject(project: ProjectScan): readonly CheckResult[] {
+  const ownership = ownershipOf(project.tables);
   return [
     checkAllowlists(project),
     checkRoutes(project),
-    checkScope(project),
+    checkScope(project, ownership),
     checkRelations(project),
     checkRowSize(project),
     ...checkDiscovery(project),
@@ -523,7 +609,7 @@ export function checkProject(project: ProjectScan): readonly CheckResult[] {
 export function checkPage(page: PageInspection): readonly CheckResult[] {
   const fields = openCheck("exposure-page");
   for (const entity of page.manifest?.entities ?? []) {
-    const columns = entity.exposedFields.map((name) => ({ name, sqlName: name, kind: "string" }) as const);
+    const columns = entity.exposedFields.map((name): JudgedColumn => ({ name, sqlName: name, kind: "string" }));
     const risky = listRiskyNames(columns);
     if (risky.length === 0) {
       fields.pass();
@@ -561,7 +647,7 @@ export function checkPage(page: PageInspection): readonly CheckResult[] {
 
   const webMcp = openCheck("discovery-page-webmcp");
   if (page.webMcpTools === null) {
-    webMcp.note("The installed Chromium has no WebMCP, so the tools of the page were not checked. Update Playwright.");
+    webMcp.doubt("The installed Chromium has no WebMCP, so the tools of the page were not checked. Update Playwright.");
   } else if (page.webMcpTools.length > 0) {
     webMcp.pass();
   } else {

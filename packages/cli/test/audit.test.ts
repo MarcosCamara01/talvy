@@ -7,7 +7,7 @@ import type { PageInspection } from "@talvy/benchmark";
 import { TALVY_PRISMA_SESSION_SCHEMA } from "@talvy/prisma";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AuditCheckId } from "../src/audit/rubric.js";
-import { scoreAudit } from "../src/audit/score.js";
+import { scoreAudit, type ScoreContext } from "../src/audit/score.js";
 import { readProjectFiles } from "../src/source.js";
 import { parseCliArgs, runCli } from "../src/cli.js";
 import {
@@ -54,7 +54,11 @@ function readCheck(report: AuditReport, id: string) {
   const findings = [...report.steps.flatMap((step) => step.findings), ...report.notes]
     .filter((finding) => finding.check === id)
     .map((finding) => `${finding.severity}: ${finding.message}`);
-  return { units: check === undefined ? null : `${check.passed}/${check.total}`, findings };
+  const units =
+    check === undefined
+      ? null
+      : `${check.passed}/${check.total}${check.notJudged === 0 ? "" : `, ${check.notJudged} not judged`}`;
+  return { units, findings };
 }
 
 function column(
@@ -208,8 +212,9 @@ describe("talvy audit --dir", () => {
       findings: ["warning: This query reads every column of users, with passwordHash and email."],
     });
     expect(readCheck(before, "isolation-scope")).toEqual({
-      units: "0/1",
+      units: "0/2",
       findings: [
+        "warning: users has a row for each person, team or project (id). Without a scope, an agent reads the rows of every owner.",
         "warning: orders has rows with an owner (tenantId and userId). Without a scope, an agent reads the rows of every owner.",
       ],
     });
@@ -229,9 +234,7 @@ describe("talvy audit --dir", () => {
       ["discovery-mcp", 5],
       ["discovery-actions", 5],
     ]);
-    expect(before.steps[1]?.example).toBe(
-      "scope: (ctx, table) => and(eq(table.tenantId, ctx.tenantId), eq(table.userId, Number(ctx.userId))),",
-    );
+    expect(before.steps[1]?.example).toBe("scope: (ctx, table) => eq(table.id, Number(ctx.userId)),");
 
     await runInitCommand({ dir });
     const { report: afterInit } = await runAuditCommand({ dir });
@@ -300,6 +303,20 @@ async function auditEntity(config: string, files: Files = {}): Promise<AuditRepo
   });
 }
 
+/** An app whose code the audit could read in full. */
+const SEEN: ScoreContext = {
+  coverage: {
+    tables: { found: 10, judged: 10 },
+    entities: { found: 10, judged: 10 },
+    routes: { found: 10, judged: 10 },
+    handlers: { found: 0, judged: 0 },
+    scopes: { found: 10, judged: 10 },
+    packages: [],
+    gaps: [],
+  },
+  project: { hasSignIn: false },
+};
+
 describe("the score", () => {
   it("does not lose a point to floating point", () => {
     const checks: ReadonlyArray<readonly [id: AuditCheckId, passed: number, total: number]> = [
@@ -312,7 +329,12 @@ describe("the score", () => {
       ["discovery-actions", 0, 1],
     ];
     // 30 * 2/3 + 30 * 2/5 + 20 + 20 * 1/4 is exactly 57. In floating point it is a bit less.
-    expect(scoreAudit(checks.map(([id, passed, total]) => ({ id, passed, total, findings: [] }))).score).toBe(57);
+    expect(
+      scoreAudit(
+        checks.map(([id, passed, total]) => ({ id, passed, total, notJudged: 0, findings: [] })),
+        SEEN,
+      ).score,
+    ).toBe(57);
   });
 
   it("puts critical findings first and keeps what is only worth knowing out of the steps", async () => {
@@ -330,6 +352,7 @@ describe("the score", () => {
     ]);
     expect(report.notes.map((finding) => finding.message)).toEqual([
       "shared takes expose from code this scan cannot follow. Check that list by hand.",
+      "The size of a row of shared is unknown, because this scan cannot follow all its fields.",
     ]);
   });
 });
@@ -530,67 +553,67 @@ describe("row-level isolation", () => {
     [
       "a filter that a package makes without arguments",
       "scope: () => currentRows(),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a condition from a package",
       "scope: () => openRows,",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a condition that the caller brings along",
       "scope: (ctx) => ctx.filter,",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a condition that the caller may bring along",
       "scope: (ctx) => ctx.filter ?? sql`1 = 0`,",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a list of conditions from a package",
       "scope: () => and(...sharedRules),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a condition that changes along the way",
       "scope: (ctx, table) => { let filter = eq(table.status, 'open'); filter = narrow(filter); return filter; },",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a filter from a package next to one on another column",
       "scope: (ctx, table) => and(eq(table.status, 'open'), currentRows()),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a policy from a package",
       "scope: (ctx, table) => policies.visible(ctx, table),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a helper function from a package",
       "scope: (ctx, table) => visibleRows(ctx, table),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "a scope built by a package",
       "scope: tenantScope('tenantId'),",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
     [
       "options spread from a package",
       "...sharedOptions,",
-      null,
+      "0/1, 1 not judged",
       `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
     ],
   ])("judges %s", async (_title, scope, units, finding) => {
@@ -631,13 +654,13 @@ describe("row-level isolation", () => {
     [
       "ids that a package picks for the caller",
       'import { visibleIds } from "@acme/policies"; const scope = (ctx, table) => inArray(table.id, visibleIds(ctx.userId));',
-      null,
+      "0/1, 1 not judged",
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
       "ids that a package picks inside raw SQL",
       'import { visibleIds } from "@acme/policies"; const scope = (ctx, table) => sql`${table.id} in ${visibleIds(ctx)}`;',
-      null,
+      "0/1, 1 not judged",
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
@@ -646,14 +669,14 @@ describe("row-level isolation", () => {
          const { objects } = await fga.listObjects({ user: ctx.userId, relation: "viewer", type: "order" });
          return inArray(table.id, objects);
        };`,
-      null,
+      "0/1, 1 not judged",
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
       "ids that the scopes of one request share",
       `const listOrders = async (ctx) => (await fga.listObjects({ user: ctx.userId, type: "order" })).objects;
        const scope = async (ctx, table, request) => inArray(table.id, await request.once(listOrders));`,
-      null,
+      "0/1, 1 not judged",
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
     [
@@ -697,7 +720,7 @@ describe("row-level isolation", () => {
       "ids that a package picks behind a helper",
       `import { visibleIds } from "@acme/policies"; const idsOf = (caller) => visibleIds(caller.userId);
        const scope = (ctx, table) => inArray(table.id, idsOf(ctx));`,
-      null,
+      "0/1, 1 not judged",
       [`info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`],
     ],
   ])("follows %s", async (_title, code, units, findings) => {
@@ -736,7 +759,7 @@ describe("row-level isolation", () => {
         drizzleEntity({ name: "archive", table: pickTable(), expose: ["id"] });`,
     });
     expect(readCheck(report, "isolation-scope")).toEqual({
-      units: null,
+      units: "0/3, 3 not judged",
       findings: [
         `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
         "info: orders.lines filters its rows with code this scan cannot follow. Check that it uses tenantId.",
@@ -784,12 +807,12 @@ describe("row-level isolation", () => {
       `,
     });
 
-    const note = "and its rows seem to belong to someone, through";
     expect(readCheck(report, "isolation-scope")).toEqual({
-      units: "1/1",
+      units: "2/5",
       findings: [
-        `info: products.lines has no scope, ${note} order. Check that every caller may read them all.`,
-        `info: reviews has no scope, ${note} authorId. Check that every caller may read them all.`,
+        "warning: products.lines has no scope, so every caller reads the rows of all owners (orderId) through products.",
+        "warning: members.reviews has no scope of its own. Only the filter of members keeps out other owners (authorId).",
+        "warning: reviews has no scope, so every caller reads the rows of all owners (authorId).",
       ],
     });
   });
@@ -801,7 +824,7 @@ describe("row-level isolation", () => {
     [
       "a relation behind a policy from a package",
       `name: "orders", table: orders, expose: ["id"], scope: (ctx, table) => policies.visible(ctx, table), ${relation("lines")}`,
-      null,
+      "0/2, 2 not judged",
       [
         `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
         "info: orders.lines has no scope of its own, and this scan cannot follow the one of orders.",
@@ -810,7 +833,7 @@ describe("row-level isolation", () => {
     [
       "a relation behind a scope built by a package",
       `name: "orders", table: orders, expose: ["id"], scope: tenantScope("tenantId"), ${relation("lines")}`,
-      null,
+      "0/2, 2 not judged",
       [
         `info: orders filters its rows with code this scan cannot follow. Check that it uses ${OWNERS}.`,
         "info: orders.lines has no scope of its own, and this scan cannot follow the one of orders.",
@@ -819,7 +842,7 @@ describe("row-level isolation", () => {
     [
       "a relation of a filtered table it cannot find",
       `name: "orders", table: pickTable(), expose: ["id"], scope: (ctx, table) => ${OWN_ROWS}, ${relation("lines")}`,
-      null,
+      "0/2, 2 not judged",
       [
         "info: No table was found for orders, so its row-level scope was not checked.",
         "info: orders.lines has no scope of its own, and this scan cannot follow the one of orders.",
@@ -958,13 +981,13 @@ describe("exposure hygiene", () => {
     [
       "a list with a field from a package",
       '["id", packageFields]',
-      null,
+      "0/1, 1 not judged",
       ["info: products takes expose from code this scan cannot follow. Check that list by hand."],
     ],
     [
       "a list from a package",
       "packageFields",
-      null,
+      "0/1, 1 not judged",
       ["info: products takes expose from code this scan cannot follow. Check that list by hand."],
     ],
   ])("reads %s", async (_title, expose, units, findings) => {
@@ -1097,7 +1120,16 @@ describe("how the scan follows names", () => {
     ["nothing behind a member of a parameter", `const make = (options) => ${entity("expose: options.LEAKY")};`, UNKNOWN],
     ["nothing behind a variable that can change", `let fields = ["id"]; ${entity("expose: fields")};`, UNKNOWN],
     ["nothing behind constants that point at each other", `const one = two; const two = one; ${entity("expose: one")};`, UNKNOWN],
-    ["nothing behind a name that two files export", `import { TWICE } from "./fields"; ${entity("expose: TWICE")};`, UNKNOWN],
+    [
+      "the file that an import names, when two files export the name",
+      `import { TWICE } from "../other/fields"; ${entity("expose: TWICE")};`,
+      LEAK,
+    ],
+    [
+      "nothing behind a name that two files export when the import leads to neither",
+      `import { TWICE } from "~/fields"; ${entity("expose: TWICE")};`,
+      UNKNOWN,
+    ],
   ])("reads %s", async (_title, code, finding) => {
     const report = await auditEntity("", {
       "src/talvy/fields.ts": 'export const LEAKY = ["id", "apiKey"]; export const TWICE = ["id"];',
@@ -1113,7 +1145,7 @@ describe("how the scan follows names", () => {
         const make = (orders) => drizzleEntity({ name: "any", table: orders, expose: ["id"] });`,
     });
     expect(readCheck(report, "isolation-scope")).toEqual({
-      units: null,
+      units: "0/1, 1 not judged",
       findings: ["info: No table was found for any, so its row-level scope was not checked."],
     });
   });
@@ -1142,10 +1174,10 @@ describe("how the scan follows names", () => {
 
     expect(report.project).toMatchObject({ tables: 2, entities: 2 });
     expect(readCheck(report, "isolation-scope")).toEqual({
-      units: "0/1",
+      units: "0/2",
       findings: [
-        "critical: admin has no scope, so every caller reads the rows of all owners (tenantId).",
-        "info: blog has no scope, and its rows seem to belong to someone, through id. Check that every caller may read them all.",
+        "critical: admin has no scope, so every caller reads the rows of all owners (id and tenantId).",
+        "warning: blog has no scope, so every caller reads the rows of all owners (id).",
       ],
     });
     expect(report.steps.find((step) => step.check === "exposure-routes")?.findings).toMatchObject([
@@ -1169,16 +1201,29 @@ describe("options the scan cannot follow", () => {
     });
   }
 
+  const UNKNOWN_ACTIONS =
+    "info: Some entities take options from code this scan cannot follow, so their actions are unknown.";
+  const UNKNOWN_SIZE =
+    "info: The size of a row of orders is unknown, because this scan cannot follow all its fields.";
+
   it.each<readonly [title: string, config: string]>([
-    ["options from a package", "...sharedOptions,"],
     ["relations that a package builds", "relations: makeRelations(),"],
     ["relations with some from a package", "relations: { ...makeRelations() },"],
   ])("says so about %s, and does not call an action or a preview missing", async (_title, config) => {
     const report = await auditHidden(config);
+    const units = "0/1, 1 not judged";
 
     expect(readCheck(report, "exposure-allowlists")).toEqual({ units: "1/1", findings: [HIDDEN] });
-    expect(readCheck(report, "discovery-actions")).toEqual({ units: null, findings: [] });
-    expect(readCheck(report, "context-rows")).toEqual({ units: null, findings: [] });
+    expect(readCheck(report, "discovery-actions")).toEqual({ units, findings: [UNKNOWN_ACTIONS] });
+    expect(readCheck(report, "context-rows")).toEqual({ units, findings: [UNKNOWN_SIZE] });
+  });
+
+  it("does not trust a list that options from a package can replace", async () => {
+    const replaced = await auditHidden("...sharedOptions,");
+    expect(readCheck(replaced, "exposure-allowlists")).toEqual({
+      units: "0/1, 1 not judged",
+      findings: ["info: orders takes expose from code this scan cannot follow. Check that list by hand."],
+    });
   });
 
   it("does not call a relation unlimited or eager when its options are elsewhere", async () => {
@@ -1193,11 +1238,15 @@ describe("options the scan cannot follow", () => {
     );
 
     expect(readCheck(report, "context-relations")).toEqual({
-      units: "0/1",
-      findings: ["warning: orders.eager is not lazy, so every row carries its children."],
+      units: "0/3, 2 not judged",
+      findings: [
+        "warning: orders.eager is not lazy, so every row carries its children.",
+        "info: orders.spread takes options from code this scan cannot follow. Check that it is lazy and limited.",
+        "info: orders.flag takes options from code this scan cannot follow. Check that it is lazy and limited.",
+      ],
     });
     expect(readCheck(report, "exposure-allowlists").findings).toEqual([
-      HIDDEN.replace("orders", "orders.spread"),
+      "info: orders.spread takes expose from code this scan cannot follow. Check that list by hand.",
       HIDDEN.replace("orders", "orders.flag"),
     ]);
   });
@@ -1228,7 +1277,7 @@ describe("Drizzle schemas written in other ways", () => {
       "a helper that adds columns to the ones it gets",
       `function withTenant(columns) { return { tenantId: uuid("tenant_id"), ...columns }; }
        export const posts = pgTable("posts", withTenant({ id: uuid("id") }));`,
-      [HIDDEN, OWNED],
+      [OWNED],
     ],
     [
       "a helper with two answers",
@@ -1292,7 +1341,7 @@ describe("Drizzle schemas written in other ways", () => {
     expect(report.project?.tables).toBe(1);
     expect([...readCheck(report, "isolation-scope").findings].sort()).toEqual(findings);
     // Nobody can say that a table with hidden columns holds nothing private, or how long its rows are.
-    const units = findings.includes(HIDDEN) ? null : "1/1";
+    const units = findings.includes(HIDDEN) ? "0/1, 1 not judged" : "1/1";
     expect(readCheck(report, "exposure-allowlists").units).toBe(units);
     expect(readCheck(report, "context-rows").units).toBe(units);
   });
@@ -1401,7 +1450,7 @@ describe("reading a project", () => {
         ${entity}`,
     });
     expect(report.project).toMatchObject({ framework: "Next.js", tables: 0, entities: 1, tokens: [] });
-    expect(readCheck(report, "context-rows").units).toBeNull();
+    expect(readCheck(report, "context-rows").units).toBe("0/1, 1 not judged");
 
     const unknownFields = await auditEntity('name: "products", table: products, expose: packageFields,');
     expect(unknownFields.project?.tokens).toEqual([]);
@@ -1479,7 +1528,7 @@ describe("context efficiency", () => {
 
   it("does not size rows whose fields it does not know", async () => {
     const report = await auditEntity('name: "products", table: products, expose: packageFields,');
-    expect(readCheck(report, "context-rows").units).toBeNull();
+    expect(readCheck(report, "context-rows").units).toBe("0/1, 1 not judged");
   });
 
   it("asks for shorter rows only when nothing shortens them", async () => {
@@ -1602,7 +1651,7 @@ describe("Prisma projects", () => {
     [
       "a list with a constant from a package",
       "scope: () => ({ AND: [{ total: { gt: 0 } }, tenantRows] }),",
-      null,
+      "0/1, 1 not judged",
       ["info: invoices filters its rows with code this scan cannot follow. Check that it uses tenantId."],
     ],
     [
@@ -1614,19 +1663,19 @@ describe("Prisma projects", () => {
     [
       "a condition from a package next to another field",
       "scope: () => ({ ...currentTenant(), total: { gt: 0 } }),",
-      null,
+      "0/1, 1 not judged",
       ["info: invoices filters its rows with code this scan cannot follow. Check that it uses tenantId."],
     ],
     [
       "a list with a condition from a package",
       "scope: () => ({ AND: [{ total: { gt: 0 } }, currentTenant()] }),",
-      null,
+      "0/1, 1 not judged",
       ["info: invoices filters its rows with code this scan cannot follow. Check that it uses tenantId."],
     ],
     [
       "ids that a package picks for the caller",
       "scope: (ctx) => ({ id: { in: visibleIds(ctx) } }),",
-      null,
+      "0/1, 1 not judged",
       ["info: invoices filters its rows with code this scan cannot follow. Check that it uses tenantId."],
     ],
   ])("judges a scope that filters by %s", async (_title, scope, units, findings) => {
@@ -1698,7 +1747,7 @@ describe("routes", () => {
       "public/.well-known/talvy.json": "{}",
     });
     expect(report.project?.routes).toBe(2);
-    expect(readCheck(report, "exposure-routes").units).toBe("1/2");
+    expect(readCheck(report, "exposure-routes").units).toBe("1/3, 1 not judged");
     expect(readCheck(report, "discovery-manifest").units).toBe("1/1");
     expect(readCheck(report, "discovery-mcp").units).toBe("1/1");
   });
@@ -1709,8 +1758,8 @@ describe("routes", () => {
     ["findMany({ select: { id: true } })", "1/1"],
     ["findMany({ omit: { email: true } })", "1/1"],
     ["findMany({ ...shared, select: { id: true } })", "1/1"],
-    ["findMany({ ...shared })", null],
-    ["findMany(buildOptions(req))", null],
+    ["findMany({ ...shared })", "0/1, 1 not judged"],
+    ["findMany(buildOptions(req))", "0/1, 1 not judged"],
   ])("judges user.%s by the columns it reads", async (query, units) => {
     const report = await audit({
       "prisma/schema.prisma": "model User { id String @id \n email String }",
@@ -1777,9 +1826,10 @@ describe("talvy audit --url", () => {
 
     expect(report.project).toBeNull();
     expect(report.page).toMatchObject({ snapshotTokens: 3_000, talvyTokens: 247, interactiveControls: 84 });
-    // Half of the 20 context points for 3,000 tokens and none of the 20 for discovery, out of 40.
+    // Half of the points for 3,000 tokens, and none for discovery.
     expect(report.categories.map((category) => category.score)).toEqual([null, null, 50, 0]);
-    expect(report.score).toBe(25);
+    expect(report.score).toBeNull();
+    expect(text).toContain("Agent Readiness Score: not judged");
     expect(text).toContain("The page is cheap to read or offers typed tools: 50%");
     expect(text).toContain("One Talvy answer costs about 247 tokens, 91% less than reading this page once.");
   });
@@ -1795,7 +1845,16 @@ describe("talvy audit --url", () => {
   it("has nothing left to say about a page with both", async () => {
     const { report } = await auditPage();
     expect(report.steps).toEqual([]);
-    expect(report.score).toBe(100);
+    expect(report.categories.map((category) => category.score)).toEqual([100, null, 100, 100]);
+  });
+
+  it("gives no total to a page alone, because a page does not show whose rows an agent reads", async () => {
+    const { report } = await auditPage();
+    expect(report).toMatchObject({ score: null, uncappedScore: null });
+    expect(report.notJudged).toEqual([
+      "Only a page was read, and no code. A page doesn't show whose rows an agent can read. Add --dir for that.",
+    ]);
+    expect(report.categories.find((category) => category.id === "isolation")?.verdict).toBe("notJudged");
   });
 
   it.each([
@@ -1839,8 +1898,8 @@ describe("talvy audit --url", () => {
       units: "1/2",
       findings: ["critical: users offers passwordHash to every agent that reads the manifest."],
     });
-    expect(leaking.report.uncappedScore).toBe(78);
-    expect(leaking.report.score).toBe(49);
+    expect(leaking.report.steps[0]).toMatchObject({ check: "exposure-page", severity: "critical", points: null });
+    expect(leaking.report.score).toBeNull();
   });
 
   it("warns about fields in the manifest that look private", async () => {
@@ -1856,7 +1915,7 @@ describe("talvy audit --url", () => {
   it("does not judge tools that the installed browser cannot list", async () => {
     const { report } = await auditPage({ webMcpTools: null });
     expect(readCheck(report, "discovery-page-webmcp")).toEqual({
-      units: null,
+      units: "0/1, 1 not judged",
       findings: [
         "info: The installed Chromium has no WebMCP, so the tools of the page were not checked. Update Playwright.",
       ],
@@ -2033,7 +2092,7 @@ describe("talvy audit on the command line", () => {
     expect(out).toContain("JSON report: reports/audit.json");
     expect(out).toContain("HTML report: reports/audit.html");
     const json: unknown = JSON.parse(await readFile(join(cwd, "reports/audit.json"), "utf8"));
-    expect(json).toMatchObject({ schemaVersion: 1, score: 23, project: { name: "corner-shop" }, page: null });
+    expect(json).toMatchObject({ schemaVersion: 2, score: 23, project: { name: "corner-shop" }, page: null });
     expect(JSON.stringify(json)).not.toContain(cwd);
     expect(await readFile(join(cwd, "reports/audit.html"), "utf8")).toContain("corner-shop");
   });
@@ -2060,9 +2119,9 @@ describe("talvy audit on the command line", () => {
     [["--strict"], 'Unknown option for "talvy audit": --strict'],
     [["--dir", "nowhere"], "There is no folder at nowhere."],
     [["--dir", "package.json"], "There is no folder at package.json."],
-    [["--dir", "app"], "No Drizzle tables, Prisma models or Talvy entities were found in app. Point --dir at the app, for example --dir apps/web."],
+    [["--dir", "docs"], "No Drizzle tables, Prisma models or Talvy entities were found in docs. Point --dir at the app, for example --dir apps/web."],
   ])("rejects %j", async (argv, message) => {
-    const cwd = await createProject(BARE_SHOP);
+    const cwd = await createProject({ ...BARE_SHOP, "docs/index.md": "# Corner shop" });
     expect(await runTalvy(["audit", ...argv], cwd)).toEqual({ code: 1, out: "", err: message });
   });
 

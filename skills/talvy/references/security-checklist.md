@@ -7,13 +7,19 @@ Run the audit, go through the list with the code open, then run the script at th
 ```bash
 npx @talvy/cli audit                    # reads the code in the current folder
 npx @talvy/cli audit --fail-under 80    # exits with 1 below 80, for CI
-npx -p @talvy/cli -p playwright talvy audit --url https://app.example.com
+npx -p @talvy/cli -p playwright talvy audit --dir . --url https://app.example.com
 ```
 
-It gives a score from 0 to 100 and says what to fix first. It finds exposed credentials, entities on tenant tables without a `scope`, a `scope` that denies every read, API routes that return private columns, and rows and lists that cost too many tokens. A critical finding keeps the score at 49 or less.
+Install the dependencies of the app first. The audit reads the packages of the app's own team too, such as a shared schema.
 
-- It recognizes private columns by their names, such as `email` or `costCents`. It can't know that `salary` or `diagnosis` is private.
-- Read "Worth knowing" in the report. It lists code that the audit couldn't follow, such as a policy from a package.
+**Read "What the audit saw" before the score.** It counts the tables, entities, row filters, routes and other handlers, and how many of them the audit could judge. Compare it with what you know about the app. Under "Not seen" it lists what it didn't read.
+
+The score goes from 0 to 100 and comes with what to fix first. The audit finds exposed credentials, entities on owned tables without a `scope`, a `scope` that denies every read, API routes that return private columns, and rows and lists that cost too many tokens. A critical finding keeps the score at 49 or less.
+
+- "Not judged" instead of a score means that the audit saw too little of the app. Fix the reason that it gives, such as a package that isn't installed or a `--dir` inside the app. Never report it to the user as a low score or as a pass.
+- A case marked as not judged counts as one that did not pass. Look at each one under "Worth knowing". To let the audit read it, write the filter or the list of fields in the app instead of taking it from a package.
+- `--fail-under` exits with 1 below the number, and also when there is no score. `--url` without `--dir` never gives one.
+- It recognizes private columns and owners by their names. It can't know what a column such as `config`, `notes` or `payload` holds.
 - 100 points are not a security review. The rest of this page covers what it can't see.
 
 ## Fields

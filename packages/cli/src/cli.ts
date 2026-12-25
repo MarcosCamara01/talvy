@@ -418,7 +418,11 @@ export async function runCli(
         if (options.htmlPath !== undefined) {
           stdout(`HTML report: ${options.htmlPath}`);
         }
-        if (failUnder !== undefined && report.score < failUnder) {
+        if (failUnder !== undefined && report.score === null) {
+          stderr(`--fail-under ${failUnder} can't pass, because this audit gave no score. ${report.notJudged.join(" ")}`);
+          return 1;
+        }
+        if (failUnder !== undefined && report.score !== null && report.score < failUnder) {
           stderr(`The score ${report.score} is below --fail-under ${failUnder}.`);
           return 1;
         }
