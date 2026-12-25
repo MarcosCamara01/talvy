@@ -1510,12 +1510,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return existing;
   };
 
+  /** Reads the clock again, because the checks before it can outlast the confirmation and `checkApproval` would say so. */
   const consumeConfirmation = async (
     key: SessionKey,
     confirmationId: string,
-    currentMs: number,
   ): Promise<PendingConfirmationRecord> => {
-    const consumed = await store.consumeConfirmation(key, confirmationId, currentMs);
+    const consumed = await store.consumeConfirmation(key, confirmationId, now());
     if (!consumed.ok) {
       switch (consumed.reason) {
         case "not_found":
@@ -1615,7 +1615,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   const confirmStandaloneAction = async (
     ctx: TCtx,
     pending: PendingConfirmationRecord,
-    currentMs: number,
   ): Promise<ActionExecutionResult> => {
     const { confirmationId } = pending;
     const action = requireStandaloneAction(pending.action);
@@ -1636,7 +1635,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const key = toSessionKey(ctx);
-    await consumeConfirmation(key, confirmationId, currentMs);
+    await consumeConfirmation(key, confirmationId);
     return runExternalAction(key, action, input, {
       ...call,
       receiptId: createReceiptId(confirmationId),
@@ -2003,10 +2002,9 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     confirmationId: string,
   ): Promise<ActionExecutionResult> => {
     const key = toSessionKey(ctx);
-    const currentMs = now();
-    const existing = await loadPendingConfirmation(ctx, confirmationId, currentMs);
+    const existing = await loadPendingConfirmation(ctx, confirmationId, now());
     if (existing.entity === STANDALONE_ENTITY) {
-      return confirmStandaloneAction(ctx, existing, currentMs);
+      return confirmStandaloneAction(ctx, existing);
     }
 
     // A new request, so the scope answers again now that the person has approved. Access can end while they decide.
@@ -2103,7 +2101,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
     }
 
-    const record = await consumeConfirmation(key, confirmationId, currentMs);
+    const record = await consumeConfirmation(key, confirmationId);
     const execution: ExecutionRecord = {
       receiptId: createReceiptId(confirmationId),
       entity: entity.name,
