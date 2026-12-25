@@ -553,6 +553,29 @@ describe("the files of talvy init", () => {
     expect(entities).toContain("typeof sessions) =>\n  eq(table.userId, ctx.userId);");
   });
 
+  it("leave out keys of files, ids at payment providers and raw requests, but not the customer of an order", () => {
+    const [, orders] = classifyTables(
+      introspectDrizzleSource(
+        "schema.ts",
+        `
+        export const customers = pgTable("customers", { id: text("id").primaryKey() });
+        export const orders = pgTable("orders", {
+          id: text("id").primaryKey(),
+          userId: text("user_id").notNull(),
+          customerId: text("customer_id").references(() => customers.id),
+          stripeId: text("stripe_id"),
+          fileEncryptionKeyWrapped: text("file_encryption_key_wrapped"),
+          originalStorageKey: text("original_storage_key"),
+          requestPayload: text("request_payload"),
+          title: text("title"),
+        });
+        `,
+      ),
+    );
+
+    expect(orders?.exposed).toEqual(["id", "customerId", "title"]);
+  });
+
   it("scope a row without an owner column through the rows it has to belong to", async () => {
     const entities = (await plan(POSTGRES_APP)).get("talvy/entities.ts") ?? "";
 

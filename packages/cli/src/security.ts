@@ -27,6 +27,10 @@ const COLUMN_ABOUT_A_VALUE_PATTERN = /_(?:at|on|date|count|expires|verified)$/;
 const SIGN_IN_TABLE_PATTERN =
   /(?:^|_)(?:verifications?|password_resets?|magic_links?|otps?|one_time|two_factors?|passkeys?|authenticators?|device_codes?|api_?keys?|jwks)(?:_|$)/;
 
+/** Plumbing that `talvy init` leaves out: keys of files, ids at payment providers and raw requests. Matched against snake_case names. */
+const INTERNAL_COLUMN_PATTERN =
+  /(?:^|_)(?:encrypt(?:ion|ed)|wrapped|credentials?|payload|storage_?key|stripe|customer_id|subscription_id|provider_(?:account_)?id)(?:_|$)/;
+
 export type ColumnRisk = "credential" | "sensitive";
 
 function toSnakeCase(name: string): string {
@@ -110,9 +114,14 @@ function classifyTable(table: IntrospectedTable, allOwners: TableOwners): Securi
   for (const column of table.columns) {
     const ownerField = column === key ? null : readOwnerField(column);
     const sensitiveMatch = findSensitiveMatch(column.name, column.sqlName);
+    const internalMatch = [column.name, column.sqlName]
+      .map((name) => INTERNAL_COLUMN_PATTERN.exec(toSnakeCase(name))?.[0].replace(/^_|_$/g, ""))
+      .find((match) => match !== undefined);
     const reason =
       sensitiveMatch !== null
         ? `matches the sensitive pattern "${sensitiveMatch}"`
+        : internalMatch !== undefined && column !== key && column.references === undefined
+          ? `looks like an internal value, because of "${internalMatch}"`
         : ownerField !== null
           ? `owner, compared with ctx.${ownerField} in scope`
           : column.kind === "opaque"
