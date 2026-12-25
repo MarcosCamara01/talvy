@@ -190,12 +190,14 @@ import { productsEntity } from "./entities";
 export const talvyRuntime = createTalvyRuntime({
   entities: [productsEntity],
   store: createDrizzlePgSessionStore(db),
-  // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over 8 entities).
+  // With two or more entities, models read the description of each one. Without this line they only do from 9 on.
+  describeThreshold: 1,
+  // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over describeThreshold).
   // Pass toolMode: "entity" for per-entity {entity}_select and {entity}_act tools.
 });
 ```
 
-An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more than 8 entities, `talvy_describe` is added automatically so tool definitions stay small.
+An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more entities than `describeThreshold`, 8 by default, `talvy_describe` is added so that tool definitions stay small.
 
 ## What the runtime does
 
