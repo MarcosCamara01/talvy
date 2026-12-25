@@ -108,6 +108,23 @@ A relation needs an entry in `relations` and, if you declare the whole `schema`,
 - Expanding loads all matching children and trims them in memory. Avoid it for parents with thousands of children; make the child its own entity.
 - Filters and sorts use the dotted path in config (`"supplier.name"`) and underscores in queries (`supplier_name_contains`). `orderBy` keeps the dot: `"supplier.name:asc"`.
 
+### Many to many
+
+A relation follows one key, so it can't cross a table that joins two others, such as the tags of a document. Create a view with one text column and expose that. The agent can then read the tags and filter by them in one call.
+
+```sql
+create view document_list as
+select d.id, d.org_id, d.title,
+  (select string_agg(t.name, ', ' order by t.name)
+   from document_tags dt join tags t on t.id = dt.tag_id
+   where dt.document_id = d.id and t.org_id = d.org_id) as tags
+from documents d where d.deleted_at is null;
+```
+
+Describe it as a table, as in [Totals](#totals), with `tags: ["contains"]` in `filters`. In SQLite the function is `group_concat(t.name, ', ')`. Actions can stay on this entity: `execute` writes to the real table.
+
+If you can't add a view, use `createSourceEntity` with your own query. It is in `references/services.md`.
+
 ## Totals
 
 **Aggregates only cover the rows returned.** The `sum_`, `avg_`, `min_` and `max_` options and `total` stop at `limit`, which is 20 by default and never more than `maxRows`. On 250 rows worth 25,000, `sum_priceCents` answers 2,000 and gives no warning. Only `totalCount` covers every row that matches.
@@ -148,7 +165,7 @@ export const productTotalsEntity = createDrizzlePgEntity({
 });
 ```
 
-Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most".
+Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most". Models only read it with `describeThreshold: 1` in `createTalvyRuntime`.
 
 ## SQLite and libSQL
 

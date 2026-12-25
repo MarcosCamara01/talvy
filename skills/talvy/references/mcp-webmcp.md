@@ -34,14 +34,14 @@ MCP clients send a bearer token, not the browser's cookie, so they need their ow
 ```ts
 // src/talvy/mcp-context.ts
 import type { TalvyContext } from "@talvy/core";
-import { findApiToken } from "@/lib/api-tokens";
+import { findMcpToken } from "@/lib/mcp-tokens";
 
 // One fixed value for all MCP traffic. The store also keys on tenant and user, so people never share a session.
 export const MCP_SESSION_ID = "mcp";
 
 export async function getMcpContext(req: Request): Promise<TalvyContext | null> {
   const bearer = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-  const token = bearer === undefined ? null : await findApiToken(bearer);
+  const token = bearer === undefined ? null : await findMcpToken(bearer);
   if (!token?.orgId) return null;
   return {
     tenantId: token.orgId,
@@ -52,6 +52,7 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
 }
 ```
 
+- **Make a token that only opens `/api/mcp`.** Don't hand out the API keys of an app that has them, unless they can only read. With a key that may delete, the agent can call your API directly, and nobody approves anything.
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
 - Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
@@ -224,6 +225,7 @@ export default function ApprovalPage(props: ApprovalProps) {
 ```
 
 - The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
+- With `Referrer-Policy: no-referrer`, which some apps send with every page, browsers post a form with `Origin: null`. A server action or `validateOrigin` then refuses the person's own click. Send `same-origin` for this page, or put `<meta name="referrer" content="same-origin">` in it.
 - Approvals expire after 5 minutes. MCP users have to switch apps, so raise `confirmationTtlMs` in `createTalvyRuntime`, for example to `15 * 60_000`.
 - The approval is only as strong as the web login. An agent with a shell or a browser can approve its own request if it can sign in as the person, for example through a demo login. Tell the user when that's the case.
 - Don't rely on the Confirm button inside MCP Apps cards. A card in someone else's MCP host runs on another origin, where it has no session cookie and the RPC route refuses it.

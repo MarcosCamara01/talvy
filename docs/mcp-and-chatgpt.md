@@ -44,6 +44,8 @@ echo "ANAS_TOKEN_HASH=$(printf %s "$SHOP_TOKEN" | openssl dgst -sha256 -r | cut 
 
 Your app only keeps the hash, so a copy of its data opens nothing. Without the token, agents now get a 401.
 
+Make a token that only opens `/api/mcp`. If your app has API keys of its own, don't reuse one that can change data. The agent could call your API with it, and nobody would approve anything.
+
 For Claude Code, replace the server from the quickstart.
 
 ```bash
@@ -167,6 +169,7 @@ An irreversible action changes nothing by itself. The agent gets a link to `app/
 - Return the same `tenantId` and `userId` from `talvy/context.ts` and `talvy/mcp-context.ts`. Otherwise the page finds no request.
 - After you approve, ask the agent what happened. It has a tool for that, `talvy_check`, which approves nothing.
 - Requests expire after five minutes. `confirmationTtlMs: 15 * 60_000` in `talvy/runtime.ts` leaves people more time to switch apps.
+- If your site sends `Referrer-Policy: no-referrer`, browsers post the form with `Origin: null` and your click is refused. Send `same-origin` for this page.
 - An agent that controls a browser where the person is signed in can press the button itself. No code in your app can tell the difference.
 
 ## The manifest

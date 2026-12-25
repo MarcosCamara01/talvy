@@ -159,7 +159,7 @@ import { approvals } from "./approvals";
 app.route("/approvals", approvals);
 ```
 
-The page only finds requests of the same `tenantId`, `userId` and `sessionId`. Once agents sign in with [a token of their own](mcp-and-chatgpt.md#a-token-for-claude-and-cursor), give both the same three.
+The page only finds requests of the same `tenantId`, `userId` and `sessionId`. If your server sends `Referrer-Policy: no-referrer`, as Helmet and other packages do, browsers post the form with `Origin: null` and `validateOrigin` refuses it. Send `same-origin` for this page. Once agents sign in with [a token of their own](mcp-and-chatgpt.md#a-token-for-claude-and-cursor), give both the same three.
 
 ## Behind a proxy
 
