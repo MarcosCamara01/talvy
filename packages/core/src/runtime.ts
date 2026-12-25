@@ -900,8 +900,12 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       });
     }
 
-    const querySummary: Record<string, unknown> = {
+    const appliedFilters = {
       ...parsedQuery.filters,
+      ...(parsedQuery.where !== undefined ? { where: parsedQuery.where } : {}),
+    };
+    const querySummary: Record<string, unknown> = {
+      ...appliedFilters,
       orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
       limit: parsedQuery.limit,
       ...(parsedQuery.offset > 0 ? { offset: parsedQuery.offset } : {}),
@@ -986,7 +990,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           turn: session.currentTurn,
           entity: entity.name,
           ...(refId !== undefined ? { refId } : {}),
-          filters: parsedQuery.filters,
+          filters: appliedFilters,
           ids,
           count: safeRows.length,
           total: selectResult.total,
@@ -1003,7 +1007,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         entity: entity.name,
         eventType: "query",
         summary: {
-          filters: parsedQuery.filters,
+          filters: appliedFilters,
           orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
           limit: parsedQuery.limit,
           aggregate: parsedQuery.aggregateName,
@@ -1026,7 +1030,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ...(seenRowFingerprints !== undefined ? { seenRowFingerprints } : {}),
       epoch: session.currentEpoch,
       turn: session.currentTurn,
-      parsedFilters: parsedQuery.filters,
+      parsedFilters: appliedFilters,
       aggregateName: parsedQuery.aggregateName,
       ...(parsedQuery.fields !== undefined ? { requestedFields: parsedQuery.fields } : {}),
       ...(parsedQuery.include !== undefined ? { includedRelations: parsedQuery.include } : {}),
