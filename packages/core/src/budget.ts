@@ -1,4 +1,5 @@
 import { omitCard } from "./card.js";
+import { clipText } from "./clip-text.js";
 import { TalvyError } from "./errors.js";
 import { canonicalizeJson } from "./json.js";
 import type {
@@ -68,19 +69,9 @@ export function fingerprintRow(row: Readonly<Record<string, unknown>>): string {
   return canonicalizeJson(row);
 }
 
-function clipString(value: string, maxChars: number): string {
-  if (value.length <= maxChars) {
-    return value;
-  }
-  if (maxChars <= 1) {
-    return value.slice(0, maxChars);
-  }
-  return `${value.slice(0, maxChars - 1)}…`;
-}
-
 function clipUnknownStrings(value: unknown, maxChars: number, depth = 0): unknown {
   if (typeof value === "string") {
-    return clipString(value, maxChars);
+    return clipText(value, maxChars);
   }
   if (value === null || typeof value !== "object") {
     return value;
