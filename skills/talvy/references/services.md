@@ -65,6 +65,7 @@ export const ticketsRuntime = createTalvyRuntime({
 - For many rows, use `query` with `byIds` instead of `list`. `query({ scope, where, orderBy, limit, offset })` returns `{ rows, totalCount }` or `{ rows, hasMore }`, which says that the API applied all four. Talvy fails with `INVALID_ENTITY` when a row doesn't match an `eq` or range filter or the page is too long. It can't notice a wrong order or an ignored `contains`.
 - Agents can sort by every exposed field. If the API can't do the order or a filter of a request, return a plain array with every match, and Talvy does the rest.
 - `byIds({ scope, ids })` loads the rows of an action. Leave out the ones that the caller may not read.
+- A relation of a source entity comes with every row, unless it says `lazy: true`. That is so for a list with `cardinality: "many"` too, which only the database adapters load on demand by default. Agents can `include` lazy relations only.
 - Lazy relations need `expand({ scope, relation, parentIds })`, which returns an object from parent id to children.
 - The session store still needs a home. Use one from `@talvy/drizzle` or `@talvy/prisma` with a small database, or `createMemorySessionStore()` while you try it. See [databases.md](databases.md#session-tables).
 
