@@ -60,6 +60,7 @@ export const ticketsRuntime = createTalvyRuntime({
 ```
 
 - **Your functions apply the scope.** Talvy passes it in and can't check that the API used it. Test with a second tenant.
+- **Return plain values from `scope`,** such as `{ userId: ctx.userId }`, and build the query from them in the source. Talvy refuses a `scope` with `undefined` anywhere inside, and the conditions of Drizzle's `eq` and `and` have some. If you need one there, return a function that gives it: `return () => condition`.
 - `expose` still cuts every row. A field that the API sends and `expose` doesn't list never leaves the server.
 - For many rows, use `query` with `byIds` instead of `list`. `query({ scope, where, orderBy, limit, offset })` returns `{ rows, totalCount }` or `{ rows, hasMore }`, which says that the API applied all four. Talvy fails with `INVALID_ENTITY` when a row doesn't match an `eq` or range filter or the page is too long. It can't notice a wrong order or an ignored `contains`.
 - Agents can sort by every exposed field. If the API can't do the order or a filter of a request, return a plain array with every match, and Talvy does the rest.
