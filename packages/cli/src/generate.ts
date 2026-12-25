@@ -366,6 +366,7 @@ ${store.setup === "" ? "" : `${store.setup}\n`}export const talvyRuntime = creat
   entities: [
 ${entityVariables.map((name) => `    ${name},\n`).join("")}  ],
   ${store.option},
+  // Models don't read the "description" of your entities unless you set describeThreshold: 1.
 });
 `;
 }
@@ -461,7 +462,8 @@ const handler = createTalvyMcpHttpHandler({
   approvalUrl: (id) => \`\${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/\${id}\`,
 });
 
-export { handler as DELETE, handler as GET, handler as POST };
+// Clients may also GET a stream of messages from the server. Talvy has none to send, so Next.js answers 405.
+export { handler as POST };
 `;
 }
 
@@ -473,6 +475,9 @@ import { Suspense } from "react";
 import { getTalvyContext } from ${quote(context)};
 import { MCP_SESSION_ID } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
+
+// Under "no-referrer", which some sites send with every page, browsers hide where a form comes from and Next.js refuses it.
+export const metadata = { referrer: "same-origin" } as const;
 
 // Why an approval didn't go through. Only a code travels in the URL, so nobody can craft a link with their own text.
 const PROBLEMS: ReadonlyMap<string, string> = new Map([
@@ -520,6 +525,8 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
     }
+    // A refused request would keep telling the agent that nobody has answered. This uses it up, and does nothing after a success.
+    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(caller, id, Date.now());
     redirect(\`/approvals/\${id}?result=\${outcome}\`);
   }
 

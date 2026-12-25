@@ -99,6 +99,8 @@ npx prisma migrate dev --name init
 npx prisma generate
 ```
 
+If your `datasource` lists several `schemas`, add `@@schema("public")` to each Talvy model before you migrate.
+
 ```ts
 // prisma/seed.ts
 import { prisma } from "../lib/prisma";

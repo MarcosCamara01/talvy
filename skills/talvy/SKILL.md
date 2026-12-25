@@ -45,7 +45,7 @@ In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the sch
 
 ## Packages
 
-Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath.
+Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `@talvy/drizzle` or `@talvy/prisma`. Zod 3 schemas are rejected, including through its `zod/v4` subpath. In an app on Zod 3, install Zod 4 and change the app's own imports from `zod` to `zod/v3`, which keeps the old API. If `tsc` then runs out of memory, `npm ls zod` names the dependency that still brings Zod 3, so upgrade that one.
 
 | Channel | Packages |
 | --- | --- |
@@ -99,6 +99,7 @@ import { db } from "@/db";
 import { products, reviews, suppliers } from "@/db/schema";
 
 // timestamp() columns arrive as Date, and entities can only expose JSON scalars.
+// references/databases.md shows how to filter them by day.
 const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() : v), z.string());
 
 export const productsEntity = createDrizzlePgEntity({
@@ -189,12 +190,14 @@ import { productsEntity } from "./entities";
 export const talvyRuntime = createTalvyRuntime({
   entities: [productsEntity],
   store: createDrizzlePgSessionStore(db),
-  // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over 8 entities).
+  // With two or more entities, models read the description of each one. Without this line they only do from 9 on.
+  describeThreshold: 1,
+  // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over describeThreshold).
   // Pass toolMode: "entity" for per-entity {entity}_select and {entity}_act tools.
 });
 ```
 
-An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more than 8 entities, `talvy_describe` is added automatically so tool definitions stay small.
+An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more entities than `describeThreshold`, 8 by default, `talvy_describe` is added so that tool definitions stay small.
 
 ## What the runtime does
 
@@ -236,6 +239,7 @@ These are the questions the type definitions don't answer. All of it was checked
 - **Cards keep the old rows after an action** unless the RPC route has `afterActionCard`. The approval worked, but the row still says "active", so people think it failed. If you are fixing an approval flow that lacks it, add it.
 - **An action resets the card's filters.** While an irreversible one waits for approval, the card also shows only the affected rows.
 - **`rows` in action callbacks only hold exposed fields and eager relations.** To use a private column, read it through `tx` inside `execute`.
-- **Every action needs `params`,** even an empty `params: {}`. Models see the parameter names but not their types, so put the allowed values in `description`.
+- **Every action needs `params`,** even an empty `params: {}`. Models see the names, types, enums and number ranges of the parameters. Write limits as `z.enum([...])` and `.min(1).max(1000)`, because that is the only place where models read them.
+- **Models don't read the `description` of an entity, unless you ask for it.** With 8 entities or fewer they get the field names, enums and actions. `describeThreshold: 1` in `createTalvyRuntime` shows the description of each entity instead of its fields, and adds `talvy_describe` for those. It takes two entities or more. The `description` of an action on an entity never reaches the model, so say what matters in its name and in the description of the entity. Standalone actions do show theirs.
 - **Changing an exposed field between staging and approval cancels the approval** with `CONFIRMATION_INVALID`. Don't expose values that change on every read, such as `lastViewedAt`.
 - **A 500 tells the caller nothing.** The server prints the cause, so read its log first.

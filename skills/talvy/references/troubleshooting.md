@@ -38,6 +38,8 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `must specify an explicit "targetKey"` | A `cardinality: "many"` relation needs the child's foreign key |
 | `cannot infer a schema for column` | Talvy can't read the type of that column from the table. Declare the field in `schema`. See [databases.md](databases.md#column-types) |
 | `Prisma model delegate ... was not found` | `model` is the client property (`invoiceLine`, not `InvoiceLine`). Run `prisma generate` |
+| `Cannot find module '@talvy/core' or its corresponding type declarations`, with the package installed | `"moduleResolution": "node"` doesn't read `exports`. Use `bundler`, `node16` or `nodenext`. If the app can't change it, add a `.d.ts` file with `declare module "@talvy/core" { export * from "@talvy/core/dist/index"; }`, and the same for each package that you import |
+| `Cannot use import statement` or `Unexpected token 'export'` in Jest | `@talvy/*` are ES modules, and Jest skips `node_modules` when it transforms code. Let it transform them: `transformIgnorePatterns: ["/node_modules/(?!(\\.pnpm/)?@talvy)"]`. With `next/jest`, add them to `transpilePackages` in the Next.js config |
 | `ERR_REQUIRE_ESM` from `drizzle-kit` | The schema file imports `@talvy/drizzle`, and Node is older than 22.12. Update Node |
 
 ## When reading
@@ -52,7 +54,7 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `INVALID_ENTITY: The source of entity ... returned` | A `query` of `createSourceEntity` returned a page that doesn't fit the request. See [services.md](services.md#reading-from-an-api) |
 | Only the first 20 rows | That is one page. Raise `limit`, or pass `offset` while `hasMore` is true |
 | 500 on a `contains` filter | `contains` on an enum, uuid or timestamp column. List `filters` without it |
-| No rows | The tenant in the context doesn't match the data. Print `ctx`; don't remove the scope |
+| No rows | The tenant in the context doesn't match the data, or the database has [row level security](databases.md#row-level-security). Print `ctx`; don't remove the scope |
 | Results truncated before `limit` | The response hit `optimization.maxResponseTokens`. Ask for fewer columns with `fields`, raise `maxResponseTokens`, or page with `offset` |
 | Rows moved into `seenIds` | `optimization.deduplicate` is on and those rows were sent earlier in the same session. Turn it off for MCP |
 | Children missing from an expanded record | The list is longer than `maxItemsPerParent`, 10 by default |

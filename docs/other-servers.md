@@ -71,7 +71,8 @@ const manifest = createTalvyWellKnownFetchHandler({
 
 const app = new Hono();
 app.all("/api/talvy/*", (c) => pages(c.req.raw));
-app.all("/api/mcp", (c) => agents(c.req.raw));
+// A GET would hold a stream open on which nothing ever arrives.
+app.all("/api/mcp", (c) => (c.req.method === "POST" ? agents(c.req.raw) : c.body(null, 405)));
 app.get("/.well-known/talvy.json", () => manifest());
 
 serve({ fetch: app.fetch, port: 3000 });
@@ -115,7 +116,9 @@ approvals.get("/:id", async (c) => {
   const ctx = await getTalvyContext(c.req.raw);
   const request = ctx === null ? null : await talvyRuntime.store.getConfirmation(ctx, c.req.param("id"));
   if (request === null) return c.notFound();
-  return c.html(html`<form method="post"><p>${request.summary}</p><button>Approve</button></form>`);
+  // Under "no-referrer", which Helmet and others send, browsers hide where the form comes from and validateOrigin refuses it.
+  return c.html(html`<meta name="referrer" content="same-origin">
+    <form method="post"><p>${request.summary}</p><button>Approve</button></form>`);
 });
 
 approvals.post("/:id", async (c) => {
@@ -123,20 +126,24 @@ approvals.post("/:id", async (c) => {
   if (ctx === null) return c.notFound();
   // Browsers send the cookie of your site from other sites too. Pass allowedOrigins here as well if you need it below.
   if (!validateOrigin(c.req.raw)) return c.text("This request came from another site.", 403);
+  const id = c.req.param("id");
   try {
-    const result = await talvyRuntime.confirmAction(ctx, c.req.param("id"));
+    const result = await talvyRuntime.confirmAction(ctx, id);
     switch (result.status) {
       case "executed":
         return c.text("Approved and done.");
       case "outcome_unknown":
         return c.text("Nobody knows whether this was done. Check the record before you try again.");
       case "guard_rejected":
+        await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
         return c.text(`Not done. ${result.reason}`);
       default:
         return c.text("Not done.");
     }
   } catch (error) {
     if (!isTalvyError(error)) throw error;
+    // Use up a refused request, or its agent hears that nobody has answered yet.
+    await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
     return c.text(`Not done. ${error.message}`, 409);
   }
 });

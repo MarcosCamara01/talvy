@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { PGlite } from "@electric-sql/pglite";
+import { createMemorySessionStore, createTalvyRuntime, type ComputedFieldConfig } from "@talvy/core";
+import { createDrizzlePgEntity } from "@talvy/drizzle/pg";
+import { pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/pglite";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   SKILL_TARGET_PRESETS,
@@ -219,6 +224,91 @@ describe("@talvy/cli skill commands", () => {
 });
 
 describe("skills/talvy content", () => {
+  it("filters by date with the helper from databases.md", async () => {
+    const guide = await readFile(join(canonicalSkillDir, "references/databases.md"), "utf8");
+    const dir = await makeTempDir();
+    await symlink(resolve(testDir, "../node_modules"), join(dir, "node_modules"), "dir");
+    await writeFile(join(dir, "day.ts"), /```ts\n(\/\/ src\/talvy\/day\.ts\n[\s\S]*?)```/.exec(guide)?.[1] ?? "");
+    const { dayOf } = (await import(join(dir, "day.ts"))) as {
+      dayOf: (column: string) => ComputedFieldConfig;
+    };
+
+    const client = new PGlite();
+    await client.exec(`create table notes (id text primary key, created_at timestamptz not null);
+      insert into notes values ('before', '2026-12-23T23:59:59Z'), ('first', '2026-12-24T00:00:00Z'),
+        ('last', '2026-12-25T23:59:59Z'), ('after', '2026-12-26T00:00:00Z')`);
+    const notes = pgTable("notes", { id: text("id").primaryKey(), createdAt: timestamp("created_at", { withTimezone: true }).notNull() });
+    const runtime = createTalvyRuntime({
+      entities: [
+        createDrizzlePgEntity({
+          name: "notes",
+          db: drizzle(client),
+          table: notes,
+          expose: ["id"],
+          computed: { createdDay: dayOf("createdAt") },
+          filters: { createdDay: ["gte", "lte"] },
+        }),
+      ],
+      store: createMemorySessionStore(),
+    });
+    const ctx = { tenantId: "t", userId: "u", sessionId: "s", roles: [] };
+    const { card } = await runtime.query(ctx, "notes", { createdDay_gte: 20261224, createdDay_lte: 20261225, orderBy: "createdDay:asc" });
+
+    expect(card.rows).toMatchObject([
+      { id: "first", createdDay: 20261224 },
+      { id: "last", createdDay: 20261225 },
+    ]);
+    await expect(runtime.query(ctx, "notes", { createdDay_gte: 7 })).rejects.toThrow("Write days as 20261224");
+    await client.close();
+  });
+
+  it("gives out and checks the tokens from mcp-webmcp.md", async () => {
+    const guide = await readFile(join(canonicalSkillDir, "references/mcp-webmcp.md"), "utf8");
+    const code = /```ts\n(\/\/ src\/lib\/mcp-tokens\.ts\n[\s\S]*?)```/.exec(guide)?.[1] ?? "";
+    const dir = await makeTempDir();
+    await symlink(resolve(testDir, "../node_modules"), join(dir, "node_modules"), "dir");
+    await writeFile(join(dir, "mcp-tokens.ts"), code.replace("@/db/schema", "./app.ts").replace("@/db", "./app.ts"));
+    await writeFile(
+      join(dir, "app.ts"),
+      `import { PGlite } from "@electric-sql/pglite";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { drizzle } from "drizzle-orm/pglite";
+export const client = new PGlite();
+export const db = drizzle(client);
+export const members = pgTable("members", { orgId: text("org_id").notNull(), userId: text("user_id").notNull(), role: text("role").notNull() });`,
+    );
+    const { client } = (await import(join(dir, "app.ts"))) as { client: PGlite };
+    const { createMcpToken, findMcpToken, deleteMcpToken } = (await import(join(dir, "mcp-tokens.ts"))) as {
+      createMcpToken: (owner: object) => Promise<string>;
+      findMcpToken: (token: string) => Promise<object | null>;
+      deleteMcpToken: (owner: object, id: string) => Promise<void>;
+    };
+    await client.exec(`create table members (org_id text not null, user_id text not null, role text not null);
+      create table mcp_tokens (id text primary key, hash text not null unique, org_id text not null, user_id text not null, expires_at timestamptz not null);
+      insert into members values ('org_a', 'ana', 'admin'), ('org_b', 'ana', 'viewer'), ('org_a', 'bob', 'viewer')`);
+    const ana = { orgId: "org_a", userId: "ana" };
+    const token = await createMcpToken(ana);
+    const { rows } = await client.query<{ id: string; hash: string }>("select id, hash from mcp_tokens");
+
+    expect(await findMcpToken(token)).toEqual({ ...ana, role: "admin" });
+    expect(await findMcpToken(rows[0]!.hash)).toBeNull();
+
+    await deleteMcpToken({ orgId: "org_a", userId: "bob" }, rows[0]!.id);
+    expect(await findMcpToken(token)).not.toBeNull();
+
+    await client.exec("update members set role = 'viewer' where org_id = 'org_a'");
+    expect(await findMcpToken(token)).toEqual({ ...ana, role: "viewer" });
+    await client.exec("update mcp_tokens set expires_at = now() - interval '1 second'");
+    expect(await findMcpToken(token)).toBeNull();
+    await client.exec("update mcp_tokens set expires_at = now() + interval '1 day'; delete from members where user_id = 'ana' and org_id = 'org_a'");
+    expect(await findMcpToken(token)).toBeNull();
+
+    await client.exec("insert into members values ('org_a', 'ana', 'admin')");
+    await deleteMcpToken(ana, rows[0]!.id);
+    expect(await findMcpToken(token)).toBeNull();
+    await client.close();
+  });
+
   it("has frontmatter that agents can load", async () => {
     const skill = await readFile(canonicalSkillPath, "utf8");
     const description = /^---\nname: talvy\ndescription: (.+)\n---\n/.exec(skill)?.[1] ?? "";

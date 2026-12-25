@@ -2,6 +2,7 @@
 
 - [Session tables](#session-tables)
 - [Column types](#column-types)
+- [Row level security](#row-level-security)
 - [Relations](#relations)
 - [Totals](#totals)
 - [SQLite and libSQL](#sqlite-and-libsql)
@@ -53,6 +54,19 @@ process.exit(0); // An open database pool keeps the script running.
 | SQLite, libSQL | `ensureTalvySessionStoreSchema` from `@talvy/drizzle` | the libSQL client, not `db` | `TALVY_SESSION_STORE_DDL` |
 | MySQL | `ensureTalvyMysqlSessionStoreSchema` from `@talvy/drizzle/mysql` | the Drizzle `db` | `TALVY_MYSQL_SESSION_STORE_DDL` |
 
+### What stays in them
+
+Talvy never deletes a row of these tables, and they hold data of your users: the rows that agents read in `talvy_ledger_entries`, and the text that a person approved in `talvy_confirmations`. Run this once a day from the app's own scheduled job.
+
+```sql
+-- Postgres. created_at is in milliseconds.
+delete from talvy_ledger_entries where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+delete from talvy_ui_events where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+delete from talvy_confirmations where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+```
+
+After that, `talvy_check` no longer finds those requests. When a person deletes their account, also delete their rows by `user_id` from all six tables.
+
 ### Prisma
 
 Append the models to `schema.prisma`, then migrate and regenerate the client. On MySQL, use `TALVY_PRISMA_MYSQL_SESSION_SCHEMA`.
@@ -63,6 +77,8 @@ npx prisma migrate dev --name talvy_session
 npx prisma generate
 ```
 
+If the `datasource` lists several `schemas`, every model needs one. Add `@@schema("public")` to each Talvy model.
+
 ## Column types
 
 With Drizzle, leave `schema` out, or declare in it only some fields. Talvy reads the rest from the table and its relations, for the names in `expose` and nothing else. It handles text, enums, `uuid`, whole and decimal numbers and booleans, and makes nullable columns `.nullable()`. For any other column, such as a timestamp or a Postgres `numeric`, the entity fails at startup with `cannot infer a schema for column`. Declare those from this table. Prisma entities always need the whole `schema`.
@@ -71,7 +87,7 @@ An exposed field must be a string, number, integer, boolean or enum once parsed,
 
 | Column | Driver returns | Zod field | Filters that work |
 | --- | --- | --- | --- |
-| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | none, sort by it instead |
+| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | none, see [Filter by date](#filter-by-date) |
 | Drizzle `timestamp({ mode: "string" })`, `date()` | `string` | `z.string()` | `eq` |
 | Prisma `DateTime` | `Date` | `isoDate` | `eq` with a full ISO string |
 | Postgres and MySQL `numeric`, `decimal` | `string` | `z.coerce.number()` | `eq`, `gte`, `lte` |
@@ -89,8 +105,49 @@ export const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() 
 
 - `z.date()` is rejected with `INVALID_ENTITY`. `z.coerce.string()` compiles but returns a string in the server's local time zone.
 - Add `.nullable()` for nullable columns: `isoDate.nullable()`.
-- There is no date range filter. To offer one, store or generate an integer epoch column and expose that.
 - To expose something from a JSON column, add a generated scalar column or a view.
+
+### Filter by date
+
+People ask about "last week", and a `Date` column has no range filters. Add its day as a number, which has them. It needs no migration, and works in Drizzle and Prisma entities.
+
+```ts
+// src/talvy/day.ts
+import { TalvyError } from "@talvy/core";
+import { z } from "zod";
+
+/** The UTC day of a timestamp as a number, such as 20261224. */
+export const dayOf = (column: string) => ({
+  schema: z.number().int(),
+  from: [column],
+  compute: (row: Readonly<Record<string, unknown>>) =>
+    Number((row[column] as Date).toISOString().slice(0, 10).replaceAll("-", "")),
+  mapFilter: {
+    column,
+    toSourceValue: (value: unknown, operator: string) => {
+      const day = String(value).replace(/^(\d{4})(\d\d)(\d\d)$/, "$1-$2-$3");
+      const date = new Date(`${day}T${operator === "lte" ? "23:59:59.999" : "00:00:00.000"}Z`);
+      if (Number.isNaN(date.getTime())) throw new TalvyError("INVALID_INPUT", "Write days as 20261224");
+      return date;
+    },
+  },
+});
+```
+
+```ts
+// in the entity
+  computed: { createdDay: dayOf("createdAt") },
+  filters: { createdDay: ["gte", "lte"] },
+```
+
+Leave `eq` out, because one day is a range. Computed fields don't go in `expose`. For a nullable column, return `null` from `compute` and add `.nullable()` to the schema.
+
+
+## Row level security
+
+Talvy doesn't set the variables that policies of Postgres read, such as `app.current_user_id`. If the app's role is subject to policies, reads come back empty, or with only the rows that a policy lets everyone read. In development it often works, because the owner of a table skips its policies.
+
+Give Talvy its own Drizzle or Prisma client, with a role that skips the policies, and let `scope` decide. Every entity and relation needs one then, because no policy stands behind it. Repeat the condition of the policies there, except the ones for rows that are public.
 
 ## Relations
 
@@ -107,6 +164,23 @@ A relation needs an entry in `relations` and, if you declare the whole `schema`,
 - **Keep `.nullable()` on a scoped relation even if its foreign key is required.** The scope hides a record that belongs to another tenant. Without `.nullable()`, one such row makes the whole query fail with a 500. Handle the `null` in `summarize` and in views. Use `join: "inner"` only to drop those rows on purpose.
 - Expanding loads all matching children and trims them in memory. Avoid it for parents with thousands of children; make the child its own entity.
 - Filters and sorts use the dotted path in config (`"supplier.name"`) and underscores in queries (`supplier_name_contains`). `orderBy` keeps the dot: `"supplier.name:asc"`.
+
+### Many to many
+
+A relation follows one key, so it can't cross a table that joins two others, such as the tags of a document. Create a view with one text column and expose that. The agent can then read the tags and filter by them in one call.
+
+```sql
+create view document_list as
+select d.id, d.org_id, d.title,
+  (select string_agg(t.name, ', ' order by t.name)
+   from document_tags dt join tags t on t.id = dt.tag_id
+   where dt.document_id = d.id and t.org_id = d.org_id) as tags
+from documents d where d.deleted_at is null;
+```
+
+Describe it as a table, as in [Totals](#totals), with `tags: ["contains"]` in `filters`. In SQLite the function is `group_concat(t.name, ', ')`. Actions can stay on this entity: `execute` writes to the real table.
+
+If you can't add a view, use `createSourceEntity` with your own query. It is in `references/services.md`.
 
 ## Totals
 
@@ -148,11 +222,11 @@ export const productTotalsEntity = createDrizzlePgEntity({
 });
 ```
 
-Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most".
+Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most". Models only read it with `describeThreshold: 1` in `createTalvyRuntime`.
 
 ## SQLite and libSQL
 
-Use `@libsql/client`. With `better-sqlite3`, reads work but every action fails with `Transaction function cannot return a promise`, because its transactions are synchronous.
+Use `@libsql/client`. With `better-sqlite3`, reads work but every action fails with `Transaction function cannot return a promise`, because its transactions are synchronous. If the app can't change its driver, keep the session store on it, with `createDrizzleSessionStore(db as unknown as DrizzleSqliteDb)`, and give every action `execution: "external"`, which runs outside a transaction. Such an action calls the app's own function for the change.
 
 ```ts
 // src/talvy/sqlite.ts

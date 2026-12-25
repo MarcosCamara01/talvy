@@ -386,6 +386,11 @@ function unwrapReference(expr: ts.Expression): ts.Expression {
     : value;
 }
 
+/** Its code isn't in the project. A constant of the app called `text` has nothing to do with the `text` of Drizzle. */
+function isDrizzleModule(module: string): boolean {
+  return /^drizzle-orm(?:\/|$)/.test(module);
+}
+
 /** How many folders two paths have in common, counted from the root of the project. */
 export function countSharedFolders(file: string, other: string): number {
   const folders = file.split("/");
@@ -682,7 +687,9 @@ export class CodeIndex {
     if (origin.file !== null) {
       return origin.declaration;
     }
-    return origin.isOutside || origin.name === "default" ? null : this.#findTopLevel(origin.name);
+    return origin.isOutside || isDrizzleModule(origin.module) || origin.name === "default"
+      ? null
+      : this.#findTopLevel(origin.name);
   }
 
   #followIdentifier(identifier: ts.Identifier): Declaration | null {

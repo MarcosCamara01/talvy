@@ -44,6 +44,8 @@ echo "ANAS_TOKEN_HASH=$(printf %s "$SHOP_TOKEN" | openssl dgst -sha256 -r | cut 
 
 Your app only keeps the hash, so a copy of its data opens nothing. Without the token, agents now get a 401.
 
+Make a token that only opens `/api/mcp`. If your app has API keys of its own, don't reuse one that can change data. The agent could call your API with it, and nobody would approve anything.
+
 For Claude Code, replace the server from the quickstart.
 
 ```bash

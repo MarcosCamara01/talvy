@@ -14,7 +14,7 @@ import type {
 } from "./types.js";
 
 export const SENSITIVE_COLUMN_PATTERN =
-  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?<![a-z])ssn(?![a-z])|credit|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
+  /password|passwd|(?:^|_)pwd(?:$|_)|hash|secret|token|salt|(?<![a-z])ssn(?![a-z])|credit(?!or)|card|cvv|iban|api_?key|access_?key|private_?key|tax_?id|(?:^|_)dob(?:$|_)|birth|(?<![a-z])pin(?![a-z])|cost|margin|wholesale|internal|private|email|phone|address|street|(?:^|_)ip(?:$|_)|ip_?addr(?:ess)?/i;
 
 /** Values that let someone sign in, pay or impersonate a person. Matched against snake_case names. */
 const CREDENTIAL_COLUMN_PATTERN =
@@ -26,6 +26,10 @@ const COLUMN_ABOUT_A_VALUE_PATTERN = /_(?:at|on|date|count|expires|verified)$/;
 /** Tables with codes that sign someone in. Their columns can have harmless names, such as `value`. */
 const SIGN_IN_TABLE_PATTERN =
   /(?:^|_)(?:verifications?|password_resets?|magic_links?|otps?|one_time|two_factors?|passkeys?|authenticators?|device_codes?|api_?keys?|jwks)(?:_|$)/;
+
+/** Plumbing that `talvy init` leaves out: keys of files, ids at payment providers and raw requests. Matched against snake_case names. */
+const INTERNAL_COLUMN_PATTERN =
+  /(?:^|_)(?:encrypt(?:ion|ed)|wrapped|credentials?|payload|storage_?key|stripe|customer_id|subscription_id|provider_(?:account_)?id)(?:_|$)/;
 
 export type ColumnRisk = "credential" | "sensitive";
 
@@ -110,9 +114,14 @@ function classifyTable(table: IntrospectedTable, allOwners: TableOwners): Securi
   for (const column of table.columns) {
     const ownerField = column === key ? null : readOwnerField(column);
     const sensitiveMatch = findSensitiveMatch(column.name, column.sqlName);
+    const internalMatch = [column.name, column.sqlName]
+      .map((name) => INTERNAL_COLUMN_PATTERN.exec(toSnakeCase(name))?.[0].replace(/^_|_$/g, ""))
+      .find((match) => match !== undefined);
     const reason =
       sensitiveMatch !== null
         ? `matches the sensitive pattern "${sensitiveMatch}"`
+        : internalMatch !== undefined && column !== key && column.references === undefined
+          ? `looks like an internal value, because of "${internalMatch}"`
         : ownerField !== null
           ? `owner, compared with ctx.${ownerField} in scope`
           : column.kind === "opaque"

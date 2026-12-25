@@ -553,6 +553,29 @@ describe("the files of talvy init", () => {
     expect(entities).toContain("typeof sessions) =>\n  eq(table.userId, ctx.userId);");
   });
 
+  it("leave out keys of files, ids at payment providers and raw requests, but not the customer of an order", () => {
+    const [, orders] = classifyTables(
+      introspectDrizzleSource(
+        "schema.ts",
+        `
+        export const customers = pgTable("customers", { id: text("id").primaryKey() });
+        export const orders = pgTable("orders", {
+          id: text("id").primaryKey(),
+          userId: text("user_id").notNull(),
+          customerId: text("customer_id").references(() => customers.id),
+          stripeId: text("stripe_id"),
+          fileEncryptionKeyWrapped: text("file_encryption_key_wrapped"),
+          originalStorageKey: text("original_storage_key"),
+          requestPayload: text("request_payload"),
+          title: text("title"),
+        });
+        `,
+      ),
+    );
+
+    expect(orders?.exposed).toEqual(["id", "customerId", "title"]);
+  });
+
   it("scope a row without an owner column through the rows it has to belong to", async () => {
     const entities = (await plan(POSTGRES_APP)).get("talvy/entities.ts") ?? "";
 
@@ -779,7 +802,7 @@ describe("the approvals page that talvy init writes", () => {
       "executed",
       "outcome_unknown",
       "no_receipt",
-      "waiting",
+      "no_receipt",
     ]);
     await typecheck(dir);
   }, 60_000);
@@ -908,6 +931,14 @@ describe("whose rows talvy init lets a caller read", () => {
       scopes: { plants: "hidden" },
     },
     {
+      name: "teams, in tables with row level security",
+      schema: `
+        export const teams = pgTable("teams", { id: text("id").primaryKey() }).enableRLS();
+        export const boards = pgTable("boards", { id: text("id").primaryKey(), teamId: text("team_id").notNull() }).enableRLS();
+      `,
+      scopes: { teams: "eq(table.id, ctx.tenantId)", boards: "eq(table.teamId, ctx.tenantId)" },
+    },
+    {
       name: "a catalog without owners",
       schema: `
         export const makers = pgTable("makers", { id: serial("id").primaryKey() });
@@ -917,6 +948,16 @@ describe("whose rows talvy init lets a caller read", () => {
     },
   ])("follows $name", ({ schema, scopes }) => {
     expect(listScopes(introspectDrizzleSource("schema.ts", schema))).toMatchObject(scopes);
+  });
+
+  it("reads the column types of Drizzle, although the app has constants with the same names", async () => {
+    const files = await plan({
+      "package.json": packageJson("next", "drizzle-orm"),
+      "db/schema.ts": `import { pgTable, text } from "drizzle-orm/pg-core"; export const notes = pgTable("notes", { id: text("id").primaryKey(), userId: text("user_id") });`,
+      "lib/copy.ts": `export const text = (value: string) => value.trim();`,
+    });
+
+    expect(files.get("talvy/entities.ts")).toContain("id: z.string(),");
   });
 
   it("follows Prisma relations by name, with keys of several columns too", () => {
@@ -1095,6 +1136,23 @@ describe("what talvy init tells people", () => {
     // The runtime doesn't import the database when it keeps sessions in memory.
     const inMemory = await init(rest, "--memory");
     expect(inMemory.output).toContain("Correct the import of the database in talvy/entities.ts. No file");
+  });
+
+  it("says which package of the monorepo has the tables", async () => {
+    const root = await createApp({
+      "packages/db/package.json": JSON.stringify({ name: "@acme/db" }),
+      "packages/db/schema.ts": `import { pgTable, text } from "drizzle-orm/pg-core"; export const notes = pgTable("notes", { id: text("id").primaryKey() });`,
+      "packages/ui/package.json": JSON.stringify({ name: "@acme/ui" }),
+      "apps/web/package.json": packageJson("next", "@acme/ui", "@acme/db"),
+    });
+    await mkdir(join(root, "apps/web/node_modules/@acme"), { recursive: true });
+    for (const name of ["db", "ui"]) await symlink(join(root, "packages", name), join(root, "apps/web/node_modules/@acme", name), "dir");
+    const errors: string[] = [];
+    const code = await runCli(["init", "--dir", join(root, "apps/web")], { stdout: () => {}, stderr: (line) => errors.push(line) });
+
+    expect(code).toBe(1);
+    expect(errors.join()).toContain("The tables of this app are in the package @acme/db");
+    expect(errors.join()).toMatch(/--dry-run --dir \S*packages\/db"/);
   });
 
   it.each([
