@@ -4,6 +4,8 @@ import {
   actionExecutionResultSchema,
   cardDescriptorSchema,
   entityIdSchema,
+  requestIdsSchema,
+  requestNamesSchema,
 } from "./types.js";
 
 /** Marks a request that WebMCP made, so the server records an agent and not a person. */
@@ -30,9 +32,9 @@ export const talvyQueryRequestSchema = z.strictObject({
 
 export const talvyExpandRequestSchema = z.strictObject({
   entity: z.string().min(1),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
+  ids: requestIdsSchema.exactOptional(),
   ref: z.string().min(1).exactOptional(),
-  relations: z.array(z.string().min(1)).min(1),
+  relations: requestNamesSchema,
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
 });
 
@@ -40,7 +42,7 @@ export const talvyExpandRequestSchema = z.strictObject({
 export const talvyActionRequestSchema = z.strictObject({
   entity: z.string().min(1).default(STANDALONE_ENTITY),
   action: z.string().min(1),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
+  ids: requestIdsSchema.exactOptional(),
   ref: z.string().min(1).exactOptional(),
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });

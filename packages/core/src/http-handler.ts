@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { TruncationInfo } from "./budget.js";
 import { TalvyError } from "./errors.js";
+import { readBodyText } from "./http-body.js";
 import { toErrorResponse, validateOrigin } from "./http-security.js";
 import { toSerializableResult } from "./json-result.js";
 import {
@@ -44,6 +45,8 @@ export interface TalvyFetchHandlerConfig<
   readonly allowedOrigins?: readonly string[];
   /** Rejects a POST without an `Origin` header too. Browsers always send one. */
   readonly requireOrigin?: boolean;
+  /** The largest body of a POST, 1 MiB by default. A larger one gets a 413. */
+  readonly maxBodyBytes?: number;
   readonly getLiveState?: (
     ctx: TCtx,
   ) => Promise<Readonly<Record<string, unknown>>> | Readonly<Record<string, unknown>>;
@@ -108,9 +111,10 @@ async function requireContext<TCtx extends TalvyContext, TRequest extends Reques
   return ctx;
 }
 
-async function readJsonBody(req: Request): Promise<unknown> {
+async function readJsonBody(req: Request, maxBodyBytes: number | undefined): Promise<unknown> {
+  const text = await readBodyText(req, maxBodyBytes);
   try {
-    return await req.json();
+    return JSON.parse(text);
   } catch (error) {
     throw new TalvyError("INVALID_INPUT", "Invalid JSON request body", {
       cause: error,
@@ -208,7 +212,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
 
   switch (route) {
     case TALVY_ROUTES.query: {
-      const rawBody = await readJsonBody(req);
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyQueryRequestSchema, rawBody, "query");
       const queryResult = await config.runtime.query(
         ctx,
@@ -230,7 +234,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.expand: {
-      const rawBody = await readJsonBody(req);
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyExpandRequestSchema, rawBody, "expand");
       const expandResult = await config.runtime.expand(ctx, body.entity, {
         ...(body.ids !== undefined ? { ids: body.ids } : {}),
@@ -283,7 +287,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.action: {
-      const rawBody = await readJsonBody(req);
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyActionRequestSchema, rawBody, "action");
       const actionInput: ExecuteActionInput = {
         ...(body.ids !== undefined ? { ids: body.ids } : {}),
@@ -306,7 +310,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.confirm: {
-      const rawBody = await readJsonBody(req);
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirm");
       const result = await config.runtime.confirmAction(ctx, body.confirmationId);
       const payload = await buildActionResponse(config, ctx, result);
@@ -314,7 +318,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.uiState: {
-      const rawBody = await readJsonBody(req);
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const { key, value } = parseBody(talvyUiStateRequestSchema, rawBody, "ui-state");
       const { store } = config.runtime;
       const payload: TalvyUiStateResponse = {

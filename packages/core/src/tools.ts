@@ -6,7 +6,8 @@ import { reportsRowActions } from "./row-actions.js";
 import {
   ROW_ACTIONS_KEY,
   STANDALONE_ENTITY,
-  entityIdSchema,
+  requestIdsSchema,
+  requestNamesSchema,
   type ActionRisk,
   type TalvyContext,
 } from "./types.js";
@@ -316,12 +317,10 @@ export function buildCompactToolDescriptors<
   const queryShape: z.ZodRawShape = {
     entity: entityEnum.exactOptional(),
     where: z.looseObject({}).exactOptional(),
-    fields: z.array(z.string()).min(1).exactOptional(),
+    fields: requestNamesSchema.exactOptional(),
     ...(hasAnyLazy
       ? {
-          include: z
-            .array(z.string())
-            .min(1)
+          include: requestNamesSchema
             .exactOptional()
             .describe("Lazy relations to include; pair with orderBy+limit for top-N queries"),
           limitPerParent: z.number().int().min(1).max(100).exactOptional(),
@@ -375,7 +374,7 @@ export function buildCompactToolDescriptors<
       action: z.string(),
       where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
       expect: z.literal("unique").exactOptional(),
-      ids: z.array(entityIdSchema).min(1).exactOptional(),
+      ids: requestIdsSchema.exactOptional(),
       ref: z.string().exactOptional(),
       params: z.looseObject({}).exactOptional(),
     });
@@ -439,10 +438,10 @@ export function buildEntityToolDescriptors<
 
   const selectShape: z.ZodRawShape = {
     where: z.looseObject({}).exactOptional(),
-    fields: z.array(z.string()).min(1).exactOptional(),
+    fields: requestNamesSchema.exactOptional(),
     ...(hasLazy
       ? {
-          include: z.array(z.string()).min(1).exactOptional(),
+          include: requestNamesSchema.exactOptional(),
           limitPerParent: z.number().int().min(1).max(100).exactOptional(),
           ref: z.string().exactOptional(),
         }

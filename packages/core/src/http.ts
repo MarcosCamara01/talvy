@@ -1,3 +1,4 @@
+export { DEFAULT_MAX_BODY_BYTES, readBodyText } from "./http-body.js";
 export {
   answerTalvyRequest,
   createTalvyFetchHandler,

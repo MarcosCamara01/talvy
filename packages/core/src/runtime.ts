@@ -50,7 +50,8 @@ import {
 } from "./tools.js";
 import {
   STANDALONE_ENTITY,
-  entityIdSchema,
+  requestIdsSchema,
+  requestNamesSchema,
   type ActionExecutionResult,
   type ActionRisk,
   type AggregateSpec,
@@ -74,22 +75,22 @@ const applySelectionArgsSchema = z.strictObject({
 });
 
 const commitArgsSchema = z.strictObject({
-  ids: z.array(entityIdSchema).min(1),
+  ids: requestIdsSchema,
   action: z.string().min(1),
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });
 
 const expandArgsSchema = z.strictObject({
   ref: z.string().min(1).exactOptional(),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
-  relations: z.array(z.string().min(1)).min(1),
+  ids: requestIdsSchema.exactOptional(),
+  relations: requestNamesSchema,
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
 });
 
 const actArgsSchema = z.strictObject({
   entity: z.string().min(1).exactOptional(),
   action: z.string().min(1),
-  ids: z.array(entityIdSchema).min(1).exactOptional(),
+  ids: requestIdsSchema.exactOptional(),
   ref: z.string().min(1).exactOptional(),
   where: z.record(z.string(), z.unknown()).exactOptional(),
   expect: z.literal("unique").exactOptional(),
@@ -105,8 +106,8 @@ const subQueryItemSchema = strictArguments({
   as: z.string().min(1).exactOptional(),
   ref: z.string().min(1).exactOptional(),
   where: z.record(z.string(), z.unknown()).exactOptional(),
-  fields: z.array(z.string().min(1)).min(1).exactOptional(),
-  include: z.array(z.string().min(1)).min(1).exactOptional(),
+  fields: requestNamesSchema.exactOptional(),
+  include: requestNamesSchema.exactOptional(),
   limitPerParent: z.number().int().min(1).max(100).exactOptional(),
   orderBy: z.string().min(1).exactOptional(),
   limit: z.number().int().min(1).exactOptional(),

@@ -4,6 +4,11 @@ export type EntityId = string | number;
 
 export const entityIdSchema = z.union([z.string(), z.number()]);
 
+/** The ids of a request. An entity allows fewer. Without a limit, zod describes every bad element of a list of a million. */
+export const requestIdsSchema = z.array(entityIdSchema).min(1).max(10_000);
+/** The fields or relations of a request. */
+export const requestNamesSchema = z.array(z.string().min(1)).min(1).max(1_000);
+
 export interface SessionKey {
   readonly tenantId: string;
   readonly userId: string;
