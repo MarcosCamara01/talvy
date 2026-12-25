@@ -1747,7 +1747,7 @@ describe("routes", () => {
       "public/.well-known/talvy.json": "{}",
     });
     expect(report.project?.routes).toBe(2);
-    expect(readCheck(report, "exposure-routes").units).toBe("1/2");
+    expect(readCheck(report, "exposure-routes").units).toBe("1/3, 1 not judged");
     expect(readCheck(report, "discovery-manifest").units).toBe("1/1");
     expect(readCheck(report, "discovery-mcp").units).toBe("1/1");
   });

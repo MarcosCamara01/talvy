@@ -53,6 +53,9 @@ export const EXPRESS_IMPORT_PATTERN = /(?:from|require\()\s*["']express["']/;
 /** Libraries that declare a route as Express does, with `router.get("/path", handler)`. */
 const ROUTER_IMPORT_PATTERN =
   /(?:from|require\()\s*["'](?:express(?:-promise-router)?|hono|hono\/tiny|@hono\/zod-openapi|fastify|@koa\/router|koa-router|itty-router|elysia|polka|restify)["']/;
+const TALVY_IMPORT_PATTERN = /["'](?:talvy|@talvy)(?:\/[^"']*)?["']/;
+/** Better Auth and Auth.js answer with the person and the session, whatever functions stand around them. */
+const SIGN_IN_HANDLER_PATTERN = /\b(?:toNextJsHandler|toNodeHandler|NextAuth)\s*\(|\bauth\w*\.handler\b/;
 const EXPRESS_METHODS = new Set(["all", "delete", "get", "patch", "post", "put", "use"]);
 const PRISMA_READS = new Set([
   "findFirst",
@@ -61,6 +64,8 @@ const PRISMA_READS = new Set([
   "findUnique",
   "findUniqueOrThrow",
 ]);
+/** Prisma answers these with the row, which matters when the code uses the answer. */
+const PRISMA_WRITES = new Set(["create", "delete", "update", "upsert"]);
 const MANIFEST_PATH = "/.well-known/talvy.json";
 const MANIFEST_FUNCTIONS = new Set([
   "createDiscoveryManifest",
@@ -130,7 +135,7 @@ function readQuery(
   index: CodeIndex,
   call: ts.CallExpression,
   tables: readonly IntrospectedTable[],
-): TableRead | null {
+): readonly TableRead[] | null {
   const callee = unwrapExpression(call.expression);
   if (!ts.isPropertyAccessExpression(callee)) {
     return null;
@@ -146,11 +151,12 @@ function readQuery(
       tables.find((item) => item.sourceFile === reference?.file && item.exportName === reference.name) ??
       findClosestTable(tables, file, (item) => item.orm === "drizzle" && item.exportName === reference?.name);
     return table !== null && ts.isPropertyAccessExpression(select) && select.name.text.startsWith("select")
-      ? { table, readsEveryColumn: target.arguments.length === 0 }
+      ? [{ table, readsEveryColumn: target.arguments.length === 0 }]
       : null;
   }
 
-  if (!PRISMA_READS.has(method) || !ts.isPropertyAccessExpression(target)) {
+  const isWrite = PRISMA_WRITES.has(method) && usesResult(call);
+  if ((!PRISMA_READS.has(method) && !isWrite) || !ts.isPropertyAccessExpression(target)) {
     return null;
   }
   const model = target.name.text;
@@ -161,12 +167,50 @@ function readQuery(
       ? item.orm === "drizzle" && item.exportName === model
       : item.orm === "prisma" && item.exportName.toLowerCase() === model.toLowerCase(),
   );
-  return table === null
+  return table === null || (isWrite && isDrizzleQuery)
     ? null
-    : {
-        table,
-        readsEveryColumn: findsEveryColumn(index, call.arguments[0], isDrizzleQuery ? ["columns"] : ["select", "omit"]),
-      };
+    : readRows(index, call.arguments[0], table, tables, isDrizzleQuery ? "with" : "include");
+}
+
+/** Whether the code does something with what a call returns, instead of only waiting for it. */
+function usesResult(call: ts.CallExpression): boolean {
+  let node: ts.Node = call;
+  while (ts.isAwaitExpression(node.parent) || ts.isParenthesizedExpression(node.parent)) {
+    node = node.parent;
+  }
+  return !ts.isExpressionStatement(node.parent);
+}
+
+const MAX_NESTED_READS = 6;
+
+/** The rows of a query and those that it takes along, such as `include: { members: true }`. */
+function readRows(
+  index: CodeIndex,
+  options: ts.Expression | undefined,
+  table: IntrospectedTable,
+  tables: readonly IntrospectedTable[],
+  nesting: "include" | "with",
+  depth = 0,
+): readonly TableRead[] {
+  const columnOptions = nesting === "with" ? ["columns"] : ["select", "omit"];
+  const config = options === undefined ? null : index.readObject(options);
+  const own: TableRead = { table, readsEveryColumn: findsEveryColumn(index, options, columnOptions) };
+  const nested = [nesting, ...(nesting === "include" ? ["select"] : [])].flatMap((name): readonly TableRead[] => {
+    const list = config?.properties.get(name);
+    const items = list === undefined || ts.isMethodDeclaration(list) ? null : index.readObject(list);
+    return [...(items?.properties ?? [])].flatMap(([key, value]) => {
+      const relation = table.relations.find((item) => item.name === key);
+      const target =
+        relation === undefined || ts.isMethodDeclaration(value) || depth >= MAX_NESTED_READS
+          ? null
+          : findClosestTable(tables, table.sourceFile, (item) => item.orm === table.orm && item.exportName === relation.targetTable);
+      if (target === null || ts.isMethodDeclaration(value) || value.kind === ts.SyntaxKind.FalseKeyword) {
+        return [];
+      }
+      return readRows(index, value.kind === ts.SyntaxKind.TrueKeyword ? undefined : value, target, tables, nesting, depth + 1);
+    });
+  });
+  return [own, ...nested];
 }
 
 const RAW_QUERY_PATTERN = /^(?:\$queryRaw(?:Unsafe|Typed)?|selectFrom|executeQuery)$/;
@@ -198,6 +242,8 @@ interface CodeSummary {
   readonly reads: ReadonlyArray<TableRead & { readonly location: AuditLocation }>;
   readonly calls: readonly ts.Node[];
   readonly problems: ReadonlyArray<Pick<UnreadRoute, "reason" | "location">>;
+  /** Whether it holds a function of the project. */
+  readonly hasHandler: boolean;
 }
 
 const MAX_CALL_DEPTH = 20;
@@ -205,11 +251,14 @@ const MAX_CALL_DEPTH = 20;
 /** Follows a route through the functions of the project down to its queries. */
 class QueryFinder {
   readonly #summaries = new Map<ts.Node, CodeSummary>();
+  readonly #tableNames: ReadonlySet<string>;
 
   constructor(
     readonly index: CodeIndex,
     readonly tables: readonly IntrospectedTable[],
-  ) {}
+  ) {
+    this.#tableNames = new Set(tables.map((table) => table.exportName));
+  }
 
   summarize(code: ts.Node): CodeSummary {
     const known = this.#summaries.get(code);
@@ -231,9 +280,9 @@ class QueryFinder {
         problems.push({ reason: "it runs raw SQL", location: locate(node) });
       }
       if (ts.isCallExpression(node)) {
-        const read = readQuery(this.index, node, this.tables);
-        if (read !== null) {
-          reads.push({ ...read, location: locate(node) });
+        const rows = readQuery(this.index, node, this.tables);
+        if (rows !== null) {
+          reads.push(...rows.map((read) => ({ ...read, location: locate(node) })));
         } else {
           const callee = unwrapExpression(node.expression);
           if (ts.isPropertyAccessExpression(callee) && (RAW_QUERY_PATTERN.test(callee.name.text) || takesRawSql(callee, node))) {
@@ -242,18 +291,61 @@ class QueryFinder {
             const target = this.index.resolve(callee);
             if (isFunctionNode(target)) {
               calls.push(target);
+            } else if (target !== null && target !== callee && ts.isCallExpression(target)) {
+              // A package around a function of the app, as in `const readUser = cache(async (id) => ...)`.
+              calls.push(target);
             } else if (this.#isUnreadCode(callee)) {
               problems.push({ reason: `it calls ${callee.getText().replace(/\s+/g, " ").slice(0, 60)}, which this audit can't follow`, location: locate(node) });
             }
           }
         }
       }
+      const passed = this.#followValue(node);
+      if (passed !== null) {
+        calls.push(passed);
+      }
+      hasHandler ||= ts.isFunctionLike(node) && !ts.isTypeNode(node);
       ts.forEachChild(node, visit);
     };
+    let hasHandler = false;
     visit(code);
-    const summary = { reads, calls, problems };
+    const summary = { reads, calls, problems, hasHandler };
     this.#summaries.set(code, summary);
     return summary;
+  }
+
+  /** Code that a call or an object receives by name, as in `route({ useCase: listMembers })` or `app.route("/", users)`. */
+  #followValue(node: ts.Node): ts.Node | null {
+    const { parent } = node;
+    const isPassed =
+      parent !== undefined &&
+      ((ts.isCallExpression(parent) && parent.expression !== node) ||
+        (ts.isPropertyAssignment(parent) && parent.initializer === node) ||
+        (ts.isShorthandPropertyAssignment(parent) && parent.name === node));
+    if (!isPassed || !(ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) {
+      return null;
+    }
+    if (this.#tableNames.has(ts.isIdentifier(node) ? node.text : node.name.text)) {
+      return null;
+    }
+    const value = this.index.resolve(node);
+    if (value === null || value === node) {
+      return null;
+    }
+    if (isFunctionNode(value)) {
+      return value;
+    }
+    if (!ts.isCallExpression(value) && !ts.isNewExpression(value) && !ts.isObjectLiteralExpression(value)) {
+      return null;
+    }
+    const source = value.getSourceFile();
+    if (ROUTER_IMPORT_PATTERN.test(source.text)) {
+      // A router gets its routes from the statements after its declaration.
+      return source;
+    }
+    // What a package makes, such as a schema or a client, holds no queries of the app. The routers of tRPC do.
+    const isFromPackage = !ts.isObjectLiteralExpression(value) && this.index.comesFromOutside(value.expression);
+    return isFromPackage && !/trpc/i.test(source.text) ? null : value;
   }
 
   /** Whether a call goes to code of the project that this scan lost track of, such as the method of a service. */
@@ -293,10 +385,11 @@ class QueryFinder {
   }
 
   /** Everything that a file with routes reads, directly or through the functions that it calls. */
-  follow(file: ProjectFile): Pick<CodeSummary, "reads" | "problems"> {
+  follow(file: ProjectFile): Pick<CodeSummary, "reads" | "problems" | "hasHandler"> {
     const source = this.index.parse(file);
     const reads = new Map<string, CodeSummary["reads"][number]>();
     const problems: Array<CodeSummary["problems"][number]> = [];
+    let hasHandler = false;
     const visited = new Set<ts.Node>([source]);
     let level: readonly ts.Node[] = [source];
     for (let depth = 0; level.length > 0; depth += 1) {
@@ -306,6 +399,7 @@ class QueryFinder {
           reads.set(`${read.location.file}:${read.location.line}:${read.table.exportName}`, read);
         }
         problems.push(...summary.problems);
+        hasHandler ||= summary.hasHandler;
         next.push(...summary.calls.filter((call) => !visited.has(call)));
       }
       for (const node of next) {
@@ -317,7 +411,7 @@ class QueryFinder {
       }
       level = [...new Set(next)];
     }
-    return { reads: [...reads.values()], problems };
+    return { reads: [...reads.values()], problems, hasHandler };
   }
 }
 
@@ -418,7 +512,11 @@ export function scanRoutes(
     reads.push(
       ...found.reads.map((read) => ({ ...read, route: file.path, isInRoute: read.location.file === file.path })),
     );
-    const [problem] = found.problems;
+    // Talvy answers with the allowlists that this audit judges by themselves.
+    const isAnswered = found.hasHandler || found.reads.length > 0 || TALVY_IMPORT_PATTERN.test(file.text);
+    const usesSignIn = SIGN_IN_HANDLER_PATTERN.test(file.text);
+    const [problem = isAnswered && !usesSignIn ? undefined : { reason: "its handler comes from a package or from code that was not found", location: { file: file.path } }] =
+      found.problems;
     if (problem !== undefined) {
       unreadRoutes.push({ file: file.path, ...problem });
     }

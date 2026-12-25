@@ -377,6 +377,65 @@ describe("handlers", () => {
     expect(messagesOf(report, "exposure-routes")).toEqual([PRIVATE_READ]);
   });
 
+  it("lead to functions and routers that they receive by name", async () => {
+    const report = await audit({
+      "package.json": manifest("harbor", { dependencies: { hono: "^4.0.0" } }),
+      "src/schema.ts": SCHEMA,
+      "src/list.ts": `import { boats } from "./schema"; export const listBoats = async () => db.select().from(boats);`,
+      "src/route.ts": "export const defineRoute = (options) => async (req) => Response.json(await options.useCase(req));",
+      "src/nested.ts": `import { Hono } from "hono"; import { boats } from "./schema"; export const app = new Hono();
+        app.get("/all", async (c) => c.json(await db.select().from(boats)));`,
+      "app/api/boats/route.ts": `import { defineRoute } from "../../../src/route"; import { listBoats } from "../../../src/list";
+        export const GET = defineRoute({ useCase: listBoats });`,
+      "app/api/[...route]/route.ts": `import { Hono } from "hono"; import { handle } from "hono/vercel"; import * as nested from "../../../src/nested";
+        const app = new Hono().route("/boats", nested.app); export const GET = handle(app);`,
+    });
+    const messages = messagesOf(report, "exposure-routes");
+    expect(messages).toContain(`${PRIVATE_READ} Check what app/api/boats/route.ts returns.`);
+    expect(messages).toContain(PRIVATE_READ);
+  });
+
+  it("lead through a package that wraps a function", async () => {
+    const report = await audit({
+      "package.json": manifest("harbor", { dependencies: { react: "^19.0.0" } }),
+      "src/schema.ts": SCHEMA,
+      "src/list.ts": `import { cache } from "react"; import { boats } from "./schema";
+        export const listBoats = cache(async () => db.select().from(boats));`,
+      "app/api/boats/route.ts": `import { listBoats } from "../../../src/list";
+        export const GET = async () => Response.json(await listBoats());`,
+    });
+    expect(messagesOf(report, "exposure-routes")).toEqual([
+      `${PRIVATE_READ} Check what app/api/boats/route.ts returns.`,
+    ]);
+  });
+
+  it("are not judged when a package answers for them", async () => {
+    const report = await audit({
+      "package.json": manifest("harbor", { dependencies: { "better-auth": "^1.0.0" } }),
+      "src/schema.ts": SCHEMA,
+      "src/auth.ts": `import { betterAuth } from "better-auth"; export const auth = betterAuth({});`,
+      "app/api/auth/[...all]/route.ts": `import { toNextJsHandler } from "better-auth/next-js"; import { auth } from "../../../../src/auth";
+        export const { GET, POST } = toNextJsHandler(auth);`,
+    });
+    expect(report.coverage.routes).toEqual({ found: 1, judged: 0 });
+  });
+
+  it.each<readonly [query: string, messages: readonly string[]]>([
+    ["return Response.json(await prisma.port.findMany({ include: { boats: true } }));", [PRIVATE_READ.replace("boats", "Boat")]],
+    ["return Response.json(await prisma.port.findMany({ include: { boats: { select: { id: true } } } }));", []],
+    ["return Response.json(await prisma.port.findMany({ select: { boats: true } }));", [PRIVATE_READ.replace("boats", "Boat")]],
+    ["const boat = await prisma.boat.update({ where, data }); return Response.json(boat);", [PRIVATE_READ.replace("boats", "Boat")]],
+    ["await prisma.boat.update({ where, data }); return new Response();", []],
+  ])("are read with the rows that Prisma adds: %s", async (query, messages) => {
+    const report = await audit({
+      "prisma/schema.prisma": `
+        model Port { id String @id \n city String \n boats Boat[] }
+        model Boat { id String @id \n pin String \n portId String \n port Port @relation(fields: [portId], references: [id]) }`,
+      "app/api/ports/route.ts": `export const GET = async () => { ${query} };`,
+    });
+    expect(messagesOf(report, "exposure-routes")).toEqual(messages);
+  });
+
   it("are not judged when a service answers for them", async () => {
     const report = await audit({
       "src/schema.ts": SCHEMA,

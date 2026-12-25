@@ -318,7 +318,7 @@ Two things are named and don't keep the total away: a second data store, such as
 
 - Drizzle tables, Prisma models, Talvy entities, the routes of Next.js, Express, Hono, Fastify and Koa apps, and Server Actions, tRPC procedures and loaders. Without entities it judges the raw tables.
 - The packages of your workspace, and compiled packages of your own team in `node_modules`. It takes a package for yours when it has the npm scope of your app, comes from a registry in your `.npmrc`, or is private. Install your dependencies first.
-- Constants, imports, and helpers around `drizzleEntity`, `createSourceEntity` and the table functions, as long as the code says what each call passes. It follows a route through the functions that it calls, but not into the methods of a class.
+- Constants, imports, and helpers around `drizzleEntity`, `createSourceEntity` and the table functions, as long as the code says what each call passes. It follows a route through the functions that it calls, but not into the methods of a class, and says which routes it lost. A query that names a private column passes, because someone chose to read it.
 - Private columns and owners by their names and their foreign keys. A column such as `config` or `notes` can hold anything. A full score is not a security review.
 - Token figures are estimates from column names and types, calibrated to Talvy v0.5's columnar wire format. For `examples/next-store` they are within 15% of real tool output.
 - `--url` opens one `http://` or `https://` page in headless Chromium and stops after 45 seconds. It measures the page as an agent sees it, reads the site's manifest, and asks the browser which WebMCP tools the page offers.
