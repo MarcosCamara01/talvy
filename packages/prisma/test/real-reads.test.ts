@@ -359,6 +359,16 @@ describe("offset pagination on a real Prisma client", () => {
     });
   });
 
+  it("pushes text ranges through a scoped relation without matching another tenant", async () => {
+    const card = await query({
+      where: { supplier: { name: { gte: "A", lt: "Z" } }, name: { gt: "I", lte: "J" } },
+      orderBy: '"id:asc"', limit: 50,
+    });
+    const allowed = visible.filter((item) => item.supplier === 1 || item.supplier === 3);
+    expect(card.ids).toEqual(idsOf(allowed).slice().sort((a, b) => Number(a) - Number(b)));
+    expect(card.ids.length).toBeGreaterThan(0);
+  });
+
   it("orders scoped groups by aggregate before applying the limit", async () => {
     const card = await query({
       groupBy: "stock", aggregate: "sum_stock", orderBy: "sum_stock DESC", limit: "2",

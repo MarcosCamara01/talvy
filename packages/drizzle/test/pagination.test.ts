@@ -76,6 +76,16 @@ describe.each(DIALECTS)("offset pagination on $dialect", ({ open }) => {
     expect(left.card).toMatchObject({ ids: idsOf(visible.slice(0, 2)), totalCount: visible.length });
   });
 
+  it("pushes text ranges through a scoped relation without matching another tenant", async () => {
+    const { card } = await query({
+      where: { supplier: { name: { gte: "A", lt: "Z" } }, name: { gt: "I", lte: "J" } },
+      orderBy: '"id:asc"', limit: 50,
+    });
+    const allowed = visible.filter((item) => item.supplier === 1);
+    expect(card.ids).toEqual(idsOf(allowed).slice().sort((a, b) => Number(a) - Number(b)));
+    expect(card.ids.length).toBeGreaterThan(0);
+  });
+
   it("orders scoped groups by aggregate before applying the limit", async () => {
     const { card, statements } = await query({
       groupBy: "stock", aggregate: "sum_stock", orderBy: "sum_stock DESC", limit: "2",

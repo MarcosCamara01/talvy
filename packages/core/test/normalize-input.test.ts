@@ -32,3 +32,7 @@ it("validates the normalized request and keeps ID and session checks strict", as
   await runtime.confirmAction(ana, confirmationId);
   expect(refunds).toEqual([50]);
 });
+
+it.each(['"startsAt:asc"', "'startsAt:asc'", ' "startsAt ASC" '])("strips matched quotes from %s", (raw) => {
+  expect(normalizeOrderByInput(raw)).toBe("startsAt:asc");
+});

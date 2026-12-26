@@ -73,9 +73,9 @@ function formatEnumSuffix(values: readonly (string | number | boolean)[] | undef
   return `[${shown.join("|")}${extra}]`;
 }
 
-function formatSingleFieldDsl(field: FieldMetadata): string {
+function formatSingleFieldDsl(field: FieldMetadata, filterable: readonly string[]): string {
   const enumSuffix = formatEnumSuffix(field.enumValues);
-  const roSuffix = field.computed === true && field.whereOps.length === 0 ? "(ro)" : "";
+  const roSuffix = filterable.includes(field.path) ? "" : "(output only)";
   return `${field.column}${enumSuffix}${roSuffix}`;
 }
 
@@ -84,13 +84,14 @@ function formatEntityFieldsDsl<
   TCtx extends TalvyContext,
   TTx,
 >(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+  const render = (field: FieldMetadata) => formatSingleFieldDsl(field, entity.filterablePaths);
   const parts: string[] = [];
   const relationGroups = new Map<string, FieldMetadata[]>();
   const relationOrder: string[] = [];
 
   for (const field of entity.fieldList) {
     if (field.relationName === null) {
-      parts.push(formatSingleFieldDsl(field));
+      parts.push(render(field));
     } else {
       let group = relationGroups.get(field.relationName);
       if (group === undefined) {
@@ -109,9 +110,9 @@ function formatEntityFieldsDsl<
     }
     const group = relationGroups.get(relName) ?? [];
     if (group.length === 1 && group[0] !== undefined) {
-      parts.push(`${relName}.${formatSingleFieldDsl(group[0])}`);
+      parts.push(`${relName}.${render(group[0])}`);
     } else if (group.length > 1) {
-      parts.push(`${relName}.{${group.map(formatSingleFieldDsl).join(",")}}`);
+      parts.push(`${relName}.{${group.map(render).join(",")}}`);
     }
   }
 
@@ -310,7 +311,7 @@ function queryOptions(hasAnyLazy: boolean): z.ZodRawShape {
           include: optionalNormalized(
             normalizeStringArrayInput,
             requestNamesSchema.describe(
-              "Lazy relations to include; pair with orderBy+limit for top-N queries",
+              "Only names marked include. No nested paths.",
             ),
           ),
           limitPerParent: optionalNormalized(intInput, z.number().int().min(1).max(100)),
@@ -383,8 +384,9 @@ export function buildCompactToolDescriptors<
     : "";
 
   const queryDescription = [
-    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (pair with orderBy+limit for top-N)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
+    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
     `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (page totals by default. Use groupBy:[f,...] for all matches and orderBy count:desc or sum_f:desc). Returns {cols,rows}.`,
+    ...(needsDescribe ? [] : ["Use only listed paths in where, e.g. supplier.name. Skip fields marked output only. No implicit IDs or deeper joins."]),
     catalogLines,
   ].join("\n");
 
@@ -424,7 +426,7 @@ export function buildCompactToolDescriptors<
       .join("\n");
 
     const actDescription = [
-      `Run an action. Prefer where+expect:"unique" (same filter fields as talvy_query; aborts with 0 writes if !=1 match) over querying for an id first, or target ids/ref. Returns {status,ids,data}. [confirm] stages approval.`,
+      `Prefer where+expect:"unique" for one match (otherwise zero writes), or pass ref or primary key ids from a query. Returns {status,ids,data}. [confirm] stages approval.`,
       actionLines,
       ...(hasStandalone
         ? ["Without entity, pass only action and params:", formatStandaloneActionLines(standaloneActions)]

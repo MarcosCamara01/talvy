@@ -1,4 +1,4 @@
-import { normalizeFilterValueForField, normalizeQueryInput } from "./normalize-input.js";
+import { normalizeFilterValueForField, normalizeQueryInput, normalizeWhereInput } from "./normalize-input.js";
 import { z } from "zod";
 import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
@@ -422,6 +422,8 @@ export type CompiledAction<
 > = CompiledTransactionAction<TRow, TCtx, TTx> | CompiledExternalAction<TRow, TCtx>;
 
 export interface RelationExposeConfig {
+  /** Optional exposed foreign key of an unscoped to-one relation. */
+  readonly localIdField?: string;
   readonly expose: readonly string[];
   readonly lazy?: boolean;
   readonly cardinality?: RelationCardinality;
@@ -484,6 +486,7 @@ export interface CompiledEntity<
   readonly fieldList: readonly FieldMetadata[];
   readonly exposedSchema: z.ZodObject<z.ZodRawShape>;
   readonly filterRules: Readonly<Record<string, FilterRule>>;
+  readonly filterablePaths: readonly string[];
   readonly filterSchema: z.ZodObject<z.ZodRawShape>;
   readonly idsSchema: z.ZodArray<z.ZodType>;
   readonly aggregateSpecs: Readonly<Record<string, AggregateSpec>>;
@@ -706,7 +709,9 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
     case "lt":
     case "lte":
       if (field.kind === "string") {
-        return z.intersection(field.schema, z.union([z.iso.date(), z.iso.datetime({ offset: true })]));
+        const text = z.string().refine((value) =>
+          !/^\d{4}-\d{2}-\d{2}$/.test(value) || z.iso.date().safeParse(value).success);
+        return z.intersection(field.schema, text);
       }
       return field.kind === "integer" ? z.number().int() : z.number();
     case "in":
@@ -1507,16 +1512,18 @@ export function defineEntity<
     };
   };
 
-  const parseWhere = (where: unknown): readonly ParsedFilterCondition[] => {
-    if (!isPlainObjectRecord(where)) {
-      throw new TalvyError(
-        "INVALID_INPUT",
-        `"where" for entity "${config.name}" must be an object`,
-      );
-    }
+  const filterablePaths = Object.keys(whereAllowedOpsByField).filter((path) => whereAllowedOpsByField[path]?.length);
+  const relationFilters = new Map<string, string | undefined>();
+  for (const relation of Object.values(relationMeta)) {
+    if (relation.cardinality !== "one") continue;
+    const localId = config.relations?.[relation.name]?.localIdField;
+    const alias = !relation.expose.includes("id") && localId && getOwnProperty(whereAllowedOpsByField, localId)?.length
+      ? localId : undefined;
+    relationFilters.set(relation.name, alias);
+  }
 
+  const parseConditions = (where: Readonly<Record<string, unknown>>): readonly ParsedFilterCondition[] => {
     const conditions: ParsedFilterCondition[] = [];
-    const filterablePaths = Object.keys(whereAllowedOpsByField);
 
     for (const [fieldPath, rawSpec] of Object.entries(where)) {
       if (rawSpec === undefined) {
@@ -1571,6 +1578,8 @@ export function defineEntity<
 
     return conditions;
   };
+
+  const parseWhere = (where: unknown) => parseConditions(normalizeWhereInput(where, relationFilters));
 
   const parseRequestedFields = (
     rawFields: unknown,
@@ -1744,7 +1753,7 @@ export function defineEntity<
     const rawWhere =
       Object.prototype.hasOwnProperty.call(candidate, "where") &&
       getOwnProperty(filterRules, "where") === undefined
-        ? candidate["where"]
+        ? normalizeWhereInput(candidate["where"], relationFilters)
         : undefined;
     const rawFields =
       Object.prototype.hasOwnProperty.call(candidate, "fields") &&
@@ -1788,8 +1797,7 @@ export function defineEntity<
     const parsed = filterSchema.safeParse(flatCandidate);
     if (!parsed.success) {
       const issueSummary = describeIssues(parsed.error);
-      const filterablePaths = Object.keys(whereAllowedOpsByField);
-      const optionsSummary = `Options: where, fields${lazyRelationNames.length > 0 ? ", include" : ""}, orderBy, limit (1..${maxRows}), offset, aggregate.`;
+      const optionsSummary = `Options: where, fields${lazyRelationNames.length > 0 ? ", include" : ""}, orderBy, limit (1..${maxRows}), offset, aggregate, groupBy.`;
       const filterHint =
         filterablePaths.length > 0
           ? `Use structured where with fields: ${filterablePaths.join(", ")}. ${optionsSummary}`
@@ -1819,10 +1827,10 @@ export function defineEntity<
       }
     }
 
-    const whereConditions = rawWhere !== undefined ? parseWhere(rawWhere) : [];
+    const whereConditions = rawWhere !== undefined ? parseConditions(rawWhere) : [];
     // A card repeats its query, and `patchQuery` replaces the flat names. What has no free flat name stays in `where`.
     const where: Record<string, Record<string, unknown>> = {};
-    for (const [path, spec] of Object.entries(isPlainObjectRecord(rawWhere) ? rawWhere : {})) {
+    for (const [path, spec] of Object.entries(rawWhere ?? {})) {
       for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) && !(spec instanceof Date) ? spec : { eq: spec })) {
         if (value === undefined) continue;
         const flatName = isFilterOperatorKey(operator) ? filterParamNameForOp(path, operator) : operator;
@@ -2126,6 +2134,7 @@ export function defineEntity<
     fieldList,
     exposedSchema,
     filterRules,
+    filterablePaths,
     filterSchema,
     idsSchema,
     aggregateSpecs,

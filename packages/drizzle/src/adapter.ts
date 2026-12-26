@@ -1312,6 +1312,8 @@ function compileDrizzleEntityWithDriver<
       compiledRelations.push(compiledRel);
       relationByName.set(relName, compiledRel);
       entityRelations[relName] = {
+        ...(compiledRel.targetKey === "id" && !relConfig.scope && config.expose.includes(compiledRel.localKey)
+          ? { localIdField: compiledRel.localKey } : {}),
         expose: [...compiledRel.expose],
         lazy: compiledRel.lazy,
         cardinality: compiledRel.cardinality,
@@ -1482,8 +1484,14 @@ function compileDrizzleEntityWithDriver<
             `Filter column "${cond.path}" is not exposed on entity "${entity.name}"`,
           );
         }
-        const targetValue =
-          cond.sourceColumn !== undefined ? cond.sourceValue : cond.value;
+        const rawValue = cond.sourceColumn !== undefined ? cond.sourceValue : cond.value;
+        const toDriverValue = (value: unknown) => {
+          if (column.dataType !== "date" || typeof value !== "string") return value;
+          const date = new Date(value);
+          if (!Number.isFinite(date.getTime())) throw new TalvyError("INVALID_INPUT", "Invalid date for " + cond.path);
+          return date;
+        };
+        const targetValue = Array.isArray(rawValue) ? rawValue.map(toDriverValue) : toDriverValue(rawValue);
 
         switch (cond.operator) {
           case "eq":

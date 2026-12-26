@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TalvyError } from "./errors.js";
 import type { FieldKind, FilterOperator } from "./types.js";
 
 const NUMERIC_STRING_PATTERN = /^-?\d+(?:\.\d+)?$/;
@@ -99,7 +100,7 @@ export function normalizeOrderByInput(value: unknown): unknown {
     return parsed.length === 1 && typeof parsed[0] === "string" && !parsed[0].includes("[") ? normalizeOrderByInput(parsed[0]) : value;
   }
   if (typeof parsed === "string") {
-    const trimmed = parsed.trim();
+    const trimmed = parsed.trim().replace(/^(["'])(.*)\1$/, "$2").trim();
     if (trimmed.length === 0) {
       return value;
     }
@@ -165,6 +166,32 @@ export function normalizeOrderByInput(value: unknown): unknown {
     return value;
   }
   return value;
+}
+
+/** Flatten only declared to-one relations. Never let a second spelling replace a predicate. */
+export function normalizeWhereInput(
+  value: unknown,
+  relations: ReadonlyMap<string, string | undefined>,
+): Readonly<Record<string, unknown>> {
+  if (!isPlainRecord(value)) throw new TalvyError("INVALID_INPUT", '"where" must be an object');
+  const result: Record<string, unknown> = Object.create(null);
+  const add = (path: string, spec: unknown) => {
+    if (Object.hasOwn(result, path)) throw new TalvyError("INVALID_INPUT", "Duplicate filter for " + path);
+    result[path] = spec;
+  };
+  for (const [key, spec] of Object.entries(value)) {
+    if (!relations.has(key) || !isPlainRecord(spec)) {
+      add(key, spec);
+      continue;
+    }
+    const fields = Object.entries(spec);
+    if (!fields.length) throw new TalvyError("INVALID_INPUT", "Empty relation filter for " + key);
+    for (const [field, condition] of fields) {
+      const alias = field === "id" ? relations.get(key) : undefined;
+      add(alias ?? key + "." + field, condition);
+    }
+  }
+  return result;
 }
 
 export function normalizeScalarForFieldKind(value: unknown, kind: FieldKind): unknown {

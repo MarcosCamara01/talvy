@@ -420,3 +420,24 @@ describe("schema that declares only some fields", () => {
     ).toThrow('cannot expose column "plna"');
   });
 });
+
+it("binds ISO bounds and Date objects to native timestamp columns", async () => {
+  const client = createClient({ url: ":memory:" });
+  try {
+    await client.executeMultiple("CREATE TABLE events (id INTEGER PRIMARY KEY, at INTEGER NOT NULL); INSERT INTO events VALUES (1, 1000), (2, 2000)");
+    const table = sqlite.sqliteTable("events", {
+      id: sqlite.integer("id").primaryKey(),
+      at: sqlite.integer("at", { mode: "timestamp_ms" }).notNull(),
+    });
+    const events = drizzleEntity({
+      name: "events", db: drizzleLibsql(client), table, expose: ["id", "at"],
+      schema: z.object({ id: z.number(), at: z.preprocess((value) => value instanceof Date ? value.toISOString() : value, z.string()) }),
+    });
+    const runtime = createTalvyRuntime({ entities: [events], store: createMemorySessionStore() });
+    const { card } = await runtime.query(acme, "events", { where: { at: { gte: new Date(1000), lt: new Date(2000).toISOString() } } });
+    expect(card.ids).toEqual([1]);
+    await expect(runtime.query(acme, "events", { where: { at: { gt: "never" } } })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  } finally {
+    client.close();
+  }
+});

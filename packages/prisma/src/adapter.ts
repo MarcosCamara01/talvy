@@ -516,6 +516,8 @@ export function createPrismaEntity<
       compiledRelations.push(compiledRel);
       relationByName.set(relName, compiledRel);
       entityRelations[relName] = {
+        ...(compiledRel.targetKey === "id" && !relConfig.scope && config.expose.includes(compiledRel.localKey)
+          ? { localIdField: compiledRel.localKey } : {}),
         expose: [...compiledRel.expose],
         lazy: compiledRel.lazy,
         cardinality: compiledRel.cardinality,

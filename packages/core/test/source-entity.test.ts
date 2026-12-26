@@ -475,3 +475,28 @@ describe("grouped source reads", () => {
     }
   });
 });
+
+describe("source text ranges and relation filters", () => {
+  it("uses the same scoped fields for nested and flat conditions", async () => {
+    const runtime = openRuntime(listSource);
+    const { card } = await runtime.query(acme, "invoices", {
+      where: { number: { gt: "INV-1", lte: "INV-3" }, customer: { name: { gte: "Initech", lt: "Umbrella" } } },
+      orderBy: '"number:asc"',
+    });
+    expect(card.ids).toEqual(["a2"]);
+    expect(card.query).toMatchObject({ where: { "customer.name": { gte: "Initech", lt: "Umbrella" } } });
+    expect((await runtime.query(acme, "invoices", card.query)).card.ids).toEqual(["a2"]);
+  });
+
+  it("keeps duplicate paths, private columns, deeper joins and empty relations out of filters", async () => {
+    const runtime = openRuntime(listSource);
+    for (const where of [
+      { customer: { name: "Globex" }, "customer.name": "Umbrella" },
+      { "customer.name": "Umbrella", customer: { name: "Globex" } },
+      { customer: { email: "private" } }, { customer: { id: 1 } }, { customer: {} },
+      { customer: { "name.first": "A" } }, { lines: { sku: "K-1" } },
+    ]) {
+      await expect(runtime.query(acme, "invoices", { where })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+});

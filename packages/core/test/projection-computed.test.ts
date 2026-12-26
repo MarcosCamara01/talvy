@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   TalvyError,
+  formatEntityCatalogLine,
   defineEntity,
   resolveFilterConditions,
   type EntityAdapter,
@@ -79,6 +80,30 @@ describe("enum propagation, computed fields, structured where, and projection", 
       },
     },
     adapter: stubAdapter,
+  });
+
+  it("resolves an ID alias only when the exposed foreign key permits that filter", () => {
+    const make = (filterable: boolean) => defineEntity({
+      name: "items", adapter: stubAdapter,
+      schema: productSchema.extend({ supplierId: z.number().int() }),
+      expose: ["id", "supplierId"],
+      relations: { supplier: { expose: ["name"], localIdField: "supplierId" } },
+      filters: filterable ? { supplierId: ["eq"] } : { id: ["eq"] },
+    });
+    const nested = { supplier: { id: 2 } };
+    expect(make(true).parseWhere(nested)).toEqual(make(true).parseWhere({ supplierId: 2 }));
+    expect(() => make(false).parseWhere(nested)).toThrow(TalvyError);
+    expect(() => make(true).parseWhere({ ...nested, supplierId: 1 })).toThrow(TalvyError);
+    expect(() => make(true).parseWhere({ supplier: { id: { gt: 1 } } })).toThrow(TalvyError);
+    expect(formatEntityCatalogLine(make(false))).toContain("supplierId(output only)");
+  });
+
+  it("shows which fields can only be returned and accepts local timestamps", () => {
+    expect(formatEntityCatalogLine(products)).toContain("label(output only)");
+    expect(formatEntityCatalogLine(products)).not.toContain("priceUsd(output only)");
+    expect(products.parseWhere({ name: { gt: "2026-12-16T13:00", lt: "2026-12-16T15:00" } })).toHaveLength(2);
+    expect(() => products.parseWhere({ label: true })).toThrow(TalvyError);
+    expect(() => products.parseWhere({ name: { gt: 2 } })).toThrow(TalvyError);
   });
 
   it("propagates enum and literal values into FieldMetadata for base and one-relation fields", () => {
