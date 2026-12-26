@@ -37,6 +37,7 @@ import {
 import { z } from "zod";
 import {
   TalvyError,
+  authorizeRelationRead,
   defineEntity,
   getScopeRequest,
   resolveFilterConditions,
@@ -53,6 +54,8 @@ import {
   type FilterOperator,
   type OptimizationConfig,
   type OrderBySpec,
+  type ManyToManyConfig,
+  type RelationTarget,
   type RelationCardinality,
   type RelationExposeConfig,
   type ScopeQuestion,
@@ -95,31 +98,40 @@ export type DrizzleFieldName<TTable extends DrizzleTable, TShape extends z.ZodRa
   (keyof TTable["_"]["columns"] | keyof TShape) & string
 >;
 
-export interface DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTable> {
-  readonly table: TRelTable;
-  readonly localKey: string;
-  readonly targetKey?: string;
-  readonly join?: DrizzleJoinType;
-  readonly expose: readonly string[];
-  readonly lazy?: boolean;
-  readonly cardinality?: RelationCardinality;
-  readonly maxItemsPerParent?: number;
-  /**
-   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
-   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
-   *
-   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
-   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
-   */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
+const sqlTarget = Symbol("Drizzle relation target");
+
+export interface DrizzleRelationTarget<TTable extends DrizzleTable, TCtx extends TalvyContext>
+  extends RelationTarget<TCtx> {
+  readonly [sqlTarget]: {
+    readonly db: DrizzleDb;
+    readonly table: TTable;
+    readonly resolveScope: (request: ScopeRequest) => Promise<readonly SQL[]>;
+  };
 }
+
+export interface DrizzleManyToManyConfig<
+  TTable extends DrizzleTable,
+  TThrough extends TTable,
+  TCtx extends TalvyContext = TalvyContext,
+> extends ManyToManyConfig<DrizzleRelationTarget<TTable, TCtx>> {
+  readonly through: TThrough;
+  readonly sourceKey: NoInfer<keyof TThrough["_"]["columns"] & string>;
+  readonly targetKey: NoInfer<keyof TThrough["_"]["columns"] & string>;
+  /** Restricts the join rows. The target entity supplies its own scope. */
+  readonly scope?: (ctx: TalvyContext, table: TThrough, request: ScopeRequest) => ScopeResult<SQL>;
+}
+
+export type DrizzleRelationConfig<TRelTable extends SQLiteTable = SQLiteTable, TCtx extends TalvyContext = TalvyContext> =
+  | GenericRelationConfig<TRelTable>
+  | DrizzleManyToManyConfig<SQLiteTable, TRelTable, TCtx>;
 
 export type DrizzleRelationsConfig<
   TRelTables extends Readonly<Record<string, SQLiteTable>> = Readonly<
     Record<string, SQLiteTable>
   >,
+  TCtx extends TalvyContext = TalvyContext,
 > = {
-  readonly [K in keyof TRelTables]: DrizzleRelationConfig<TRelTables[K]>;
+  readonly [K in keyof TRelTables]: DrizzleRelationConfig<TRelTables[K], TCtx>;
 };
 
 export interface DrizzleEntityConfig<
@@ -140,9 +152,10 @@ export interface DrizzleEntityConfig<
    */
   readonly schema?: z.ZodObject<TShape>;
   readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly privateColumns?: readonly string[];
   readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
-  readonly relations?: DrizzleRelationsConfig<TRelTables>;
+  readonly relations?: DrizzleRelationsConfig<TRelTables, TCtx>;
   /**
    * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
    * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
@@ -169,31 +182,17 @@ export interface DrizzleEntityConfig<
   >;
 }
 
-export interface DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable> {
-  readonly table: TRelTable;
-  readonly localKey: string;
-  readonly targetKey?: string;
-  readonly join?: DrizzleJoinType;
-  readonly expose: readonly string[];
-  readonly lazy?: boolean;
-  readonly cardinality?: RelationCardinality;
-  readonly maxItemsPerParent?: number;
-  /**
-   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
-   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
-   *
-   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
-   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
-   */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
-}
+export type DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable, TCtx extends TalvyContext = TalvyContext> =
+  | GenericRelationConfig<TRelTable>
+  | DrizzleManyToManyConfig<PgTable, TRelTable, TCtx>;
 
 export type DrizzlePgRelationsConfig<
   TRelTables extends Readonly<Record<string, PgTable>> = Readonly<
     Record<string, PgTable>
   >,
+  TCtx extends TalvyContext = TalvyContext,
 > = {
-  readonly [K in keyof TRelTables]: DrizzlePgRelationConfig<TRelTables[K]>;
+  readonly [K in keyof TRelTables]: DrizzlePgRelationConfig<TRelTables[K], TCtx>;
 };
 
 export interface DrizzlePgEntityConfig<
@@ -214,9 +213,10 @@ export interface DrizzlePgEntityConfig<
    */
   readonly schema?: z.ZodObject<TShape>;
   readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly privateColumns?: readonly string[];
   readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
-  readonly relations?: DrizzlePgRelationsConfig<TRelTables>;
+  readonly relations?: DrizzlePgRelationsConfig<TRelTables, TCtx>;
   /**
    * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
    * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
@@ -243,31 +243,17 @@ export interface DrizzlePgEntityConfig<
   >;
 }
 
-export interface DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySqlTable> {
-  readonly table: TRelTable;
-  readonly localKey: string;
-  readonly targetKey?: string;
-  readonly join?: DrizzleJoinType;
-  readonly expose: readonly string[];
-  readonly lazy?: boolean;
-  readonly cardinality?: RelationCardinality;
-  readonly maxItemsPerParent?: number;
-  /**
-   * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
-   * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
-   *
-   * One query, tool call, action or approval asks it once for each `table` it reads, which is an alias in a join.
-   * `request.once(lookup)` shares a remote lookup with the other scopes of the same call.
-   */
-  readonly scope?: (ctx: TalvyContext, table: TRelTable, request: ScopeRequest) => ScopeResult<SQL>;
-}
+export type DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySqlTable, TCtx extends TalvyContext = TalvyContext> =
+  | GenericRelationConfig<TRelTable>
+  | DrizzleManyToManyConfig<MySqlTable, TRelTable, TCtx>;
 
 export type DrizzleMysqlRelationsConfig<
   TRelTables extends Readonly<Record<string, MySqlTable>> = Readonly<
     Record<string, MySqlTable>
   >,
+  TCtx extends TalvyContext = TalvyContext,
 > = {
-  readonly [K in keyof TRelTables]: DrizzleMysqlRelationConfig<TRelTables[K]>;
+  readonly [K in keyof TRelTables]: DrizzleMysqlRelationConfig<TRelTables[K], TCtx>;
 };
 
 export interface DrizzleMysqlEntityConfig<
@@ -288,9 +274,10 @@ export interface DrizzleMysqlEntityConfig<
    */
   readonly schema?: z.ZodObject<TShape>;
   readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly privateColumns?: readonly string[];
   readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
-  readonly relations?: DrizzleMysqlRelationsConfig<TRelTables>;
+  readonly relations?: DrizzleMysqlRelationsConfig<TRelTables, TCtx>;
   /**
    * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
    * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
@@ -318,6 +305,7 @@ export interface DrizzleMysqlEntityConfig<
 }
 
 interface GenericRelationConfig<TRelTable extends DrizzleTable> {
+  readonly kind?: never;
   readonly table: TRelTable;
   readonly localKey: string;
   readonly targetKey?: string;
@@ -354,9 +342,12 @@ interface GenericEntityConfig<
    */
   readonly schema?: z.ZodObject<TShape>;
   readonly expose: readonly DrizzleFieldName<TTable, TShape>[];
+  readonly privateColumns?: readonly string[];
   readonly key?: DrizzleFieldName<TTable, TShape>;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
-  readonly relations?: Readonly<Record<string, GenericRelationConfig<TRelTable>>>;
+  readonly relations?: Readonly<Record<string,
+    GenericRelationConfig<TRelTable> | DrizzleManyToManyConfig<TRelTable, TRelTable, TCtx>
+  >>;
   /**
    * Row-level filter, sync or async. It must return a condition for every caller: `undefined`, `null`, a thrown error
    * or a rejected promise denies the read with `FORBIDDEN`. Return `sql\`1 = 1\`` to allow every row on purpose.
@@ -381,6 +372,7 @@ interface GenericEntityConfig<
 }
 
 interface CompiledDrizzleRelation<TTable, TColumn> {
+  readonly through?: { readonly table: TTable; readonly source: TColumn; readonly on: SQL };
   readonly name: string;
   readonly cardinality: RelationCardinality;
   readonly lazy: boolean;
@@ -494,6 +486,7 @@ interface DialectDriver<
     readonly table: TTable;
     readonly projection: Record<string, TColumn>;
     readonly whereClause: SQL;
+    readonly join?: { readonly table: TTable; readonly on: SQL };
     readonly partitionCol: TColumn;
     readonly orderCol: TColumn | undefined;
     readonly limitPerParent: number;
@@ -790,13 +783,16 @@ const sqliteDriver: DialectDriver<
     table,
     projection,
     whereClause,
+    join,
     partitionCol,
     orderCol,
     limitPerParent,
     singleParent,
   }) {
     if (singleParent) {
-      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      let query = db.select(projection).from(table).$dynamic();
+      if (join) query.innerJoin(join.table, join.on);
+      query.where(whereClause);
       if (orderCol !== undefined) {
         query = query.orderBy(asc(orderCol));
       }
@@ -806,11 +802,9 @@ const sqliteDriver: DialectDriver<
       orderCol !== undefined
         ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
         : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const ranked = db
-      .select({ ...projection, __talvy_rn: rnExpr })
-      .from(table)
-      .where(whereClause)
-      .as("__talvy_exp");
+    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
+    if (join) inner.innerJoin(join.table, join.on);
+    const ranked = inner.where(whereClause).as("__talvy_exp");
     const outerProjection: Record<string, unknown> = {};
     for (const key of Object.keys(projection)) {
       outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
@@ -894,13 +888,16 @@ const pgDriver: DialectDriver<
     table,
     projection,
     whereClause,
+    join,
     partitionCol,
     orderCol,
     limitPerParent,
     singleParent,
   }) {
     if (singleParent) {
-      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      let query = db.select(projection).from(table).$dynamic();
+      if (join) query.innerJoin(join.table, join.on);
+      query.where(whereClause);
       if (orderCol !== undefined) {
         query = query.orderBy(asc(orderCol));
       }
@@ -910,11 +907,9 @@ const pgDriver: DialectDriver<
       orderCol !== undefined
         ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
         : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const ranked = db
-      .select({ ...projection, __talvy_rn: rnExpr })
-      .from(table)
-      .where(whereClause)
-      .as("__talvy_exp");
+    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
+    if (join) inner.innerJoin(join.table, join.on);
+    const ranked = inner.where(whereClause).as("__talvy_exp");
     const outerProjection: Record<string, unknown> = {};
     for (const key of Object.keys(projection)) {
       outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
@@ -1000,13 +995,16 @@ const mysqlDriver: DialectDriver<
     table,
     projection,
     whereClause,
+    join,
     partitionCol,
     orderCol,
     limitPerParent,
     singleParent,
   }) {
     if (singleParent) {
-      let query = db.select(projection).from(table).where(whereClause).$dynamic();
+      let query = db.select(projection).from(table).$dynamic();
+      if (join) query.innerJoin(join.table, join.on);
+      query.where(whereClause);
       if (orderCol !== undefined) {
         query = query.orderBy(asc(orderCol));
       }
@@ -1016,11 +1014,9 @@ const mysqlDriver: DialectDriver<
       orderCol !== undefined
         ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
         : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const ranked = db
-      .select({ ...projection, __talvy_rn: rnExpr })
-      .from(table)
-      .where(whereClause)
-      .as("__talvy_exp");
+    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
+    if (join) inner.innerJoin(join.table, join.on);
+    const ranked = inner.where(whereClause).as("__talvy_exp");
     const outerProjection: Record<string, unknown> = {};
     for (const key of Object.keys(projection)) {
       outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
@@ -1223,7 +1219,7 @@ function compileDrizzleEntityWithDriver<
   driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>,
   config: GenericEntityConfig<TTable, TDb, TTx, TShape, TCtx, TTable>,
   asExecutor: (dbOrTx: TDb | TTx) => TExecutor,
-): CompiledEntity<Record<string, unknown>, TCtx, TTx> {
+): CompiledEntity<Record<string, unknown>, TCtx, TTx> & DrizzleRelationTarget<TTable, TCtx> {
   if (!Array.isArray(config.expose) || config.expose.length === 0) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -1280,7 +1276,7 @@ function compileDrizzleEntityWithDriver<
 
   const compiledRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
   const relationByName = new Map<string, CompiledDrizzleRelation<TTable, TColumn>>();
-  const entityRelations: Record<string, RelationExposeConfig> = {};
+  const entityRelations: Record<string, RelationExposeConfig | ManyToManyConfig<RelationTarget<TCtx>>> = {};
 
   if (config.relations !== undefined) {
     const relations = config.relations;
@@ -1290,6 +1286,38 @@ function compileDrizzleEntityWithDriver<
       }
       const relConfig = relations[relName];
       if (relConfig === undefined) {
+        continue;
+      }
+      if (relConfig.kind === "manyToMany") {
+        const { target, through, scope } = relConfig;
+        const sqlInfo = target[sqlTarget];
+        if (!sqlInfo || sqlInfo.db !== config.db || detectTableDialect(through) !== driver.dialect) {
+          throw new TalvyError("INVALID_ENTITY", `Relation "${relName}" needs a target and join table on the same database`);
+        }
+        const columns = driver.getColumns(through);
+        const source = getOwnColumn(columns, relConfig.sourceKey);
+        const destination = getOwnColumn(columns, relConfig.targetKey);
+        if (!source || !destination || source === destination) {
+          throw new TalvyError("INVALID_ENTITY", `Relation "${relName}" needs two distinct join columns`);
+        }
+        const rel = compileRelation(driver, config.name, relName, {
+          table: sqlInfo.table, localKey: keyName, targetKey: target.key,
+          cardinality: "many", expose: relConfig.expose ?? target.expose,
+          ...(relConfig.maxItemsPerParent !== undefined ? { maxItemsPerParent: relConfig.maxItemsPerParent } : {}),
+        }, baseColumns);
+        const askLink: ScopeQuestion<unknown> = (ctx, request) => scope?.(ctx, through, request);
+        const linked: CompiledDrizzleRelation<TTable, TColumn> = {
+          ...rel,
+          through: { table: through, source, on: eq(destination, rel.rawTargetCol) },
+          resolveRawScope: async (request) => {
+            const link = scope
+              ? await resolveSqlScope(`join table for "${relName}"`, () => request.once(askLink))
+              : undefined;
+            return and(...await sqlInfo.resolveScope(request), link);
+          },
+        };
+        relationByName.set(relName, linked);
+        entityRelations[relName] = relConfig;
         continue;
       }
       const compiledRel = compileRelation(
@@ -1459,23 +1487,36 @@ function compileDrizzleEntityWithDriver<
       ? []
       : [await resolveSqlScope(`entity "${config.name}"`, () => request.once(askRootScope))];
 
-  const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
+  const resolveReadScope = async (rel: CompiledDrizzleRelation<TTable, TColumn>, request: ScopeRequest<TCtx>) => {
+    const declaration = entityRelations[rel.name];
+    if (declaration?.kind === "manyToMany") await authorizeRelationRead(declaration.target, request);
+    return rel.resolveRawScope(request);
+  };
+
+  const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx> = {
     async select(input) {
       const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
       const request = getScopeRequest(input);
       const entity = requireCompiled();
       const executor = asExecutor(tx ?? config.db);
-      const conditions: SQL[] = [...(await resolveRootScope(request))];
+      const rootConditions: SQL[] = [...(await resolveRootScope(request))];
+      const collectionConditions = new Map<CompiledDrizzleRelation<TTable, TColumn>, SQL[]>();
       const referencedRelations = new Set<string>();
       const resolvedConditions = resolveFilterConditions(entity, filters, inputConditions);
 
       for (const cond of resolvedConditions) {
-        if (cond.relationName !== null) {
+        const rel = cond.relationName === null ? undefined : relationByName.get(cond.relationName);
+        let conditions = rootConditions;
+        if (rel?.through) {
+          conditions = collectionConditions.get(rel) ?? [];
+          collectionConditions.set(rel, conditions);
+        } else if (cond.relationName !== null) {
           referencedRelations.add(cond.relationName);
         }
 
-        const column =
-          cond.sourceColumn !== undefined
+        const column = rel?.through
+          ? getOwnColumn(rel.rawColumns, cond.column)
+          : cond.sourceColumn !== undefined
             ? getOwnColumn(baseColumns, cond.sourceColumn)
             : columnByPath.get(cond.path);
         if (column === undefined) {
@@ -1537,6 +1578,14 @@ function compileDrizzleEntityWithDriver<
             return _exhaustive;
           }
         }
+      }
+
+      for (const [rel, predicates] of collectionConditions) {
+        const link = rel.through;
+        if (!link) throw new TalvyError("INVALID_ENTITY", "Missing join table");
+        const scope = await resolveReadScope(rel, request);
+        rootConditions.push(sql`${baseKeyCol} in (select ${link.source} from ${link.table}
+          inner join ${rel.rawTable} on ${link.on} where ${and(scope, ...predicates)})`);
       }
 
       const orderField = Object.prototype.hasOwnProperty.call(entity.fields, orderBy.field)
@@ -1622,7 +1671,7 @@ function compileDrizzleEntityWithDriver<
             sourceColumns: [...allComputedSourceCols],
           });
 
-      const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+      const whereClause = and(...rootConditions);
 
       const joins = await resolveJoins(activeRelations, request);
       const selectMatching = (projection: Record<string, TColumn | SQL>) =>
@@ -1814,7 +1863,7 @@ function compileDrizzleEntityWithDriver<
               `Unknown relation "${relName}" for entity "${config.name}"`,
             );
           }
-          return { rel, scope: await rel.resolveRawScope(request) };
+          return { rel, scope: await resolveReadScope(rel, request) };
         }),
       );
 
@@ -1900,13 +1949,14 @@ function compileDrizzleEntityWithDriver<
             );
           }
         }
-        const targetInExpose = effectiveExpose.includes(rel.targetKey);
+        const partitionCol = rel.through?.source ?? rel.rawTargetCol;
+        const targetInExpose = !rel.through && effectiveExpose.includes(rel.targetKey);
         const fkProjKey = targetInExpose
           ? expandProjectionKey(rel.targetKey)
           : "__fk";
         const expandProjection: Record<string, TColumn> = {};
         if (!targetInExpose) {
-          expandProjection["__fk"] = rel.rawTargetCol;
+          expandProjection["__fk"] = partitionCol;
         }
         for (const colName of effectiveExpose) {
           const col = getOwnColumn(rel.rawColumns, colName);
@@ -1917,8 +1967,8 @@ function compileDrizzleEntityWithDriver<
 
         const expandWhere =
           scope !== undefined
-            ? and(inArray(rel.rawTargetCol, lookupKeys), scope)!
-            : inArray(rel.rawTargetCol, lookupKeys);
+            ? and(inArray(partitionCol, lookupKeys), scope)!
+            : inArray(partitionCol, lookupKeys);
         const effectiveExpandLimit =
           rel.cardinality === "many"
             ? Math.min(limitPerParent ?? rel.maxItemsPerParent, rel.maxItemsPerParent)
@@ -1929,8 +1979,9 @@ function compileDrizzleEntityWithDriver<
           table: rel.rawTable,
           projection: expandProjection,
           whereClause: expandWhere,
-          partitionCol: rel.rawTargetCol,
-          orderCol: rel.cardinality === "many" ? rel.rawIdCol : undefined,
+          ...(rel.through ? { join: rel.through } : {}),
+          partitionCol,
+          orderCol: rel.through ? rel.rawTargetCol : rel.cardinality === "many" ? rel.rawIdCol : undefined,
           limitPerParent: effectiveExpandLimit,
           singleParent: lookupKeys.length === 1,
         });
@@ -2048,6 +2099,7 @@ function compileDrizzleEntityWithDriver<
       relations: compiledRelations,
     }),
     expose: config.expose,
+    ...(config.privateColumns ? { privateColumns: config.privateColumns } : {}),
     ...(config.key !== undefined ? { key: config.key } : {}),
     ...(config.computed !== undefined ? { computed: config.computed } : {}),
     ...(Object.keys(entityRelations).length > 0 ? { relations: entityRelations } : {}),
@@ -2067,33 +2119,50 @@ function compileDrizzleEntityWithDriver<
     ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
   });
 
-  return compiled;
+  return Object.assign(compiled, {
+    [sqlTarget]: { table: config.table, db: config.db, resolveScope: resolveRootScope },
+  });
 }
 
 function normalizeRelationConfigs<
   TTable extends DrizzleTable,
   TColumn,
   TRelTables extends Readonly<Record<string, TTable>>,
+  TCtx extends TalvyContext,
 >(
   relations:
     | {
-        readonly [K in keyof TRelTables]: GenericRelationConfig<TRelTables[K]>;
+        readonly [K in keyof TRelTables]:
+          | GenericRelationConfig<TRelTables[K]>
+          | DrizzleManyToManyConfig<TTable, TRelTables[K], TCtx>;
       }
     | undefined,
   getColumns: (table: TTable) => Readonly<Record<string, TColumn>>,
-): Readonly<Record<string, GenericRelationConfig<TTable>>> | undefined {
+): Readonly<Record<string, GenericRelationConfig<TTable> | DrizzleManyToManyConfig<TTable, TTable, TCtx>>> | undefined {
   if (relations === undefined) {
     return undefined;
   }
-  const normalized: Record<string, GenericRelationConfig<TTable>> = {};
+  const normalized: Record<string, GenericRelationConfig<TTable> | DrizzleManyToManyConfig<TTable, TTable, TCtx>> = {};
   for (const relName in relations) {
     if (!Object.prototype.hasOwnProperty.call(relations, relName)) {
       continue;
     }
-    const rel = relations[relName];
-    const relScope = rel.scope;
+    const rel: GenericRelationConfig<TRelTables[typeof relName]>
+      | DrizzleManyToManyConfig<TTable, TRelTables[typeof relName], TCtx>
+      | undefined = relations[relName];
+    if (!rel) continue;
+    if (rel.kind === "manyToMany") {
+      const { scope, ...link } = rel;
+      normalized[relName] = {
+        ...link,
+        ...(scope ? { scope: (ctx: TalvyContext, _table: TTable, request: ScopeRequest) =>
+          scope(ctx, rel.through, request) } : {}),
+      };
+      continue;
+    }
+    const { scope: relScope, ...direct } = rel;
     normalized[relName] = {
-      ...rel,
+      ...direct,
       ...(relScope !== undefined
         ? {
             scope: (ctx: TalvyContext, candidateTable: TTable, request: ScopeRequest): ScopeResult<SQL> => {
@@ -2121,7 +2190,7 @@ export function createDrizzlePgEntity<
   >,
 >(
   config: DrizzlePgEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx> {
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx> & DrizzleRelationTarget<PgTable, TCtx> {
   if (!isPgTable(config.table)) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -2162,7 +2231,7 @@ export function createDrizzleMysqlEntity<
   >,
 >(
   config: DrizzleMysqlEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx> {
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx> & DrizzleRelationTarget<MySqlTable, TCtx> {
   if (!isMysqlTable(config.table)) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -2203,7 +2272,7 @@ function createDrizzleSqliteEntity<
   >,
 >(
   config: DrizzleEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx> {
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx> & DrizzleRelationTarget<SQLiteTable, TCtx> {
   if (!isSqliteTable(config.table)) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -2349,7 +2418,7 @@ export function drizzleEntity<
   >,
 >(
   config: DrizzleEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx>;
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleSqliteTx> & DrizzleRelationTarget<SQLiteTable, TCtx>;
 export function drizzleEntity<
   TTable extends PgTable,
   TShape extends z.ZodRawShape = Record<never, never>,
@@ -2359,7 +2428,7 @@ export function drizzleEntity<
   >,
 >(
   config: DrizzlePgEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx>;
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzlePgTx> & DrizzleRelationTarget<PgTable, TCtx>;
 export function drizzleEntity<
   TTable extends MySqlTable,
   TShape extends z.ZodRawShape = Record<never, never>,
@@ -2369,7 +2438,7 @@ export function drizzleEntity<
   >,
 >(
   config: DrizzleMysqlEntityConfig<TTable, TShape, TCtx, TRelTables>,
-): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx>;
+): CompiledEntity<Record<string, unknown>, TCtx, DrizzleMysqlTx> & DrizzleRelationTarget<MySqlTable, TCtx>;
 export function drizzleEntity<
   TTable extends DrizzleTable,
   TShape extends z.ZodRawShape = Record<never, never>,
