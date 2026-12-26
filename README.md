@@ -1,12 +1,58 @@
-# Talvy v0.6
+# Talvy v0.7
 
 Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, your own APIs, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five surfaces from that contract.
 
 1. Interactive chat and storefront cards that filter, sort, and mutate at zero extra LLM inferences.
-2. Compact static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`). Compact mode exposes `talvy_query` and `talvy_act` (plus `talvy_describe` above 8 entities), with columnar row output, short session refs, SQL-pushed column projection, `computed` read fields, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes.
+2. Compact static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`). Compact mode exposes `talvy_query` and `talvy_act` (plus `talvy_describe` above 12 entities), with columnar row output, short session refs, SQL-pushed column projection, `computed` read fields, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes.
 3. Public capability discovery at `/.well-known/talvy.json` (`createDiscoveryManifest`, `createTalvyWellKnownHandler`) without exposing private columns, table names, or session data.
 4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state (and original unique filter predicates) for irreversible actions.
 5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state, or in memory while you try it out.
+
+## What's new in v0.7
+
+Agents see entity descriptions, fields and action descriptions together for up to 12 entities. Above that, `talvy_describe` supplies details on demand. Remove any `describeThreshold: 1` workaround if you want the new default.
+
+### Group before paging
+
+This query returns up to five statuses, ordered by the sum of all matching orders in each status.
+
+```ts
+const { card } = await runtime.query(ctx, "orders", {
+  where: { createdAt: { gte: "2026-01-01", lt: "2026-02-01" } },
+  groupBy: ["status"],
+  aggregate: "sum_amountCents",
+  orderBy: "sum_amountCents:desc",
+  limit: 5,
+});
+```
+
+Each row has `status`, `count` and `sum_amountCents`. Groups have no actionable IDs or refs. Omit `fields` and `include`. Use one to five distinct exposed keys and order by a key, `count` or the selected aggregate. Without `groupBy`, aggregates still cover the returned page.
+
+Drizzle uses SQL grouping on SQLite, PostgreSQL and MySQL. Prisma groups base columns with its native `groupBy` and rejects filters that need a second pass in memory. An array source groups the complete filtered array. A source that returns a page cannot supply global groups.
+
+Text comparisons use the database's sort order, or JavaScript string order for array sources. Use one ISO format and time zone for timestamps stored as text. You can write `where: { customer: { name: "Ada" } }` or use `"customer.name"`. Both require the same exposed, filterable field. Tool inputs accept JSON encoded objects, numeric and boolean strings for typed values, optional nulls and common sort formats. Context, IDs and approval checks remain strict.
+
+### Approvals and retention
+
+The generated Next.js page offers Approve and Refuse. In an existing app, call `await runtime.cancelConfirmation(ctx, id, reason)` from the signed-in person's refusal handler. The reason is optional. Only the original tenant, user and session can decide a pending request. Approval and refusal compete for the same pending record. `talvy_check` reports `refused` when the person declines. A consumed request with no recorded result still reports `no_receipt`.
+
+On trusted MCP clients, set `elicitation: true` to ask the person in a form. Supply `approvalUrl` for clients without form support. The default fallback is `/approvals/<id>`. Leave elicitation off for clients that might answer on their own.
+
+If session bookkeeping fails after the write, `TalvyPostCommitError` carries `committed: true` and a `receiptId`. Do not repeat the write. Check the record and repair the session store.
+
+Call `await runtime.store.pruneExpired({ olderThanMs: 86_400_000 })` from a maintenance job to remove refs and confirmations at least a day past expiry and clear inactive sessions and their history. SQL stores keep one empty reference marker per affected session to prevent ID reuse. Custom stores must implement `pruneExpired` and `cancelPendingConfirmation`.
+
+### Command line
+
+```bash
+npx @talvy/cli init --dry-run
+npx @talvy/cli call talvy_query '{"entity":"orders","limit":5}' --url https://app.example.com/api/mcp
+npx @talvy/cli audit --format markdown --fail-under 90
+```
+
+Set `TALVY_TOKEN` for bearer authentication or `TALVY_COOKIE` for a session cookie. Use an endpoint you trust. The token takes precedence. The command prints JSON and exits with an error if the tool fails. In CI, append the Markdown output to the job summary.
+
+See the [freight comparison](docs/freight-v0.7.md) for the measured cost, latency and errors.
 
 ## Quickstarts
 
@@ -40,7 +86,7 @@ Talvy needs Zod 4.5 or later. An app on Zod 3 can install Zod 4 and keep its own
 
 ## Coding-agent skill
 
-Install the official Talvy skill (`skills/talvy/SKILL.md` and its references) into Claude Code, Codex, Cursor, or `.agents`.
+`talvy init` installs the project skill and its references under `.agents/skills/talvy`. Pass `--no-skill` to skip them. To install the skill separately, choose a target below.
 
 ```bash
 node packages/cli/dist/cli.js skill install --target claude
@@ -172,6 +218,30 @@ node packages/benchmark/scale-15/run.mjs haiku 2 benchmarks-out/scale-15-haiku
 
 ## Benchmark: a held-out freight desk, against a blind rival
 
+### The same tasks in v0.7
+
+On the rerun at `0102a9f`, Talvy passed 134 of 135 tasks. The hand-written MCP server passed 132 and the browser passed 135. Across all 405 runs we found **zero leaks and zero wrong writes**. Talvy took a median of two tool calls with each model, down from three in v0.6. The hand-written server took one.
+
+Opus tied the hand-written server on cost and median time under the [5% rule](packages/benchmark/heldout-freight/PREREGISTRATION.md). Sonnet and Haiku cost more and took longer. Haiku's failed tool calls fell from 41 to 5, missing the target of fewer than 5.
+
+Each row describes Talvy. The percentages compare it with the hand-written server in the same sample. Costs are per run. Failed calls count individual tool errors, including those the model recovered from.
+
+| Model | Sample | Passed | Failed calls | Median calls | Mean cost | Cost vs MCP | Median time | Time vs MCP |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opus | [v0.6](benchmarks/heldout-freight-opus.json) | 45/45 | 5 | 3 | $0.03442 | +65.0% | 6.14 s | +33.5% |
+| Opus | [v0.7 first](benchmarks/v0.7/first/heldout-freight-opus.json) | 45/45 | 5 | 2 | $0.02081 | +7.0% | 5.20 s | +10.1% |
+| Opus | [v0.7 rerun](benchmarks/v0.7/heldout-freight-opus.json) | 45/45 | 0 | 2 | $0.01997 | -0.1% | 5.30 s | +2.8% |
+| Sonnet | [v0.6](benchmarks/heldout-freight-sonnet.json) | 45/45 | 11 | 3 | $0.01689 | +68.8% | 6.13 s | +50.0% |
+| Sonnet | [v0.7 first](benchmarks/v0.7/first/heldout-freight-sonnet.json) | 45/45 | 6 | 2 | $0.01041 | +6.4% | 4.65 s | +23.0% |
+| Sonnet | [v0.7 rerun](benchmarks/v0.7/heldout-freight-sonnet.json) | 45/45 | 2 | 2 | $0.01026 | +10.4% | 4.55 s | +19.9% |
+| Haiku | [v0.6](benchmarks/heldout-freight-haiku.json) | 44/45 | 41 | 3 | $0.00118 | +89.5% | 5.59 s | +89.5% |
+| Haiku | [v0.7 first](benchmarks/v0.7/first/heldout-freight-haiku.json) | 45/45 | 23 | 3 | $0.00105 | +75.9% | 5.34 s | +60.9% |
+| Haiku | [v0.7 rerun](benchmarks/v0.7/heldout-freight-haiku.json) | 44/45 | 5 | 2 | $0.00093 | +56.2% | 4.54 s | +40.3% |
+
+The original v0.6 run used a held-out app. We saw its results before developing v0.7 and used the first v0.7 errors to improve input handling. The task prompts, graders and rival stayed fixed. See the [full comparison and failure analysis](docs/freight-v0.7.md) for all three runners, the grader error and how to verify the numbers.
+
+### Original v0.6 results
+
 The support desk below has one weak point: we wrote the hand-written server too. Here its author was an isolated agent that got only [a product spec](packages/benchmark/heldout-freight/SPEC.md) and the database schema. It never saw Talvy, the tasks or the graders. [`packages/benchmark/heldout-freight`](packages/benchmark/heldout-freight/run.mjs) is a dispatch desk with 11 tables and two organizations, and 15 tasks that look things up, add them up, change them and ask for approvals. Everything, including [the rules](packages/benchmark/heldout-freight/PREREGISTRATION.md), was committed in `db4b877` before the first model call, and nothing was tuned afterwards. Talvy is v0.6.
 
 **Talvy beat the browser on tokens, time and cost with all three models. It lost to the hand-written server on cost and time with all three.**
@@ -293,10 +363,10 @@ The support desk below has one weak point: we wrote the hand-written server too.
 
 The graders were frozen, so all of them stay failed.
 
-### Why Talvy lost
+### Why Talvy lost in v0.6
 
 - **Totals.** `aggregate` covers only the rows of one page and returns them too, so a total over 116 shipments put almost 7,000 characters of rows into the context. The other server answers with one line. `monthly-deliveries` cost 4 to 5 times as much with Talvy.
-- **One more call to learn the schema.** We set `describeThreshold: 1`, so the models called `talvy_describe` first in 100 of 135 runs. The default would have put the 8 entities into the tool descriptions. We didn't measure that.
+- **One more call to learn the schema.** We set `describeThreshold: 1`, so the models called `talvy_describe` first in 100 of 135 runs. The default would have put the 8 entities into the tool descriptions. The v0.7 rerun uses the default.
 - **Queries that Talvy refused.** There were 5 with Opus, 11 with Sonnet and 41 with Haiku, against 3, 3 and 3 for the other server. The most common ones filtered by `ref` instead of `reference`, by `warehouseId` instead of `warehouse.name`, by a range of a text column, or by a computed field without `mapFilter`. The models recovered from all of them, and paid for another call.
 
 Talvy did use fewer tokens than the other server on 10 of 15 tasks with Opus and 9 with Sonnet, mostly single records and approvals. It was clearly cheaper on only one task with each of the two.
@@ -595,7 +665,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 ## Upgrading from v0.4
 
 - **No database migration required.** Short session refs (`r1`, `r2`) and confirmation predicate envelopes reuse the existing `talvy_refs` and `talvy_confirmations` tables and stay backwards-compatible with legacy `ref_<uuid>` handles.
-- **Compact tool mode is now the default (`toolMode: "compact"`).** `createTalvyRuntime` registers `talvy_query` and `talvy_act` (plus `talvy_describe` above `describeThreshold`, default `8`). Pass `toolMode: "entity"` if existing prompts or tests expect per-entity `{entity}_select` and `{entity}_act` tool names.
+- **Compact tool mode is now the default (`toolMode: "compact"`).** `createTalvyRuntime` registers `talvy_query` and `talvy_act` (plus `talvy_describe` above `describeThreshold`, now `12` by default). Pass `toolMode: "entity"` if existing prompts or tests expect per-entity `{entity}_select` and `{entity}_act` tool names.
 - **MCP cards moved to `_meta.talvyCard`.** `@talvy/mcp` no longer places `_talvyCard` inside `structuredContent` or `content`, and defaults to `mcpApps: "auto"` (omitting card serialization for clients that do not advertise MCP Apps UI support). Pass `mcpApps: "always"` if a custom non-standard MCP client expects `_meta.talvyCard` without advertising `io.modelcontextprotocol/ui`.
 - **LLM tool outputs use columnar `{ cols, rows }`.** UI cards (`_talvyCard` and `client.query()`) continue returning row objects as before. If custom server code parses `runtime.callTool()` output directly, read `{ cols, rows }` or call `decodeColumnarRows` from `@talvy/core`.
 - **Computed numeric aggregates require explicit `fromAggregate`.** A `computed` field with `mapFilter` supports `where` and `orderBy` automatically, and enables `sum_`, `avg_`, `min_`, and `max_` only when `fromAggregate` is provided so private source units never leak raw values. `mapFilter` makes its source column searchable, so don't map a column that must stay private.
@@ -617,6 +687,7 @@ Without React, use `client.setUiState(key, value)`, `client.getUiState()` and `c
 pnpm install
 pnpm verify
 pnpm verify --e2e
+node scripts/compare-freight.mjs --check
 pnpm verify:pack                           # installs the packed tarballs in projects outside the repository
 node packages/cli/dist/cli.js init --dir examples/next-store --dry-run
 node packages/cli/dist/cli.js audit --dir examples/next-store

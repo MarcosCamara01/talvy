@@ -80,6 +80,18 @@ npx @talvy/cli benchmark --config talvy.benchmark.mjs --repetitions 5 --out benc
 
 `--out` writes `talvy-benchmark.json` and `talvy-benchmark.html`, and updates them after every run, so a benchmark you stop halfway keeps its results. Both hold the prompts and every tool call with its full answer, so look for private data before you publish them. `--fail-on-regression` exits with an error when a threshold is missed, so it can run in CI.
 
+## Reading the freight results
+
+In the v0.7 rerun at `0102a9f`, each model ran 15 tasks three times per runner. The same hand-written MCP server, tasks and graders appear in the v0.6 sample. The v0.7 changes drew on earlier results, so use this as a regression check.
+
+| Model | Talvy passes, v0.6 to v0.7 | Failed calls, v0.6 to v0.7 | Cost vs hand-written MCP, v0.6 to v0.7 | Median time vs MCP, v0.6 to v0.7 |
+| --- | --- | --- | --- | --- |
+| Opus 5.6 | 45 to 45 | 5 to 0 | +65.0% to -0.1% | +33.5% to +2.8% |
+| Sonnet 5.6 | 45 to 45 | 11 to 2 | +68.8% to +10.4% | +50.0% to +19.9% |
+| Haiku 5.5 | 44 to 44 | 41 to 5 | +89.5% to +56.2% | +89.5% to +40.3% |
+
+Median Talvy calls fell from three to two for every model. All 405 reruns had zero leaks and zero wrong writes. Only Opus tied on both cost and latency under the 5% rule. Haiku missed the target of fewer than five failed calls. The grader counted a correct denial of payment as a failed task. Keep that verdict when quoting results. The source repository includes all samples and `scripts/compare-freight.mjs`.
+
 ## Fair results
 
 Every runner gets the same system prompt and step limit, and they take turns, so a slow minute doesn't hit only one of them. The rest is up to you:

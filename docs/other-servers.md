@@ -118,7 +118,8 @@ approvals.get("/:id", async (c) => {
   if (request === null) return c.notFound();
   // Under "no-referrer", which Helmet and others send, browsers hide where the form comes from and validateOrigin refuses it.
   return c.html(html`<meta name="referrer" content="same-origin">
-    <form method="post"><p>${request.summary}</p><button>Approve</button></form>`);
+    <form method="post"><p>${request.summary}</p><button name="decision" value="approve">Approve</button>
+      <button name="decision" value="refuse">Refuse</button></form>`);
 });
 
 approvals.post("/:id", async (c) => {
@@ -127,6 +128,12 @@ approvals.post("/:id", async (c) => {
   // Browsers send the cookie of your site from other sites too. Pass allowedOrigins here as well if you need it below.
   if (!validateOrigin(c.req.raw)) return c.text("This request came from another site.", 403);
   const id = c.req.param("id");
+  const { decision } = await c.req.parseBody();
+  if (decision === "refuse") {
+    const { note } = await talvyRuntime.cancelConfirmation(ctx, id);
+    return c.text(note);
+  }
+  if (decision !== "approve") return c.text("Choose Approve or Refuse.", 400);
   try {
     const result = await talvyRuntime.confirmAction(ctx, id);
     switch (result.status) {
@@ -135,15 +142,14 @@ approvals.post("/:id", async (c) => {
       case "outcome_unknown":
         return c.text("Nobody knows whether this was done. Check the record before you try again.");
       case "guard_rejected":
-        await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
+        if ((await talvyRuntime.checkApproval(ctx, id)).status === "waiting") await talvyRuntime.cancelConfirmation(ctx, id);
         return c.text(`Not done. ${result.reason}`);
       default:
         return c.text("Not done.");
     }
   } catch (error) {
     if (!isTalvyError(error)) throw error;
-    // Use up a refused request, or its agent hears that nobody has answered yet.
-    await talvyRuntime.store.consumeConfirmation(ctx, id, Date.now());
+    if ("committed" in error && error.committed === true) return c.text(error.message, 500);
     const { status, note } = await talvyRuntime.checkApproval(ctx, id);
     return c.text(status === "waiting" ? `Not done. ${error.message}` : note, 409);
   }

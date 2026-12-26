@@ -24,15 +24,25 @@ Reads your Drizzle tables or Prisma models and writes an entity for each one and
 | --- | --- |
 | `--memory` | Keeps Talvy's sessions in memory, so you can try it without a migration. A restart loses them. To move to your database, delete `talvy/runtime.ts` and run `init` again without the flag |
 | `--source` | For an app without tables. Writes an entity with sample rows that you replace with calls to your API, and keeps sessions in memory |
+| `--no-skill` | Skip installing the project skill and references under `.agents/skills/talvy` |
 | `--dry-run` | Prints what it would write |
 
 Read `talvy/entities.ts` before you deploy. `init` finds private columns and owners by their names, and only you know the rest.
+
+## call
+
+```bash
+npx @talvy/cli call talvy_query '{"entity":"orders","limit":5}' --url https://app.example.com/api/mcp
+```
+
+Use a trusted MCP endpoint. Set `TALVY_TOKEN` for bearer auth or `TALVY_COOKIE` for a session cookie. The command prints JSON and exits with status 1 on a tool error.
 
 ## audit
 
 ```bash
 npx @talvy/cli audit --dir apps/shop --fail-under 80   # exits with 1 below 80, for CI
 npx @talvy/cli audit --json audit.json --html audit.html
+npx @talvy/cli audit --format markdown
 npx -p @talvy/cli -p playwright talvy audit --dir . --url https://shop.example
 ```
 

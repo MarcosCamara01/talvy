@@ -3,7 +3,7 @@ name: talvy
 description: Talvy (@talvy/* packages) gives AI agents and people safe access to an app's own data, in Drizzle, Prisma or behind an API. Load this skill first, before reading the code, whenever a TypeScript web app should let an AI assistant, chat or agent read or change its data. That covers making a Next.js app agent-friendly, an MCP server on top of the app's database or services, a Vercel AI SDK chat that looks up records and shows them as interactive cards or tables, human approval before an agent deletes, refunds or cancels something, talvy-card web components, WebMCP for browser agents, /.well-known/talvy.json, scoring how ready an app is for agents, and measuring browser automation against MCP. Also use it for everything that involves Talvy, such as adding or changing entities, actions, relations or cards, and for errors like TalvyError, UNKNOWN_REF or "Row failed exposed schema validation". Not for MCP servers without an app behind them, plain Drizzle or Prisma work, or chats that never touch app data.
 ---
 
-# Talvy v0.6
+# Talvy v0.7
 
 Talvy turns database tables, or the rows of an API, into typed **entities**. One runtime then serves every channel from them: AI SDK tools, an MCP server, clickable cards, WebMCP and a discovery manifest.
 
@@ -36,7 +36,7 @@ Any task that touches entities on a database also needs [references/databases.md
 5. **Wire the channels** from the table above.
 6. **Prove it.** Run `tsc --noEmit`, the build and `npx @talvy/cli audit`, then the leak and approval checks in the security checklist. Neither the compiler nor the audit runs a query, so they can't prove the scoping. Test with more than 20 rows and with rows of a second tenant, because the limits and the leaks don't show in a small demo database.
 
-In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the schema. It writes entities with their scopes and the runtime. In Next.js you also get the context, the RPC route, the MCP route with its approval page, the manifest and a card. `--memory` keeps the sessions in memory, and `--source` starts from an entity on sample rows, for an app without tables. Files that exist stay as they are. To move from memory to the database, delete `talvy/runtime.ts` and run `init` again without the flag. Four things are left to you:
+In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the schema. It writes entities with their scopes and the runtime. It installs this skill in `.agents/skills/talvy` unless you pass `--no-skill`. In Next.js you also get the context, the RPC route, the MCP route with its approval page, the manifest and a card. `--memory` keeps the sessions in memory, and `--source` starts from an entity on sample rows, for an app without tables. Files that exist stay as they are. To move from memory to the database, delete `talvy/runtime.ts` and run `init` again without the flag. Four things are left to you:
 
 - **Who is calling.** In Next.js, `getTalvyContext` returns `null` until you read the session. `getMcpContext` reuses it, and agents don't send cookies, so it needs a token before the app goes online.
 - **What is exposed.** It hides columns by their names and makes an entity of every table with a key, except those of a sign-in library. Read each `expose`, and delete the entities and routes the user didn't ask for.
@@ -190,23 +190,23 @@ import { productsEntity } from "./entities";
 export const talvyRuntime = createTalvyRuntime({
   entities: [productsEntity],
   store: createDrizzlePgSessionStore(db),
-  // With two or more entities, models read the description of each one. Without this line they only do from 9 on.
-  describeThreshold: 1,
   // toolMode defaults to "compact" (talvy_query + talvy_act, plus talvy_describe over describeThreshold).
   // Pass toolMode: "entity" for per-entity {entity}_select and {entity}_act tools.
 });
 ```
 
-An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more entities than `describeThreshold`, 8 by default, `talvy_describe` is added so that tool definitions stay small.
+An agent now gets `talvy_query` (single query, SQL-pushed `fields` projection, inline lazy `include`, and `batch` multi-queries) and `talvy_act` (safe 1-call `where` + `expect: "unique"`, or `ids` / short session `ref` like `r1`). When an app registers more entities than `describeThreshold`, 12 by default, `talvy_describe` is added so that tool definitions stay small.
 
 ## What the runtime does
 
-These are the questions the type definitions don't answer. All of it was checked against v0.6, so you don't need to read `node_modules/@talvy/*/dist` to confirm it.
+Use `npx @talvy/cli call talvy_query '{"entity":"products","limit":1}' --url https://app.example.com/api/mcp` to test a trusted endpoint. Set `TALVY_TOKEN` for bearer auth or `TALVY_COOKIE` for a cookie. Use `npx @talvy/cli audit --format markdown` in CI.
 
 | | |
 | --- | --- |
 | Select | Applies `scope`, then returns up to `limit` rows (20 by default, never more than `maxRows`) in compact columnar `{ cols, rows }` format. Pass `fields` to push column projection into SQL and skip unrequested joins. Pass `include` for lazy relations in the same call, or `batch` for multiple queries in one call. |
 | `computed` | Declares derived read fields (such as `priceUsd` from `priceCents`) with optional `mapFilter` SQL pushdown for `where`, `orderBy`, and `aggregate`. |
+| `groupBy` | Group all matching rows before paging. Use `groupBy: ["status"], aggregate: "sum_priceCents", orderBy: "sum_priceCents:desc"`. Each group has a count and no actionable IDs. Omit `fields` and `include`. |
+| `where` | Use listed, filterable paths. `{ supplier: { name: "Acme" } }` and `{ "supplier.name": "Acme" }` use the same checks. Keep numeric IDs distinct from business references. |
 | `offset` | Skips up to 10,000 rows. The result has `totalCount`, the number of rows that match, and `hasMore` when another page exists. Tools tell the model to page while `hasMore` is true. |
 | `available` | Runs for every row on unprojected reads. A row that some action doesn't apply to gets `_actions`, a list of those that do. It leaves out actions that `authorize` refuses too, if they need no `params`. |
 | `orderBy` | Sorting upwards puts empty values first in SQLite and MySQL, last in Postgres. Equal values are sorted by id. |
@@ -216,6 +216,8 @@ These are the questions the type definitions don't answer. All of it was checked
 | Reversible action | Repeats scope, uniqueness (for `where`), `authorize`, and `guard` inside a transaction and runs `execute` there. An error in `execute` rolls it back. With `execution: "external"`, and in standalone actions, there is no transaction and nothing rolls back. A `TalvyError` there means that nothing happened, and any other error returns `outcome_unknown`. Over several rows a `TalvyError` does too, unless the action has `allOrNothing: true`. |
 | Irreversible action | Stores a confirmation and returns `awaiting_human_confirmation`, also when a person clicked it on a card. |
 | Confirming | Works once, within 5 minutes (`confirmationTtlMs`), for the same tenant, user and session. Checks first that the rows haven't changed, then `authorize` and `guard` again. An MCP client reads what came of it with `talvy_check`, and your own code with `runtime.checkApproval(ctx, confirmationId)`. |
+| Refusing | The same signed-in person can call `runtime.cancelConfirmation(ctx, id, reason)`. The reason is optional. `talvy_check` then returns `refused`. Only enable MCP `elicitation: true` for trusted clients that ask the person. Keep `approvalUrl` for other clients. |
+| Cleanup | Run `runtime.store.pruneExpired({ olderThanMs: 86_400_000 })` in a maintenance job for a one-day grace period. This also removes idle sessions and their history. |
 | `ref` from a select | Short session-scoped handle (`r1`, `r2`, ...) that lasts 15 minutes (`refTtlMs`) in the same session. Any action on that entity makes its refs stale. |
 | MCP UI cards | Attached in `CallToolResult._meta.talvyCard` (never in `structuredContent` or `content`) and omitted when the MCP client does not declare MCP Apps UI support (`mcpApps: "auto"`). |
 
@@ -234,12 +236,12 @@ These are the questions the type definitions don't answer. All of it was checked
 - **A select is one page of 20 rows.** Check `card.hasMore` before you treat the rows as the whole list. In a card, `patchQuery({ offset: (card.offset ?? 0) + card.count })` loads the next page, and changing a filter goes back to the first.
 - **`_actions` is a hint.** Read it with `isActionAvailable(row, "archive")` from `@talvy/client` to disable a button. Put the same rule in `guard`, which decides when the action runs. `available` runs for every row of every read, so don't query the database there.
 - **Use `maxResponseTokens` to cap large outputs.** Columnar `{ cols, rows }` sends up to `limit` rows without repeating JSON keys, and progressively clips strings and trims rows if a response exceeds `optimization.maxResponseTokens`.
-- **Sums only cover the rows returned.** `totalCount` counts every match, but `total`, `sum_*` and the other aggregates stop at `limit` (20 by default). "Total revenue" over 5,000 orders comes back wrong without a warning. `references/databases.md` shows how to expose real totals.
+- **Choose the right total.** Without `groupBy`, aggregates cover one page. For totals by category, group on the category and check `hasMore` for more groups. See [Totals](references/databases.md#totals).
 - **`filters` replaces the defaults.** Without it, every field gets every operator, including `contains` on Postgres enum, uuid and timestamp columns, where the SQL fails with a 500. List the filters you want.
 - **Cards keep the old rows after an action** unless the RPC route has `afterActionCard`. The approval worked, but the row still says "active", so people think it failed. If you are fixing an approval flow that lacks it, add it.
 - **An action resets the card's filters.** While an irreversible one waits for approval, the card also shows only the affected rows.
 - **`rows` in action callbacks only hold exposed fields and eager relations.** To use a private column, read it through `tx` inside `execute`.
 - **Every action needs `params`,** even an empty `params: {}`. Models see the names, types, enums and number ranges of the parameters. Write limits as `z.enum([...])` and `.min(1).max(1000)`, because that is the only place where models read them.
-- **Models don't read the `description` of an entity, unless you ask for it.** With 8 entities or fewer they get the field names, enums and actions. `describeThreshold: 1` in `createTalvyRuntime` shows the description of each entity instead of its fields, and adds `talvy_describe` for those. It takes two entities or more. The `description` of an action on an entity never reaches the model, so say what matters in its name and in the description of the entity. Standalone actions do show theirs.
+- **Describe entities and actions.** The compact catalog includes descriptions by default. Fields marked `output only` cannot appear in `where`. Only pass the listed relation names in `include`.
 - **Changing an exposed field between staging and approval cancels the approval** with `CONFIRMATION_INVALID`. Don't expose values that change on every read, such as `lastViewedAt`.
-- **A 500 tells the caller nothing.** The server prints the cause, so read its log first.
+- **Check for `committed: true`.** A `TalvyPostCommitError` means the write succeeded but the session store failed. Keep the receipt ID and check the record. Never retry that write automatically.

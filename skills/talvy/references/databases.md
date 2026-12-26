@@ -87,9 +87,9 @@ An exposed field must be a string, number, integer, boolean or enum once parsed,
 
 | Column | Driver returns | Zod field | Filters that work |
 | --- | --- | --- | --- |
-| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | none, see [Filter by date](#filter-by-date) |
-| Drizzle `timestamp({ mode: "string" })`, `date()` | `string` | `z.string()` | `eq` |
-| Prisma `DateTime` | `Date` | `isoDate` | `eq` with a full ISO string |
+| Drizzle `timestamp()`, `date({ mode: "date" })`, SQLite `integer({ mode: "timestamp" })` | `Date` | `isoDate` (below) | ISO bounds or `Date`, see [Filter by date](#filter-by-date) |
+| Drizzle `timestamp({ mode: "string" })`, `date()` | `string` | `z.string()` | `eq`, `gt`, `gte`, `lt`, `lte` |
+| Prisma `DateTime` | `Date` | `isoDate` | Equality and ranges with full ISO timestamps |
 | Postgres and MySQL `numeric`, `decimal` | `string` | `z.coerce.number()` | `eq`, `gte`, `lte` |
 | Prisma `Decimal`, `BigInt` | object, `bigint` | `z.coerce.number()` | `eq`, `gte`, `lte` |
 | Postgres enum, Prisma enum | `string` | `z.enum([...])` | `eq` |
@@ -109,7 +109,9 @@ export const isoDate = z.preprocess((v) => (v instanceof Date ? v.toISOString() 
 
 ### Filter by date
 
-People ask about "last week", and a `Date` column has no range filters. Add its day as a number, which has them. It needs no migration, and works in Drizzle and Prisma entities.
+Use `where: { createdAt: { gte: "2026-12-01T00:00:00Z", lt: "2027-01-01T00:00:00Z" } }` for a UTC month. If you declare `filters`, allow both operators. Drizzle binds dates to native date columns. Text columns compare strings in database order, so store every timestamp with the same precision and time zone.
+
+If people work in whole UTC days, a computed numeric day can translate inclusive date bounds to the underlying timestamp.
 
 ```ts
 // src/talvy/day.ts
@@ -184,9 +186,11 @@ If you can't add a view, use `createSourceEntity` with your own query. It is in 
 
 ## Totals
 
-**Aggregates only cover the rows returned.** The `sum_`, `avg_`, `min_` and `max_` options and `total` stop at `limit`, which is 20 by default and never more than `maxRows`. On 250 rows worth 25,000, `sum_priceCents` answers 2,000 and gives no warning. Only `totalCount` covers every row that matches.
+Group before paging with `groupBy: ["status"], aggregate: "sum_priceCents", orderBy: "sum_priceCents:desc"`. For a count alone, omit `aggregate` and order by `count:desc`. Use one to five distinct exposed keys. Computed keys are unsupported. Prisma requires base columns for keys and aggregate targets. A computed metric needs a SQL mapping and `fromAggregate`.
 
-When people will ask for totals, create a view that groups by tenant and expose it as its own entity:
+Without grouping, `sum_`, `avg_`, `min_`, `max_` and `total` cover only the returned page. `totalCount` counts all matches.
+
+Use a view when a total needs a custom calculation or its own entity.
 
 ```sql
 create view product_totals as
@@ -222,7 +226,7 @@ export const productTotalsEntity = createDrizzlePgEntity({
 });
 ```
 
-Without such an entity, say it in the `description` of the original one: "Sums only cover the rows returned, 100 at most". Models only read it with `describeThreshold: 1` in `createTalvyRuntime`.
+Mention page limits in the entity description when people might mistake a page total for a global total.
 
 ## SQLite and libSQL
 

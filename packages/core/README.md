@@ -143,7 +143,7 @@ The actions of `createSourceEntity` are external on their own, unless its source
 
 | Name | Use |
 | --- | --- |
-| `createTalvyRuntime` | Runs entities. Has `query`, `expand`, `executeAction`, `confirmAction`, `getToolDescriptors` and `store` |
+| `createTalvyRuntime` | Runs entities. Has `query`, `expand`, `executeAction`, `confirmAction`, `cancelConfirmation`, `checkApproval`, `getToolDescriptors` and `store` |
 | `defineAction` | Types an action's `params` for its callbacks |
 | `defineStandaloneAction` | An action of the app itself, such as sending a report. Goes in `createTalvyRuntime({ actions })` |
 | `createSourceEntity` | An entity on functions of your own, for data that isn't in Drizzle or Prisma |

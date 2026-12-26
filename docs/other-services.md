@@ -150,6 +150,7 @@ Claude can tell you what came of an order that you approved. Ask it in the same 
 
 | What it reads | What it means |
 | --- | --- |
+| `refused` | The person declined the request. It cannot run |
 | `waiting`, `expired` | Nobody approved it, so nothing happened |
 | `executed` | The service took it |
 | `outcome_unknown` | Nobody knows |

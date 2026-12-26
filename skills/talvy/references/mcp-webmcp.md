@@ -189,7 +189,9 @@ The user connects it at chatgpt.com/plugins with the plus button and **Add custo
 
 ## Approving actions staged over MCP
 
-An irreversible action called over MCP returns `awaiting_human_confirmation` and stops. There is no confirm tool, on purpose: the agent must not approve its own request. With `talvy_check` it can only read what came of it. So the app needs a page where the signed-in person can.
+By default an irreversible action returns `awaiting_human_confirmation`. Give the person a link to the approval page. The agent can check the decision with `talvy_check`.
+
+Set `elicitation: true` on a server only if you trust the client to show the form to a person. An explicit yes approves the request. A decline, cancellation or explicit no refuses it. Clients without form support get `approvalUrl(id)` or `/approvals/<id>`. Use an absolute URL when the client runs outside the app.
 
 ```tsx
 // src/app/approvals/[id]/page.tsx
@@ -251,9 +253,16 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
     }
-    // A refused request would keep telling the agent that nobody has answered. This uses it up, and does nothing after a success.
-    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(caller, id, Date.now());
+    if (outcome !== "done" && (await talvyRuntime.checkApproval(caller, id)).status === "waiting") {
+      await talvyRuntime.cancelConfirmation(caller, id);
+    }
     redirect(`/approvals/${id}?result=${outcome}`);
+  }
+
+  async function refuse() {
+    "use server";
+    await talvyRuntime.cancelConfirmation(await getApprover(), id);
+    redirect(`/approvals/${id}?result=refused`);
   }
 
   const message = describeState(report, result);
@@ -261,7 +270,12 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     <form action={approve}>
       <p>{request.summary}</p>
       {message !== null && <p role="status">{message}</p>}
-      {report.status === "waiting" && <button>Approve</button>}
+      {report.status === "waiting" && (
+        <>
+          <button>Approve</button>
+          <button formAction={refuse}>Refuse</button>
+        </>
+      )}
     </form>
   );
 }
@@ -284,7 +298,7 @@ export default function ApprovalPage(props: ApprovalProps) {
 - On another server, put `<meta name="referrer" content="same-origin">` in this page. If the app sends `Referrer-Policy: no-referrer`, browsers post the form with `Origin: null`, and `validateOrigin` refuses the person's own click.
 - Approvals expire after 5 minutes. MCP users have to switch apps, so raise `confirmationTtlMs` in `createTalvyRuntime`, for example to `15 * 60_000`.
 - The approval is only as strong as the web login. An agent with a shell or a browser can approve its own request if it can sign in as the person, for example through a demo login. Tell the user when that's the case.
-- For a **Decline** button, set the request to `cancelled`. The page then can't approve it anymore, and `talvy_check` tells the agent. Talvy has no function for it, so update the table: `db.update(talvyPgConfirmations).set({ status: "cancelled" })`, where `confirmationId`, `tenantId`, `userId` and `sessionId` match the approver and `status` is `"pending"`. Handle that status in `describeState` too. The same update is clearer for a request that the page refused: after `consumeConfirmation`, which works with every store, the agent hears `no_receipt` and has to check the records. After the update it hears `cancelled`. Don't do it for `outcome_unknown`.
+- `runtime.cancelConfirmation(ctx, id, reason)` requires the original tenant, user and session. A refusal makes `talvy_check` return `refused`. A consumed approval with no receipt can still be running. Do not retry it.
 - Don't rely on the Confirm button inside MCP Apps cards. A card in someone else's MCP host runs on another origin, where it has no session cookie and the RPC route refuses it.
 
 ## MCP over stdio
