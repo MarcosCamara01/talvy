@@ -40,7 +40,7 @@ function extractToolOutputFromPart(part: unknown): unknown {
     const source = isPlainRecord(nested) ? nested : part;
     if (
       source["state"] === "result" ||
-      Object.prototype.hasOwnProperty.call(source, "result")
+      (source["state"] === undefined && Object.hasOwn(source, "result"))
     ) {
       return source["result"];
     }
@@ -53,7 +53,7 @@ function extractToolOutputFromPart(part: unknown): unknown {
 }
 
 function parseCardFromOutput(output: unknown): CardDescriptor | null {
-  if (!isPlainRecord(output)) {
+  if (!isPlainRecord(output) || output["isError"] === true) {
     return null;
   }
 
@@ -82,6 +82,7 @@ interface CardPart {
 }
 
 function findCardParts(message: UIMessageLike): readonly CardPart[] {
+  if ("role" in message && message.role !== "assistant") return [];
   return message.parts.flatMap((part, partIndex) => {
     const card = parseCardFromOutput(extractToolOutputFromPart(part));
     return card === null ? [] : [{ partIndex, card }];

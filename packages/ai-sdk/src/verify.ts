@@ -1,9 +1,9 @@
 import {
-  omitCard,
   verifyTurnReceipts,
   type ConfirmationOutcome,
   type ToolCallRecord,
 } from "@talvy/core";
+import { modelValue } from "./output.js";
 
 export interface AiSdkStepLike {
   readonly toolCalls?: readonly unknown[] | undefined;
@@ -36,16 +36,13 @@ function extractArgsRecord(
   return undefined;
 }
 
-function extractResultPayload(
-  entry: Readonly<Record<string, unknown>>,
-): unknown {
-  if (Object.prototype.hasOwnProperty.call(entry, "output")) {
-    return omitCard(entry["output"]);
-  }
-  if (Object.prototype.hasOwnProperty.call(entry, "result")) {
-    return omitCard(entry["result"]);
-  }
-  return undefined;
+function matchesReceipt(args: Readonly<Record<string, unknown>>, result: unknown): boolean {
+  if (!isPlainRecord(result)) return true;
+  const receipt = result["status"] === "awaiting_human_confirmation" ? result["confirmation"] : result;
+  if (!isPlainRecord(receipt)) return true;
+  return ["entity", "action"].every((key) =>
+    args[key] === undefined || receipt[key] === undefined || args[key] === receipt[key],
+  );
 }
 
 export function extractToolCallsFromSteps(
@@ -54,95 +51,45 @@ export function extractToolCallsFromSteps(
   const records: ToolCallRecord[] = [];
 
   for (const step of steps) {
-    const argsByCallId = new Map<string, Readonly<Record<string, unknown>>>();
-
+    const calls = new Map<string, Readonly<Record<string, unknown>>>();
+    const ambiguous = new Set<string>();
+    const results = Array.isArray(step.toolResults) ? step.toolResults.filter(isPlainRecord) : [];
+    const errors = Array.isArray(step.content)
+      ? step.content.filter(isPlainRecord).filter((part) => part["type"] === "tool-error")
+      : [];
+    const entries = [...results, ...errors];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      const id = entry["toolCallId"];
+      if (typeof id !== "string") continue;
+      if (seen.has(id)) ambiguous.add(id);
+      seen.add(id);
+    }
     if (Array.isArray(step.toolCalls)) {
-      for (const rawCall of step.toolCalls) {
-        if (!isPlainRecord(rawCall)) {
-          continue;
-        }
-        const callId = rawCall["toolCallId"];
-        if (typeof callId !== "string" || callId.length === 0) {
-          continue;
-        }
-        const args = extractArgsRecord(rawCall);
-        if (args !== undefined) {
-          argsByCallId.set(callId, args);
-        }
+      for (const call of step.toolCalls) {
+        if (!isPlainRecord(call)) continue;
+        const id = call["toolCallId"];
+        if (typeof id !== "string" || !id) continue;
+        if (calls.has(id)) ambiguous.add(id);
+        calls.set(id, call);
       }
     }
 
-    const seenCallIds = new Set<string>();
+    for (const entry of entries) {
+      const toolName = entry["toolName"];
+      if (typeof toolName !== "string" || !toolName) continue;
+      const id = entry["toolCallId"];
+      if (typeof id === "string" && ambiguous.has(id)) continue;
+      const call = typeof id === "string" ? calls.get(id) : undefined;
+      if (step.toolCalls?.length && call?.["toolName"] !== toolName) continue;
 
-    if (Array.isArray(step.toolResults)) {
-      for (const rawResult of step.toolResults) {
-        if (!isPlainRecord(rawResult)) {
-          continue;
-        }
-        const toolName = rawResult["toolName"];
-        if (typeof toolName !== "string" || toolName.length === 0) {
-          continue;
-        }
-        const callId = rawResult["toolCallId"];
-        const resolvedCallId =
-          typeof callId === "string" && callId.length > 0 ? callId : undefined;
-        if (resolvedCallId !== undefined) {
-          seenCallIds.add(resolvedCallId);
-        }
-
-        const args =
-          extractArgsRecord(rawResult) ??
-          (resolvedCallId !== undefined
-            ? argsByCallId.get(resolvedCallId)
-            : undefined) ??
-          {};
-        const result = extractResultPayload(rawResult);
-        const isError =
-          rawResult["isError"] === true ||
-          (isPlainRecord(result) && result["isError"] === true);
-
-        records.push({
-          toolName,
-          args,
-          result,
-          ...(isError ? { isError: true } : {}),
-        });
-      }
-    }
-
-    if (Array.isArray(step.content)) {
-      for (const rawPart of step.content) {
-        if (!isPlainRecord(rawPart) || rawPart["type"] !== "tool-error") {
-          continue;
-        }
-        const toolName = rawPart["toolName"];
-        if (typeof toolName !== "string" || toolName.length === 0) {
-          continue;
-        }
-        const callId = rawPart["toolCallId"];
-        const resolvedCallId =
-          typeof callId === "string" && callId.length > 0 ? callId : undefined;
-        if (resolvedCallId !== undefined && seenCallIds.has(resolvedCallId)) {
-          continue;
-        }
-        if (resolvedCallId !== undefined) {
-          seenCallIds.add(resolvedCallId);
-        }
-
-        const args =
-          extractArgsRecord(rawPart) ??
-          (resolvedCallId !== undefined
-            ? argsByCallId.get(resolvedCallId)
-            : undefined) ??
-          {};
-
-        records.push({
-          toolName,
-          args,
-          result: rawPart["error"],
-          isError: true,
-        });
-      }
+      const args = (call && extractArgsRecord(call)) ?? extractArgsRecord(entry) ?? {};
+      const raw = Object.hasOwn(entry, "output") ? entry["output"] : entry["result"];
+      const failed = entry["type"] === "tool-error" || entry["isError"] === true;
+      const result = failed ? "Tool execution failed" : modelValue(raw);
+      if (!matchesReceipt(args, result)) continue;
+      const isError = failed || (isPlainRecord(result) && result["isError"] === true);
+      records.push({ toolName, args, result, ...(isError ? { isError: true } : {}) });
     }
   }
 

@@ -37,6 +37,17 @@ afterEach(() => {
 });
 
 describe("@talvy/ai-sdk/client", () => {
+  it("ignores tool cards in user messages, errors and unfinished legacy calls", () => {
+    const output = { _talvyCard: makeCard() };
+    const part = { type: "dynamic-tool", state: "output-available", output };
+    const user = { role: "user", parts: [part] };
+    expect(extractTalvyCards(user)).toEqual([]);
+    expect(extractTalvyCards({ parts: [
+      { ...part, output: { ...output, isError: true } },
+      { type: "tool-invocation", toolInvocation: { state: "call", result: output } },
+    ] })).toEqual([]);
+  });
+
   it("extracts valid CardDescriptors in order across v6/v7 static tool parts, dynamic-tool parts, and legacy tool-invocation parts", () => {
     const cardOne = makeCard({ ref: "ref_1" });
     const cardTwo = makeCard({

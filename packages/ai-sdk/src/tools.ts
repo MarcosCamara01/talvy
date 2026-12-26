@@ -1,7 +1,7 @@
 import {
   STANDALONE_ENTITY,
   TalvyError,
-  omitCard,
+  describeIssues,
   toPublicError,
   type TalvyContext,
   type TalvyPublicErrorJson,
@@ -10,6 +10,7 @@ import {
   type ToolCallOutput,
 } from "@talvy/core";
 import { tool, type Tool } from "ai";
+import { internalError, modelValue } from "./output.js";
 
 export interface TalvyToAiToolsInput<TCtx extends TalvyContext = TalvyContext> {
   readonly runtime: TalvyRuntime<TCtx>;
@@ -49,6 +50,25 @@ function listRequestedEntities(
   return candidates.filter((name) => typeof name === "string");
 }
 
+function aborted(): DOMException {
+  return new DOMException("Tool call cancelled", "AbortError");
+}
+
+/** Cancellation stops waiting. A write already accepted by the runtime may still finish. */
+async function waitForCall(call: Promise<ToolCallOutput>, signal: AbortSignal): Promise<ToolCallOutput> {
+  let onAbort = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(aborted());
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    return await Promise.race([call, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   input: TalvyToAiToolsInput<TCtx>,
 ): TalvyAiToolSet {
@@ -73,19 +93,33 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       inputSchema: descriptor.inputSchema,
       toModelOutput: ({ output }) => ({
         type: "json",
-        value: JSON.parse(JSON.stringify(omitCard(output))),
+        value: modelValue(output),
       }),
-      execute: async (args): Promise<TalvyAiToolOutput> => {
+      execute: async (args, { abortSignal }): Promise<TalvyAiToolOutput> => {
+        if (abortSignal?.aborted) throw aborted();
         try {
+          if (!args || typeof args !== "object" || Array.isArray(args)) {
+            throw new TalvyError("INVALID_INPUT", "Tool arguments must be an object");
+          }
           const forbidden = listRequestedEntities(descriptor, args).find(
             (name) => allowedEntities?.has(name) === false,
           );
           if (forbidden !== undefined) {
             throw new TalvyError("FORBIDDEN", `Entity "${forbidden}" is not enabled for this tool set`);
           }
-          return await runtime.callTool(ctx, descriptor.name, args);
+          const parsed = descriptor.inputSchema.safeParse(args);
+          if (!parsed.success) {
+            throw new TalvyError("INVALID_INPUT", `Invalid arguments for tool "${descriptor.name}"`, {
+              hint: describeIssues(parsed.error),
+            });
+          }
+          const call = runtime.callTool(ctx, descriptor.name, parsed.data);
+          return await (abortSignal ? waitForCall(call, abortSignal) : call);
         } catch (error) {
-          return { isError: true, ...toPublicError(error).toPublicJson() };
+          if (abortSignal?.aborted) throw aborted();
+          const failure = toPublicError(error);
+          if (failure.code === "INTERNAL_ERROR" || failure.httpStatus >= 500) return internalError();
+          return { isError: true, ...failure.toPublicJson() };
         }
       },
     });

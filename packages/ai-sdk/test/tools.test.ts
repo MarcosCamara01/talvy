@@ -1,6 +1,7 @@
 import { createClient, type Client } from "@libsql/client";
 import {
   STANDALONE_ENTITY,
+  TalvyError,
   createTalvyRuntime,
   defineAction,
   defineStandaloneAction,
@@ -229,6 +230,78 @@ const zeroUsage = {
 };
 
 describe("talvyToAiTools", () => {
+  it("rejects malformed direct calls before invoking the runtime", async () => {
+    const { runtime } = await createFixture();
+    const dispatch = vi.spyOn(runtime, "callTool");
+    const execute = talvyToAiTools({ runtime, ctx: adminCtx })["talvy_query"]?.execute;
+    if (!execute) throw new Error("Missing query tool");
+    for (const input of [null, [], { entity: "products", limit: -1 }, { entity: "products", confirm: true }]) {
+      const result: unknown = await Reflect.apply(execute, undefined, [input, { toolCallId: "bad", messages: [] }]);
+      expect(result).toMatchObject({ isError: true, error: { code: "INVALID_INPUT" } });
+    }
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("does not execute cancelled writes and isolates an aborted read from another session", async () => {
+    const { runtime } = await createFixture();
+    const dispatch = vi.spyOn(runtime, "callTool");
+    const tools = talvyToAiTools({ runtime, ctx: adminCtx });
+    const options = { toolCallId: "a", messages: [], context: {} };
+    const cancelled = new AbortController();
+    cancelled.abort("private reason");
+    await expect(tools["talvy_act"]?.execute?.(
+      { entity: "products", action: "restock", ids: [1], params: { stock: 100 } },
+      { ...options, abortSignal: cancelled.signal },
+    )).rejects.toMatchObject({ name: "AbortError" });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    const pending = new AbortController();
+    dispatch.mockImplementationOnce(() => new Promise(() => {}));
+    const first = tools["talvy_query"]?.execute?.({ entity: "products" }, { ...options, abortSignal: pending.signal });
+    const second = talvyToAiTools({ runtime, ctx: viewerCtx })["talvy_query"]?.execute?.(
+      { entity: "products" }, { ...options, toolCallId: "b" },
+    );
+    pending.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    await expect(second).resolves.toMatchObject({ count: 2 });
+    expect(dispatch.mock.calls.map(([ctx]) => ctx.sessionId)).toEqual([adminCtx.sessionId, viewerCtx.sessionId]);
+  });
+
+  it("keeps internal Talvy errors and diagnostic hints out of tool results", async () => {
+    const { runtime } = await createFixture();
+    const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      vi.spyOn(runtime, "callTool").mockRejectedValueOnce(
+        new TalvyError("INTERNAL_ERROR", "private SQL", { hint: "private hint", details: { stack: "private" } }),
+      );
+      const result = await talvyToAiTools({ runtime, ctx: adminCtx })["talvy_query"]?.execute?.(
+        { entity: "products" }, { toolCallId: "err", messages: [], context: {} },
+      );
+      expect(result).toEqual({ isError: true, error: { code: "INTERNAL_ERROR", message: "Internal server error" } });
+    } finally {
+      print.mockRestore();
+    }
+  });
+
+  it("omits nested UI metadata and tolerates non-JSON data in model output", async () => {
+    const { runtime } = await createFixture();
+    const output = {
+      status: "executed" as const, done: true as const, entity: "products", action: "restock", ids: [1],
+      receiptId: "rcpt", data: { updated: 1, _talvyCard: { rows: ["private"] }, stack: "private" },
+    };
+    const convert = talvyToAiTools({ runtime, ctx: adminCtx })["talvy_act"]?.toModelOutput;
+    if (!convert) throw new Error("Missing model output converter");
+    const options = { input: {}, toolCallId: "call", output };
+    const model = await convert(options);
+    expect(JSON.stringify(model)).not.toContain("private");
+    expect(JSON.stringify(model)).toContain("updated");
+    const circular = { ...output, data: {} };
+    Object.assign(circular.data, { self: circular });
+    expect(await convert({ ...options, output: circular })).toMatchObject({
+      type: "json", value: { isError: true, error: { code: "INTERNAL_ERROR" } },
+    });
+  });
+
   it("converts registered entities in compact and entity modes and enforces entity subset filtering", async () => {
     const { runtime, db } = await createFixture();
 
