@@ -19,6 +19,7 @@ export interface McpAppTransportOptions {
   readonly targetWindow?: McpTargetWindow;
   readonly targetOrigin?: string;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 type McpRpcMethod =
@@ -36,18 +37,18 @@ interface PendingRpcCall {
 
 const DEFAULT_TIMEOUT_MS = 15_000;
 
-const jsonRpcErrorSchema = z.object({
+const jsonRpcErrorSchema = z.strictObject({
   code: z.union([z.number(), z.string()]),
   message: z.string(),
   data: z.unknown().optional(),
 });
 
-const jsonRpcResponseSchema = z.object({
+const jsonRpcResponseSchema = z.strictObject({
   jsonrpc: z.literal("2.0"),
   id: z.string().min(1),
   result: z.unknown().optional(),
   error: jsonRpcErrorSchema.optional(),
-});
+}).refine(({ result, error }) => (result !== undefined) !== (error !== undefined));
 
 const errorCodeDataSchema = z.object({
   code: z.string().min(1),
@@ -90,10 +91,10 @@ function parseRpcResult<T>(
 export function createMcpAppTransport(
   options?: McpAppTransportOptions,
 ): TalvyClientTransport {
-  const targetOrigin = options?.targetOrigin ?? "*";
+  const targetOrigin = options?.targetOrigin ?? globalThis.location?.origin;
+  const signal = options?.signal;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pending = new Map<string, PendingRpcCall>();
-  let sequence = 0;
   let listening = false;
 
   function detachListenerIfIdle(): void {
@@ -103,7 +104,17 @@ export function createMcpAppTransport(
     }
   }
 
+  signal?.addEventListener("abort", () => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(signal.reason);
+    }
+    pending.clear();
+    detachListenerIfIdle();
+  }, { once: true });
+
   function handleMessage(event: MessageEvent<unknown>): void {
+    if (event.origin !== targetOrigin) return;
     const parsed = jsonRpcResponseSchema.safeParse(event.data);
     if (!parsed.success) {
       return;
@@ -165,9 +176,12 @@ export function createMcpAppTransport(
       );
     }
 
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (!targetOrigin || targetOrigin === "*" || targetOrigin === "null") {
+      return Promise.reject(new TalvyError("INVALID_INPUT", "MCP Apps requires a specific target origin"));
+    }
     const target = resolveTargetWindow();
-    sequence += 1;
-    const id = `talvy-mcp-${sequence}-${Date.now()}`;
+    const id = `talvy-mcp-${crypto.randomUUID()}`;
 
     if (!listening) {
       window.addEventListener("message", handleMessage);

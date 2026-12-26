@@ -44,6 +44,22 @@ const settle = async () => {
 };
 
 describe("client.setUiState", () => {
+  it.each(["__proto__", "constructor", "prototype"])("rejects reserved state key %s before publishing", async (key) => {
+    const { client, sent, uiState } = createHeldClient();
+    const write = client.setUiState(key, { bad: true });
+    sent[0]?.answer({});
+    await expect(write).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(sent).toHaveLength(0);
+    expect(uiState()).toEqual({});
+  });
+
+  it("skips reserved keys in a stored snapshot", async () => {
+    const { client, sent } = createHeldClient();
+    const loading = client.getUiState();
+    sent[0]?.answer(JSON.parse('{"__proto__":{"bad":1},"constructor":1,"prototype":2,"size":42}'));
+    expect(await loading).toEqual({ size: 42 });
+  });
+
   it("shows the value at once and resolves when the server stored it", async () => {
     const { client, sent, requests, uiState, telemetry } = createHeldClient();
     expect(uiState()).toEqual({});

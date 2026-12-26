@@ -1,3 +1,4 @@
+import { validateOrigin } from "@talvy/next";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -8,11 +9,7 @@ import {
 
 export const runtime = "nodejs";
 
-const createSessionBodySchema = z.object({
-  tenantId: z.string().trim().min(1).max(64).optional(),
-  userId: z.string().trim().min(1).max(64).optional(),
-  sessionId: z.string().trim().min(1).max(128).optional(),
-});
+const createSessionBodySchema = z.strictObject({});
 
 export async function GET(req: Request): Promise<NextResponse> {
   const ctx = await getServerTalvyContext(req);
@@ -28,6 +25,9 @@ export async function GET(req: Request): Promise<NextResponse> {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
+  if (!validateOrigin(req)) {
+    return NextResponse.json({ error: { code: "FORBIDDEN", message: "Cross-origin request rejected" } }, { status: 403 });
+  }
   let rawBody: unknown = {};
   const rawText = await req.text();
   if (rawText.trim().length > 0) {
@@ -59,7 +59,7 @@ export async function POST(req: Request): Promise<NextResponse> {
     );
   }
 
-  const { token, ctx } = await mintSessionToken(parsed.data);
+  const { token, ctx } = await mintSessionToken();
   const response = NextResponse.json({
     authenticated: true,
     tenantId: ctx.tenantId,

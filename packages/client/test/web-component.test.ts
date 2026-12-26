@@ -73,6 +73,77 @@ afterEach(() => {
 });
 
 describe("<talvy-card> Web Component", () => {
+  it("renders markup and URLs as text and removes directional controls from labels", () => {
+    const el = createCardElement();
+    el.card = makeCard({
+      entity: "\u202einvoices\u2069",
+      rows: [{ vendor: "<img src=x>", link: "javascript:alert(1)" }],
+      pendingConfirmation: {
+        confirmationId: "c1", action: "approve", entity: "invoices", ids: ["i1"], total: null,
+        expiresAt: "2099-01-01T00:00:00.000Z", summary: "Pay \u061c\u200f\u2066<em>Acme</em>",
+      },
+    });
+    document.body.append(el);
+    expect(el.shadowRoot?.querySelector("img, a, em")).toBeNull();
+    expect(el.shadowRoot?.querySelector("h3")?.textContent).toBe("invoices");
+    expect(el.shadowRoot?.querySelector(".talvy-confirmation span")?.textContent).toBe("Pay <em>Acme</em>");
+  });
+
+  it("ignores an initial load superseded by an explicit card", async () => {
+    const el = createCardElement();
+    el.client = createTalvyClient({ fetch: async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }) });
+    el.entity = "invoices";
+    document.body.append(el);
+    el.card = makeCard({ entity: "receipts" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.card?.entity).toBe("receipts");
+  });
+
+  it("resumes telemetry exactly once on reconnect", () => {
+    const el = createCardElement();
+    const client = createTalvyClient();
+    el.client = client;
+    el.card = makeCard();
+    const listener = vi.fn();
+    el.addEventListener("talvy-telemetry", listener);
+    document.body.append(el);
+    el.remove();
+    client.recordLlmTurn();
+    expect(listener).not.toHaveBeenCalled();
+    document.body.append(el);
+    client.recordLlmTurn();
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,test", "//other.test", "/\\other.test", "java\nscript:x"])(
+    "rejects unsafe action endpoint %s",
+    (endpoint) => expect(() => createTalvyClient({ endpoint })).toThrow("endpoint"),
+  );
+
+  it("drops reserved keys in nested card JSON", () => {
+    const el = createCardElement();
+    el.setAttribute("card", JSON.stringify(makeCard({ rows: [{ id: 1, data: { constructor: 1, prototype: 2 } }] })));
+    document.body.append(el);
+    expect(el.card?.rows[0]?.["data"]).toEqual({});
+  });
+
+  it("uses the current client when the host changes it while disconnected", async () => {
+    const el = createCardElement();
+    const old = vi.fn(async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }));
+    const current = vi.fn(async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }));
+    el.client = createTalvyClient({ fetch: old });
+    el.card = makeCard();
+    document.body.append(el);
+    el.remove();
+    el.client = createTalvyClient({ fetch: current });
+    const query = vi.fn();
+    registerTalvyView("invoices", (_, props) => { query.mockImplementation(() => props.patchQuery({})); });
+    document.body.append(el);
+    await query();
+    expect(current).toHaveBeenCalledOnce();
+    expect(old).not.toHaveBeenCalled();
+  });
+
   it("mounts via JSON card attribute and renders built-in card UI", () => {
     const card = makeCard();
     const el = createCardElement();
@@ -223,6 +294,57 @@ describe("<talvy-card> Web Component", () => {
 });
 
 describe("createMcpAppTransport", () => {
+  it("accepts only a single JSON-RPC result from the expected origin and window", async () => {
+    const host = document.body.appendChild(document.createElement("iframe")).contentWindow;
+    if (!host) throw new Error("Missing frame");
+    const origin = "https://host.test";
+    vi.spyOn(host, "postMessage").mockImplementation((message: unknown) => {
+      const { id } = rpcRequestSchema.parse(message);
+      const answer = { jsonrpc: "2.0", id, result: { card: makeCard(), sqlQueries: 1 } };
+      const send = (from: string, data: unknown) =>
+        window.dispatchEvent(new MessageEvent("message", { source: host, origin: from, data }));
+      send("https://other.test", answer);
+      send(origin, { ...answer, error: { code: 10, message: "Invalid" } });
+      send(origin, { ...answer, extra: true });
+      send(origin, { ...answer, result: { ...answer.result, sqlQueries: 2 } });
+    });
+    const transport = createMcpAppTransport({ targetWindow: host, targetOrigin: origin });
+    expect((await transport.query({ entity: "invoices" })).sqlQueries).toBe(2);
+  });
+
+  it("keeps simultaneous bridges separate even in the same millisecond", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(123);
+    const ids: string[] = [];
+    const host = document.body.appendChild(document.createElement("iframe")).contentWindow;
+    if (!host) throw new Error("Missing frame");
+    vi.spyOn(host, "postMessage").mockImplementation((message: unknown) => {
+      ids.push(rpcRequestSchema.parse(message).id);
+    });
+    const calls = [1, 2].map(() => createMcpAppTransport({ targetWindow: host }).query({ entity: "invoices" }));
+    ids.forEach((id, sqlQueries) => window.dispatchEvent(new MessageEvent("message", {
+      source: host, origin: location.origin, data: { jsonrpc: "2.0", id, result: { card: makeCard(), sqlQueries } },
+    })));
+    expect((await Promise.all(calls)).map((res) => res.sqlQueries)).toEqual([0, 1]);
+  });
+
+  it("releases bridge timers and listeners on disconnect", () => {
+    vi.useFakeTimers();
+    try {
+      const remove = vi.spyOn(window, "removeEventListener");
+      const post = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+      const el = createCardElement();
+      el.setAttribute("transport", "mcp-app");
+      el.entity = "invoices";
+      document.body.append(el);
+      el.remove();
+      expect(remove).toHaveBeenCalledWith("message", expect.any(Function));
+      expect(vi.getTimerCount()).toBe(0);
+      expect(post).toHaveBeenCalledWith(expect.anything(), location.origin);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("correlates JSON-RPC postMessage calls and validates responses with Zod", async () => {
     const posted: Array<{ message: unknown; origin: string }> = [];
     const frame = document.body.appendChild(document.createElement("iframe"));
@@ -232,7 +354,7 @@ describe("createMcpAppTransport", () => {
       posted.push({ message, origin: String(targetOrigin) });
       const { id } = rpcRequestSchema.parse(message);
       const answer = { jsonrpc: "2.0", id, result: { card: makeCard(), sqlQueries: 1 } };
-      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { source: host, data: answer })));
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { source: host, origin: location.origin, data: answer })));
     });
 
     const transport = createMcpAppTransport({

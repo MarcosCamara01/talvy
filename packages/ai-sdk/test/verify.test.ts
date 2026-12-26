@@ -6,6 +6,45 @@ import {
 } from "../src/index.js";
 
 describe("extractToolCallsFromSteps and verifyAiSdkResult", () => {
+  it("does not confirm a mismatched or ambiguous tool call", () => {
+    const call = { toolName: "talvy_act", toolCallId: "one", input: { entity: "products", action: "restock" } };
+    const output = {
+      status: "executed", done: true, receiptId: "receipt", entity: "products", action: "restock", ids: [1],
+    };
+    const result = { toolName: call.toolName, toolCallId: call.toolCallId, output };
+    for (const step of [
+      { toolCalls: [{ ...call, toolName: "talvy_query" }], toolResults: [result] },
+      { toolCalls: [call], toolResults: [{ ...result, toolCallId: "other" }] },
+      { toolCalls: [call], toolResults: [{ ...result, output: { ...output, action: "delete" } }] },
+      { toolCalls: [call], toolResults: [{ ...result, output: { ...output, entity: "other" } }] },
+      { toolCalls: [call, call], toolResults: [result] },
+      { toolCalls: [call], toolResults: [result, result] },
+    ]) {
+      expect(verifyAiSdkResult({ steps: [step], expectedWriteTools: ["talvy_act"] }).kind).not.toBe("confirmed");
+    }
+  });
+
+  it("keeps stream diagnostics out of the ledger and rejection reason", () => {
+    const steps = [{ content: [{
+      type: "tool-error", toolName: "talvy_act", toolCallId: "one",
+      error: { message: "private SQL", stack: "private trace", cause: "private" },
+    }] }];
+    const records = extractToolCallsFromSteps(steps);
+    expect(records[0]?.isError).toBe(true);
+    expect(JSON.stringify(records)).not.toContain("private");
+    expect(verifyAiSdkResult({ steps, expectedWriteTools: ["talvy_act"] })).toEqual({
+      kind: "rejected", reason: "Tool execution failed",
+    });
+  });
+
+  it("drops diagnostics even when a failed tool returns them as output", () => {
+    const output = {
+      isError: true, error: { code: "INTERNAL_ERROR", message: "private SQL", details: "private" },
+    };
+    const steps = [{ toolResults: [{ toolName: "talvy_act", output }] }];
+    expect(JSON.stringify(extractToolCallsFromSteps(steps))).not.toContain("private");
+  });
+
   it("verifies a confirmed mutation receipt from AI SDK v7 toolResults (output property)", () => {
     const steps: readonly AiSdkStepLike[] = [
       {

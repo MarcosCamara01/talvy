@@ -3,6 +3,8 @@ import type {
   CardDescriptor,
   EntityId,
 } from "@talvy/core/client";
+import { isReservedKey } from "./input.js";
+import type { TalvyActionResponse } from "./protocol.js";
 import type { TalvyActionInput, TalvyClient } from "./rpc.js";
 
 export interface CardControllerSnapshot<TRow = Record<string, unknown>> {
@@ -54,7 +56,7 @@ function mergeQueryParams(
   };
   const cleaned: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(merged)) {
-    if (value === undefined || value === null || value === "") {
+    if (isReservedKey(key) || value === undefined || value === null || value === "") {
       continue;
     }
     cleaned[key] = value;
@@ -88,8 +90,10 @@ function createCardControllerInternal<TRow>(
   parseRow: (row: Record<string, unknown>) => TRow,
 ): CardController<TRow> {
   const listeners = new Set<() => void>();
+  const confirmations = new Map<string, Promise<ActionExecutionResult>>();
   let pendingCount = 0;
   let lastStarted = 0;
+  let replacedThrough = 0;
   /** Queries up to this request answer with rows from before the card on screen. */
   let supersededUntil = 0;
   /** Nobody knows what an action did. It stays until the person starts something new, whatever answers in between. */
@@ -109,6 +113,7 @@ function createCardControllerInternal<TRow>(
   }
 
   function startRequest(): number {
+    const request = ++lastStarted;
     pendingCount += 1;
     unknownOutcome = null;
     update({
@@ -116,8 +121,7 @@ function createCardControllerInternal<TRow>(
       busy: true,
       error: null,
     });
-    lastStarted += 1;
-    return lastStarted;
+    return request;
   }
 
   function finishRequest(
@@ -202,6 +206,8 @@ function createCardControllerInternal<TRow>(
   }
 
   function setCard(next: CardDescriptor<TRow>): void {
+    replacedThrough = supersededUntil = lastStarted;
+    unknownOutcome = null;
     update({
       card: next,
       busy: snapshot.busy,
@@ -222,7 +228,7 @@ function createCardControllerInternal<TRow>(
       finishRequest(isSuperseded ? snapshot.card : nextCard, isSuperseded ? snapshot.error : null);
       return nextCard;
     } catch (error) {
-      finishRequest(snapshot.card, formatErrorMessage(error));
+      finishRequest(snapshot.card, request <= supersededUntil ? snapshot.error : formatErrorMessage(error));
       throw error;
     }
   }
@@ -239,27 +245,33 @@ function createCardControllerInternal<TRow>(
       ...(input.params !== undefined ? { params: input.params } : {}),
     };
 
-    startRequest();
-    try {
-      const response = await client.act(request);
-      applyActionResponse(response.result, response.card);
-      return response.result;
-    } catch (error) {
-      finishRequest(snapshot.card, formatErrorMessage(error));
-      throw error;
-    }
+    return executeAction(() => client.act(request));
   }
 
-  async function confirmAction(
-    confirmationId: string,
+  function confirmAction(confirmationId: string): Promise<ActionExecutionResult> {
+    const running = confirmations.get(confirmationId);
+    if (running) return running;
+    const pending = executeAction(() => client.confirm(confirmationId), confirmationId)
+      .finally(() => confirmations.delete(confirmationId));
+    confirmations.set(confirmationId, pending);
+    return pending;
+  }
+
+  async function executeAction(
+    send: () => Promise<TalvyActionResponse>,
+    confirmationId?: string,
   ): Promise<ActionExecutionResult> {
-    startRequest();
+    const id = startRequest();
     try {
-      const response = await client.confirm(confirmationId);
+      const response = await send();
+      if (id <= replacedThrough) {
+        finishRequest(snapshot.card, snapshot.error);
+        return response.result;
+      }
       applyActionResponse(response.result, response.card, confirmationId);
       return response.result;
     } catch (error) {
-      finishRequest(snapshot.card, formatErrorMessage(error));
+      finishRequest(snapshot.card, id <= replacedThrough ? snapshot.error : formatErrorMessage(error));
       throw error;
     }
   }

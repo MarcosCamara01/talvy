@@ -4,6 +4,9 @@ import { defineConfig, devices } from "@playwright/test";
 process.env["TALVY_BENCHMARK_URL"] = "http://127.0.0.1:3101";
 process.env["TALVY_BENCHMARK_DB"] = new URL("./data/e2e-benchmark.db", import.meta.url).href;
 
+process.env["TALVY_E2E_SECRET"] ??= crypto.randomUUID();
+process.env["TALVY_SESSION_SECRET"] = process.env["TALVY_E2E_SECRET"];
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
@@ -28,7 +31,7 @@ export default defineConfig({
       timeout: 60_000,
     },
     {
-      command: "TALVY_SEED_PROFILE=benchmark TALVY_DB_URL=file:./data/e2e-benchmark.db pnpm exec next start -p 3101",
+      command: "TALVY_SESSION_SECRET= TALVY_SEED_PROFILE=benchmark TALVY_DB_URL=file:./data/e2e-benchmark.db pnpm exec next start -p 3101",
       url: "http://127.0.0.1:3101/store",
       reuseExistingServer: false,
       timeout: 60_000,

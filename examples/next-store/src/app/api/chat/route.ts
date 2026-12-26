@@ -1,3 +1,4 @@
+import { validateOrigin } from "@talvy/next";
 import {
   buildPromptMessages,
   commitAssistantTurn,
@@ -85,6 +86,9 @@ function extractLatestUserMessage(
 }
 
 export async function POST(req: Request): Promise<Response> {
+  if (!validateOrigin(req)) {
+    return NextResponse.json({ error: { code: "FORBIDDEN", message: "Cross-origin request rejected" } }, { status: 403 });
+  }
   const ctx = await getServerTalvyContext(req);
   if (ctx === null) {
     return NextResponse.json(

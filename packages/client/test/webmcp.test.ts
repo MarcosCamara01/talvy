@@ -510,6 +510,91 @@ describe("@talvy/client/webmcp", () => {
     expect(onConfirmationRequired).toHaveBeenCalledOnce();
   });
 
+  it("reserves each name in its context until disposal, even if the host overwrites duplicates", async () => {
+    const tools = new Map<string, WebMcpToolDefinition>();
+    const modelContext: BrowserModelContext = {
+      registerTool: (tool) => void tools.set(tool.name, tool),
+      unregisterTool: (name) => void tools.delete(name),
+    };
+    const register = () => registerTalvyWebMcp({ manifest: sampleManifest, modelContext });
+    const first = await register();
+    const select = tools.get("products_select");
+    await expect(register()).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(tools.get("products_select")).toBe(select);
+    first.dispose();
+    (await register()).dispose();
+    expect(tools.size).toBe(0);
+  });
+
+  it("does not forward session headers to a different RPC origin supplied by discovery", async () => {
+    await expect(registerTalvyWebMcp({
+      baseUrl: "https://store.test",
+      headers: { "X-Session": "demo" },
+      fetch: async () => Response.json({ ...sampleManifest, endpoints: { rpc: "https://other.test/api" } }),
+      modelContext: { registerTool: vi.fn() },
+    })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("rejects duplicate names before a permissive host registers any tool", async () => {
+    const registerTool = vi.fn();
+    await expect(registerTalvyWebMcp({
+      manifest: { ...sampleManifest, entities: [...sampleManifest.entities, ...sampleManifest.entities] },
+      modelContext: { registerTool },
+    })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(registerTool).not.toHaveBeenCalled();
+  });
+
+  it("never removes another registration when the host rejects a duplicate asynchronously", async () => {
+    const unregisterTool = vi.fn();
+    await expect(registerTalvyWebMcp({
+      manifest: sampleManifest,
+      modelContext: { registerTool: async () => { throw new Error("Taken"); }, unregisterTool },
+    })).rejects.toThrow("Taken");
+    expect(unregisterTool).not.toHaveBeenCalled();
+  });
+
+  it("stops a retained tool from running with an old session after disposal", async () => {
+    const { context, tools } = createChromeModelContext();
+    const { transport, queryCalls } = createStubTransport();
+    const reg = await registerTalvyWebMcp({
+      manifest: sampleManifest, modelContext: context, client: createTalvyClient({ transport }),
+    });
+    const select = tools.get("products_select");
+    reg.dispose();
+    await expect(select?.execute({})).resolves.toMatchObject({ isError: true });
+    expect(queryCalls).toHaveLength(0);
+  });
+
+  it("enforces advertised filters, relations and action schemas before sending a request", async () => {
+    const { context, tools } = createChromeModelContext();
+    const { transport, queryCalls, expandCalls, actCalls } = createStubTransport();
+    const reg = await registerTalvyWebMcp({
+      manifest: { ...sampleManifest, actions: [{
+        name: "digest", risk: "reversible",
+        paramsSchema: { type: "object", properties: { year: { type: "integer" } }, required: ["year"] },
+      }] },
+      modelContext: context, client: createTalvyClient({ transport }),
+    });
+    const invalid: [string, Record<string, unknown>][] = [
+      ["products_select", { category: undefined }],
+      ["products_select", { category: { prototype: {} } }],
+      ["products_select", { unknown: true }],
+      ["products_select", { limit: -1 }],
+      ["products_select", { orderBy: "private" }],
+      ["products_expand", { relations: ["private"] }],
+      ["products_addToCart", { params: { quantity: "one" } }],
+      ["products_deleteProduct", { ids: [1] }],
+      ["digest", { year: "now" }],
+    ];
+    for (const [name, input] of invalid) {
+      await expect(tools.get(name)?.execute(input)).resolves.toMatchObject({
+        isError: true, error: { code: "INVALID_INPUT" },
+      });
+    }
+    expect([...queryCalls, ...expandCalls, ...actCalls]).toEqual([]);
+    reg.dispose();
+  });
+
   it("answers a failed call with the reason, because browsers only report that a tool that throws has failed", async () => {
     const tools = new Map<string, WebMcpToolDefinition>();
     const { transport } = createStubTransport();
@@ -523,7 +608,7 @@ describe("@talvy/client/webmcp", () => {
     });
     const run = (name: string, input: Record<string, unknown>) => tools.get(name)?.execute(input);
 
-    await expect(run("products_select", { categry: "audio" })).resolves.toEqual({
+    await expect(run("products_select", { category: "audio" })).resolves.toEqual({
       isError: true,
       error: {
         code: "INVALID_INPUT",
@@ -546,7 +631,9 @@ describe("@talvy/client/webmcp", () => {
 
     // Not an answer from Talvy, so its text may hold something private.
     failure = new Error("connect ECONNREFUSED 10.0.0.7");
-    await expect(run("products_select", {})).rejects.toBe(failure);
+    await expect(run("products_select", {})).resolves.toEqual({
+      isError: true, error: { code: "INTERNAL_ERROR", message: "Internal server error" },
+    });
   });
 
   it("rolls back already-registered tools if registerTool throws partway and never calls clearContext() on dispose", async () => {

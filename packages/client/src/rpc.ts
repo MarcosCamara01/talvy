@@ -29,6 +29,7 @@ import {
   type TalvyUiStateRequest,
   type TalvyUiStateResponse,
 } from "./protocol.js";
+import { checkedUrl } from "./input.js";
 import { createUiStateSync } from "./ui-state.js";
 
 export interface TalvyRequestOptions {
@@ -166,7 +167,7 @@ function statusToErrorCode(status: number): TalvyErrorCode {
 }
 
 function normalizeEndpoint(endpoint: string): string {
-  const trimmed = endpoint.trim();
+  const trimmed = checkedUrl(endpoint);
   if (trimmed === "" || trimmed === "/") {
     return trimmed === "/" ? "" : DEFAULT_ENDPOINT;
   }
