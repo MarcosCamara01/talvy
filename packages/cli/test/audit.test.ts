@@ -14,6 +14,7 @@ import {
   classifyColumnRisk,
   classifyTables,
   formatAuditHtml,
+  formatAuditMarkdown,
   introspectDrizzleSource,
   isOwnerColumn,
   runAuditCommand,
@@ -2201,4 +2202,20 @@ describe("the built command", () => {
       server.closeAllConnections();
     }
   }, 20_000);
+});
+
+it("keeps project text literal in Markdown table cells, headings and findings", async () => {
+  const report = await audit({ "src/db/schema.ts": SHOP_SCHEMA });
+  const name = "column|\u0060value\u0060\r\n<img>\u2028# title\u2029~~text~~ [link](https://example.test)";
+  const markdown = formatAuditMarkdown({
+    ...report,
+    categories: report.categories.map((row) => ({ ...row, title: name })),
+    steps: report.steps.map((step) => ({
+      ...step, title: name,
+      findings: [{ check: step.check, severity: step.severity, location: { file: "path|" + name }, message: name }],
+    })),
+  });
+  expect(markdown).toContain("path&#124;column&#124;&#96;value&#96; ");
+  expect(markdown).toContain("&#60;img&#62;");
+  expect(markdown).not.toMatch(/[\r\u2028\u2029]|~~|\[link\]|https:\/\/|<img>|column\||\n# title/);
 });

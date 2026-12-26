@@ -896,36 +896,70 @@ describe("@talvy/mcp", () => {
 });
 
 describe("opt-in MCP approval forms", () => {
-  it.each(["approve", "refuse", "unsupported"])("handles %s", async (decision) => {
-    const { runtime } = await createSqliteFixture();
+  it.each([
+    { decision: "approve", answer: { action: "accept", content: { approve: true } }, status: "executed" },
+    { decision: "refuse", answer: { action: "decline" }, status: "refused" },
+    { decision: "cancel", answer: { action: "cancel" }, status: "refused" },
+    { decision: "no", answer: { action: "accept", content: { approve: false } }, status: "refused" },
+    { decision: "missing", answer: { action: "accept" }, status: "waiting" },
+    { decision: "wrong type", answer: { action: "accept", content: { approve: "true" } }, status: "waiting" },
+    { decision: "extra field", answer: { action: "accept", content: { approve: true, other: true } }, status: "waiting" },
+    { decision: "unsupported", answer: undefined, status: "waiting" },
+  ] as const)("handles $decision", async ({ answer, status }) => {
+    const { runtime, db } = await createSqliteFixture();
     const server = createTalvyMcpServer({
       name: "shop", version: "1", runtime, resolveContext: () => acmeAdminCtx, elicitation: true,
     });
     const [left, right] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" }, {
-      capabilities: decision === "unsupported" ? {} : { elicitation: { form: {} } },
+      capabilities: answer === undefined ? {} : { elicitation: { form: {} } },
     });
-    if (decision !== "unsupported") {
-      client.setRequestHandler(ElicitRequestSchema, async () =>
-        decision === "approve" ? { action: "accept", content: { approve: true } } : { action: "decline" });
-    }
+    if (answer) client.setRequestHandler(ElicitRequestSchema, async () => answer);
+    const staged = vi.spyOn(runtime.store, "createConfirmation");
     await server.connect(right);
     await client.connect(left);
     try {
       const result = await client.callTool({ name: "talvy_act", arguments: { entity: "products", ids: [1], action: "discontinue" } });
-      if (decision === "unsupported") {
-        expect(result.structuredContent).toMatchObject({ status: "awaiting_human_confirmation", approvalUrl: expect.stringMatching(/^\/approvals\//) });
+      const record = await staged.mock.results[0]?.value;
+      if (!record) throw new Error("Missing staged decision");
+      const { confirmationId } = record;
+      if (status === "waiting") {
+        expect(result.structuredContent).toMatchObject({
+          status: "awaiting_human_confirmation", approvalUrl: "/approvals/" + confirmationId,
+        });
       } else {
-        expect(result.structuredContent).toMatchObject({ status: decision === "approve" ? "executed" : "refused" });
-        if (decision === "refuse") {
-          const { confirmationId } = z.object({ confirmationId: z.string() }).parse(result.structuredContent);
-          const checked = await client.callTool({ name: "talvy_check", arguments: { confirmationId } });
-          expect(checked.structuredContent).toMatchObject({ status: "refused" });
-        }
+        expect(result.structuredContent).toMatchObject({ status });
       }
+      const checked = await client.callTool({ name: "talvy_check", arguments: { confirmationId } });
+      expect(checked.structuredContent).toMatchObject({ status });
+      expect(await db.select().from(productsTable).where(eq(productsTable.id, 1)))
+        .toMatchObject([{ active: status !== "executed" }]);
+      if (status === "waiting") await runtime.cancelConfirmation(acmeAdminCtx, confirmationId);
+      await expect(runtime.confirmAction(acmeAdminCtx, confirmationId)).rejects.toThrow();
     } finally {
       await client.close();
       await server.close();
     }
   });
+});
+
+it("reports a committed MCP write without disclosing the store failure", async () => {
+  const { runtime, db } = await createSqliteFixture();
+  vi.spyOn(runtime.store, "invalidateRefs").mockRejectedValue(new Error("private diagnostic"));
+  const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const handler = createTalvyMcpHttpHandler({ name: "shop", version: "1", runtime, getContext: () => acmeAdminCtx });
+    const response = await handler(makeMcpPostRequest({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "talvy_act", arguments: { entity: "products", ids: [1], action: "restock", params: { stock: 31 } } },
+    }));
+    const body: unknown = await response.json();
+    const { isError, content } = toolCallEnvelopeSchema.parse(jsonRpcSuccessSchema.parse(body).result);
+    expect(isError).toBe(true);
+    expect(JSON.parse(content[0]?.text ?? "")).toMatchObject({ error: { committed: true, receiptId: expect.stringMatching(/^rcpt_/) } });
+    expect(JSON.stringify(body)).not.toMatch(/private diagnostic|stack|cause/);
+    expect(await db.select().from(productsTable).where(eq(productsTable.id, 1))).toMatchObject([{ stock: 31 }]);
+  } finally {
+    print.mockRestore();
+  }
 });

@@ -481,8 +481,9 @@ export function createSourceEntity<
             : await source.list(readInput);
         if (input.groupBy) {
           const { groupBy, orderBy } = input;
-          if (isSourcePage(answer) || groupBy.some(isOnDemand)) {
-            throw new TalvyError("INVALID_INPUT", "Grouping requires a complete source array and loaded keys");
+          if (isSourcePage(answer) || groupBy.some(isOnDemand) ||
+              (aggregate.kind !== "count" && isOnDemand(aggregate.field))) {
+            throw new TalvyError("INVALID_INPUT", "Grouping requires a complete source array and loaded fields");
           }
           const matches = applyQuery(loadRows(answer), { ...query, offset: 0, limit: answer.length });
           const groups = new Map<string, { keys: SourceRow; members: SourceRow[] }>();

@@ -36,22 +36,26 @@ export interface TalvyErrorOptions {
   readonly cause?: unknown;
 }
 
+type Commitment =
+  | { readonly committed?: never; readonly receiptId?: never }
+  | { readonly committed: true; readonly receiptId: string };
+
 export interface TalvyPublicErrorJson {
   readonly error: {
     readonly code: TalvyErrorCode;
     readonly message: string;
     readonly hint?: string;
-  };
+  } & Commitment;
 }
 
-export interface TalvyErrorJson {
+export type TalvyErrorJson = Commitment & {
   readonly name: "TalvyError";
   readonly code: TalvyErrorCode;
   readonly message: string;
   readonly httpStatus: number;
   readonly hint?: string;
   readonly details?: unknown;
-}
+};
 
 export class TalvyError extends Error {
   override readonly name = "TalvyError";
@@ -97,16 +101,16 @@ export class TalvyError extends Error {
 
 export class TalvyPostCommitError extends TalvyError {
   readonly committed = true;
-  constructor(readonly receiptId: string, cause: unknown) {
+  constructor(readonly receiptId: string, cause?: unknown) {
     super("INTERNAL_ERROR", `The write committed. Do not retry. Check receipt ${receiptId}.`, { cause });
   }
 
   override toPublicJson() {
-    return { error: { ...super.toPublicJson().error, committed: this.committed, receiptId: this.receiptId } };
+    return { error: { ...super.toPublicJson().error, committed: this.committed, receiptId: this.receiptId } } satisfies TalvyPublicErrorJson;
   }
 
   override toJSON() {
-    return { ...super.toJSON(), committed: this.committed, receiptId: this.receiptId };
+    return { ...super.toJSON(), committed: this.committed, receiptId: this.receiptId } satisfies TalvyErrorJson;
   }
 }
 

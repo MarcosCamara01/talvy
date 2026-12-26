@@ -147,3 +147,15 @@ describe("checkApproval", () => {
     await expect(check({ ...ana, ...other })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });
+
+it("validates refusal length before deciding and strips control and bidi characters from the event", async () => {
+  const { runtime, confirmationId, store, check } = await stageReport();
+  await expect(runtime.cancelConfirmation(ana, confirmationId, "x".repeat(1001)))
+    .rejects.toMatchObject({ code: "INVALID_INPUT" });
+  expect(await check()).toMatchObject({ status: "waiting" });
+  const reason = "No\u202e\u2066\u2069\u200f\u061c\n\u0000\u007f\u0085thanks";
+  await runtime.cancelConfirmation(ana, confirmationId, reason.padEnd(1000, "."));
+  expect(await store.listRecentUiEvents(ana, 1)).toMatchObject([
+    { summary: { status: "refused", reason: "Nothanks" + ".".repeat(1000 - reason.length) } },
+  ]);
+});

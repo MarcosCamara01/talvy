@@ -709,9 +709,11 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
     case "lt":
     case "lte":
       if (field.kind === "string") {
-        const text = z.string().refine((value) =>
-          !/^\d{4}-\d{2}-\d{2}$/.test(value) || z.iso.date().safeParse(value).success);
-        return z.intersection(field.schema, text);
+        return z.preprocess((value, ctx) => {
+          if (typeof value !== "string") ctx.addIssue({ code: "custom", message: "Expected a text bound" });
+          return value;
+        }, field.schema).refine((value) =>
+          typeof value === "string" && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || z.iso.date().safeParse(value).success));
       }
       return field.kind === "integer" ? z.number().int() : z.number();
     case "in":
@@ -1527,7 +1529,7 @@ export function defineEntity<
 
     for (const [fieldPath, rawSpec] of Object.entries(where)) {
       if (rawSpec === undefined) {
-        continue;
+        throw new TalvyError("INVALID_INPUT", `Missing filter value for "${fieldPath}"`);
       }
       const field = getOwnProperty(fields, fieldPath);
       const allowedOps = getOwnProperty(whereAllowedOpsByField, fieldPath);
@@ -1546,7 +1548,11 @@ export function defineEntity<
 
       const allowedSet = new Set(allowedOps);
       if (isPlainObjectRecord(rawSpec) && !(rawSpec instanceof Date)) {
-        const entries = Object.entries(rawSpec).filter(([, v]) => v !== undefined);
+        const entries = Object.entries(rawSpec);
+        if ((Object.hasOwn(rawSpec, "gt") && Object.hasOwn(rawSpec, "gte")) ||
+            (Object.hasOwn(rawSpec, "lt") && Object.hasOwn(rawSpec, "lte"))) {
+          throw new TalvyError("INVALID_INPUT", `Use only one lower and one upper bound for "${fieldPath}"`);
+        }
         if (entries.length === 0) {
           throw new TalvyError(
             "INVALID_INPUT",
@@ -1922,7 +1928,7 @@ export function defineEntity<
     if (groupBy === undefined) {
       orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined);
     } else {
-      if (parsedFields || include || limitPerParent !== undefined || new Set(groupBy).size !== groupBy.length) {
+      if (parsedFields || rawInclude !== undefined || limitPerParent !== undefined || new Set(groupBy).size !== groupBy.length) {
         throw new TalvyError("INVALID_INPUT", "Use distinct groupBy fields without fields or include");
       }
       for (const path of groupBy) {

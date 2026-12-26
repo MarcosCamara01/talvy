@@ -105,12 +105,21 @@ export const talvyUiStateResponseSchema = z.strictObject({
   uiState: z.record(z.string(), z.unknown()),
 });
 
+const publicErrorSchema = z.strictObject({
+  code: z.string().min(1),
+  message: z.string(),
+  hint: z.string().exactOptional(),
+});
+
 export const talvyErrorEnvelopeSchema = z.strictObject({
-  error: z.strictObject({
-    code: z.string().min(1),
-    message: z.string(),
-    hint: z.string().exactOptional(),
-  }),
+  error: z.union([
+    publicErrorSchema,
+    publicErrorSchema.extend({
+      code: z.literal("INTERNAL_ERROR"),
+      committed: z.literal(true),
+      receiptId: z.string().min(1),
+    }),
+  ]),
 });
 
 export type TalvyQueryRequest = z.infer<typeof talvyQueryRequestSchema>;

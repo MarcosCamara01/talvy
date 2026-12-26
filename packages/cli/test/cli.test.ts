@@ -133,6 +133,10 @@ async function startLiveMcpServer(): Promise<{ readonly mcpUrl: string }> {
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/mcp/error") {
+      res.writeHead(400).end(req.headers.authorization ?? req.headers.cookie);
+      return;
+    }
     if (url.pathname !== "/mcp") {
       res.writeHead(404).end("Not found");
       return;
@@ -901,4 +905,62 @@ it("installs the bundled skill unless disabled and prints a Markdown audit", asy
   const { stdout } = await cli("audit", "--format", "markdown");
   expect(stdout).toContain("## Talvy audit");
   expect(stdout).toContain("| Category | Score |");
+});
+
+it("rejects malformed calls before contacting MCP and never prints credentials", async () => {
+  const { mcpUrl } = await startLiveMcpServer();
+  const valid = '{"entity":"products"}';
+  const secret = "private-session-value";
+  for (const [url, input, token, cookie] of [
+    ["not a URL", valid, "", ""],
+    ["http://example.test/mcp", valid, "", ""],
+    [mcpUrl.replace("://", "://user:pass@"), valid, "", ""],
+    [mcpUrl + "\n", valid, "", ""],
+    [mcpUrl, "[]", "", ""],
+    [mcpUrl, secret, "", ""],
+    [mcpUrl, valid, secret + "\r\nX-Test: value", ""],
+    [mcpUrl, valid, " ", ""],
+    [mcpUrl, valid, "", "sid=" + secret + "\n"],
+    [mcpUrl, valid, "", "not-a-cookie"],
+  ] as const) {
+    await expect.soft(execFileAsync(process.execPath, [cliBinPath, "call", "talvy_query", input, "--url", url], {
+      env: { ...process.env, TALVY_TOKEN: token, TALVY_COOKIE: cookie },
+    })).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.not.stringContaining(secret) });
+  }
+}, 20_000);
+
+it("omits credentials echoed by MCP transport and tool errors", async () => {
+  const { mcpUrl } = await startLiveMcpServer();
+  const secret = "private-session-value";
+  for (const url of [mcpUrl, mcpUrl + "/error"]) {
+    const input = JSON.stringify({ entity: "products", where: { ["sid=" + secret]: 1 } });
+    await expect.soft(execFileAsync(process.execPath, [cliBinPath, "call", "talvy_query", input, "--url", url], {
+      env: { ...process.env, TALVY_TOKEN: url === mcpUrl ? "" : secret, TALVY_COOKIE: "sid=" + secret },
+    })).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.not.stringContaining(secret) });
+  }
+});
+
+it("keeps local skill edits and rejects symlinks even with --yes", async () => {
+  const dir = await createTempDir("talvy-init-");
+  const outside = await createTempDir("talvy-outside-");
+  await writeFile(join(dir, "package.json"), '{"name":"example","dependencies":{"next":"latest"}}');
+  const agents = join(dir, ".agents");
+  await symlink(outside, agents, "dir");
+  const options = { dir, source: true };
+  await runInitCommand({ ...options, skill: false });
+  await expect(runInitCommand({ ...options, yes: true })).rejects.toThrow(/symlink/);
+  expect(existsSync(join(outside, "skills"))).toBe(false);
+  await rm(agents);
+  await runInitCommand(options);
+  const path = ".agents/skills/talvy/SKILL.md";
+  const skill = join(dir, path);
+  await writeFile(skill, "local edits");
+  expect((await runInitCommand(options)).skippedExisting).toContain(path);
+  expect(await readFile(skill, "utf8")).toBe("local edits");
+  const other = join(outside, "other.md");
+  await writeFile(other, "keep");
+  await rm(skill);
+  await symlink(other, skill);
+  await expect(runInitCommand({ ...options, yes: true })).rejects.toThrow(/symlink/);
+  expect(await readFile(other, "utf8")).toBe("keep");
 });

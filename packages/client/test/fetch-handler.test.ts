@@ -216,3 +216,26 @@ describe("createTalvyWellKnownFetchHandler", () => {
     expect(manifest.actions?.map((action) => action.name)).toEqual(["sendDigest", "purgeClosed"]);
   });
 });
+
+it("keeps the receipt and retry warning when the HTTP client reads a committed failure", async () => {
+  const { app, handler } = openApp();
+  vi.spyOn(app.runtime.store, "invalidateRefs").mockRejectedValue(new Error("private diagnostic"));
+  const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const client = createTalvyClient({
+      endpoint: "https://helpdesk.test/api/talvy",
+      headers: { "x-user": "ana" },
+      fetch: async (input, init) => handler(new Request(input, init)),
+    });
+    const error: unknown = await client.act({ action: "sendDigest", params: { channel: "email" } })
+      .catch((failure: unknown) => failure);
+    expect(app.services.digests).toEqual(["email"]);
+    expect(error).toMatchObject({
+      code: "INTERNAL_ERROR", committed: true, receiptId: expect.stringMatching(/^rcpt_/),
+      message: expect.stringContaining("Do not retry"),
+    });
+    expect(JSON.stringify(error)).not.toMatch(/private diagnostic|stack|cause/);
+  } finally {
+    logged.mockRestore();
+  }
+});

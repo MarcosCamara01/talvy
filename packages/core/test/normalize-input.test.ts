@@ -36,3 +36,31 @@ it("validates the normalized request and keeps ID and session checks strict", as
 it.each(['"startsAt:asc"', "'startsAt:asc'", ' "startsAt ASC" '])("strips matched quotes from %s", (raw) => {
   expect(normalizeOrderByInput(raw)).toBe("startsAt:asc");
 });
+
+it.each(["__proto__", "constructor", "prototype"])("rejects reserved key %s before object parsing", async (key) => {
+  const { runtime } = openShop();
+  const where = { [key]: "x" };
+  for (const input of [where, JSON.stringify(where)]) {
+    await expect(runtime.callTool(ana, "talvy_query", { entity: "orders", where: input }))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+  }
+  expect(() => parseActionParams(z.object({ data: z.unknown() }), { data: where }))
+    .toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+});
+
+it("bounds nested action values, including decoded JSON fields", () => {
+  const schema = z.object({ data: z.array(z.unknown()) });
+  let nested: unknown = "leaf";
+  for (let i = 0; i < 100; i++) nested = [nested];
+  for (const data of [nested, JSON.stringify(nested), [NaN], [Infinity], [-Infinity], Array(1_100_000), ["x".repeat(1_100_000)]]) {
+    expect(() => parseActionParams(schema, { data })).toThrow(expect.objectContaining({ code: "INVALID_INPUT" }));
+  }
+});
+
+it.each([
+  { customer: undefined }, { customer: { gt: "A", gte: "B" } }, { customer: { lt: "Z", lte: "Y" } },
+  { customer: { gt: undefined, lt: "Z" } }, { customer: { gt: null } }, { customer: { in: Array(201).fill("a") } },
+  { customer: "a".repeat(1_100_000) },
+].map((where, index) => ({ index, where })))("rejects invalid text predicate $index", async ({ where }) => {
+  await expect(openShop().runtime.query(ana, "orders", { where })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+});

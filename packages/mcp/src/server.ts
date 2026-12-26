@@ -242,12 +242,13 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
                   required: ["approve"],
                 },
               }).catch(() => undefined);
-              if (answer?.action === "accept" && answer.content?.["approve"] === true) {
+              const decision = z.strictObject({ approve: z.boolean() }).safeParse(answer?.content);
+              if (answer?.action === "accept" && decision.data?.approve === true) {
                 const approved = await config.runtime.confirmAction(ctx, confirmationId);
                 return toToolResult(toSerializableResult(approved), approvalUrl, false, {});
               }
               if (answer?.action === "decline" || answer?.action === "cancel" ||
-                  (answer?.action === "accept" && answer.content?.["approve"] === false)) {
+                  (answer?.action === "accept" && decision.data?.approve === false)) {
                 const refused = await config.runtime.cancelConfirmation(ctx, confirmationId);
                 return { content: [{ type: "text", text: JSON.stringify(refused) }], structuredContent: { ...refused } };
               }

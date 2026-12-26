@@ -382,6 +382,26 @@ describe("offset pagination on a real Prisma client", () => {
     }));
   });
 
+  it("groups only visible rows after both tenant predicates and never issues a ref", async () => {
+    const matches = visible.filter((item) => item.supplier === 1 || item.supplier === 3);
+    const params = {
+      where: { supplier: { name: { gte: "A", lt: "Z" } } },
+      groupBy: "stock", aggregate: "avg_id", orderBy: "stock:asc",
+    };
+    const card = (await query(params));
+    expect(card.ids).toEqual([]);
+    expect(card).not.toHaveProperty("ref");
+    expect(card.rows).toEqual([...new Set(matches.map((item) => item.stock))].map((stock) => {
+      const group = matches.filter((item) => item.stock === stock);
+      return { stock, count: group.length, avg_id: expect.closeTo(group.reduce((sum, item) => sum + item.id, 0) / group.length) };
+    }));
+    expect((await query({ ...params, offset: 100 }))).toMatchObject({ rows: [], ids: [], hasMore: false });
+    expect((await query({ ...params, where: { id: -1 } }))).toMatchObject({ rows: [], ids: [], hasMore: false });
+    for (const invalid of [{ groupBy: "tenantId" }, { aggregate: "sum_supplierId" }, { orderBy: "supplierId" }]) {
+      await expect(query({ ...params, ...invalid })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+
   it("aggregates the rows of the requested page", async () => {
     const page = visible.slice(10, 20);
     expect(await query({ limit: 10, offset: 10, aggregate: "sum_stock" })).toMatchObject({

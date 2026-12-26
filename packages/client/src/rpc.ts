@@ -2,6 +2,7 @@ import {
   DEFAULT_HTTP_STATUS_BY_CODE,
   STANDALONE_ENTITY,
   TalvyError,
+  TalvyPostCommitError,
   type EntityId,
   type TalvyErrorCode,
   type TalvyTelemetry,
@@ -206,6 +207,9 @@ async function parseErrorResponse(response: Response): Promise<TalvyError> {
 
   const parsed = talvyErrorEnvelopeSchema.safeParse(body);
   if (parsed.success) {
+    if ("committed" in parsed.data.error) {
+      return new TalvyPostCommitError(parsed.data.error.receiptId);
+    }
     const serverCode = parsed.data.error.code;
     const hint = parsed.data.error.hint;
     if (isTalvyErrorCode(serverCode)) {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TalvyError } from "./errors.js";
+import { DEFAULT_MAX_BODY_BYTES } from "./http-body.js";
 import type { FieldKind, FilterOperator } from "./types.js";
 
 const NUMERIC_STRING_PATTERN = /^-?\d+(?:\.\d+)?$/;
@@ -9,21 +10,51 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === "object" && value !== null && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 }
 
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_INPUT_DEPTH = 64;
+
+// Direct calls and decoded JSON fields can bypass the HTTP body limit.
+function checkInput(input: unknown): void {
+  let remaining = DEFAULT_MAX_BODY_BYTES;
+  function visit(value: unknown, depth: number): void {
+    remaining -= typeof value === "string" ? value.length + 1 : 1;
+    if (depth > MAX_INPUT_DEPTH || remaining < 0) {
+      throw new TalvyError("INVALID_INPUT", "Input is too large or deeply nested");
+    }
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new TalvyError("INVALID_INPUT", "Expected a finite number");
+    }
+    if (Array.isArray(value)) {
+      if (value.length > remaining) throw new TalvyError("INVALID_INPUT", "Input array is too large");
+      for (const item of value) visit(item, depth + 1);
+    } else if (isPlainRecord(value)) {
+      for (const key of Object.keys(value)) {
+        if (RESERVED_KEYS.has(key)) throw new TalvyError("INVALID_INPUT", "Reserved input key");
+        remaining -= key.length;
+        visit(value[key], depth + 1);
+      }
+    }
+  }
+  visit(input, 0);
+}
+
 /** Parses JSON-encoded objects or arrays that models occasionally pass as strings. */
 export function parseJsonString(value: unknown): unknown {
-  if (typeof value !== "string") {
-    return value;
-  }
+  checkInput(value);
+  if (typeof value !== "string") return value;
   const trimmed = value.trim();
   if (
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
     (trimmed.startsWith("[") && trimmed.endsWith("]"))
   ) {
+    let parsed: unknown;
     try {
-      return JSON.parse(trimmed);
+      parsed = JSON.parse(trimmed);
     } catch {
       return value;
     }
+    checkInput(parsed);
+    return parsed;
   }
   return value;
 }
@@ -173,6 +204,7 @@ export function normalizeWhereInput(
   value: unknown,
   relations: ReadonlyMap<string, string | undefined>,
 ): Readonly<Record<string, unknown>> {
+  checkInput(value);
   if (!isPlainRecord(value)) throw new TalvyError("INVALID_INPUT", '"where" must be an object');
   const result: Record<string, unknown> = Object.create(null);
   const add = (path: string, spec: unknown) => {

@@ -2532,9 +2532,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         throw new TalvyError("INVALID_INPUT", "The reason must be at most 1000 characters");
       }
       await decideConfirmation(key, confirmationId, "refuse");
-      if (reason) {
+      const cleanReason = reason?.replace(/[\p{Bidi_Control}\p{Cc}]/gu, "");
+      if (cleanReason) {
         await store.appendUiEvent(key, {
-          entity: pending.entity, eventType: "confirm", summary: { confirmationId, status: "refused", reason },
+          entity: pending.entity, eventType: "confirm", summary: { confirmationId, status: "refused", reason: cleanReason },
         });
       }
       return readApproval(store, key, confirmationId, now());

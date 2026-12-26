@@ -500,3 +500,29 @@ describe("source text ranges and relation filters", () => {
     }
   });
 });
+
+it("pages nullable groups and leaves the first ref for a row query", async () => {
+  const runtime = openRuntime(listSource);
+  const input = { groupBy: "note", aggregate: "avg_amount", orderBy: "count:desc", limit: 1 };
+  const { card } = await runtime.query(acme, "invoices", input);
+  expect(card).toMatchObject({ rows: [{ note: null, count: 2, avg_amount: 460 }], hasMore: true, ids: [] });
+  expect(card).not.toHaveProperty("ref");
+  expect((await runtime.query(acme, "invoices", { ...input, offset: 1 })).card)
+    .toMatchObject({ rows: [{ note: "Late", count: 1, avg_amount: 45.5 }], hasMore: false });
+  expect((await runtime.query(acme, "invoices", { ...input, where: { status: "void" } })).card)
+    .toMatchObject({ rows: [], totalCount: 0, ids: [] });
+  expect((await runtime.query(acme, "invoices", {})).card.ref).toBe("r1");
+});
+
+it("rejects grouped aggregates on an unloaded relation", async () => {
+  const people = createSourceEntity({
+    name: "people",
+    schema: z.object({ id: z.string(), team: z.object({ size: z.number() }) }),
+    expose: ["id"],
+    relations: { team: { expose: ["size"], lazy: true } },
+    source: { list: async () => [{ id: "p1" }], expand: async () => ({}) },
+  });
+  const runtime = createTalvyRuntime({ entities: [people], store: createMemorySessionStore() });
+  await expect(runtime.query(acme, "people", { groupBy: "id", aggregate: "sum_team.size" }))
+    .rejects.toMatchObject({ code: "INVALID_INPUT" });
+});

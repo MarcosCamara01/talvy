@@ -77,13 +77,17 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
       }),
       execute: async (args): Promise<TalvyAiToolOutput> => {
         try {
-          const forbidden = listRequestedEntities(descriptor, args).find(
-            (name) => allowedEntities?.has(name) === false,
+          if (!allowedEntities) return await runtime.callTool(ctx, descriptor.name, args);
+
+          const parsed = descriptor.inputSchema.safeParse(args);
+          const forbidden = listRequestedEntities(descriptor, parsed.success ? parsed.data : args).find(
+            (name) => !allowedEntities.has(name),
           );
           if (forbidden !== undefined) {
             throw new TalvyError("FORBIDDEN", `Entity "${forbidden}" is not enabled for this tool set`);
           }
-          return await runtime.callTool(ctx, descriptor.name, args);
+          if (!parsed.success) throw new TalvyError("INVALID_INPUT", "Invalid arguments for this tool set");
+          return await runtime.callTool(ctx, descriptor.name, parsed.data);
         } catch (error) {
           return { isError: true, ...toPublicError(error).toPublicJson() };
         }

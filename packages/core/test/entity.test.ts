@@ -979,3 +979,33 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
     }
   });
 });
+
+it("enforces the same relation and operator permissions for both filter spellings", () => {
+  const entity = defineEntity({
+    name: "products", schema: productSchema, expose: ["id", "name"],
+    relations: { supplier: { expose: ["name", "country"] } },
+    filters: { "supplier.name": ["gte", "lt"] },
+    adapter: createStubAdapter(),
+  });
+  for (const spec of [{ country: "DE" }, { secretMargin: 1 }, { name: { gt: "A" } }, { name: { lt: "Z", eq: "A" } }]) {
+    const flat = Object.fromEntries(Object.entries(spec).map(([field, value]) => ["supplier." + field, value]));
+    for (const where of [{ supplier: spec }, flat]) {
+      expect(() => entity.parseFilter({ where })).toThrow(TalvyError);
+    }
+  }
+  expect(entity.parseFilter({ where: { supplier: { name: { gte: "A", lt: "Z" } } } }))
+    .toEqual(entity.parseFilter({ where: { "supplier.name": { gte: "A", lt: "Z" } } }));
+  for (const input of [
+    { groupBy: "supplier.secretMargin" }, { groupBy: "name", aggregate: "sum_costPrice" },
+    { groupBy: "name", orderBy: "costPrice" }, { groupBy: "name", include: ["supplier"] },
+  ]) expect(() => entity.parseFilter(input)).toThrow(TalvyError);
+});
+
+it("validates a text range using the field's normalized value", () => {
+  const entity = defineEntity({
+    name: "products", schema: productSchema.extend({ name: z.string().trim() }),
+    expose: ["id", "name"], adapter: createStubAdapter(),
+  });
+  expect(entity.parseWhere({ name: { gte: " A " } })).toMatchObject([{ value: "A" }]);
+  expect(() => entity.parseWhere({ name: { lt: " 2026-02-30 " } })).toThrow(TalvyError);
+});

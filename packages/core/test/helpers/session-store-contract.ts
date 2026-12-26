@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { openShop } from "./shop.js";
 import type { CreateConfirmationInput, SessionKey, SessionStore } from "../../src/index.js";
 
 const START = 1_700_000_000_000;
@@ -178,6 +179,51 @@ export function describeSessionStore(
       const second = await store.createConfirmation(key, CONFIRMATION);
       expect(await store.cancelPendingConfirmation(key, second.confirmationId)).toMatchObject({ ok: true, record: { status: "cancelled" } });
       expect(await store.consumeConfirmation(key, second.confirmationId)).toEqual({ ok: false, reason: "cancelled" });
+    });
+
+    it("allows exactly one runtime decision and never changes the winning outcome", async () => {
+      const { runtime, refunds } = openShop({ store, now: () => time });
+      const ctx = { ...key, roles: [] };
+      const staged = await runtime.executeAction(ctx, "orders", "refund", { ids: ["o1"], params: { cents: 5 } });
+      if (staged.status !== "awaiting_human_confirmation") throw new Error("Missing confirmation");
+      const { confirmationId } = staged.confirmation;
+      const before = await store.getConfirmation(key, confirmationId);
+      for (const stranger of strangers) {
+        await expect(runtime.cancelConfirmation({ ...stranger, roles: [] }, confirmationId, "No"))
+          .rejects.toMatchObject({ code: "NOT_FOUND" });
+        expect(await store.getConfirmation(key, confirmationId)).toEqual(before);
+      }
+      expect(await store.listRecentUiEvents(key, 1)).toEqual([]);
+      const approve = () => runtime.confirmAction(ctx, confirmationId);
+      const refuse = () => runtime.cancelConfirmation(ctx, confirmationId);
+      const results = await Promise.allSettled([approve(), refuse(), approve()]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      const refused = results[1]?.status === "fulfilled";
+      const outcome = refused ? "refused" : "executed";
+      expect(await runtime.checkApproval(ctx, confirmationId)).toMatchObject({ status: outcome });
+      await expect(approve()).rejects.toMatchObject({ code: refused ? "CONFIRMATION_INVALID" : "CONFIRMATION_CONSUMED" });
+      await expect(refuse()).rejects.toThrow();
+      expect(await runtime.checkApproval(ctx, confirmationId)).toMatchObject({ status: outcome });
+      expect(refunds).toEqual(refused ? [] : [5]);
+    });
+
+    it("rejects invalid retention periods and prunes through the exact expiry at zero", async () => {
+      const expired = await store.createConfirmation(key, CONFIRMATION);
+      const live = await store.createConfirmation(key, { ...CONFIRMATION, ttlMs: 1001 });
+      for (let i = 0; i < 10; i++) await store.saveRef(key, REF);
+      time += 1000;
+      for (const olderThanMs of [-1, NaN, Infinity, -Infinity, 0.1, Number.MAX_SAFE_INTEGER + 1]) {
+        await expect(store.pruneExpired({ olderThanMs })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+      }
+      expect(await store.getConfirmation(key, expired.confirmationId)).not.toBeNull();
+      await store.pruneExpired({ olderThanMs: 0 });
+      expect(await store.getConfirmation(key, expired.confirmationId)).toBeNull();
+      expect(await store.getConfirmation(key, live.confirmationId)).toMatchObject({ status: "pending" });
+      time += 2;
+      await store.pruneExpired({ olderThanMs: 0 });
+      const reopened = name === "memory" ? store : await openStore({ now: () => time });
+      expect((await reopened.saveRef(key, REF)).refId).toBe("r11");
+      for (const ref of ["r1", "r9", "r10"]) expect(await reopened.getRef(key, ref)).toBeNull();
     });
 
     it("prunes old data without recycling refs or dropping live confirmations", async () => {

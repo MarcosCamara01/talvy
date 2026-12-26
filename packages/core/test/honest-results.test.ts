@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createTalvyFetchHandler } from "../src/http.js";
-import { createMemorySessionStore, type SessionStore } from "../src/index.js";
+import { createMemorySessionStore, TalvyPostCommitError, type SessionStore } from "../src/index.js";
 import { ana, openShop, post, stage } from "./helpers/shop.js";
 
 describe("an action that ran is reported as run", () => {
@@ -92,5 +92,14 @@ it("marks a committed failure in HTTP without exposing the cause", async () => {
     expect(refunds).toEqual([5]);
   } finally {
     logged.mockRestore();
+  }
+});
+
+it("serializes the committed receipt without diagnostics in both JSON formats", () => {
+  const error = new TalvyPostCommitError("rcpt_test", new Error("private diagnostic"));
+  for (const payload of [error, error.toPublicJson().error]) {
+    const json = JSON.stringify(payload);
+    expect(JSON.parse(json)).toMatchObject({ committed: true, receiptId: "rcpt_test" });
+    expect(json).not.toMatch(/private diagnostic|stack|cause/);
   }
 });

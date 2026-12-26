@@ -546,3 +546,31 @@ describe("talvyToAiTools", () => {
     });
   });
 });
+
+it("checks entity permissions after decoding a batch", async () => {
+  const { runtime } = await createFixture();
+  const tools = talvyToAiTools({ runtime, ctx: adminCtx, entities: ["suppliers"] });
+  const result = await tools["talvy_query"]?.execute?.(
+    { batch: JSON.stringify([{ entity: "products" }]) },
+    { toolCallId: "restricted", messages: [], context: {} },
+  );
+  expect(result).toMatchObject({ isError: true, error: { code: "FORBIDDEN" } });
+});
+
+it("passes a committed receipt to the model without disclosing the store failure", async () => {
+  const { runtime, db } = await createFixture();
+  vi.spyOn(runtime.store, "invalidateRefs").mockRejectedValue(new Error("private diagnostic"));
+  const print = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const act = talvyToAiTools({ runtime, ctx: adminCtx })["talvy_act"];
+    const input = { entity: "products", ids: [1], action: "restock", params: { stock: 31 } };
+    const output = await act?.execute?.(input, { toolCallId: "write", messages: [], context: {} });
+    if (!output || !("isError" in output)) throw new Error("Missing tool error");
+    const model = await act?.toModelOutput?.({ toolCallId: "write", input, output });
+    expect(model).toMatchObject({ value: { isError: true, error: { committed: true, receiptId: expect.stringMatching(/^rcpt_/) } } });
+    expect(JSON.stringify(model)).not.toMatch(/private diagnostic|stack|cause/);
+    expect(await db.select().from(productsTable).where(eq(productsTable.id, 1))).toMatchObject([{ stock: 31 }]);
+  } finally {
+    print.mockRestore();
+  }
+});

@@ -2,7 +2,7 @@ import { formatCategoryScore, formatLocation } from "./report-text.js";
 import type { AuditReport } from "./types.js";
 
 function escapeMarkdown(value: string) {
-  return value.replace(/[\r\n]+/g, " ").replace(/[\\`*_[\]<>|#@!&]/g, (char) => `&#${char.charCodeAt(0)};`);
+  return value.replace(/[\r\n\u2028\u2029]+/g, " ").replace(/[\\`*_[\]<>|#@!&~:]/g, (char) => `&#${char.charCodeAt(0)};`);
 }
 
 export function formatAuditMarkdown(report: AuditReport): string {
