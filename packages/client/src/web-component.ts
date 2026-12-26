@@ -333,6 +333,7 @@ function createTalvyCardElementClass():
 
     #connected = false;
     #loadVersion = 0;
+    #bridge: AbortController | null = null;
     #externalClient: TalvyClient | null = null;
     #activeClient: TalvyClient | null = null;
     #controller: CardController | null = null;
@@ -450,6 +451,12 @@ function createTalvyCardElementClass():
       this.#connected = false;
       this.#loadVersion++;
       this.#cleanupRenderer();
+      if (this.#bridge) {
+        this.#bridge.abort();
+        this.#bridge = null;
+        this.#teardownController();
+        this.#activeClient = null;
+      }
       this.#unsubscribeController?.();
       this.#unsubscribeController = null;
       this.#unsubscribeClient?.();
@@ -530,12 +537,12 @@ function createTalvyCardElementClass():
       }
 
       if (this.#activeClient === null) {
-        const mode = this.#transportMode();
+        this.#bridge = this.#transportMode() === "mcp-app" ? new AbortController() : null;
         const created =
-          mode === "mcp-app"
+          this.#bridge
             ? createTalvyClient({
                 endpoint: this.endpoint,
-                transport: createMcpAppTransport(),
+                transport: createMcpAppTransport({ signal: this.#bridge.signal }),
               })
             : createTalvyClient({
                 endpoint: this.endpoint,
@@ -579,6 +586,8 @@ function createTalvyCardElementClass():
     #rebindClient(): void {
       this.#loadVersion++;
       const currentCard = this.card;
+      this.#bridge?.abort();
+      this.#bridge = null;
       this.#unsubscribeClient?.();
       this.#unsubscribeClient = null;
       this.#activeClient = null;

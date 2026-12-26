@@ -9,6 +9,7 @@ import {
   type PendingConfirmationView,
 } from "@talvy/core/client";
 import { z } from "zod";
+import { checkedUrl, isReservedKey } from "./input.js";
 import {
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
@@ -129,7 +130,7 @@ function detectBrowserModelContext(
   return null;
 }
 
-/** Adds the name of each tool to `names` as soon as the browser may hold it, so a caller can take back part of them. */
+const activeNames = new WeakMap<BrowserModelContext, Set<string>>();
 async function addTools(
   modelContext: BrowserModelContext,
   tools: readonly WebMcpToolDefinition[],
@@ -144,9 +145,12 @@ async function addTools(
   }
   for (const tool of tools) {
     const answer = modelContext.registerTool(tool, { signal });
+    if (answer !== undefined) await answer;
+    if (signal.aborted) {
+      if (!activeNames.get(modelContext)?.has(tool.name)) removeTools(modelContext, [tool.name]);
+      signal.throwIfAborted();
+    }
     names.push(tool.name);
-    await answer;
-    signal.throwIfAborted();
   }
 }
 
@@ -212,12 +216,13 @@ async function resolveManifest(
     );
   }
 
-  const manifestUrl = joinUrl(
+  const manifestUrl = checkedUrl(joinUrl(
     options.baseUrl,
     options.manifestUrl ?? DEFAULT_MANIFEST_URL,
-  );
+  ));
   const response = await fetchFn(manifestUrl, {
     method: "GET",
+    ...(options.signal ? { signal: options.signal } : {}),
     headers: {
       Accept: "application/json",
       ...options.headers,
@@ -252,12 +257,21 @@ async function resolveManifest(
     );
   }
 
+  if (!options.client && options.endpoint === undefined) {
+    const base = globalThis.location?.href ?? "https://talvy.invalid/";
+    const source = new URL(manifestUrl, base);
+    const rpc = new URL(checkedUrl(joinUrl(options.baseUrl, parsed.data.endpoints.rpc)), base);
+    if (rpc.origin !== source.origin) {
+      throw new TalvyError("INVALID_INPUT", "Discovery cannot change the RPC origin");
+    }
+  }
   return parsed.data;
 }
 
 function buildSelectInputSchema(entity: TalvyDiscoveryEntity): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   for (const filterName of entity.filters) {
+    if (isReservedKey(filterName)) throw new TalvyError("INVALID_INPUT", "Reserved filter name");
     properties[filterName] = {
       description: `Filter "${entity.name}" by ${filterName}`,
     };
@@ -355,18 +369,37 @@ function describeActionTool(
   };
 }
 
+function isJsonArgument(value: unknown, ancestors = new Set<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value !== "object") return Number.isFinite(value);
+  if (ancestors.has(value)) return false;
+  ancestors.add(value);
+  const valid = Array.isArray(value)
+    ? value.every((item: unknown) => isJsonArgument(item, ancestors))
+    : (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+      && Object.entries(value).every(([key, item]) => !isReservedKey(key) && isJsonArgument(item, ancestors));
+  ancestors.delete(value);
+  return valid;
+}
+
 /** Browsers report a tool that throws as failed and drop the reason, so an agent could not correct its call. */
-function answerErrors(tool: WebMcpToolDefinition): WebMcpToolDefinition {
+function answerErrors(tool: WebMcpToolDefinition, signal: AbortSignal): WebMcpToolDefinition {
   return {
     ...tool,
     async execute(input) {
       try {
-        return await tool.execute(input);
+        if (signal.aborted) throw new TalvyError("FORBIDDEN", "Tool registration ended");
+        if (!input || typeof input !== "object" || Array.isArray(input) || !isJsonArgument(input)) {
+          throw new TalvyError("INVALID_INPUT", "Expected an object with valid argument names");
+        }
+        const result = await tool.execute(input);
+        if (signal.aborted) throw new TalvyError("FORBIDDEN", "Tool registration ended");
+        return result;
       } catch (error) {
-        if (isTalvyError(error)) {
+        if (isTalvyError(error) && error.code !== "INTERNAL_ERROR" && error.httpStatus < 500) {
           return { isError: true, ...error.toPublicJson() };
         }
-        throw error;
+        return { isError: true, error: { code: "INTERNAL_ERROR", message: "Internal server error" } };
       }
     },
   };
@@ -375,13 +408,14 @@ function answerErrors(tool: WebMcpToolDefinition): WebMcpToolDefinition {
 function buildToolsForManifest(
   manifest: TalvyDiscoveryManifest,
   client: TalvyClient,
+  signal: AbortSignal,
   onConfirmationRequired: ((confirmation: PendingConfirmationView) => void) | undefined,
 ): readonly WebMcpToolDefinition[] {
   const tools: WebMcpToolDefinition[] = [];
 
   const act = async (input: TalvyActionInput): Promise<TalvyActionResponse> => {
     const response = await client.act(input, WEBMCP_REQUEST_OPTIONS);
-    if (response.result.status === "awaiting_human_confirmation") {
+    if (!signal.aborted && response.result.status === "awaiting_human_confirmation") {
       emitConfirmationRequired(response.result.confirmation, onConfirmationRequired);
     }
     return response;
@@ -390,15 +424,20 @@ function buildToolsForManifest(
   for (const entity of manifest.entities) {
     const entityIntro =
       entity.description !== undefined ? `${entity.description}. ` : "";
+    const selectSchema = buildSelectInputSchema(entity);
+    const select = z.fromJSONSchema(selectSchema);
     tools.push({
       name: `${entity.name}_select`,
       description: `${entityIntro}Query "${entity.name}" records. Exposed fields: ${entity.exposedFields.join(", ")}. Page with offset while hasMore is true.`,
-      inputSchema: buildSelectInputSchema(entity),
+      inputSchema: selectSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
       },
       async execute(input) {
+        if (!select.safeParse(input).success) {
+          throw new TalvyError("INVALID_INPUT", `Invalid arguments for "${entity.name}_select"`);
+        }
         return client.query(entity.name, input, WEBMCP_REQUEST_OPTIONS);
       },
     });
@@ -422,6 +461,9 @@ function buildToolsForManifest(
             );
           }
           const { ids, ref, relations, limitPerParent } = parsed.data;
+          if (relations.some((name) => !entity.lazyRelations.includes(name))) {
+            throw new TalvyError("INVALID_INPUT", "Unknown relation");
+          }
           return client.expand(
             {
               entity: entity.name,
@@ -437,6 +479,7 @@ function buildToolsForManifest(
     }
 
     for (const action of entity.actions) {
+      const schema = z.fromJSONSchema(action.paramsSchema);
       tools.push({
         ...describeActionTool(action, `Execute "${action.name}" on "${entity.name}" records`),
         name: `${entity.name}_${action.name}`,
@@ -451,6 +494,9 @@ function buildToolsForManifest(
             );
           }
           const { ids, ref, params } = parsed.data;
+          if (!schema.safeParse(params ?? {}).success) {
+            throw new TalvyError("INVALID_INPUT", `Invalid parameters for "${action.name}"`);
+          }
           return act({
             entity: entity.name,
             action: action.name,
@@ -464,17 +510,21 @@ function buildToolsForManifest(
   }
 
   for (const action of manifest.actions ?? []) {
+    const schema = z.fromJSONSchema(action.paramsSchema);
     tools.push({
       ...describeActionTool(action, `Execute "${action.name}"`),
       name: action.name,
       inputSchema: action.paramsSchema,
       async execute(params) {
+        if (!schema.safeParse(params).success) {
+          throw new TalvyError("INVALID_INPUT", `Invalid parameters for "${action.name}"`);
+        }
         return act({ action: action.name, params });
       },
     });
   }
 
-  return tools.map(answerErrors);
+  return tools.map((tool) => answerErrors(tool, signal));
 }
 
 export async function registerTalvyWebMcp(
@@ -489,11 +539,16 @@ export async function registerTalvyWebMcp(
     };
   }
 
+  const active = activeNames.get(modelContext) ?? new Set<string>();
+  activeNames.set(modelContext, active);
+  const reserved = new Set<string>();
   const names: string[] = [];
   const registration = new AbortController();
   const dispose = (): void => {
     if (!registration.signal.aborted) {
+      options.signal?.removeEventListener("abort", dispose);
       registration.abort();
+      for (const name of reserved) active.delete(name);
       removeTools(modelContext, names);
     }
   };
@@ -505,7 +560,9 @@ export async function registerTalvyWebMcp(
   }
 
   try {
+    registration.signal.throwIfAborted();
     const manifest = await resolveManifest(options);
+    registration.signal.throwIfAborted();
     const client =
       options.client ??
       createTalvyClient({
@@ -516,9 +573,18 @@ export async function registerTalvyWebMcp(
           [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
         },
       });
-    const tools = buildToolsForManifest(manifest, client, options.onConfirmationRequired);
+    const tools = buildToolsForManifest(manifest, client, registration.signal, options.onConfirmationRequired);
+    if (!modelContext.registerTool && active.size > 0) {
+      throw new TalvyError("INVALID_INPUT", "This model context already provides tools");
+    }
+    for (const { name } of tools) {
+      if (active.has(name)) throw new TalvyError("INVALID_INPUT", `Duplicate tool "${name}"`);
+      active.add(name);
+      reserved.add(name);
+    }
     await addTools(modelContext, tools, names, registration.signal);
-    return { supported: true, registeredTools: names, dispose };
+    registration.signal.throwIfAborted();
+    return { supported: true, registeredTools: [...names], dispose };
   } catch (error) {
     const wasCancelled = registration.signal.aborted;
     names.reverse();
