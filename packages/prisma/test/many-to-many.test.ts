@@ -12,7 +12,7 @@ beforeAll(async () => {
 model Document {
   id Int @id
   tenant String
-  category String
+  category String?
   tags Tag[]
   links DocumentTag[]
 }
@@ -22,6 +22,7 @@ model Tag {
   name String
   tenant String
   secret String
+  color String @default("blue")
   documents Document[]
   links DocumentTag[]
 }
@@ -37,10 +38,10 @@ model DocumentTag {
 }
 `);
   for (const statement of [
-    "INSERT INTO Document VALUES (1,'a','x'), (2,'a','x'), (3,'a','y'), (4,'b','x')",
-    "INSERT INTO Tag VALUES (1,'foreign','b','secret'), (2,'first','a','secret'), (3,'urgent','a','secret'), (4,'blocked','a','secret'), (5,'50%_off','a','secret')",
-    "INSERT INTO _DocumentToTag (A,B) VALUES (1,1), (1,2), (1,3), (2,3), (4,3), (2,5)",
-    "INSERT INTO DocumentTag VALUES (1,1,'a','s'), (1,2,'a','s'), (1,3,'a','s'), (2,3,'a','s'), (2,4,'b','s'), (4,3,'a','s'), (2,5,'a','s')",
+    "INSERT INTO Document VALUES (1,'a','x'), (2,'a','x'), (3,'a',null), (4,'b','x'), (5,'b',null)",
+    "INSERT INTO Tag (id,name,tenant,secret) VALUES (1,'foreign','b','secret'), (2,'first','a','secret'), (3,'urgent','a','secret'), (4,'blocked','a','secret'), (5,'50%_off','a','secret'), (6,'urgent','b','secret')",
+    "INSERT INTO _DocumentToTag (A,B) VALUES (1,1), (1,2), (1,3), (2,3), (4,3), (2,5), (3,6), (5,3)",
+    "INSERT INTO DocumentTag VALUES (1,1,'a','s'), (1,2,'a','s'), (1,3,'a','s'), (2,3,'a','s'), (2,4,'b','s'), (4,3,'a','s'), (2,5,'a','s'), (3,6,'a','s'), (3,3,'b','s'), (5,3,'a','s')",
   ]) await db.client.$executeRawUnsafe(statement);
 }, 60000);
 
@@ -50,13 +51,13 @@ function fixture(explicit: boolean, deny?: "target" | "link" | "read") {
   const prisma = db.client;
   const authorizeRead = vi.fn(() => deny !== "read");
   const target = createPrismaEntity({
-    name: "tags", model: "tag", prisma, schema: z.object({ id: z.number(), name: z.string() }),
-    expose: ["id", "name"], privateColumns: ["secret"], authorizeRead,
+    name: "tags", model: "tag", prisma, schema: z.object({ id: z.number(), name: z.string(), color: z.string() }),
+    expose: ["id", "name", "color"], privateColumns: ["secret"], authorizeRead,
     filters: { name: ["eq", "contains"], id: ["eq"] },
     scope: (caller) => ({ tenant: deny === "target" ? undefined : caller.tenantId }),
   });
   const entity = createPrismaEntity({
-    name: "docs", model: "document", prisma, schema: z.object({ id: z.number(), category: z.string() }),
+    name: "docs", model: "document", prisma, schema: z.object({ id: z.number(), category: z.string().nullable() }),
     expose: ["id", "category"], scope: (caller) => ({ tenant: caller.tenantId }),
     relations: {
       tags: {
@@ -80,7 +81,9 @@ describe.each([false, true])("Prisma many-to-many with explicit join model %s", 
     expect((await query({})).rows[0]).toEqual({ id: 1, category: "x" });
     expect(db.queries.slice(start).join(" ")).not.toContain("Tag");
     const card = await query({ include: ["tags"], limitPerParent: 5 });
-    expect(card.rows.map((row) => row["tags"])).toEqual([[{ id: 2, name: "first" }], [{ id: 3, name: "urgent" }], []]);
+    expect(card.rows.map((row) => row["tags"])).toEqual([
+      [{ id: 2, name: "first", color: "blue" }], [{ id: 3, name: "urgent", color: "blue" }], [],
+    ]);
     expect(db.queries.slice(start).join(" ")).not.toContain("secret");
     expect((await query({ fields: ["id", "tags.name"], limit: 1 })).rows).toEqual([{ id: 1, tags: [{ name: "first" }] }]);
   });
@@ -100,6 +103,45 @@ describe.each([false, true])("Prisma many-to-many with explicit join model %s", 
     expect(grouped.ids).toEqual([]);
     await expect(query({ where: { "tags.secret": "secret" } })).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await expect(query({ where: { "tags.id": { gt: 1 } } })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("pages nullable groups after tenant and relation scopes", async () => {
+    const { query } = fixture(explicit);
+    const input = { groupBy: ["category"], aggregate: "avg_id", orderBy: "count:desc", limit: 1 };
+    const first = await query(input);
+    expect(first.rows).toEqual([{ category: "x", count: 2, avg_id: 1.5 }]);
+    expect(first.hasMore).toBe(true);
+    const last = await query({ ...input, offset: 1 });
+    expect(last.rows).toEqual([{ category: null, count: 1, avg_id: 3 }]);
+    expect(last.hasMore).toBe(false);
+    const filtered = { ...input, where: { "tags.name": "urgent" }, orderBy: "avg_id:desc" };
+    expect((await query(filtered)).rows).toEqual(first.rows);
+    expect((await query({ ...filtered, offset: 1 })).rows).toEqual([]);
+    expect((await query({ ...input, where: { "tags.name": "blocked" } })).rows).toEqual([]);
+  });
+
+  it("rejects grouping with post-fetch filters before reading documents", async () => {
+    const { query } = fixture(explicit);
+    const start = db.queries.length;
+    for (const contains of ["%", "_"]) {
+      await expect(query({ where: { category: { contains } }, groupBy: ["category"] }))
+        .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    expect(db.queries.slice(start)).toEqual([]);
+  });
+
+  it("rejects filters on display-only fields and projections of private fields before SQL", async () => {
+    const { query } = fixture(explicit);
+    const start = db.queries.length;
+    for (const input of [
+      { where: { "tags.color": "blue" } },
+      { where: { tags: { color: "blue" } }, groupBy: ["category"] },
+      { fields: ["id", "tags.secret"] },
+      { where: { "tags.secret": "secret" }, include: ["tags"] },
+    ]) {
+      await expect(query(input)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    expect(db.queries.slice(start)).toEqual([]);
   });
 
   it("denies missing scopes and forbidden reads on both paths", async () => {
