@@ -1,0 +1,209 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run all checks and npm publish --dry-run without publishing to npm"
+        type: boolean
+        default: true
+        required: true
+      tag:
+        description: "npm dist-tag for published packages"
+        type: choice
+        options:
+          - latest
+          - next
+        default: latest
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
+
+env:
+  FORCE_COLOR: "1"
+
+jobs:
+  secrets:
+    name: Gitleaks secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install and run gitleaks
+        env:
+          GITLEAKS_VERSION: 8.30.1
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          curl -sSfL \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o "${TMP_DIR}/gitleaks.tar.gz"
+          tar -xzf "${TMP_DIR}/gitleaks.tar.gz" -C "$TMP_DIR" gitleaks
+          "${TMP_DIR}/gitleaks" version
+          "${TMP_DIR}/gitleaks" git --redact --verbose .
+
+  verify:
+    name: Full verification (unit, e2e, and pack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          PW_VERSION="$(node -e 'console.log(require("./apps/web/node_modules/@playwright/test/package.json").version)')"
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright browsers and system dependencies
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm --filter @talvy/next-store exec playwright install-deps chromium
+          else
+            pnpm --filter @talvy/next-store exec playwright install --with-deps chromium
+          fi
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            pnpm --filter @talvy/web exec playwright install chrome
+          fi
+
+      - name: Run full verification including e2e
+        run: pnpm verify --e2e
+
+      - name: Verify packed tarballs in isolated consumers
+        run: pnpm verify:pack
+
+      - name: Run talvy-audit action tests
+        run: node --test .github/actions/talvy-audit/*.test.mjs
+
+      - name: Upload Playwright reports on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-playwright-e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            examples/next-store/playwright-report
+            examples/next-store/test-results
+            apps/web/playwright-report
+            apps/web/test-results
+
+  publish:
+    name: Publish packages (${{ inputs.dry_run && 'dry-run' || inputs.tag }})
+    needs:
+      - secrets
+      - verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Enforce branch policy for live latest releases
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [ "$DRY_RUN" != "true" ] && [ "$PUBLISH_TAG" = "latest" ] && [ "$REF_NAME" != "refs/heads/main" ]; then
+            echo "Live publish to dist-tag \"latest\" must run from refs/heads/main (got ${REF_NAME})." >&2
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - name: Setup Node.js for npm registry
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build publishable packages
+        run: pnpm build
+
+      - name: Check publishable package versions
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dirs = fs.readdirSync("packages").sort();
+            const manifests = dirs
+              .map((dir) => path.join("packages", dir, "package.json"))
+              .filter((file) => fs.existsSync(file))
+              .map((file) => JSON.parse(fs.readFileSync(file, "utf8")))
+              .filter((pkg) => pkg.private !== true);
+            const versions = new Set(manifests.map((pkg) => pkg.version));
+            if (manifests.length === 0) throw new Error("No publishable packages found.");
+            if (versions.size !== 1) throw new Error(`Expected one shared version, found: ${[...versions].join(", ")}`);
+            console.log(`Ready to publish ${manifests.length} packages at version ${[...versions][0]}:`);
+            for (const pkg of manifests) console.log(`  - ${pkg.name}@${pkg.version}`);
+          '
+
+      - name: Dry-run publish to npm
+        if: ${{ inputs.dry_run }}
+        env:
+          PUBLISH_TAG: ${{ inputs.tag }}
+        run: |
+          pnpm -r --filter './packages/*' publish \
+            --tag "$PUBLISH_TAG" \
+            --access public \
+            --no-git-checks \
+            --dry-run
+
+      - name: Publish packages to npm with provenance
+        if: ${{ !inputs.dry_run }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: "true"
+          PUBLISH_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is required when dry_run is false." >&2
+            exit 1
+          fi
+          pnpm -r --filter './packages/*' publish \
+            --tag "$PUBLISH_TAG" \
+            --access public \
+            --provenance \
+            --no-git-checks
