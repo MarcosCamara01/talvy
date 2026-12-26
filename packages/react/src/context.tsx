@@ -66,6 +66,12 @@ export function TalvyProvider({
   children,
 }: TalvyProviderProps): ReactElement {
   const initialStateRef = useRef(initialState);
+  initialStateRef.current = initialState;
+
+  const onTelemetryRef = useRef(onTelemetry);
+  useEffect(() => {
+    onTelemetryRef.current = onTelemetry;
+  }, [onTelemetry]);
 
   const client = useMemo<TalvyClient>(() => {
     if (externalClient !== undefined) {
@@ -85,19 +91,28 @@ export function TalvyProvider({
     client.getServerSnapshot,
   );
 
+  const hasTelemetryHandler = onTelemetry !== undefined;
   useEffect(() => {
-    if (onTelemetry === undefined) {
+    if (!hasTelemetryHandler) {
       return;
     }
+    let active = true;
     let lastTelemetry = client.getSnapshot().telemetry;
-    return client.subscribe(() => {
+    const unsubscribe = client.subscribe(() => {
+      if (!active) {
+        return;
+      }
       const nextTelemetry = client.getSnapshot().telemetry;
       if (nextTelemetry !== lastTelemetry) {
         lastTelemetry = nextTelemetry;
-        onTelemetry(nextTelemetry);
+        onTelemetryRef.current?.(nextTelemetry);
       }
     });
-  }, [client, onTelemetry]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [client, hasTelemetryHandler]);
 
   const viewMap = useMemo(() => {
     const map = new Map<string, ComponentType<EntityViewProps>>();
@@ -111,17 +126,29 @@ export function TalvyProvider({
   }, [views]);
 
   // Every answer changes telemetry. An effect that depends on queryEntity would query forever if that changed the function too.
-  const calls = useMemo<Omit<TalvyContextValue, "telemetry" | "liveState" | "getView">>(
-    () => ({
+  const calls = useMemo<Omit<TalvyContextValue, "telemetry" | "liveState" | "getView">>(() => {
+    const inFlightConfirmations = new Map<string, Promise<TalvyActionResponse>>();
+    return {
       client,
       queryEntity: (entity, params) => client.query(entity, params),
       actOnEntity: (input) => client.act(input),
-      confirmPendingAction: (confirmationId) => client.confirm(confirmationId),
+      confirmPendingAction: (confirmationId) => {
+        const existing = inFlightConfirmations.get(confirmationId);
+        if (existing !== undefined) {
+          return existing;
+        }
+        const promise = client.confirm(confirmationId).finally(() => {
+          if (inFlightConfirmations.get(confirmationId) === promise) {
+            inFlightConfirmations.delete(confirmationId);
+          }
+        });
+        inFlightConfirmations.set(confirmationId, promise);
+        return promise;
+      },
       recordLlmTurn: (input) => client.recordLlmTurn(input),
       setLiveState: (nextState) => client.setLiveState(nextState),
-    }),
-    [client],
-  );
+    };
+  }, [client]);
 
   const getView = useCallback((entity: string) => viewMap.get(entity), [viewMap]);
 
