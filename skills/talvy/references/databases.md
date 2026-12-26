@@ -56,16 +56,20 @@ process.exit(0); // An open database pool keeps the script running.
 
 ### What stays in them
 
-Talvy never deletes a row of these tables, and they hold data of your users: the rows that agents read in `talvy_ledger_entries`, and the text that a person approved in `talvy_confirmations`. Run this once a day from the app's own scheduled job.
+These tables hold data of your users: rows that agents read in `talvy_ledger_entries`, and the summary that a person approved in `talvy_confirmations`. Talvy does not run background jobs on its own, so call `talvyRuntime.store.pruneExpired({ olderThanMs })` once a day from the app's own scheduled job.
 
-```sql
--- Postgres. created_at is in milliseconds.
-delete from talvy_ledger_entries where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
-delete from talvy_ui_events where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
-delete from talvy_confirmations where created_at < (extract(epoch from now()) - 30 * 86400) * 1000;
+```ts
+// scripts/prune-talvy.mts
+import { talvyRuntime } from "@/talvy/runtime";
+
+// Keep one day of grace after expiry before removing old confirmations, refs and idle sessions.
+await talvyRuntime.store.pruneExpired({ olderThanMs: 86_400_000 });
+process.exit(0);
 ```
 
-After that, `talvy_check` no longer finds those requests. When a person deletes their account, also delete their rows by `user_id` from all six tables. When you clean up `talvy_refs`, keep the newest ref of each session. Otherwise its name is used again for other rows.
+`pruneExpired` works across every store (memory, Drizzle SQLite/Postgres/MySQL and Prisma). It removes expired confirmations, removes expired refs while keeping one scrubbed marker per session so old ref names are never reused for other rows, and deletes idle sessions with their ledger entries, UI events and UI state.
+
+After a confirmation is pruned, `talvy_check` no longer finds it. When a person deletes their account, also delete their rows by `user_id` from all six tables, because `pruneExpired` only removes expired and idle data.
 
 ### Prisma
 

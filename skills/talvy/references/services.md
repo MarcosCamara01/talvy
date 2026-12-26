@@ -68,6 +68,7 @@ export const ticketsRuntime = createTalvyRuntime({
 - For text ranges, compare ISO values in a consistent time zone and format. To support `groupBy`, return a complete array. Talvy rejects a partial page because it cannot compute group totals from it.
 - A relation of a source entity comes with every row, unless it says `lazy: true`. That is so for a list with `cardinality: "many"` too, which only the database adapters load on demand by default. Agents can `include` lazy relations only.
 - Lazy relations need `expand({ scope, relation, parentIds })`, which returns an object from parent id to children.
+- For `kind: "manyToMany"` on a source entity, point `target` at a compiled entity and supply `through: ({ ids, scope }) => ...` returning `{ sourceId, targetId }` links, plus an optional `scope: (ctx, link) => boolean` for join-link checks. Return a complete array from the parent source when filtering on a many-to-many relation, because Talvy cannot compute the matching count from a pre-paged response.
 - The session store still needs a home. Use one from `@talvy/drizzle` or `@talvy/prisma` with a small database, or `createMemorySessionStore()` while you try it. See [databases.md](databases.md#session-tables).
 
 ## Permissions in another service

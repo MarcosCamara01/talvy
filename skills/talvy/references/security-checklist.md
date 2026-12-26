@@ -5,8 +5,9 @@ Run the audit, go through the list with the code open, then run the script at th
 ## Audit
 
 ```bash
-npx @talvy/cli audit                    # reads the code in the current folder
-npx @talvy/cli audit --fail-under 80    # exits with 1 below 80, for CI
+npx @talvy/cli audit                                   # reads the code in the current folder
+npx @talvy/cli audit --fail-under 80                   # exits with 1 below 80, for CI
+npx @talvy/cli audit --format markdown --fail-under 80 # Markdown report for PR comments and job summaries
 npx -p @talvy/cli -p playwright talvy audit --dir . --url https://app.example.com
 ```
 
@@ -32,7 +33,7 @@ The score goes from 0 to 100 and comes with what to fix first. The audit finds e
 ## Scope
 
 - [ ] Every entity on a tenant or user table has a `scope`, and none compares with an optional claim. A condition that is always true, for a role that may read everything, checks the role first.
-- [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column, as a relation of the record that owns it.
+- [ ] Every relation has its own `scope`, also when the parent has one. The only exception is a child table with no tenant column, as a relation of the record that owns it. For `manyToMany` relations, the target entity supplies its own `scope` and `authorizeRead`, and the join table (`through`) needs its own `scope` whenever join rows carry a tenant or owner column.
 - [ ] Every `where` inside `execute` repeats the tenant condition.
 - [ ] The `source` of a `createSourceEntity` passes `scope` to the API in `list`, `query`, `byIds` and `expand`. Talvy can't check that.
 - [ ] Entities that only some roles may read have `authorizeRead: (ctx) => ctx.roles.includes("admin")`. Without it, everyone in the tenant can read them.
@@ -53,7 +54,7 @@ The score goes from 0 to 100 and comes with what to fix first. The audit finds e
 - [ ] `sessionId` is stable between requests, and it isn't the raw session token. Talvy stores it in its own tables.
 - [ ] `allowedOrigins` holds exact origins the team owns.
 - [ ] The token of an agent only opens the MCP route. Try it on the app's own API: a call that changes data has to fail.
-- [ ] Nothing gives an agent a way to call `confirmAction`. Approving belongs to a signed-in person's click. Send `Content-Security-Policy: frame-ancestors 'none'` for `/approvals/*`.
+- [ ] Nothing gives an agent a way to call `confirmAction`. Approving belongs to a signed-in person's click. Send `Content-Security-Policy: frame-ancestors 'none'` for `/approvals/*`. Enable MCP `elicitation: true` only for trusted clients that prompt the person directly.
 - [ ] The system prompt is static text. Rows can contain instructions planted by other users, so nothing dangerous may depend on the model ignoring them.
 
 ## Prove it

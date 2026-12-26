@@ -105,7 +105,7 @@ Then add a page where a signed-in person creates a token, sees it once with the 
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
 - Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
-- **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted altogether when the client does not declare MCP Apps UI support (`mcpApps: "auto"`).
+- **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted altogether when the client does not declare MCP Apps UI support (`mcpApps: "auto"`). MCP resource listing and reads check each entity's `authorizeRead` before exposing its UI resource.
 - **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, unchanged rows from an earlier conversation are moved into `seenIds` instead of `rows`.
 
 Check it without a client. Both headers are required:
@@ -191,7 +191,7 @@ The user connects it at chatgpt.com/plugins with the plus button and **Add custo
 
 By default an irreversible action returns `awaiting_human_confirmation`. Give the person a link to the approval page. The agent can check the decision with `talvy_check`.
 
-Set `elicitation: true` on a server only if you trust the client to show the form to a person. An explicit yes approves the request. A decline, cancellation or explicit no refuses it. Clients without form support get `approvalUrl(id)` or `/approvals/<id>`. Use an absolute URL when the client runs outside the app.
+Set `elicitation: true` on a server only if you trust the client to show the form to a person. An explicit yes approves the request. A decline, cancellation or explicit no refuses it. If the request is aborted mid-flight or the client has no form support, it stays pending and falls back to `approvalUrl(id)` or `/approvals/<id>`. Use an absolute URL when the client runs outside the app.
 
 ```tsx
 // src/app/approvals/[id]/page.tsx
@@ -292,7 +292,6 @@ export default function ApprovalPage(props: ApprovalProps) {
 
 - Send `Content-Security-Policy: frame-ancestors 'none'` for `/approvals/*`.
 - `maxBodyBytes` limits a request body on the HTTP and MCP handlers. The default is 1 MiB, and a longer one gets a 413. An MCP batch holds at most ten messages.
-
 - The page only finds a request when `getTalvyContext` and `getMcpContext` return the same `tenantId` and `userId`. Otherwise it says "not found".
 - **In an app with the Pages Router,** this page still works, because `app/` can sit next to `pages/`. If it has to live in `pages/`, call `getConfirmation` in `getServerSideProps` and `confirmAction` in an API route that takes only `POST`, with the person's web login in both. Never open that route to API keys or MCP tokens.
 - On another server, put `<meta name="referrer" content="same-origin">` in this page. If the app sends `Referrer-Policy: no-referrer`, browsers post the form with `Origin: null`, and `validateOrigin` refuses the person's own click.
@@ -387,7 +386,7 @@ export function WebMcpTools() {
       <button
         onClick={async () => {
           try {
-            const result = await client.confirm(request.confirmationId);
+            const { result } = await client.confirm(request.confirmationId);
             setRequests((waiting) => waiting.slice(1));
             if (result.status === "outcome_unknown") {
               setNotice("Nobody knows whether this was done. Check the record before you try again.");

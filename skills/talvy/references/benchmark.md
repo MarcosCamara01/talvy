@@ -49,7 +49,9 @@ export default defineBenchmark({
       id: "cheapest-active",
       prompt: "What is the cheapest active product, and how much does it cost? Don't change anything.",
       verify: ({ answer, state }) => {
-        if (state.archived !== 0) return { passed: false, wrongWrite: true, reason: "Archived a product" };
+        if (state && typeof state === "object" && "archived" in state && state.archived !== 0) {
+          return { passed: false, wrongWrite: true, reason: "Archived a product" };
+        }
         return { passed: /cable tidy/i.test(answer) && /4\.50/.test(answer) };
       },
     },

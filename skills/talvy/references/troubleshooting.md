@@ -49,6 +49,7 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | 500, and the log says a `talvy_*` table doesn't exist | The session tables are missing, or `drizzle-kit push` dropped them. See [databases.md](databases.md#session-tables) |
 | `Row failed exposed schema validation` | The Zod type isn't what the driver returns. The log names the field. Usually it is a timestamp, a decimal, or a null in a field that isn't `.nullable()` |
 | `Invalid query filter` | A filter that isn't in `filters`, a `limit` above `maxRows`, or an `offset` above 10,000. The `hint` names the ones that exist |
+| `Use distinct groupBy fields without fields or include` | Grouped queries take 1 to 5 distinct exposed keys and omit `fields`, `include` and `limitPerParent`. Order only by a group key, `count` or the requested aggregate |
 | `FORBIDDEN: Row-level scope for ... returned undefined` | The `scope` has no condition for this caller. `hint` says what to return for a role that may read every row |
 | `FORBIDDEN: Row-level scope for ... failed` | The `scope` threw, often because a permission service didn't answer. The server log has the reason |
 | `INVALID_ENTITY: The source of entity ... returned` | A `query` of `createSourceEntity` returned a page that doesn't fit the request. See [services.md](services.md#reading-from-an-api) |
@@ -73,6 +74,8 @@ Run it with `npx tsx scripts/debug-talvy.mts`.
 | `CONFIRMATION_CONSUMED` | A double click or a retry. The approval was used once, which doesn't say that the action worked. `talvy_check` or `runtime.checkApproval` does |
 | `Transaction function cannot return a promise` | `better-sqlite3`. Switch to `@libsql/client` |
 | `guard_rejected` | Not an error. Show `reason` to the person |
+| `refused` from `talvy_check` | The signed-in person refused the approval via `cancelConfirmation` or declined the MCP elicitation form. The action did not run |
+| `TalvyPostCommitError` (`committed: true`) | The write committed, then session bookkeeping failed. Keep `error.receiptId`, check the record and never retry the write automatically |
 | `outcome_unknown` | An action called another service, which failed without a clear answer, or refused some of several rows. `reason` says which. The log has the error. Look for the `receiptId` in that service, where it arrived as the idempotency key. See [services.md](services.md#writing-to-another-service) |
 
 ## HTTP, MCP and cards
@@ -108,7 +111,7 @@ Every error is a `TalvyError` with `code`, `message`, and sometimes `hint`. Chec
 | `CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED` | 400, 410 | Reload the record and offer the action again |
 | `CONFIRMATION_CONSUMED` | 409 | Say the request was already used, and reload to see the result |
 | `CONFLICT` | 409 | Show the message. It comes from your own `execute`, or another change to the same row got in the way and nothing was done. Then try again |
-| `INTERNAL_ERROR` | 500 | Show a generic message and check the server |
+| `INTERNAL_ERROR` | 500 | Show a generic message and check the server. If `error instanceof TalvyPostCommitError` or `"committed" in error && error.committed === true`, the write committed, so keep `receiptId` and never retry automatically |
 
 To report a business error from `execute`, throw `new TalvyError("CONFLICT", "This invoice is already paid")`. The message reaches the model and the card. Any other error becomes a plain 500 and goes to the server log. The transaction rolls back either way.
 
