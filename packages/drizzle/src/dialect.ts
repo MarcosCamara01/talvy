@@ -154,10 +154,12 @@ export function buildContainsCondition(
   value: string,
   dialect: TalvySqlDialect = "sqlite",
 ): SQL {
+  // SQLite LIKE stops at NUL in either operand. instr compares the full strings.
+  if (dialect === "sqlite") {
+    return sql`instr(lower(${column}), lower(${value})) > 0`;
+  }
   const pattern = `%${escapeLikePattern(value)}%`;
   switch (dialect) {
-    case "sqlite":
-      return sql`lower(${column}) like lower(${pattern}) escape '\\'`;
     case "postgresql":
       return sql`${asPgText(column)} ilike ${pattern} escape '\\'`;
     case "mysql":

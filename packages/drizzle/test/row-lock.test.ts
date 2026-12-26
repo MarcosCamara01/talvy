@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createMemorySessionStore, createTalvyRuntime, defineAction, type TalvyContext } from "@talvy/core";
 import type { DrizzlePgTx } from "../src/index.js";
 import { createDrizzlePgEntity } from "../src/pg.js";
+import { raceDecisions, races } from "./helpers/session-races.js";
 import { DIALECTS, acme, useEngine } from "./helpers/engines.js";
 
 describe("the rows that a guard checks", () => {
@@ -62,5 +63,16 @@ describe("the rows that a guard checks", () => {
       const reads = engine.dataSql().filter((query) => query.startsWith("select"));
       expect(reads.map((query) => / for (no key )?update\b/.test(query))).toEqual([false, dialect !== "sqlite"]);
     });
+
+    if (dialect === "postgresql") {
+      it.each(races)("decides once across $approvals approvals and $cancellations cancellations", async (race) => {
+        const approved = await raceDecisions({
+          ...race, items: engine.items({ risk: "irreversible" }), openStore: engine.openStore,
+        });
+        const sql = engine.dataSql();
+        expect(sql.filter((query) => query.includes('for no key update of "items"'))).toHaveLength(approved ? 1 : 0);
+        expect(sql.filter((query) => query.startsWith('update "items"'))).toHaveLength(approved ? 1 : 0);
+      });
+    }
   });
 });

@@ -1527,6 +1527,9 @@ function compileDrizzleEntityWithDriver<
         }
         const rawValue = cond.sourceColumn !== undefined ? cond.sourceValue : cond.value;
         const toDriverValue = (value: unknown) => {
+          if (driver.dialect === "postgresql" && typeof value === "string" && value.includes("\0")) {
+            throw new TalvyError("INVALID_INPUT", `PostgreSQL text filter "${cond.path}" cannot contain NUL`);
+          }
           if (column.dataType !== "date" || typeof value !== "string") return value;
           const date = new Date(value);
           if (!Number.isFinite(date.getTime())) throw new TalvyError("INVALID_INPUT", "Invalid date for " + cond.path);
