@@ -215,11 +215,20 @@ export function findTableGaps(
       message: `${count(others.length, "package")} of your own ${others.length === 1 ? "is" : "are"} not installed, so ${others.length === 1 ? "its" : "their"} code was not read: ${listNames(others)}.`,
     });
   }
-  if (sources.skipped.length > 0) {
+  const skippedPrisma = sources.skipped.filter((path) => path.endsWith(".prisma") || /(?:^|\/)prisma(?:\/|$)/.test(path));
+  const skippedOther = sources.skipped.filter((path) => !skippedPrisma.includes(path));
+  if (skippedPrisma.length > 0) {
+    gaps.push({
+      area: "tables",
+      blocksTotal: true,
+      message: `Not read, because they are too large or closed to this user: ${listNames(skippedPrisma)}.`,
+    });
+  }
+  if (skippedOther.length > 0) {
     gaps.push({
       area: "code",
       blocksTotal: false,
-      message: `Not read, because they are too large or closed to this user: ${listNames(sources.skipped)}.`,
+      message: `Not read, because they are too large or closed to this user: ${listNames(skippedOther)}.`,
     });
   }
   return gaps;

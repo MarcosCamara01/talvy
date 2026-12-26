@@ -63,6 +63,8 @@ export interface IntrospectedTable {
 
 export type DetectedFramework =
   | "nextjs"
+  | "hono"
+  | "express"
   | "astro"
   | "angular"
   | "vue"

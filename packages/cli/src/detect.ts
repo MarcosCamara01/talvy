@@ -34,6 +34,9 @@ export function detectFramework(dependencies: ReadonlySet<string>): DetectedFram
   if (dependencies.has("next")) {
     return "nextjs";
   }
+  // The Express adapter also uses Hono to serve the approval form.
+  if (dependencies.has("express")) return "express";
+  if (dependencies.has("hono")) return "hono";
   if (dependencies.has("astro")) {
     return "astro";
   }

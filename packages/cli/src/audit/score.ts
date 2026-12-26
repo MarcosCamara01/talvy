@@ -40,6 +40,9 @@ function explainMissingTotal(results: readonly CheckResult[], { coverage, projec
   if (!isEnough(coverage.tables)) {
     reasons.push(`The audit could read all columns of only ${coverage.tables.judged} of ${coverage.tables.found} tables.`);
   }
+  if (!isEnough(coverage.routes)) {
+    reasons.push(`The audit could judge only ${coverage.routes.judged} of ${coverage.routes.found} routes.`);
+  }
   for (const [id, subject] of REQUIRED_CHECKS) {
     const result = results.find((item) => item.id === id);
     if (result !== undefined && !isEnough({ found: result.total, judged: result.total - result.notJudged })) {

@@ -5,12 +5,24 @@ import { findClosestTable, isFunctionNode, locate, type CodeIndex, type ProjectF
 import type { AuditLocation } from "./types.js";
 
 export interface ScannedRoute {
+  readonly judged: boolean;
   readonly path: string;
   readonly file: string;
 }
 
+/** Which columns a query constrains to a trusted caller value, and whether any predicate could not be read. */
+export interface FilterScan {
+  readonly trusted: readonly string[];
+  readonly unclear: readonly string[];
+  readonly hasUnknown: boolean;
+}
+
 /** A query of a route that reads a table without going through Talvy. */
 export interface RouteRead {
+  /** Two reads of the same table can share a line. */
+  readonly position: number;
+  readonly filters: FilterScan;
+  readonly routerPath?: string;
   readonly table: IntrospectedTable;
   readonly location: AuditLocation;
   /** Null when code that this scan can't follow chooses the columns. */
@@ -25,6 +37,7 @@ export interface RouteRead {
 export interface UnreadRoute {
   readonly file: string;
   readonly reason: string;
+  readonly path?: string;
   readonly location: AuditLocation;
 }
 
@@ -49,6 +62,7 @@ export interface RouteScan {
 
 const APP_ROUTE_PATTERN = /(?:^|\/)app\/(?:(.+)\/)?route\.(?:[cm]?[jt]s|[jt]sx)$/;
 const PAGES_ROUTE_PATTERN = /(?:^|\/)pages\/(api(?:\/.+)?)\.(?:[cm]?[jt]s|[jt]sx)$/;
+export const HONO_IMPORT_PATTERN = /(?:from|require\()\s*["'](?:hono(?:\/tiny)?|@hono\/zod-openapi)["']/;
 export const EXPRESS_IMPORT_PATTERN = /(?:from|require\()\s*["']express["']/;
 /** Libraries that declare a route as Express does, with `router.get("/path", handler)`. */
 const ROUTER_IMPORT_PATTERN =
@@ -56,7 +70,8 @@ const ROUTER_IMPORT_PATTERN =
 const TALVY_IMPORT_PATTERN = /["'](?:talvy|@talvy)(?:\/[^"']*)?["']/;
 /** Better Auth and Auth.js answer with the person and the session, whatever functions stand around them. */
 const SIGN_IN_HANDLER_PATTERN = /\b(?:toNextJsHandler|toNodeHandler|NextAuth)\s*\(|\bauth\w*\.handler\b/;
-const EXPRESS_METHODS = new Set(["all", "delete", "get", "patch", "post", "put", "use"]);
+const ROUTE_METHODS = new Set(["all", "delete", "get", "head", "options", "patch", "post", "put", "use"]);
+const ROUTE_CALL = /\.\s*(?:all|delete|get|head|options|patch|post|put|use)\s*\(/;
 const PRISMA_READS = new Set([
   "findFirst",
   "findFirstOrThrow",
@@ -102,15 +117,30 @@ function listCalls(source: ts.SourceFile): readonly ts.CallExpression[] {
   return calls;
 }
 
-function expressRoutePath(call: ts.CallExpression): string | null {
+function isRouterFactory(index: CodeIndex, value: ts.CallExpression | ts.NewExpression): boolean {
+  const factory = index.exportedName(value.expression);
+  return factory?.module === "express" || factory?.module === "hono" ||
+    /^(?:express|Router|Hono|OpenAPIHono)$/.test(factory?.name ?? "");
+}
+
+/** Route modules often receive a router as a parameter or import it from the server. */
+function routerPath(index: CodeIndex, call: ts.CallExpression, otherRouter: boolean): string | null {
   const callee = unwrapExpression(call.expression);
+  if (!ts.isPropertyAccessExpression(callee) || !ROUTE_METHODS.has(callee.name.text) || call.arguments.length < 2) {
+    return null;
+  }
   const path = getStringLiteralValue(call.arguments[0]);
-  return ts.isPropertyAccessExpression(callee) &&
-    EXPRESS_METHODS.has(callee.name.text) &&
-    path !== null &&
-    path.startsWith("/")
-    ? path
-    : null;
+  if (path === null || !path.startsWith("/")) return null;
+  if (otherRouter) return path;
+  let receiver = unwrapExpression(callee.expression);
+  while (ts.isCallExpression(receiver) && ts.isPropertyAccessExpression(receiver.expression) &&
+    ROUTE_METHODS.has(receiver.expression.name.text)) {
+    receiver = unwrapExpression(receiver.expression.expression);
+  }
+  if (ts.isIdentifier(receiver) && /^(?:app|router|api|server)$/i.test(receiver.text)) return path;
+  const target = index.resolve(receiver);
+  return target !== null && (ts.isNewExpression(target) || ts.isCallExpression(target)) &&
+    isRouterFactory(index, target) ? path : null;
 }
 
 /** Whether a Prisma or Drizzle `find` call reads every column, or null when this scan cannot read its options. */
@@ -123,13 +153,129 @@ function findsEveryColumn(
     return true;
   }
   const config = index.readObject(options);
-  if (config !== null && columnOptions.some((name) => config.properties.has(name))) {
-    return false;
+  for (const name of columnOptions) {
+    const value = config?.properties.get(name);
+    if (value === undefined) continue;
+    if (config?.replaceable.has(name) || ts.isMethodDeclaration(value)) return null;
+    const columns = index.readObject(value);
+    return columns?.complete === true && columns.properties.size > 0 ? false : null;
   }
   return config?.complete === true ? true : null;
 }
 
-type TableRead = Pick<RouteRead, "table" | "readsEveryColumn">;
+const NO_FILTERS: FilterScan = { trusted: [], unclear: [], hasUnknown: false };
+const UNKNOWN_FILTERS: FilterScan = { trusted: [], unclear: [], hasUnknown: true };
+
+/** A route must constrain the column itself. Mentioning its name in a projection or in the caller's data is not a filter. */
+function drizzleCondition(
+  index: CodeIndex,
+  condition: ts.Expression,
+  table: IntrospectedTable,
+  depth = 0,
+): FilterScan {
+  if (depth > MAX_NESTED_READS) return UNKNOWN_FILTERS;
+  const expr = index.resolve(condition);
+  if (expr === null || !ts.isCallExpression(expr)) return UNKNOWN_FILTERS;
+  const name = index.exportedName(expr.expression)?.name;
+  if (name === "and") {
+    const parts = expr.arguments.map((part) => drizzleCondition(index, part, table, depth + 1));
+    return {
+      trusted: parts.flatMap((part) => part.trusted),
+      unclear: parts.flatMap((part) => part.unclear),
+      hasUnknown: parts.some((part) => part.hasUnknown),
+    };
+  }
+  const [column, value] = expr.arguments;
+  if (name !== "eq" || column === undefined || value === undefined || !ts.isPropertyAccessExpression(column)) {
+    return UNKNOWN_FILTERS;
+  }
+  const columnTable = index.exportedName(column.expression)?.name;
+  if (columnTable === undefined) return UNKNOWN_FILTERS;
+  if (columnTable !== table.exportName) return NO_FILTERS;
+  const trust = classifyFilterValue(index, value);
+  if (trust === "trusted") return { trusted: [column.name.text], unclear: [], hasUnknown: false };
+  if (trust === "unknown") return { trusted: [], unclear: [column.name.text], hasUnknown: false };
+  return NO_FILTERS;
+}
+
+function drizzleFilters(index: CodeIndex, from: ts.CallExpression, table: IntrospectedTable): FilterScan {
+  let current = from;
+  while (ts.isPropertyAccessExpression(current.parent) && ts.isCallExpression(current.parent.parent)) {
+    const method = current.parent.name.text;
+    current = current.parent.parent;
+    if (method === "where") {
+      const [condition] = current.arguments;
+      return condition === undefined ? NO_FILTERS : drizzleCondition(index, condition, table);
+    }
+  }
+  return NO_FILTERS;
+}
+
+type FilterValueTrust = "trusted" | "untrusted" | "unknown";
+
+function classifyFilterValue(index: CodeIndex, value: ts.Expression): FilterValueTrust {
+  const expr = index.resolve(value) ?? unwrapExpression(value);
+  if (
+    ts.isLiteralExpression(expr) ||
+    expr.kind === ts.SyntaxKind.TrueKeyword ||
+    expr.kind === ts.SyntaxKind.FalseKeyword ||
+    expr.kind === ts.SyntaxKind.NullKeyword
+  ) {
+    return "untrusted";
+  }
+  if (ts.isIdentifier(expr)) {
+    return /^(?:tenant|org|user|owner|account|workspace|team|member)Id$/i.test(expr.text) ? "trusted" : "unknown";
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    const text = expr.getText();
+    if (/\.(?:params|body|query|headers|req)\b/.test(text)) return "untrusted";
+    if (/^(?:ctx|context|c|req|request|session|auth|user|res\.locals)\./.test(text) && !text.includes("?.")) {
+      return "trusted";
+    }
+    return "unknown";
+  }
+  if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
+    const callee = expr.expression.getText();
+    if (/^(?:c|ctx|context)\.get$/.test(callee)) return "trusted";
+    if (/\.(?:param|query|header|json|parseBody|text|formData)$/.test(callee)) return "untrusted";
+  }
+  return "unknown";
+}
+
+function queryFilters(
+  index: CodeIndex,
+  options: ts.Expression | undefined,
+  table: IntrospectedTable,
+): FilterScan {
+  if (options === undefined) return NO_FILTERS;
+  const config = index.readObject(options);
+  if (config === null || config.replaceable.has("where")) return UNKNOWN_FILTERS;
+  const where = config.properties.get("where");
+  if (where === undefined) return config.complete ? NO_FILTERS : UNKNOWN_FILTERS;
+  if (ts.isMethodDeclaration(where)) return UNKNOWN_FILTERS;
+  if (table.orm === "drizzle") return drizzleCondition(index, where, table);
+  const fields = index.readObject(where);
+  if (fields === null) return UNKNOWN_FILTERS;
+  const trusted: string[] = [];
+  const unclear: string[] = [];
+  let hasUnknown = !fields.complete;
+  for (const [key, value] of fields.properties) {
+    if (key === "AND" || key === "OR" || key === "NOT" || ts.isMethodDeclaration(value)) {
+      hasUnknown = true;
+      continue;
+    }
+    if (fields.replaceable.has(key)) {
+      unclear.push(key);
+      continue;
+    }
+    const trust = classifyFilterValue(index, value);
+    if (trust === "trusted") trusted.push(key);
+    else if (trust === "unknown") unclear.push(key);
+  }
+  return { trusted, unclear, hasUnknown };
+}
+
+type TableRead = Pick<RouteRead, "table" | "readsEveryColumn" | "filters">;
 
 function readQuery(
   index: CodeIndex,
@@ -150,9 +296,12 @@ function readQuery(
     const table =
       tables.find((item) => item.sourceFile === reference?.file && item.exportName === reference.name) ??
       findClosestTable(tables, file, (item) => item.orm === "drizzle" && item.exportName === reference?.name);
-    return table !== null && ts.isPropertyAccessExpression(select) && select.name.text.startsWith("select")
-      ? [{ table, readsEveryColumn: target.arguments.length === 0 }]
-      : null;
+    if (table === null || !ts.isPropertyAccessExpression(select) || !select.name.text.startsWith("select")) return null;
+    const [columns] = target.arguments;
+    const selected = columns === undefined ? null : index.readObject(columns);
+    const readsEveryColumn =
+      columns === undefined ? true : selected?.complete === true && selected.properties.size > 0 ? false : null;
+    return [{ table, readsEveryColumn, filters: drizzleFilters(index, call, table) }];
   }
 
   const isWrite = PRISMA_WRITES.has(method) && usesResult(call);
@@ -194,7 +343,11 @@ function readRows(
 ): readonly TableRead[] {
   const columnOptions = nesting === "with" ? ["columns"] : ["select", "omit"];
   const config = options === undefined ? null : index.readObject(options);
-  const own: TableRead = { table, readsEveryColumn: findsEveryColumn(index, options, columnOptions) };
+  const own: TableRead = {
+    table,
+    readsEveryColumn: findsEveryColumn(index, options, columnOptions),
+    filters: depth > 0 ? UNKNOWN_FILTERS : queryFilters(index, options, table),
+  };
   const nested = [nesting, ...(nesting === "include" ? ["select"] : [])].flatMap((name): readonly TableRead[] => {
     const list = config?.properties.get(name);
     const items = list === undefined || ts.isMethodDeclaration(list) ? null : index.readObject(list);
@@ -239,7 +392,7 @@ function takesRawSql(callee: ts.PropertyAccessExpression, call: ts.CallExpressio
 
 /** What one piece of code does by itself, before following the functions that it calls. */
 interface CodeSummary {
-  readonly reads: ReadonlyArray<TableRead & { readonly location: AuditLocation }>;
+  readonly reads: ReadonlyArray<TableRead & Pick<RouteRead, "location" | "position">>;
   readonly calls: readonly ts.Node[];
   readonly problems: ReadonlyArray<Pick<UnreadRoute, "reason" | "location">>;
   /** Whether it holds a function of the project. */
@@ -265,7 +418,7 @@ class QueryFinder {
     if (known !== undefined) {
       return known;
     }
-    const reads: Array<TableRead & { readonly location: AuditLocation }> = [];
+    const reads: Array<TableRead & Pick<RouteRead, "location" | "position">> = [];
     const calls: ts.Node[] = [];
     const problems: Array<Pick<UnreadRoute, "reason" | "location">> = [];
     const visit = (node: ts.Node): void => {
@@ -282,7 +435,7 @@ class QueryFinder {
       if (ts.isCallExpression(node)) {
         const rows = readQuery(this.index, node, this.tables);
         if (rows !== null) {
-          reads.push(...rows.map((read) => ({ ...read, location: locate(node) })));
+          reads.push(...rows.map((read) => ({ ...read, location: locate(node), position: node.pos })));
         } else {
           const callee = unwrapExpression(node.expression);
           if (ts.isPropertyAccessExpression(callee) && (RAW_QUERY_PATTERN.test(callee.name.text) || takesRawSql(callee, node))) {
@@ -339,7 +492,8 @@ class QueryFinder {
       return null;
     }
     const source = value.getSourceFile();
-    if (ROUTER_IMPORT_PATTERN.test(source.text)) {
+    if (ROUTER_IMPORT_PATTERN.test(source.text) && (ts.isNewExpression(value) ||
+      (ts.isCallExpression(value) && isRouterFactory(this.index, value)))) {
       // A router gets its routes from the statements after its declaration.
       return source;
     }
@@ -350,6 +504,10 @@ class QueryFinder {
 
   /** Whether a call goes to code of the project that this scan lost track of, such as the method of a service. */
   #isUnreadCode(callee: ts.Expression): boolean {
+    const ref = this.index.exportedName(callee);
+    if (ref?.module === "@hono/node-server" && ref.name === "getRequestListener") {
+      return false;
+    }
     let root = callee;
     let owner: string | null = null;
     while (ts.isPropertyAccessExpression(root) || ts.isCallExpression(root) || ts.isAwaitExpression(root)) {
@@ -384,19 +542,18 @@ class QueryFinder {
     return !isBuiltIn && !this.index.comesFromOutside(expression);
   }
 
-  /** Everything that a file with routes reads, directly or through the functions that it calls. */
-  follow(file: ProjectFile): Pick<CodeSummary, "reads" | "problems" | "hasHandler"> {
-    const source = this.index.parse(file);
+  /** Follow only the registered callbacks, or the whole file for a file-based route. */
+  follow(roots: readonly ts.Node[]): Pick<CodeSummary, "reads" | "problems" | "hasHandler"> {
     const reads = new Map<string, CodeSummary["reads"][number]>();
     const problems: Array<CodeSummary["problems"][number]> = [];
     let hasHandler = false;
-    const visited = new Set<ts.Node>([source]);
-    let level: readonly ts.Node[] = [source];
+    const visited = new Set<ts.Node>(roots);
+    let level = roots;
     for (let depth = 0; level.length > 0; depth += 1) {
       const next: ts.Node[] = [];
       for (const summary of level.map((node) => this.summarize(node))) {
         for (const read of summary.reads) {
-          reads.set(`${read.location.file}:${read.location.line}:${read.table.exportName}`, read);
+          reads.set(`${read.location.file}:${read.position}:${read.table.exportName}`, read);
         }
         problems.push(...summary.problems);
         hasHandler ||= summary.hasHandler;
@@ -405,8 +562,8 @@ class QueryFinder {
       for (const node of next) {
         visited.add(node);
       }
-      if (depth === MAX_CALL_DEPTH && next.length > 0) {
-        problems.push({ reason: "it goes through too many functions to follow", location: { file: file.path } });
+      if (depth === MAX_CALL_DEPTH && next[0] !== undefined) {
+        problems.push({ reason: "it goes through too many functions to follow", location: locate(next[0]) });
         break;
       }
       level = [...new Set(next)];
@@ -493,6 +650,7 @@ export function scanRoutes(
   tables: readonly IntrospectedTable[],
   staticManifest: string | null,
   appFiles: readonly ProjectFile[] = index.files,
+  server = false,
 ): RouteScan {
   const routes: ScannedRoute[] = [];
   const reads: RouteRead[] = [];
@@ -502,35 +660,46 @@ export function scanRoutes(
   let mcpFile: string | null = null;
 
   const followed = new Map<string, boolean>();
-  /** Whether every query of a file is known. */
-  const follow = (file: ProjectFile): boolean => {
+  const follow = (file: ProjectFile, registration?: { path: string; call: ts.CallExpression }): boolean => {
     const known = followed.get(file.path);
-    if (known !== undefined) {
-      return known;
+    if (registration === undefined && known !== undefined) return known;
+    const roots = registration === undefined
+      ? [index.parse(file)]
+      : registration.call.arguments.slice(1).map((arg) => index.resolve(arg) ?? arg);
+    const found = finder.follow(roots);
+    for (const read of found.reads) {
+      reads.push({
+        ...read,
+        route: file.path,
+        isInRoute: roots.some((root) => root.getSourceFile().fileName === read.location.file),
+        ...(registration === undefined ? {} : { routerPath: registration.path }),
+      });
     }
-    const found = finder.follow(file);
-    reads.push(
-      ...found.reads.map((read) => ({ ...read, route: file.path, isInRoute: read.location.file === file.path })),
-    );
-    // Talvy answers with the allowlists that this audit judges by themselves.
-    const isAnswered = found.hasHandler || found.reads.length > 0 || TALVY_IMPORT_PATTERN.test(file.text);
-    const usesSignIn = SIGN_IN_HANDLER_PATTERN.test(file.text);
-    const [problem = isAnswered && !usesSignIn ? undefined : { reason: "its handler comes from a package or from code that was not found", location: { file: file.path } }] =
-      found.problems;
+    const code = registration?.call.getText() ?? file.text;
+    const talvy = TALVY_IMPORT_PATTERN.test(file.text) &&
+      (registration === undefined || code.includes("getRequestListener"));
+    const answered = (found.hasHandler || found.reads.length > 0 || talvy) && !SIGN_IN_HANDLER_PATTERN.test(code);
+    const problem = found.problems[0] ?? (answered ? undefined : {
+      reason: "its handler comes from a package or from code that was not found",
+      location: registration === undefined ? { file: file.path } : locate(registration.call),
+    });
     if (problem !== undefined) {
-      unreadRoutes.push({ file: file.path, ...problem });
+      unreadRoutes.push({ file: file.path, ...problem, ...(registration && { path: registration.path }) });
     }
-    followed.set(file.path, problem === undefined);
+    if (registration === undefined) followed.set(file.path, problem === undefined);
     return problem === undefined;
   };
 
+  const hasServer = server || appFiles.some((file) => ROUTER_IMPORT_PATTERN.test(file.text));
   for (const file of appFiles) {
     const nextPath = nextRoutePath(file.path);
-    const hasRouter = ROUTER_IMPORT_PATTERN.test(file.text);
-    if (nextPath === null && !hasRouter && !AGENT_SERVER_PATTERN.test(file.text)) {
-      continue;
+    const otherRouter = ROUTER_IMPORT_PATTERN.test(file.text) &&
+      !HONO_IMPORT_PATTERN.test(file.text) && !EXPRESS_IMPORT_PATTERN.test(file.text);
+    const hasRouter = hasServer && ROUTE_CALL.test(file.text);
+    if (nextPath === null && !hasRouter && !AGENT_SERVER_PATTERN.test(file.text)) continue;
+    if (nextPath !== null) {
+      routes.push({ path: nextPath, file: file.path, judged: follow(file) });
     }
-    const paths = nextPath === null ? [] : [nextPath];
     for (const call of listCalls(index.parse(file))) {
       const name = index.exportedName(call.expression)?.name ?? "";
       if (MANIFEST_FUNCTIONS.has(name)) {
@@ -538,16 +707,11 @@ export function scanRoutes(
       } else if (MCP_FUNCTIONS.has(name)) {
         mcpFile ??= file.path;
       }
-      const path = hasRouter ? expressRoutePath(call) : null;
+      const path = hasRouter ? routerPath(index, call, otherRouter) : null;
       if (path !== null) {
-        paths.push(path);
+        routes.push({ path, file: file.path, judged: follow(file, { path, call }) });
       }
     }
-    if (paths.length === 0) {
-      continue;
-    }
-    routes.push(...paths.map((path) => ({ path, file: file.path })));
-    follow(file);
   }
 
   const handlers = { found: 0, judged: 0 };

@@ -108,11 +108,12 @@ function tableLocation(table: IntrospectedTable): AuditLocation {
   return { file: table.sourceFile };
 }
 
-function checkAllowlists({ entities, tables }: ProjectScan): CheckResult {
+function checkAllowlists({ entities, tables, reads }: ProjectScan): CheckResult {
   const check = openCheck("exposure-allowlists");
 
   if (entities.length === 0) {
     for (const table of tables) {
+      if (reads.some((read) => read.routerPath !== undefined && read.table === table)) continue;
       const risky = listRiskyNames(table.columns, table);
       if (risky.length > 0) {
         check.fail({
@@ -171,8 +172,8 @@ const hiddenColumns = (table: IntrospectedTable): string =>
 function checkRoutes({ reads, unreadRoutes, unreadStyles }: ProjectScan): CheckResult {
   const check = openCheck("exposure-routes");
   const routesByQuery = new Map<string, Set<string>>();
-  const queryOf = ({ location, table }: RouteScan["reads"][number]): string =>
-    `${location.file}:${location.line}:${table.exportName}`;
+  const queryOf = ({ location, position, table }: RouteScan["reads"][number]): string =>
+    `${location.file}:${position}:${table.exportName}`;
   for (const read of reads) {
     routesByQuery.set(queryOf(read), (routesByQuery.get(queryOf(read)) ?? new Set()).add(read.route));
   }
@@ -205,8 +206,10 @@ function checkRoutes({ reads, unreadRoutes, unreadStyles }: ProjectScan): CheckR
   for (const { name, amount, location } of unreadStyles) {
     check.doubt(`This audit doesn't look at what ${name} return (about ${amount}).`, location, amount);
   }
-  for (const { file, reason, location } of unreadRoutes) {
-    check.doubt(`Not every query of ${file} is known, because ${reason}.`, location);
+  for (const { file, path, reason, location } of unreadRoutes) {
+    // An opaque MCP mount counts against route coverage. Its tools use the entity allowlists.
+    if (path?.endsWith("/mcp")) continue;
+    check.doubt(`Not every query of ${path ?? file} is known, because ${reason}.`, location);
   }
   return check.close();
 }
@@ -274,7 +277,7 @@ function describeOwnedTable(table: IntrospectedTable, ownership: Ownership): str
   }
 }
 
-function checkScope({ entities, tables }: ProjectScan, ownership: TableOwnership): CheckResult {
+function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOwnership): CheckResult {
   const check = openCheck("isolation-scope");
   const tableOwners = findOwners(tables);
   const ownershipFor = (table: IntrospectedTable): Ownership => ownership.get(table) ?? UNKNOWN_OWNER;
@@ -283,8 +286,30 @@ function checkScope({ entities, tables }: ProjectScan, ownership: TableOwnership
     return example === undefined ? {} : { example };
   };
 
+  const routed = new Set<IntrospectedTable>();
+  for (const { table, routerPath, location, filters } of reads) {
+    if (routerPath === undefined) continue;
+    routed.add(table);
+    const owner = ownershipFor(table);
+    if (owner.kind === "none") continue;
+    const names = namesOf(owner.columns);
+    if (owner.kind === "unknown") {
+      check.doubt(`Check which rows of ${table.exportName} the route ${routerPath} can read. Its owner filter is unclear.`, location);
+    } else if (names.some((name) => filters.trusted.includes(name))) {
+      check.pass();
+    } else if (filters.hasUnknown || names.some((name) => filters.unclear.includes(name))) {
+      check.doubt(`Check which rows of ${table.exportName} the route ${routerPath} can read. Its owner filter is unclear.`, location);
+    } else {
+      check.fail({
+        message: `The query on ${table.exportName} in ${routerPath} does not filter by its owner (${joinNames(names)}).`,
+        location,
+      });
+    }
+  }
+
   if (entities.length === 0) {
     for (const table of tables) {
+      if (routed.has(table)) continue;
       const owner = ownershipFor(table);
       if (owner.kind === "unknown") {
         check.doubt(hiddenColumns(table), tableLocation(table));

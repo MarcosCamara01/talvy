@@ -466,6 +466,140 @@ export { handler as POST };
 `;
 }
 
+const TOKEN_CONTEXT_FILE = `import type { TalvyContext } from "@talvy/core";
+
+export const MCP_SESSION_ID = "mcp";
+
+// Verify an agent token from the Authorization header. Never accept browser cookies here.
+// Return the same tenantId and userId as the approver, with sessionId set to MCP_SESSION_ID.
+export async function getMcpContext(_req: Request): Promise<TalvyContext | null> {
+  return null;
+}
+`;
+
+function renderServerRoutes(
+  framework: "hono" | "express",
+  { context, mcpContext, runtime }: RouteImports,
+  approvals: string,
+  appName: string,
+): string {
+  const hono = framework === "hono";
+  const imports = hono ? 'import { Hono } from "hono";' : `import { getRequestListener } from "@hono/node-server";
+import { Router } from "express";`;
+  const routes = hono ? `export const talvyRoutes = new Hono();
+talvyRoutes.all("/api/talvy/*", (c) => pages(c.req.raw));
+talvyRoutes.all("/api/mcp", (c) => mcp(c.req.raw));
+talvyRoutes.get("/.well-known/talvy.json", () => manifest());
+talvyRoutes.route("/approvals", approvals);` : `export const talvyRoutes = Router();
+talvyRoutes.use("/api/talvy", getRequestListener(pages));
+talvyRoutes.all("/api/mcp", getRequestListener(mcp));
+talvyRoutes.get("/.well-known/talvy.json", getRequestListener(() => manifest()));
+talvyRoutes.use("/approvals", getRequestListener(approvals.fetch));`;
+  return `${imports}
+import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
+import { createTalvyMcpHttpHandler } from "@talvy/mcp";
+import { approvals } from ${quote(approvals)};
+import { getTalvyContext } from ${quote(context)};
+import { getMcpContext } from ${quote(mcpContext)};
+import { talvyRuntime } from ${quote(runtime)};
+
+const pages = createTalvyFetchHandler({
+  runtime: talvyRuntime,
+  getContext: getTalvyContext,
+  afterActionCard: async (ctx, entity) => (await talvyRuntime.query(ctx, entity, {}, { recordUiEvent: false })).card,
+});
+
+const agents = createTalvyMcpHttpHandler({
+  name: ${quote(appName)},
+  version: "1.0.0",
+  runtime: talvyRuntime,
+  getContext: getMcpContext,
+  approvalUrl: (id) => \`\${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/\${encodeURIComponent(id)}\`,
+});
+
+// A GET would open a stream that never sends a message.
+function mcp(req: Request) {
+  return req.method === "POST" ? agents(req) : new Response(null, { status: 405 });
+}
+
+const manifest = createTalvyWellKnownFetchHandler({
+  runtime: talvyRuntime,
+  name: ${quote(appName)},
+  endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
+});
+
+${routes}
+`;
+}
+
+function renderApprovals({ context, runtime, mcpContext }: RouteImports): string {
+  return `import { isTalvyError } from "@talvy/core";
+import { validateOrigin } from "@talvy/core/http";
+import { Hono } from "hono";
+import { html } from "hono/html";
+import { getTalvyContext } from ${quote(context)};
+import { MCP_SESSION_ID } from ${quote(mcpContext)};
+import { talvyRuntime } from ${quote(runtime)};
+
+export const approvals = new Hono();
+
+async function getApprover(req: Request) {
+  const ctx = await getTalvyContext(req);
+  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
+}
+
+approvals.get("/:id", async (c) => {
+  const ctx = await getApprover(c.req.raw);
+  if (ctx === null) return c.notFound();
+  const id = c.req.param("id");
+  const request = await talvyRuntime.store.getConfirmation(ctx, id);
+  if (request === null) return c.notFound();
+  const report = await talvyRuntime.checkApproval(ctx, id);
+  if (report.status !== "waiting") return c.text(report.note);
+  return c.html(html\`<meta name="referrer" content="same-origin">
+    <form method="post"><p>\${request.summary}</p>
+      <button name="decision" value="approve">Approve</button>
+      <button name="decision" value="refuse">Refuse</button></form>\`);
+});
+
+approvals.post("/:id", async (c) => {
+  const ctx = await getApprover(c.req.raw);
+  if (ctx === null) return c.notFound();
+  if (!validateOrigin(c.req.raw, undefined, { requireOrigin: true })) {
+    return c.text("This request needs a matching origin.", 403);
+  }
+  const id = c.req.param("id");
+  const { decision } = await c.req.parseBody();
+  if (decision === "refuse") {
+    const { note } = await talvyRuntime.cancelConfirmation(ctx, id);
+    return c.text(note);
+  }
+  if (decision !== "approve") return c.text("Choose Approve or Refuse.", 400);
+  try {
+    const result = await talvyRuntime.confirmAction(ctx, id);
+    switch (result.status) {
+      case "executed":
+        return c.text("Approved and done.");
+      case "outcome_unknown":
+        return c.text("Check the record before trying again. The outcome is unknown.");
+      case "guard_rejected":
+        if ((await talvyRuntime.checkApproval(ctx, id)).status === "waiting") {
+          await talvyRuntime.cancelConfirmation(ctx, id);
+        }
+        return c.text(\`Not done. \${result.reason}\`);
+      default:
+        return c.text("Not done.");
+    }
+  } catch (error) {
+    if (!isTalvyError(error)) throw error;
+    if ("committed" in error && error.committed === true) return c.text(error.message, 500);
+    const { status, note } = await talvyRuntime.checkApproval(ctx, id);
+    return c.text(status === "waiting" ? \`Not done. \${error.message}\` : note, 409);
+  }
+});
+`;
+}
+
 function renderApprovalPage({ context, mcpContext, runtime }: RouteImports): string {
   return `import { isTalvyError, type ApprovalReport, type TalvyContext } from "@talvy/core";
 import { headers } from "next/headers";
@@ -756,19 +890,34 @@ function planAppFiles(input: AppFilesInput): readonly GeneratedFile[] {
     content: renderReactCard(mainEntity),
   };
 
+  const contextPath = `${sourceFolder}talvy/context.ts`;
+  const mcpContextPath = `${sourceFolder}talvy/mcp-context.ts`;
+  const importsOf = (path: string): RouteImports => ({
+    context: importPath(path, contextPath),
+    mcpContext: importPath(path, mcpContextPath),
+    runtime: importPath(path, runtimePath),
+  });
+
+  const views = { relativePath: `${sourceFolder}talvy/register-views.ts`, content: renderElementViews(entities) };
+
   switch (framework) {
+    case "hono":
+    case "express": {
+      const routes = `${sourceFolder}talvy/routes.ts`;
+      const approvals = `${sourceFolder}talvy/approvals.ts`;
+      return [
+        views,
+        { relativePath: contextPath, content: CONTEXT_FILE },
+        { relativePath: mcpContextPath, content: TOKEN_CONTEXT_FILE },
+        { relativePath: approvals, content: renderApprovals(importsOf(approvals)) },
+        { relativePath: routes, content: renderServerRoutes(framework, importsOf(routes), importPath(routes, approvals), input.appName) },
+      ];
+    }
     case "nextjs": {
-      const contextPath = `${sourceFolder}talvy/context.ts`;
-      const mcpContextPath = `${sourceFolder}talvy/mcp-context.ts`;
       const apiPath = `${sourceFolder}app/api/talvy/[...talvy]/route.ts`;
       const wellKnownPath = `${sourceFolder}app/.well-known/talvy.json/route.ts`;
       const mcpPath = `${sourceFolder}app/api/mcp/route.ts`;
       const approvalPath = `${sourceFolder}app/approvals/[id]/page.tsx`;
-      const importsOf = (path: string): RouteImports => ({
-        context: importPath(path, contextPath),
-        mcpContext: importPath(path, mcpContextPath),
-        runtime: importPath(path, runtimePath),
-      });
       return [
         { relativePath: contextPath, content: CONTEXT_FILE },
         { relativePath: mcpContextPath, content: renderMcpContext(importsOf(mcpContextPath)) },
@@ -785,7 +934,7 @@ function planAppFiles(input: AppFilesInput): readonly GeneratedFile[] {
     case "angular":
     case "vue":
     case "vanilla":
-      return [{ relativePath: `${sourceFolder}talvy/register-views.ts`, content: renderElementViews(entities) }];
+      return [views];
     default: {
       const _exhaustive: never = framework;
       return _exhaustive;
