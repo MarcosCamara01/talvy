@@ -1,3 +1,5 @@
+export * from "./commands/call.js";
+export * from "./audit/report-markdown.js";
 export * from "./audit/report-html.js";
 export { formatAuditText } from "./audit/report-text.js";
 export type * from "./audit/types.js";

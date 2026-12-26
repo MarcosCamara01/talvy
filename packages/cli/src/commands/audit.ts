@@ -1,3 +1,4 @@
+import { formatAuditMarkdown } from "../audit/report-markdown.js";
 import { existsSync, statSync } from "node:fs";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -19,6 +20,7 @@ import { CodeIndex } from "../source.js";
 import type { DetectedFramework } from "../types.js";
 
 export interface AuditCommandOptions {
+  readonly format?: "text" | "markdown";
   /** Folder of the app to audit. Without a folder and a page it is the current one. */
   readonly dir?: string;
   /** Live page to audit. Both can go into one report. */
@@ -301,5 +303,5 @@ export async function runAuditCommand(options: AuditCommandOptions): Promise<Aud
   if (options.htmlPath !== undefined) {
     await writeReport(resolve(cwd), resolve(cwd, options.htmlPath), formatAuditHtml(report));
   }
-  return { report, text: formatAuditText(report) };
+  return { report, text: options.format === "markdown" ? formatAuditMarkdown(report) : formatAuditText(report) };
 }

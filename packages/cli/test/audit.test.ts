@@ -2137,7 +2137,7 @@ describe("talvy audit on the command line", () => {
 
   it("is listed in the help", async () => {
     const { out } = await runTalvy(["--help"], tmpdir());
-    expect(out).toContain("npx @talvy/cli audit [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]");
+    expect(out).toContain("npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]");
     expect((await runTalvy(["audit", "--help"], tmpdir())).out).toBe(out);
   });
 });

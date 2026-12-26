@@ -875,3 +875,30 @@ describe("@talvy/cli", () => {
     expect(await readFile(entitiesPath, "utf8")).not.toBe("// my own entities\n");
   });
 });
+
+it("calls a real MCP endpoint and exits nonzero for tool errors", async () => {
+  const { mcpUrl } = await startLiveMcpServer();
+  const call = (entity: string) => execFileAsync(process.execPath, [
+    cliBinPath, "call", "talvy_query", JSON.stringify({ entity, limit: 1 }), "--url", mcpUrl,
+  ]);
+  const { stdout } = await call("products");
+  expect(JSON.parse(stdout)).toMatchObject({ entity: "products", count: 1 });
+  await expect(call("unregistered")).rejects.toMatchObject({ code: 1 });
+});
+
+it("installs the bundled skill unless disabled and prints a Markdown audit", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "talvy-commands-"));
+  tempDirs.push(dir);
+  await writeFile(join(dir, "package.json"), '{"name":"example","dependencies":{"next":"latest"}}');
+  const cli = (...args: string[]) => execFileAsync(process.execPath, [cliBinPath, ...args, "--dir", dir]);
+  const skill = join(dir, ".agents/skills/talvy/SKILL.md");
+  await cli("init", "--source", "--no-skill");
+  expect(existsSync(skill)).toBe(false);
+  await cli("init", "--source", "--dry-run");
+  expect(existsSync(skill)).toBe(false);
+  await cli("init", "--source");
+  expect(await readFile(skill, "utf8")).toContain("name: talvy");
+  const { stdout } = await cli("audit", "--format", "markdown");
+  expect(stdout).toContain("## Talvy audit");
+  expect(stdout).toContain("| Category | Score |");
+});

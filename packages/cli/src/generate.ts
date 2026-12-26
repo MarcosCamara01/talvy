@@ -366,7 +366,6 @@ ${store.setup === "" ? "" : `${store.setup}\n`}export const talvyRuntime = creat
   entities: [
 ${entityVariables.map((name) => `    ${name},\n`).join("")}  ],
   ${store.option},
-  // Models don't read the "description" of your entities unless you set describeThreshold: 1.
 });
 `;
 }
@@ -525,9 +524,18 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       if (!isTalvyError(error)) throw error;
       outcome = error.code;
     }
-    // A refused request would keep telling the agent that nobody has answered. This uses it up, and does nothing after a success.
-    if (outcome !== "done") await talvyRuntime.store.consumeConfirmation(caller, id, Date.now());
+    if (outcome !== "done" && (await talvyRuntime.checkApproval(caller, id)).status === "waiting") {
+      await talvyRuntime.cancelConfirmation(caller, id);
+    }
     redirect(\`/approvals/\${id}?result=\${outcome}\`);
+  }
+
+  async function refuse() {
+    "use server";
+    const caller = await getApprover();
+    if (caller === null) notFound();
+    await talvyRuntime.cancelConfirmation(caller, id);
+    redirect(\`/approvals/\${id}?result=refused\`);
   }
 
   const message = describeState(report, result);
@@ -536,7 +544,10 @@ async function Approval({ params, searchParams }: ApprovalProps) {
       <p style={{ marginBottom: 16 }}>{request.summary}</p>
       {message !== null && <p role="status">{message}</p>}
       {report.status === "waiting" && (
-        <button style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}>Approve</button>
+        <>
+          <button style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}>Approve</button>
+          <button formAction={refuse} style={{ marginLeft: 12, padding: "4px 12px" }}>Refuse</button>
+        </>
       )}
     </form>
   );

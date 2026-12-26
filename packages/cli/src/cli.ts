@@ -1,3 +1,4 @@
+import { runCallCommand } from "./commands/call.js";
 import { existsSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,7 +14,7 @@ import {
 
 const CLI_VERSION = "0.6.0";
 
-const AUDIT_FLAGS = ["--dir", "--url", "--json", "--html", "--fail-under"] as const;
+const AUDIT_FLAGS = ["--format", "--dir", "--url", "--json", "--html", "--fail-under"] as const;
 
 const DEFAULT_BENCHMARK_CONFIG_CANDIDATES = [
   "talvy.benchmark.ts",
@@ -24,6 +25,7 @@ const DEFAULT_BENCHMARK_CONFIG_CANDIDATES = [
 export type ParsedCliCommand =
   | { readonly kind: "help" }
   | { readonly kind: "version" }
+  | { readonly kind: "call"; readonly tool: string; readonly input: string; readonly url: string }
   | {
       readonly kind: "init";
       readonly dir: string;
@@ -31,9 +33,11 @@ export type ParsedCliCommand =
       readonly yes: boolean;
       readonly memory?: true;
       readonly source?: true;
+      readonly skill?: false;
     }
   | {
       readonly kind: "audit";
+      readonly format?: "markdown";
       readonly dir?: string;
       readonly url?: string;
       readonly jsonPath?: string;
@@ -64,8 +68,9 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--memory] [--source] [--dry-run] [--yes]",
-    "  npx @talvy/cli audit [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
+    "  npx @talvy/cli init [--dir <path>] [--memory] [--source] [--no-skill] [--dry-run] [--yes]",
+    "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
+    "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
     "  npx @talvy/cli skill print [<file>]",
     "  npx @talvy/cli skill install [--target claude|codex|cursor|agents|<path>] [--dir <path>] [--dry-run] [--yes]",
@@ -76,6 +81,8 @@ export function formatHelpText(): string {
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
     "             --memory keeps sessions in memory, so nothing has to be migrated to try it.",
     "             --source starts from an entity that reads from your own API or service, for apps without tables.",
+    "             --no-skill skips the project skill in .agents/skills/talvy.",
+    "  call       Invoke one MCP tool. Set TALVY_TOKEN for bearer authentication.",
     "  audit      Score how ready an app is for agents, from its schema and routes (--dir) or from a live page (--url, needs Playwright).",
     "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
     "  skill      Print or install the official Talvy coding-agent skill (SKILL.md and references).",
@@ -108,7 +115,17 @@ export function parseCliArgs(
 
   const rest = argv.slice(1);
 
+  if (first === "call") {
+    if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
+    const [tool, input, flag, url] = rest;
+    if (!tool || !input || flag !== "--url" || !url || rest.length !== 4) {
+      throw new Error("Usage: talvy call <tool> '<JSON object>' --url <MCP endpoint>");
+    }
+    return { kind: "call", tool, input, url };
+  }
+
   if (first === "init") {
+    let skill = true;
     let dir = cwd;
     let dryRun = false;
     let yes = false;
@@ -125,6 +142,8 @@ export function parseCliArgs(
       }
       if (token === "--dry-run") {
         dryRun = true;
+      } else if (token === "--no-skill") {
+        skill = false;
       } else if (token === "--memory") {
         memory = true;
       } else if (token === "--source") {
@@ -146,6 +165,7 @@ export function parseCliArgs(
       dir,
       dryRun,
       yes,
+      ...(!skill ? { skill } : {}),
       ...(memory ? { memory } : {}),
       ...(source ? { source } : {}),
     };
@@ -173,6 +193,8 @@ export function parseCliArgs(
       i += token === flag ? 1 : 0;
     }
 
+    const format = values.get("--format");
+    if (format && format !== "markdown" && format !== "text") throw new Error("Use --format text or markdown.");
     const dir = values.get("--dir");
     const url = values.get("--url");
     const jsonPath = values.get("--json");
@@ -184,6 +206,7 @@ export function parseCliArgs(
     }
     return {
       kind: "audit",
+      ...(format === "markdown" ? { format } : {}),
       ...(dir !== undefined ? { dir } : {}),
       ...(url !== undefined ? { url } : {}),
       ...(jsonPath !== undefined ? { jsonPath } : {}),
@@ -362,6 +385,19 @@ export async function runCli(
       stdout(CLI_VERSION);
       return 0;
 
+    case "call": {
+      try {
+        const { value, failed } = await runCallCommand(command);
+        const output = JSON.stringify(value);
+        if (failed) stderr(output);
+        else stdout(output);
+        return failed ? 1 : 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
     case "init": {
       try {
         const { kind: _kind, ...options } = command;
@@ -389,10 +425,11 @@ export async function runCli(
             }
           }
         } else {
-          stdout(`Dry run (${result.files.length} file(s) planned, nothing written):`);
+          stdout(`Dry run (${result.files.length + result.skillFiles.length} file(s) planned, nothing written):`);
           for (const file of result.files) {
             stdout(`  - ${file.relativePath}`);
           }
+          for (const path of result.skillFiles) stdout(`  - ${path}`);
         }
         stdout("");
         stdout("Next steps");

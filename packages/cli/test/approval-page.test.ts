@@ -3,14 +3,27 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TalvyContext, TalvyRuntime } from "@talvy/core";
-import type { ReactElement } from "react";
+import { isValidElement, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planSourceFiles } from "../src/generate.js";
 
 const cliPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ana: TalvyContext = { tenantId: "acme", userId: "ana", sessionId: "mcp", roles: [] };
 
-type Approval = ReactElement<{ readonly action: () => Promise<void> }>;
+type Approval = ReactElement<{ readonly action: () => Promise<void>; readonly children: unknown }>;
+
+function findRefusal(node: unknown): () => Promise<void> {
+  const queue = [node];
+  while (queue.length) {
+    const current = queue.shift();
+    if (Array.isArray(current)) queue.push(...current);
+    if (isValidElement<{ children: unknown; formAction?: () => Promise<void> }>(current)) {
+      if (current.props.formAction) return current.props.formAction;
+      queue.push(current.props.children);
+    }
+  }
+  throw new Error("Missing refusal button");
+}
 
 let dir: string;
 let runtime: TalvyRuntime<TalvyContext>;
@@ -102,6 +115,15 @@ async function stage(action: string, params: Readonly<Record<string, unknown>>):
 const read = async (id: string, result?: string): Promise<string> => JSON.stringify((await open(id, result)).props);
 
 describe("the approval page that talvy init writes", () => {
+  it("refuses a pending payment and removes both buttons", async () => {
+    const id = await stage("pay", { amount: 10, to: "Acme" });
+    const refuse = findRefusal((await open(id)).props.children);
+    await expect(refuse()).rejects.toThrow("result=refused");
+    expect(await runtime.checkApproval(ana, id)).toMatchObject({ status: "refused" });
+    expect(await read(id)).not.toContain("button");
+    await expect(runtime.confirmAction(ana, id)).rejects.toThrow();
+  });
+
   it("does not say that a paid request was not done because the link says so", async () => {
     const id = await stage("pay", { amount: 10, to: "Acme" });
     await expect((await open(id)).props.action()).rejects.toThrow("result=done");

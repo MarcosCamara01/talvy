@@ -1,3 +1,4 @@
+import { runSkillInstallCommand } from "./skill.js";
 import { existsSync, realpathSync } from "node:fs";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -31,6 +32,7 @@ export interface InitCommandOptions {
   readonly memory?: boolean;
   /** Writes a starter entity that reads from your own code instead of tables. It keeps sessions in memory too. */
   readonly source?: boolean;
+  readonly skill?: boolean;
 }
 
 export interface InitCommandResult {
@@ -38,6 +40,7 @@ export interface InitCommandResult {
   readonly tables: readonly IntrospectedTable[];
   readonly classifications: readonly SecurityClassification[];
   readonly files: readonly GeneratedFile[];
+  readonly skillFiles: readonly string[];
   readonly writtenFiles: readonly string[];
   readonly skippedExisting: readonly string[];
   readonly securityReport: string;
@@ -337,5 +340,14 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     }
   }
 
-  return { ...plan, writtenFiles, skippedExisting, nextSteps, written };
+  const skill = options.skill === false ? undefined : await runSkillInstallCommand({
+    dir: rootDir, target: "agents", dryRun: !written, yes: options.yes === true,
+  });
+  const fromRoot = (path: string) => relative(rootDir, path).split(sep).join("/");
+  const skillFiles = skill?.plannedFiles.map(fromRoot) ?? [];
+  if (skill) {
+    writtenFiles.push(...skill.writtenFiles.map(fromRoot));
+    skippedExisting.push(...skill.skippedExisting.map(fromRoot));
+  }
+  return { ...plan, skillFiles, writtenFiles, skippedExisting, nextSteps, written };
 }
