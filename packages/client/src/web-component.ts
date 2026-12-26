@@ -5,6 +5,7 @@ import {
   type TalvyTelemetry,
 } from "@talvy/core/client";
 import { createCardController, type CardController } from "./controller.js";
+import { isReservedKey } from "./input.js";
 import { createMcpAppTransport } from "./mcp-bridge.js";
 import { getTalvyView, type TalvyCardViewProps } from "./registry.js";
 import { createTalvyClient, type TalvyClient } from "./rpc.js";
@@ -175,7 +176,7 @@ function renderDefaultCardView(
 
   const titleEl = doc.createElement("h3");
   titleEl.className = "talvy-title";
-  titleEl.textContent = props.card.entity;
+  titleEl.textContent = props.card.entity.replace(/\p{Bidi_Control}/gu, "");
   headerEl.appendChild(titleEl);
 
   const metaEl = doc.createElement("div");
@@ -220,7 +221,7 @@ function renderDefaultCardView(
     confirmBar.setAttribute("data-talvy-confirmation", pending.confirmationId);
 
     const summaryEl = doc.createElement("span");
-    summaryEl.textContent = pending.summary;
+    summaryEl.textContent = pending.summary.replace(/\p{Bidi_Control}/gu, "");
     confirmBar.appendChild(summaryEl);
 
     const confirmBtn = doc.createElement("button");
@@ -296,7 +297,7 @@ function renderDefaultCardView(
 function parseCardJson(raw: string): { card: CardDescriptor } | { error: string } {
   let decoded: unknown;
   try {
-    decoded = JSON.parse(raw);
+    decoded = JSON.parse(raw, (key, value: unknown) => isReservedKey(key) ? undefined : value);
   } catch {
     return { error: "Invalid JSON in card attribute" };
   }
@@ -331,6 +332,7 @@ function createTalvyCardElementClass():
     readonly #mount: HTMLDivElement;
 
     #connected = false;
+    #loadVersion = 0;
     #externalClient: TalvyClient | null = null;
     #activeClient: TalvyClient | null = null;
     #controller: CardController | null = null;
@@ -381,9 +383,13 @@ function createTalvyCardElementClass():
     }
 
     set client(next: TalvyClient | null) {
+      if (next === this.#externalClient) return;
       this.#externalClient = next;
       if (this.#connected) {
         this.#rebindClient();
+      } else {
+        this.#teardownController();
+        this.#activeClient = null;
       }
     }
 
@@ -396,6 +402,7 @@ function createTalvyCardElementClass():
 
     set card(next: CardDescriptor | null) {
       this.#parseError = null;
+      this.#loadVersion++;
       this.#pendingCard = next;
 
       if (next === null) {
@@ -441,6 +448,7 @@ function createTalvyCardElementClass():
 
     disconnectedCallback(): void {
       this.#connected = false;
+      this.#loadVersion++;
       this.#cleanupRenderer();
       this.#unsubscribeController?.();
       this.#unsubscribeController = null;
@@ -467,13 +475,19 @@ function createTalvyCardElementClass():
       }
 
       if (name === "endpoint" || name === "transport") {
-        if (this.#connected && this.#externalClient === null) {
-          this.#rebindClient();
+        if (this.#externalClient === null) {
+          if (this.#connected) {
+            this.#rebindClient();
+          } else {
+            this.#teardownController();
+            this.#activeClient = null;
+          }
         }
         return;
       }
 
       if (name === "entity") {
+        this.#loadVersion++;
         if (
           this.#connected &&
           this.#controller === null &&
@@ -493,6 +507,7 @@ function createTalvyCardElementClass():
     #applyCardAttribute(raw: string): void {
       const parsed = parseCardJson(raw);
       if ("error" in parsed) {
+        this.#loadVersion++;
         this.#parseError = parsed.error;
         this.#pendingCard = null;
         this.#teardownController();
@@ -508,6 +523,8 @@ function createTalvyCardElementClass():
       if (this.#externalClient !== null) {
         if (this.#activeClient !== this.#externalClient) {
           this.#bindClient(this.#externalClient);
+        } else if (this.#unsubscribeClient === null) {
+          this.#subscribeClient(this.#externalClient);
         }
         return this.#externalClient;
       }
@@ -560,6 +577,7 @@ function createTalvyCardElementClass():
     }
 
     #rebindClient(): void {
+      this.#loadVersion++;
       const currentCard = this.card;
       this.#unsubscribeClient?.();
       this.#unsubscribeClient = null;
@@ -570,6 +588,7 @@ function createTalvyCardElementClass():
         this.#mountController(currentCard);
       } else {
         this.#render();
+        if (this.entity.trim()) void this.#loadInitialEntity(this.entity.trim());
       }
     }
 
@@ -621,10 +640,11 @@ function createTalvyCardElementClass():
     }
 
     async #loadInitialEntity(entity: string): Promise<void> {
+      const version = ++this.#loadVersion;
       const client = this.#ensureClient();
       try {
         const response = await client.query(entity);
-        if (!this.#connected) {
+        if (version !== this.#loadVersion) {
           return;
         }
         this.#parseError = null;
@@ -637,7 +657,7 @@ function createTalvyCardElementClass():
           }),
         );
       } catch (error) {
-        if (!this.#connected) {
+        if (version !== this.#loadVersion) {
           return;
         }
         this.#parseError =

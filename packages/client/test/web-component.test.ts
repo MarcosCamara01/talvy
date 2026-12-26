@@ -73,6 +73,77 @@ afterEach(() => {
 });
 
 describe("<talvy-card> Web Component", () => {
+  it("renders markup and URLs as text and removes directional controls from labels", () => {
+    const el = createCardElement();
+    el.card = makeCard({
+      entity: "\u202einvoices\u2069",
+      rows: [{ vendor: "<img src=x>", link: "javascript:alert(1)" }],
+      pendingConfirmation: {
+        confirmationId: "c1", action: "approve", entity: "invoices", ids: ["i1"], total: null,
+        expiresAt: "2099-01-01T00:00:00.000Z", summary: "Pay \u061c\u200f\u2066<em>Acme</em>",
+      },
+    });
+    document.body.append(el);
+    expect(el.shadowRoot?.querySelector("img, a, em")).toBeNull();
+    expect(el.shadowRoot?.querySelector("h3")?.textContent).toBe("invoices");
+    expect(el.shadowRoot?.querySelector(".talvy-confirmation span")?.textContent).toBe("Pay <em>Acme</em>");
+  });
+
+  it("ignores an initial load superseded by an explicit card", async () => {
+    const el = createCardElement();
+    el.client = createTalvyClient({ fetch: async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }) });
+    el.entity = "invoices";
+    document.body.append(el);
+    el.card = makeCard({ entity: "receipts" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.card?.entity).toBe("receipts");
+  });
+
+  it("resumes telemetry exactly once on reconnect", () => {
+    const el = createCardElement();
+    const client = createTalvyClient();
+    el.client = client;
+    el.card = makeCard();
+    const listener = vi.fn();
+    el.addEventListener("talvy-telemetry", listener);
+    document.body.append(el);
+    el.remove();
+    client.recordLlmTurn();
+    expect(listener).not.toHaveBeenCalled();
+    document.body.append(el);
+    client.recordLlmTurn();
+    expect(listener).toHaveBeenCalledOnce();
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,test", "//other.test", "/\\other.test", "java\nscript:x"])(
+    "rejects unsafe action endpoint %s",
+    (endpoint) => expect(() => createTalvyClient({ endpoint })).toThrow("endpoint"),
+  );
+
+  it("drops reserved keys in nested card JSON", () => {
+    const el = createCardElement();
+    el.setAttribute("card", JSON.stringify(makeCard({ rows: [{ id: 1, data: { constructor: 1, prototype: 2 } }] })));
+    document.body.append(el);
+    expect(el.card?.rows[0]?.["data"]).toEqual({});
+  });
+
+  it("uses the current client when the host changes it while disconnected", async () => {
+    const el = createCardElement();
+    const old = vi.fn(async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }));
+    const current = vi.fn(async () => jsonResponse({ card: makeCard(), sqlQueries: 1 }));
+    el.client = createTalvyClient({ fetch: old });
+    el.card = makeCard();
+    document.body.append(el);
+    el.remove();
+    el.client = createTalvyClient({ fetch: current });
+    const query = vi.fn();
+    registerTalvyView("invoices", (_, props) => { query.mockImplementation(() => props.patchQuery({})); });
+    document.body.append(el);
+    await query();
+    expect(current).toHaveBeenCalledOnce();
+    expect(old).not.toHaveBeenCalled();
+  });
+
   it("mounts via JSON card attribute and renders built-in card UI", () => {
     const card = makeCard();
     const el = createCardElement();

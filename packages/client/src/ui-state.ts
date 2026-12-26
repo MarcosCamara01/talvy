@@ -1,4 +1,5 @@
-import { encodeUiStateValue, type UiState } from "@talvy/core/client";
+import { isReservedKey } from "./input.js";
+import { TalvyError, encodeUiStateValue, type UiState } from "@talvy/core/client";
 
 export interface UiStateSync {
   setUiState(key: string, value: unknown): Promise<void>;
@@ -50,7 +51,7 @@ export function createUiStateSync({ load, store, publish }: UiStateSyncOptions):
     const next: Record<string, unknown> = {};
     for (const key of new Set([...Object.keys(answer), ...Object.keys(stored ?? {})])) {
       const source = (confirmedAt.get(key) ?? 0) > sentAt ? stored : answer;
-      if (hasKey(source, key)) {
+      if (!isReservedKey(key) && hasKey(source, key)) {
         next[key] = source?.[key];
       }
     }
@@ -103,6 +104,9 @@ export function createUiStateSync({ load, store, publish }: UiStateSyncOptions):
 
   return {
     async setUiState(key, value) {
+      if (isReservedKey(key)) {
+        throw new TalvyError("INVALID_INPUT", "Reserved UI state key");
+      }
       const copy: unknown = value === undefined ? undefined : JSON.parse(encodeUiStateValue(value));
       const running = writes.get(key);
       if (running !== undefined) {

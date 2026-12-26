@@ -48,6 +48,45 @@ describe("requests of one card that overlap", () => {
     },
   };
 
+  it("drops reserved keys when merging query filters", async () => {
+    const controller = openController({
+      query: async ({ params }) => ({ card: { ...startingCard, query: params ?? {} }, sqlQueries: 1 }),
+    });
+    const result = await controller.patchQuery(JSON.parse('{"__proto__":{"bad":1},"constructor":1,"prototype":2,"vendor":"Acme"}'));
+    expect(result.query).toEqual({ vendor: "Acme" });
+    expect(result.query["bad"]).toBeUndefined();
+  });
+
+  it("ignores an old confirmation after the host replaces the card", async () => {
+    const controller = openController({ confirm: async () => unknown });
+    const confirming = controller.confirmAction("conf_1");
+    controller.setCard({ ...startingCard, entity: "receipts" });
+    await confirming;
+    expect(controller.getSnapshot()).toMatchObject({ busy: false, error: null, card: { entity: "receipts" } });
+  });
+
+  it("keeps an explicit replacement card when a previous request completes", async () => {
+    const controller = openController({ query: async () => ({ card: startingCard, sqlQueries: 1 }) });
+    const load = controller.patchQuery({});
+    controller.setCard({ ...startingCard, entity: "receipts" });
+    await load;
+    expect(controller.getSnapshot().card.entity).toBe("receipts");
+  });
+
+  it("does not publish an older query error after a successful refresh", async () => {
+    let fail = () => {};
+    const controller = openController({
+      query: ({ params }) => params?.["old"]
+        ? new Promise((_, reject) => { fail = () => reject(new Error("old")); })
+        : Promise.resolve({ card: startingCard, sqlQueries: 1 }),
+    });
+    const old = controller.patchQuery({ old: true });
+    await controller.patchQuery({});
+    fail();
+    await expect(old).rejects.toThrow("old");
+    expect(controller.getSnapshot().error).toBeNull();
+  });
+
   it("keep the warning that nobody knows what happened when a filter answers later", async () => {
     let answerQuery = (): void => undefined;
     const controller = openController({
@@ -79,6 +118,7 @@ describe("requests of one card that overlap", () => {
       },
     });
     await Promise.allSettled([controller.confirmAction("conf_1"), controller.confirmAction("conf_1")]);
+    expect(calls).toBe(1);
 
     expect(controller.getSnapshot().error).toContain("Nobody knows");
   });
