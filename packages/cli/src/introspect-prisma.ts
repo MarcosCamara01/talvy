@@ -1,3 +1,4 @@
+import type { ProjectFile } from "./source.js";
 import type {
   IntrospectedColumn,
   IntrospectedColumnKind,
@@ -34,6 +35,7 @@ interface ParsedPrismaField {
 }
 
 interface ParsedPrismaModel {
+  readonly sourceFile: string;
   readonly name: string;
   readonly sqlName: string;
   readonly fields: readonly ParsedPrismaField[];
@@ -228,15 +230,7 @@ function parseEnumValues(body: string): readonly string[] | null {
   return lines.some((line) => line.includes("@map")) ? null : lines;
 }
 
-function parsePrismaModels(source: string): {
-  readonly models: readonly ParsedPrismaModel[];
-  readonly enums: ReadonlyMap<string, readonly string[] | null>;
-} {
-  const cleaned = stripPrismaComments(source);
-  const enums = new Map(
-    extractBraceBlocks(cleaned, "enum").map((block) => [block.name, parseEnumValues(block.body)] as const),
-  );
-
+function parsePrismaModels(sourceFile: string, cleaned: string): readonly ParsedPrismaModel[] {
   const models: ParsedPrismaModel[] = [];
 
   for (const block of extractBraceBlocks(cleaned, "model")) {
@@ -292,13 +286,14 @@ function parsePrismaModels(source: string): {
     }
 
     models.push({
+      sourceFile,
       name: modelName,
       sqlName,
       fields,
     });
   }
 
-  return { models, enums };
+  return models;
 }
 
 /** Text that PostgreSQL doesn't store as text. */
@@ -354,10 +349,22 @@ export function introspectPrismaSource(
   sourceFilePath: string,
   sourceText: string,
 ): readonly IntrospectedTable[] {
-  const prismaProvider = extractPrismaDatasourceProvider(
-    stripPrismaComments(sourceText),
-  );
-  const { models, enums } = parsePrismaModels(sourceText);
+  return introspectPrismaSchema([{ path: sourceFilePath, text: sourceText }]);
+}
+
+/** Each declaration keeps its own location. Types and foreign keys can refer to any file in the schema. */
+export function introspectPrismaSchema(files: readonly ProjectFile[]): readonly IntrospectedTable[] {
+  const models: ParsedPrismaModel[] = [];
+  const enums = new Map<string, readonly string[] | null>();
+  let prismaProvider: string | undefined;
+  for (const { path, text } of files) {
+    const source = stripPrismaComments(text);
+    prismaProvider ??= extractPrismaDatasourceProvider(source);
+    for (const block of extractBraceBlocks(source, "enum")) {
+      enums.set(block.name, parseEnumValues(block.body));
+    }
+    models.push(...parsePrismaModels(path, source));
+  }
   const modelNames = new Set(models.map((model) => model.name));
   const foreignKeys = models.flatMap((model) =>
     model.fields
@@ -424,7 +431,7 @@ export function introspectPrismaSource(
     return {
       exportName: model.name,
       sqlName: model.sqlName,
-      sourceFile: sourceFilePath,
+      sourceFile: model.sourceFile,
       orm: "prisma",
       dialect: "prisma",
       ...(prismaProvider !== undefined ? { prismaProvider } : {}),

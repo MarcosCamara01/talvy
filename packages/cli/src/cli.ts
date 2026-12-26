@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
 import { runAuditCommand } from "./commands/audit.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
-import { runInitCommand } from "./commands/init.js";
+import { runInitCommand, type InitCommandOptions } from "./commands/init.js";
 import {
   listSkillFiles,
   runSkillInstallCommand,
@@ -26,15 +26,14 @@ export type ParsedCliCommand =
   | { readonly kind: "help" }
   | { readonly kind: "version" }
   | { readonly kind: "call"; readonly tool: string; readonly input: string; readonly url: string }
-  | {
+  | (InitCommandOptions & {
       readonly kind: "init";
-      readonly dir: string;
       readonly dryRun: boolean;
       readonly yes: boolean;
       readonly memory?: true;
       readonly source?: true;
       readonly skill?: false;
-    }
+    })
   | {
       readonly kind: "audit";
       readonly format?: "markdown";
@@ -68,7 +67,7 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--memory] [--source] [--no-skill] [--dry-run] [--yes]",
+    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory] [--source] [--no-skill] [--dry-run] [--yes]",
     "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
@@ -125,6 +124,7 @@ export function parseCliArgs(
   }
 
   if (first === "init") {
+    let framework: InitCommandOptions["framework"];
     let skill = true;
     let dir = cwd;
     let dryRun = false;
@@ -148,6 +148,13 @@ export function parseCliArgs(
         memory = true;
       } else if (token === "--source") {
         source = true;
+      } else if (token === "--framework" || token.startsWith("--framework=")) {
+        const value = token === "--framework" ? readFlagValue(rest, i, token) : token.slice("--framework=".length);
+        if (token === "--framework") i += 1;
+        if (value !== "next" && value !== "hono" && value !== "express") {
+          throw new Error("--framework must be next, hono or express.");
+        }
+        framework = value === "next" ? "nextjs" : value;
       } else if (token === "--yes" || token === "-y") {
         yes = true;
       } else if (token === "--dir") {
@@ -162,6 +169,7 @@ export function parseCliArgs(
 
     return {
       kind: "init",
+      ...(framework === undefined ? {} : { framework }),
       dir,
       dryRun,
       yes,

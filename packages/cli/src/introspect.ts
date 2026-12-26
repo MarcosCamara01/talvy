@@ -1,6 +1,6 @@
 import { posix } from "node:path";
 import { introspectDrizzle, scanDrizzleTables, type UnreadTable } from "./introspect-drizzle.js";
-import { introspectPrismaSource } from "./introspect-prisma.js";
+import { introspectPrismaSchema } from "./introspect-prisma.js";
 import type { CodeIndex, ProjectFile } from "./source.js";
 import type { IntrospectedTable } from "./types.js";
 
@@ -27,14 +27,6 @@ function groupPrismaFiles(files: readonly ProjectFile[]): ReadonlyArray<readonly
   return [...groups.values()];
 }
 
-function introspectPrismaSchema(files: readonly ProjectFile[]): readonly IntrospectedTable[] {
-  return introspectPrismaSource("", files.map((file) => file.text).join("\n")).map((table) => ({
-    ...table,
-    sourceFile:
-      files.find((file) => new RegExp(`\\bmodel\\s+${table.exportName}\\s*\\{`).test(file.text))?.path ?? "",
-  }));
-}
-
 const SESSION_TABLES: ReadonlySet<string> = new Set([
   "talvy_sessions",
   "talvy_refs",
@@ -59,7 +51,7 @@ function isSessionTable({ orm, sqlName, exportName }: IntrospectedTable): boolea
 }
 
 function introspectPrisma(files: readonly ProjectFile[]): readonly IntrospectedTable[] {
-  return groupPrismaFiles(dropGeneratedSchemas(files)).flatMap((group) => introspectPrismaSchema(group));
+  return groupPrismaFiles(dropGeneratedSchemas(files)).flatMap(introspectPrismaSchema);
 }
 
 /** Reads the tables of an app from its code and its Prisma schemas. Agents never read Talvy's own session tables. */

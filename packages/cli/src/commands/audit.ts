@@ -8,7 +8,7 @@ import { findTableGaps } from "../audit/coverage.js";
 import { hasStandaloneActions, scanEntities } from "../audit/entities.js";
 import { formatAuditHtml } from "../audit/report-html.js";
 import { formatAuditText } from "../audit/report-text.js";
-import { EXPRESS_IMPORT_PATTERN, scanRoutes } from "../audit/routes.js";
+import { EXPRESS_IMPORT_PATTERN, HONO_IMPORT_PATTERN, scanRoutes } from "../audit/routes.js";
 import { scoreAudit } from "../audit/score.js";
 import { readAuditSources } from "../audit/sources.js";
 import { MEASURED_ANSWER_TOKENS, estimateTokens, listRowColumns, toTokens } from "../audit/tokens.js";
@@ -41,6 +41,8 @@ export interface AuditCommandResult {
 
 const FRAMEWORK_NAMES: Readonly<Record<DetectedFramework, string>> = {
   nextjs: "Next.js",
+  hono: "Hono",
+  express: "Express",
   astro: "Astro",
   angular: "Angular",
   vue: "Vue",
@@ -55,7 +57,6 @@ const SIGN_IN_PATTERN =
 function describeCoverage(scan: ProjectScan, gaps: AuditCoverage["gaps"], packages: readonly string[]): AuditCoverage {
   const lists = scan.entities.flatMap((entity) => [entity, ...entity.relations]);
   const scopes = lists.map(({ scope }) => scope).filter((scope) => scope.kind !== "missing");
-  const unread = new Set(scan.unreadRoutes.map((route) => route.file));
   // A query on a table that nobody knows looks like any other call.
   const knowsTables = !gaps.some((gap) => gap.area === "tables" && gap.blocksTotal);
   const countJudged = <T>(items: readonly T[], isJudged: (item: T) => boolean) => ({
@@ -65,7 +66,7 @@ function describeCoverage(scan: ProjectScan, gaps: AuditCoverage["gaps"], packag
   return {
     tables: countJudged(scan.tables, (table) => table.hasHiddenColumns !== true),
     entities: countJudged(scan.entities, (entity) => entity.table !== null && entity.expose.kind !== "unreadable"),
-    routes: countJudged(scan.routes, (route) => knowsTables && !unread.has(route.file)),
+    routes: countJudged(scan.routes, (route) => knowsTables && route.judged),
     handlers: { found: scan.handlers.found, judged: knowsTables ? scan.handlers.judged : 0 },
     scopes: countJudged(
       scopes,
@@ -122,15 +123,18 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
     );
   }
 
+  const app = readAppPackage(rootDir);
+  const detected = detectFramework(app.dependencies);
+  const framework = detected !== "vanilla" ? detected
+    : files.appFiles.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text)) ? "express"
+    : files.appFiles.some((file) => HONO_IMPORT_PATTERN.test(file.text)) ? "hono"
+    : detected;
   const scan: ProjectScan = {
     tables,
     entities,
     hasStandaloneActions: hasStandaloneActions(index),
-    ...scanRoutes(index, tables, files.staticManifest, files.appFiles),
+    ...scanRoutes(index, tables, files.staticManifest, files.appFiles, framework === "express" || framework === "hono"),
   };
-  const app = readAppPackage(rootDir);
-  const framework = detectFramework(app.dependencies);
-  const isExpress = files.appFiles.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text));
   const tokens =
     entities.length === 0
       ? classifyTables(tables).flatMap(({ exposed }, position) => {
@@ -163,7 +167,7 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
     hasSignIn: [...app.dependencies].some((name) => SIGN_IN_PATTERN.test(name)),
     project: {
       name: app.name,
-      framework: framework === "vanilla" && isExpress ? "Express" : FRAMEWORK_NAMES[framework],
+      framework: FRAMEWORK_NAMES[framework],
       tables: tables.length,
       entities: entities.length,
       routes: scan.routes.length,

@@ -26,6 +26,7 @@ import type {
 
 export interface InitCommandOptions {
   readonly dir: string;
+  readonly framework?: "nextjs" | "hono" | "express";
   readonly dryRun?: boolean;
   readonly yes?: boolean;
   /** Keeps sessions in memory, so the app runs before any migration. */
@@ -103,7 +104,10 @@ function assertOneApp(tables: readonly IntrospectedTable[]): void {
 }
 
 /** Packages that a generated file needs without importing them. */
-const PEERS: ReadonlyMap<string, string> = new Map([["@talvy/mcp", "@modelcontextprotocol/sdk"]]);
+const PEERS: ReadonlyMap<string, string> = new Map([
+  ["@talvy/mcp", "@modelcontextprotocol/sdk"],
+  ["express", "@types/express"],
+]);
 
 function extractPackageName(specifier: string): string | null {
   if (specifier.startsWith(".") || specifier.startsWith("/")) {
@@ -275,11 +279,25 @@ function planFromSource(app: PlanSourceFilesInput): InitPlan {
   };
 }
 
+function serverSteps({ framework, sourceFolder }: PlanSourceFilesInput): readonly string[] {
+  if (framework === "nextjs") {
+    return [`Return who is signed in from ${sourceFolder}talvy/context.ts. Until then, every request gets a 401.`];
+  }
+  if (framework === "hono" || framework === "express") {
+    const mount = framework === "hono" ? 'app.route("/", talvyRoutes)' : "app.use(talvyRoutes) before express.json()";
+    return [
+      `Import talvyRoutes from ${sourceFolder}talvy/routes.ts and call ${mount}. It mounts createTalvyFetchHandler from "@talvy/core/http", MCP, the manifest and approvals.`,
+      `Read the browser session in ${sourceFolder}talvy/context.ts and verify agent tokens in ${sourceFolder}talvy/mcp-context.ts. Until then, RPC and MCP requests get a 401. Set APP_URL to your public origin.`,
+    ];
+  }
+  return [`Serve ${sourceFolder}talvy/runtime.ts from your server. Pass it to createTalvyFetchHandler from "@talvy/core/http", with a getContext that returns who is signed in, and mount the handler on /api/talvy/*.`];
+}
+
 /** Writes entities, a runtime and the routes that serve them, from the schema of an app or from a starter entity. */
 export async function runInitCommand(options: InitCommandOptions): Promise<InitCommandResult> {
   const rootDir = resolve(options.dir);
   const appPackage = readAppPackage(rootDir);
-  const framework = detectFramework(appPackage.dependencies);
+  const framework = options.framework ?? detectFramework(appPackage.dependencies);
   const app: PlanSourceFilesInput = {
     framework,
     appName: appPackage.name,
@@ -297,9 +315,7 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
       ? []
       : [`Install the packages:\n  ${detectInstallCommand(rootDir)} ${missingPackages.join(" ")}`]),
     ...setupSteps,
-    framework === "nextjs"
-      ? `Return who is signed in from ${app.sourceFolder}talvy/context.ts. Until then, every request gets a 401.`
-      : `Serve ${app.sourceFolder}talvy/runtime.ts from your server. Pass it to createTalvyFetchHandler from "@talvy/core/http", with a getContext that returns who is signed in, and mount the handler on /api/talvy/*.`,
+    ...serverSteps(app),
     ...reviewSteps,
   ];
 
