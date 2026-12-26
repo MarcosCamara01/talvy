@@ -1,5 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ErrorCode,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  McpError,
+  ReadResourceRequestSchema,
+  type CallToolResult,
+  type ToolAnnotations,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
   STANDALONE_ENTITY,
@@ -25,6 +33,7 @@ export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui" as const;
 export const TALVY_CHECK_TOOL = "talvy_check" as const;
 
 const checkInputSchema = strictArguments({ confirmationId: z.string().min(1) });
+const elicitationDecisionSchema = z.strictObject({ approve: z.boolean() });
 
 export type McpAppsMode = "auto" | "always" | "never";
 
@@ -174,36 +183,49 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
     return remembered ?? true;
   };
 
-  for (const entity of config.runtime.entities.values()) {
-    const uri = entityResourceUri(entity.name);
-    const description =
-      entity.description !== undefined
-        ? `${entity.description} interactive UI`
-        : `Interactive UI card for "${entity.name}"`;
+  // The SDK's registerResource resolves dot segments before dispatch. Match the original wire URI instead.
+  if (config.runtime.entities.size > 0) {
+    async function readableEntities(requestedUri?: string) {
+      try {
+        const ctx = await config.resolveContext();
+        const visible = [];
+        for (const entity of config.runtime.entities.values()) {
+          if (requestedUri !== undefined && requestedUri !== entityResourceUri(entity.name)) continue;
+          if (!entity.authorizeRead || (await entity.authorizeRead(ctx)) === true) visible.push(entity);
+        }
+        return visible;
+      } catch (error) {
+        throw new McpError(ErrorCode.InternalError, toPublicError(error).message);
+      }
+    }
 
-    server.registerResource(
-      `talvy_entity_${entity.name}`,
-      uri,
-      {
+    server.server.registerCapabilities({ resources: {} });
+    server.server.setRequestHandler(ListResourceTemplatesRequestSchema, () => ({ resourceTemplates: [] }));
+    server.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+      resources: (await readableEntities()).map((entity) => ({
+        uri: entityResourceUri(entity.name),
+        name: `talvy_entity_${entity.name}`,
         title: entity.name,
-        description,
+        description: entity.description !== undefined
+          ? `${entity.description} interactive UI`
+          : `Interactive UI card for "${entity.name}"`,
         mimeType: MCP_APP_MIME_TYPE,
-      },
-      () => ({
-        contents: [
-          {
-            uri,
-            mimeType: MCP_APP_MIME_TYPE,
-            text: renderMcpAppHtml({
-              entityName: entity.name,
-              ...(config.appEndpoint !== undefined
-                ? { endpoint: config.appEndpoint }
-                : {}),
-            }),
-          },
-        ],
-      }),
-    );
+      })),
+    }));
+    server.server.setRequestHandler(ReadResourceRequestSchema, async ({ params: { uri } }) => {
+      const [entity] = await readableEntities(uri);
+      if (!entity) throw new McpError(ErrorCode.InvalidParams, "Resource not found");
+      return {
+        contents: [{
+          uri,
+          mimeType: MCP_APP_MIME_TYPE,
+          text: renderMcpAppHtml({
+            entityName: entity.name,
+            ...(config.appEndpoint !== undefined ? { endpoint: config.appEndpoint } : {}),
+          }),
+        }],
+      };
+    });
   }
 
   for (const descriptor of config.runtime.getToolDescriptors()) {
@@ -221,7 +243,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
         annotations: describeEffects(config.runtime, descriptor),
         ...(isEntityScoped ? { _meta: staticToolMeta } : {}),
       },
-      async (args): Promise<CallToolResult> => {
+      async (args, { signal }): Promise<CallToolResult> => {
         try {
           const ctx = await config.resolveContext();
           const result = await config.runtime.callTool(
@@ -241,8 +263,11 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
                   properties: { approve: { type: "boolean", title: "Approve this action?", default: false } },
                   required: ["approve"],
                 },
-              }).catch(() => undefined);
-              const decision = z.strictObject({ approve: z.boolean() }).safeParse(answer?.content);
+              }, { signal }).catch(() => undefined);
+              if (signal.aborted) {
+                return toToolResult(result, approvalUrl, false, {});
+              }
+              const decision = elicitationDecisionSchema.safeParse(answer?.content);
               if (answer?.action === "accept" && decision.data?.approve === true) {
                 const approved = await config.runtime.confirmAction(ctx, confirmationId);
                 return toToolResult(toSerializableResult(approved), approvalUrl, false, {});
