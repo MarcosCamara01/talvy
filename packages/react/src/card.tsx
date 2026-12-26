@@ -2,18 +2,26 @@ import {
   TalvyCardElement,
   createCardController,
   defineTalvyCardElement,
+  type CardActionInput,
+  type CardController,
   type TalvyCardElementInstance,
   type TalvyClient,
 } from "@talvy/client";
-import { canonicalizeJson, type CardDescriptor } from "@talvy/core/client";
+import type { ActionExecutionResult, CardDescriptor } from "@talvy/core/client";
 import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactElement,
 } from "react";
 import { useTalvy } from "./context.js";
+import {
+  safeCanonicalizeJson,
+  safeStringifyCard,
+  sanitizeCardDescriptor,
+} from "./sanitize.js";
 
 export interface TalvyCardProps {
   readonly card: CardDescriptor;
@@ -26,6 +34,13 @@ interface TalvyWebComponentFallbackProps {
   readonly onCardChange: (next: CardDescriptor) => void;
 }
 
+interface ControllerEpoch {
+  readonly id: number;
+  readonly client: TalvyClient;
+  readonly sourceCardData: string;
+  readonly controller: CardController;
+}
+
 function TalvyWebComponentFallback({
   client,
   card,
@@ -35,6 +50,8 @@ function TalvyWebComponentFallback({
   const elementRef = useRef<TalvyCardElementInstance | null>(null);
   const latestClientRef = useRef(client);
   const latestCardRef = useRef(card);
+  const latestCardDataRef = useRef(safeCanonicalizeJson(card));
+  const isSyncingElementRef = useRef(false);
   const onCardChangeRef = useRef(onCardChange);
 
   useEffect(() => {
@@ -54,22 +71,34 @@ function TalvyWebComponentFallback({
       return;
     }
 
+    let active = true;
     defineTalvyCardElement();
     const element = host.ownerDocument.createElement("talvy-card");
     if (!(element instanceof TalvyCardElement)) {
       return;
     }
 
-    element.client = latestClientRef.current;
-    element.card = latestCardRef.current;
+    isSyncingElementRef.current = true;
+    try {
+      element.client = latestClientRef.current;
+      element.card = latestCardRef.current;
+    } finally {
+      isSyncingElementRef.current = false;
+    }
 
     const handleCardChange = (event: Event): void => {
-      if (!(event instanceof CustomEvent)) {
+      if (!active || isSyncingElementRef.current || !(event instanceof CustomEvent)) {
         return;
       }
       const nextCard = element.card;
       if (nextCard !== null) {
-        onCardChangeRef.current(nextCard);
+        const sanitizedNext = sanitizeCardDescriptor(nextCard);
+        const nextData = safeCanonicalizeJson(sanitizedNext);
+        if (nextData !== latestCardDataRef.current) {
+          latestCardRef.current = sanitizedNext;
+          latestCardDataRef.current = nextData;
+          onCardChangeRef.current(sanitizedNext);
+        }
       }
     };
 
@@ -78,6 +107,7 @@ function TalvyWebComponentFallback({
     elementRef.current = element;
 
     return () => {
+      active = false;
       element.removeEventListener("talvy-card-change", handleCardChange);
       if (element.parentNode === host) {
         host.removeChild(element);
@@ -89,21 +119,32 @@ function TalvyWebComponentFallback({
   useEffect(() => {
     latestClientRef.current = client;
     if (elementRef.current !== null && elementRef.current.client !== client) {
-      elementRef.current.client = client;
+      isSyncingElementRef.current = true;
+      try {
+        elementRef.current.client = client;
+      } finally {
+        isSyncingElementRef.current = false;
+      }
     }
   }, [client]);
 
   useEffect(() => {
     latestCardRef.current = card;
+    latestCardDataRef.current = safeCanonicalizeJson(card);
     if (elementRef.current !== null && elementRef.current.card !== card) {
-      elementRef.current.card = card;
+      isSyncingElementRef.current = true;
+      try {
+        elementRef.current.card = card;
+      } finally {
+        isSyncingElementRef.current = false;
+      }
     }
   }, [card]);
 
   if (!supportsCustomElements) {
     return (
       <pre data-talvy-fallback={card.entity}>
-        {JSON.stringify(card, null, 2)}
+        {safeStringifyCard(card)}
       </pre>
     );
   }
@@ -116,80 +157,147 @@ export function TalvyCard({
   onCardChange,
 }: TalvyCardProps): ReactElement {
   const { client, getView } = useTalvy();
-  const shownCardRef = useRef(card);
   const onCardChangeRef = useRef(onCardChange);
-  const isSyncingPropRef = useRef(false);
 
-  const controller = useMemo(
-    () => createCardController(client, shownCardRef.current),
-    [client],
+  const sanitizedPropCard = useMemo(() => sanitizeCardDescriptor(card), [card]);
+  const cardData = useMemo(
+    () => safeCanonicalizeJson(sanitizedPropCard),
+    [sanitizedPropCard],
   );
+
+  // Separate controllers per incoming card epoch so stale async responses from an earlier card cannot clobber the active card.
+  const [epoch, setEpoch] = useState<ControllerEpoch>(() => ({
+    id: 0,
+    client,
+    sourceCardData: cardData,
+    controller: createCardController(client, sanitizedPropCard),
+  }));
+
+  let activeEpochId = epoch.id;
+  let activeController = epoch.controller;
+  if (epoch.client !== client || epoch.sourceCardData !== cardData) {
+    const currentCard = sanitizeCardDescriptor(epoch.controller.getSnapshot().card);
+    const currentCardData = safeCanonicalizeJson(currentCard);
+    const isGenuinePropChange =
+      epoch.sourceCardData !== cardData && cardData !== currentCardData;
+
+    const nextController = isGenuinePropChange
+      ? createCardController(client, sanitizedPropCard)
+      : epoch.client !== client
+        ? createCardController(client, currentCard)
+        : epoch.controller;
+    const nextEpochId = isGenuinePropChange ? epoch.id + 1 : epoch.id;
+
+    activeEpochId = nextEpochId;
+    activeController = nextController;
+    setEpoch({
+      id: nextEpochId,
+      client,
+      sourceCardData: cardData,
+      controller: nextController,
+    });
+  }
 
   const snapshot = useSyncExternalStore(
-    controller.subscribe,
-    controller.getSnapshot,
-    controller.getSnapshot,
+    activeController.subscribe,
+    activeController.getSnapshot,
+    activeController.getSnapshot,
   );
 
-  useEffect(() => {
-    shownCardRef.current = snapshot.card;
-  }, [snapshot.card]);
+  const sanitizedSnapshotCard = useMemo(
+    () => sanitizeCardDescriptor(snapshot.card),
+    [snapshot.card],
+  );
 
   useEffect(() => {
     onCardChangeRef.current = onCardChange;
   }, [onCardChange]);
 
   useEffect(() => {
-    let prevCard = controller.getSnapshot().card;
-    return controller.subscribe(() => {
-      const nextCard = controller.getSnapshot().card;
+    let active = true;
+    let prevCard = activeController.getSnapshot().card;
+    const unsubscribe = activeController.subscribe(() => {
+      if (!active) {
+        return;
+      }
+      const nextCard = activeController.getSnapshot().card;
       if (nextCard !== prevCard) {
         prevCard = nextCard;
-        if (!isSyncingPropRef.current) {
-          onCardChangeRef.current?.(nextCard);
-        }
+        onCardChangeRef.current?.(sanitizeCardDescriptor(nextCard));
       }
     });
-  }, [controller]);
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [activeController]);
 
-  // A chat parses its messages again with every typed letter and streamed word, so the same card keeps arriving as a new
-  // object. Only different data replaces what the person did here: filters, finished approvals, waiting confirmations.
-  const cardData = useMemo(() => canonicalizeJson(card), [card]);
-  const lastCardDataRef = useRef(cardData);
-  useEffect(() => {
-    if (cardData !== lastCardDataRef.current) {
-      lastCardDataRef.current = cardData;
-      if (card !== controller.getSnapshot().card) {
-        isSyncingPropRef.current = true;
-        try {
-          controller.setCard(card);
-        } finally {
-          isSyncingPropRef.current = false;
-        }
+  const guardedActions = useMemo(() => {
+    const inFlightActions = new Map<string, Promise<ActionExecutionResult>>();
+    const inFlightConfirmations = new Map<string, Promise<ActionExecutionResult>>();
+
+    const runAction = (
+      action: string,
+      input?: CardActionInput,
+    ): Promise<ActionExecutionResult> => {
+      const key = `${action}:${safeCanonicalizeJson(input ?? {})}`;
+      const existing = inFlightActions.get(key);
+      if (existing !== undefined) {
+        return existing;
       }
-    }
-  }, [card, cardData, controller]);
+      const promise = activeController.runAction(action, input).finally(() => {
+        if (inFlightActions.get(key) === promise) {
+          inFlightActions.delete(key);
+        }
+      });
+      inFlightActions.set(key, promise);
+      return promise;
+    };
 
-  const View = getView(snapshot.card.entity);
+    const confirmAction = (
+      confirmationId: string,
+    ): Promise<ActionExecutionResult> => {
+      const existing = inFlightConfirmations.get(confirmationId);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const promise = activeController.confirmAction(confirmationId).finally(() => {
+        if (inFlightConfirmations.get(confirmationId) === promise) {
+          inFlightConfirmations.delete(confirmationId);
+        }
+      });
+      inFlightConfirmations.set(confirmationId, promise);
+      return promise;
+    };
+
+    return {
+      patchQuery: activeController.patchQuery,
+      runAction,
+      confirmAction,
+    };
+  }, [activeController]);
+
+  const View = getView(sanitizedSnapshotCard.entity);
 
   if (View !== undefined) {
     return (
       <View
-        card={snapshot.card}
+        card={sanitizedSnapshotCard}
         busy={snapshot.busy}
         error={snapshot.error}
-        patchQuery={controller.patchQuery}
-        runAction={controller.runAction}
-        confirmAction={controller.confirmAction}
+        patchQuery={guardedActions.patchQuery}
+        runAction={guardedActions.runAction}
+        confirmAction={guardedActions.confirmAction}
       />
     );
   }
 
   return (
     <TalvyWebComponentFallback
+      key={activeEpochId}
       client={client}
-      card={snapshot.card}
-      onCardChange={controller.setCard}
+      card={sanitizedSnapshotCard}
+      onCardChange={activeController.setCard}
     />
   );
 }

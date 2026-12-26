@@ -1,6 +1,6 @@
 import type { TalvyClient } from "@talvy/client";
 import type { UiState } from "@talvy/core/client";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTalvy } from "./context.js";
 
 export interface AgentStateOptions<T> {
@@ -26,7 +26,32 @@ interface Failure {
   readonly message: string;
 }
 
-const NOTHING_STORED: UiState = {};
+const MAX_JSON_DEPTH = 32;
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isJsonValue(value: unknown, depth = 0, seen = new WeakSet<object>()): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return true;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value);
+  }
+  if (typeof value !== "object" || depth >= MAX_JSON_DEPTH || seen.has(value)) {
+    return false;
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.every((item) => isJsonValue(item, depth + 1, seen));
+    }
+    return Object.values(value).every((entry) => isJsonValue(entry, depth + 1, seen));
+  } finally {
+    seen.delete(value);
+  }
+}
 
 function jsonKind(value: unknown): string {
   if (value === null) {
@@ -48,7 +73,7 @@ function createReader<T>(
   key: string,
   initialValue: T,
   parse: ((stored: unknown) => T) | undefined,
-): (uiState: UiState) => T {
+): { readonly read: (uiState: unknown) => T; readonly initialValue: T } {
   function interpret(stored: unknown): T {
     if (parse !== undefined) {
       try {
@@ -56,6 +81,9 @@ function createReader<T>(
       } catch {
         return initialValue;
       }
+    }
+    if (!isJsonValue(stored)) {
+      return initialValue;
     }
     if (initialValue !== null && jsonKind(stored) !== jsonKind(initialValue)) {
       return initialValue;
@@ -66,14 +94,30 @@ function createReader<T>(
 
   let lastStored: unknown;
   let lastValue = initialValue;
-  return (uiState) => {
-    const stored = Object.prototype.hasOwnProperty.call(uiState, key) ? uiState[key] : undefined;
-    if (stored !== lastStored) {
-      lastStored = stored;
-      lastValue = stored === undefined ? initialValue : interpret(stored);
-    }
-    return lastValue;
+  return {
+    initialValue,
+    read: (uiState) => {
+      const stored =
+        isPlainRecord(uiState) && Object.prototype.hasOwnProperty.call(uiState, key)
+          ? uiState[key]
+          : undefined;
+      if (!Object.is(stored, lastStored)) {
+        lastStored = stored;
+        lastValue = stored === undefined ? initialValue : interpret(stored);
+      }
+      return lastValue;
+    },
   };
+}
+
+function readUiStateSnapshot(client: TalvyClient): unknown {
+  const snapshot = client.getSnapshot() as { readonly uiState?: UiState } | null | undefined;
+  return snapshot?.uiState;
+}
+
+function readUiStateLoaded(client: TalvyClient): boolean {
+  const snapshot = client.getSnapshot() as { readonly uiStateLoaded?: unknown } | null | undefined;
+  return snapshot?.uiStateLoaded === true;
 }
 
 /**
@@ -90,34 +134,62 @@ export function useAgentState<T>(
   const [loadFailure, setLoadFailure] = useState<Failure | null>(null);
   const [changeFailure, setChangeFailure] = useState<Failure | null>(null);
 
-  // Like `useState`, only the first initial value of a key counts. An inline `[]` is a new object on every render.
-  const read = useMemo(() => createReader(key, initialValue, options?.parse), [key]);
+  const mountedRef = useRef(true);
+  const writeSeqRef = useRef(0);
+  const activeTargetRef = useRef({ client, key });
+
+  // Like `useState`, only the first initial value of a key per session counts. An inline `[]` is a new object on every render.
+  const reader = useMemo(() => createReader(key, initialValue, options?.parse), [client, key]);
+
   const value = useSyncExternalStore(
     client.subscribe,
-    () => read(client.getSnapshot().uiState),
-    () => read(NOTHING_STORED),
+    () => reader.read(readUiStateSnapshot(client)),
+    () => reader.initialValue,
   );
   const isLoaded = useSyncExternalStore(
     client.subscribe,
-    () => client.getSnapshot().uiStateLoaded,
+    () => readUiStateLoaded(client),
     () => false,
   );
 
   useEffect(() => {
-    if (!client.getSnapshot().uiStateLoaded) {
-      client.getUiState().catch((cause: unknown) => setLoadFailure({ client, key, message: messageOf(cause) }));
+    mountedRef.current = true;
+    activeTargetRef.current = { client, key };
+    writeSeqRef.current += 1;
+    let cancelled = false;
+
+    if (!readUiStateLoaded(client)) {
+      client.getUiState().catch((cause: unknown) => {
+        if (!cancelled) {
+          setLoadFailure({ client, key, message: messageOf(cause) });
+        }
+      });
     }
+
+    return () => {
+      cancelled = true;
+      mountedRef.current = false;
+    };
   }, [client, key]);
 
   const setValue = useCallback<SetAgentState<T>>(
     (next) => {
       setChangeFailure(null);
-      const changed = isUpdater(next) ? next(read(client.getSnapshot().uiState)) : next;
-      client
-        .setUiState(key, changed)
-        .catch((cause: unknown) => setChangeFailure({ client, key, message: messageOf(cause) }));
+      const seq = writeSeqRef.current + 1;
+      writeSeqRef.current = seq;
+      const changed = isUpdater(next) ? next(reader.read(readUiStateSnapshot(client))) : next;
+      client.setUiState(key, changed).catch((cause: unknown) => {
+        if (
+          mountedRef.current &&
+          writeSeqRef.current === seq &&
+          activeTargetRef.current.client === client &&
+          activeTargetRef.current.key === key
+        ) {
+          setChangeFailure({ client, key, message: messageOf(cause) });
+        }
+      });
     },
-    [client, key, read],
+    [client, key, reader],
   );
 
   const messageFor = (failure: Failure | null): string | null =>
