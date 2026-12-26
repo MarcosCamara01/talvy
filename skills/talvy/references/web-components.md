@@ -44,11 +44,11 @@ The last part of the path is the call, such as `query` or `confirm`, so mount it
 
 - **Behind a proxy that ends TLS, set `allowedOrigins: ["https://app.example.com"]`.** The server sees plain HTTP and would refuse every POST from a browser with a 403. List only origins the team owns.
 - Express has its own request. Mount `getRequestListener(handleTalvyRequest)` from `@hono/node-server` with `app.use("/api/talvy", ...)`, above `express.json()`.
-- `npx @talvy/cli init` writes no context, routes or approval page outside Next.js. For approvals, show `talvyRuntime.store.getConfirmation(ctx, id)` to the signed-in person, and call `talvyRuntime.confirmAction(ctx, id)` when they click. Check that POST with `validateOrigin(req)` from `@talvy/core/http`.
+- `npx @talvy/cli init` auto-detects Hono and Express (or pass `--framework hono` / `--framework express`) and generates `talvy/context.ts`, `talvy/mcp-context.ts`, `talvy/approvals.ts` and `talvy/routes.ts` exporting `talvyRoutes`. Mount it with `app.route("/", talvyRoutes)` in Hono or `app.use(talvyRoutes)` before `express.json()` in Express. On other servers, wire approvals yourself. Show `talvyRuntime.store.getConfirmation(ctx, id)` to the signed-in person, call `talvyRuntime.confirmAction(ctx, id)` on approve, call `talvyRuntime.cancelConfirmation(ctx, id)` on refuse, and check that POST with `validateOrigin(req)` from `@talvy/core/http`.
 
 In Astro, add `src/pages/api/talvy/[...path].ts` with `export const prerender = false` and `export const ALL: APIRoute = ({ request }) => handleTalvyRequest(request)`.
 
-An MCP route works the same way. `createTalvyMcpHttpHandler` from [mcp-webmcp.md](mcp-webmcp.md) also takes a `Request` and returns a `Response`.
+An MCP route works the same way. `createTalvyMcpHttpHandler` from [mcp-webmcp.md](mcp-webmcp.md) also takes a `Request` and returns a `Response`. Answer 405 to non-POST requests on `/api/mcp` so `GET` does not hold an unused stream open. In Hono, write `app.all("/api/mcp", (c) => (c.req.method === "POST" ? mcpHandler(c.req.raw) : c.body(null, 405)))`.
 
 **Vite dev proxy:** write `proxy: { "/api": { target: "http://localhost:3000", changeOrigin: false } }`. The short form `"/api": "http://localhost:3000"` rewrites the `Host` header, so every card gets a 403. Proxy `/.well-known` too if you use WebMCP.
 

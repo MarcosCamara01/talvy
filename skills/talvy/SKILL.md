@@ -36,9 +36,9 @@ Any task that touches entities on a database also needs [references/databases.md
 5. **Wire the channels** from the table above.
 6. **Prove it.** Run `tsc --noEmit`, the build and `npx @talvy/cli audit`, then the leak and approval checks in the security checklist. Neither the compiler nor the audit runs a query, so they can't prove the scoping. Test with more than 20 rows and with rows of a second tenant, because the limits and the leaks don't show in a small demo database.
 
-In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the schema. It writes entities with their scopes and the runtime. It installs this skill in `.agents/skills/talvy` unless you pass `--no-skill`. In Next.js you also get the context, the RPC route, the MCP route with its approval page, the manifest and a card. `--memory` keeps the sessions in memory, and `--source` starts from an entity on sample rows, for an app without tables. Files that exist stay as they are. To move from memory to the database, delete `talvy/runtime.ts` and run `init` again without the flag. Four things are left to you:
+In an app without Talvy, `npx @talvy/cli init` drafts steps 3 and 5 from the schema. It writes entities with their scopes and the runtime. It installs this skill in `.agents/skills/talvy` unless you pass `--no-skill`. In Next.js, Hono and Express (`--framework next|hono|express`, auto-detected from dependencies) you also get the context, the RPC route, the MCP route with its approval page and the manifest; Next.js also gets a starter card, and Hono or Express exports `talvyRoutes` to mount on your app. `--memory` keeps the sessions in memory, and `--source` starts from an entity on sample rows, for an app without tables. Files that exist stay as they are. To move from memory to the database, delete `talvy/runtime.ts` and run `init` again without the flag. Four things are left to you:
 
-- **Who is calling.** In Next.js, `getTalvyContext` returns `null` until you read the session. `getMcpContext` reuses it, and agents don't send cookies, so it needs a token before the app goes online.
+- **Who is calling.** In Next.js, Hono and Express, `getTalvyContext` returns `null` until you read the browser session. `getMcpContext` needs a verified agent token (never browser cookies) before the app goes online.
 - **What is exposed.** It hides columns by their names and makes an entity of every table with a key, except those of a sign-in library. Read each `expose`, and delete the entities and routes the user didn't ask for.
 - **Who can read it.** It finds owners by names such as `orgId` and `userId`, and through required foreign keys. A table without an owner gets no `scope`. The output names those tables.
 - **What can change.** It writes no actions.
@@ -56,7 +56,7 @@ Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `
 | Web components, WebMCP | `@talvy/client` |
 | Benchmarks | `@talvy/benchmark` (dev) |
 
-`talvy` installs all of these at once, under paths such as `talvy/drizzle/pg` and `talvy/next`.
+`talvy` installs all runtime packages at once (everything above except `@talvy/benchmark`), under paths such as `talvy/drizzle/pg` and `talvy/next`.
 
 All `@talvy/*` packages share one version. Update them together. The server and the browser check each other's messages strictly, so a mix of versions can fail.
 
@@ -206,7 +206,7 @@ Use `npx @talvy/cli call talvy_query '{"entity":"products","limit":1}' --url htt
 | Select | Applies `scope`, then returns up to `limit` rows (20 by default, never more than `maxRows`) in compact columnar `{ cols, rows }` format. Pass `fields` to push column projection into SQL and skip unrequested joins. Pass `include` for lazy relations in the same call, or `batch` for multiple queries in one call. |
 | `computed` | Declares derived read fields (such as `priceUsd` from `priceCents`) with optional `mapFilter` SQL pushdown for `where`, `orderBy`, and `aggregate`. |
 | `groupBy` | Group all matching rows before paging. Use `groupBy: ["status"], aggregate: "sum_priceCents", orderBy: "sum_priceCents:desc"`. Each group has a count and no actionable IDs. Omit `fields` and `include`. |
-| `where` | Use listed, filterable paths. `{ supplier: { name: "Acme" } }` and `{ "supplier.name": "Acme" }` use the same checks. Keep numeric IDs distinct from business references. |
+| `where` | Use listed, filterable paths. `{ supplier: { name: "Acme" } }` and `{ "supplier.name": "Acme" }` use the same checks, including on `manyToMany` relations. Range operators (`gt`, `gte`, `lt`, `lte`) work on numbers and strings such as ISO dates. Keep numeric IDs distinct from business references. |
 | `offset` | Skips up to 10,000 rows. The result has `totalCount`, the number of rows that match, and `hasMore` when another page exists. Tools tell the model to page while `hasMore` is true. |
 | `available` | Runs for every row on unprojected reads. A row that some action doesn't apply to gets `_actions`, a list of those that do. It leaves out actions that `authorize` refuses too, if they need no `params`. |
 | `orderBy` | Sorting upwards puts empty values first in SQLite and MySQL, last in Postgres. Equal values are sorted by id. |

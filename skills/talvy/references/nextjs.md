@@ -121,7 +121,7 @@ export async function POST(req: Request) {
 }
 ```
 
-- `verifyAiSdkResult` returns `confirmed` (with a receipt), `awaiting_human_confirmation`, `rejected` (with a reason) or `unconfirmed`. The last one means no write tool ran, which is normal for a question.
+- `verifyAiSdkResult` returns `confirmed` (with a receipt), `awaiting_human_confirmation`, `outcome_unknown` (with `receiptId` and `reason`), `rejected` (with a reason) or `unconfirmed`. The last one means no write tool ran, which is normal for a question.
 - Pass `renderedUserMessage` back unchanged, so the saved history matches what the model saw.
 - To give a chat only some entities, use `talvyToAiTools({ runtime, ctx, entities: ["products"] })`.
 - Tool failures reach the model as `{ isError: true, error: { code, message, hint } }`, and it usually recovers by itself.
