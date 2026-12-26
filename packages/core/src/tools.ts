@@ -127,12 +127,14 @@ function formatLazyRelationsDsl<
   if (entity.lazyRelationNames.length === 0) {
     return "";
   }
-  if (!includeFields) {
-    return `; include: ${entity.lazyRelationNames.join(", ")}`;
-  }
   const relParts = entity.lazyRelationNames.map((relName) => {
     const meta = entity.relationMeta[relName];
-    if (meta === undefined) {
+    if (meta?.manyToMany) {
+      const fields = meta.expose.map((field) =>
+        entity.filterablePaths.includes(relName + "." + field) ? field : field + "(output only)");
+      return `${relName}[]{${fields.join(",")}}`;
+    }
+    if (!includeFields || meta === undefined) {
       return relName;
     }
     return `${relName}{${meta.expose.join(",")}}`;

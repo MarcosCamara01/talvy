@@ -199,7 +199,7 @@ export function normalizeOrderByInput(value: unknown): unknown {
   return value;
 }
 
-/** Flatten only declared to-one relations. Never let a second spelling replace a predicate. */
+/** Flatten only declared filterable relations. Never let a second spelling replace a predicate. */
 export function normalizeWhereInput(
   value: unknown,
   relations: ReadonlyMap<string, string | undefined>,

@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import {
+  authorizeRelationRead,
   defineEntity,
   resolveFilterConditions,
   type ActionDefinition,
@@ -8,6 +9,9 @@ import {
   type EntityExpandResult,
   type EntitySelectResult,
   type EntityTransactionOptions,
+  type ManyToManyConfig,
+  type RelationExposeConfig,
+  type RelationTarget,
   type OrderBySpec,
   type ParsedFilterCondition,
 } from "./entity.js";
@@ -118,12 +122,25 @@ export type EntitySource<
   ) => Promise<TResult>;
 };
 
+export interface SourceLink extends Readonly<Record<string, unknown>> {
+  readonly sourceId: EntityId;
+  readonly targetId: EntityId;
+}
+
+export interface SourceManyToManyConfig<TScope, TCtx extends TalvyContext, TTx>
+  extends ManyToManyConfig<RelationTarget<TCtx> & Pick<CompiledEntity<Record<string, unknown>, TCtx, TTx>, "adapter" | "getPrimaryId">> {
+  /** Return links for the requested parents. Talvy reads the target rows under their own scope. */
+  readonly through: (input: SourceByIdsInput<TScope, TCtx, TTx>) => Promise<readonly SourceLink[]>;
+  readonly scope?: (ctx: TCtx, link: SourceLink) => boolean;
+}
+
 export interface SourceEntityConfig<
   TShape extends z.ZodRawShape,
   TScope = undefined,
   TCtx extends TalvyContext = TalvyContext,
   TTx = undefined,
-> extends Omit<EntityConfig<TShape, Record<string, unknown>, TCtx, TTx>, "adapter"> {
+> extends Omit<EntityConfig<TShape, Record<string, unknown>, TCtx, TTx>, "adapter" | "relations"> {
+  readonly relations?: Readonly<Record<string, RelationExposeConfig | SourceManyToManyConfig<TScope, TCtx, TTx>>>;
   /**
    * Row-level scope, sync or async, in any form your source understands. Each read of the source receives it.
    *
@@ -370,13 +387,54 @@ export function createSourceEntity<
 
   const loadByIds = toLoadByIds(source);
   const computed = Object.entries(config.computed ?? {});
+  const collections = new Map<string, SourceManyToManyConfig<TScope, TCtx, TTx>>();
+  for (const [relation, definition] of Object.entries(config.relations ?? {})) {
+    if (definition.kind === "manyToMany") collections.set(relation, definition);
+  }
   const embeddedRelations = Object.entries(config.relations ?? {})
-    .filter(([, relation]) => relation.lazy !== true)
+    .filter(([, relation]) => relation.kind !== "manyToMany" && relation.lazy !== true)
     .map(([relation]) => relation);
   const exposedNames: readonly string[] = [...config.expose, ...embeddedRelations];
   const sourceNames = computed.flatMap(([, { from, mapFilter }]) =>
     mapFilter === undefined ? from : [...from, mapFilter.column],
   );
+
+  const loadCollection = async (
+    relation: SourceManyToManyConfig<TScope, TCtx, TTx>,
+    ids: readonly EntityId[],
+    request: ScopeRequest<TCtx>,
+    tx?: TTx,
+  ) => {
+    const { target, scope } = relation;
+    await authorizeRelationRead(target, request);
+    const byParent = new Map<EntityId, SourceRow[]>();
+    if (!ids.length) return byParent;
+    const parents = new Set(ids);
+    const links = await relation.through({ ...(await toReadInput(request, tx)), ids });
+    const children = new Map<EntityId, Set<EntityId>>();
+    const targetIds = new Set<EntityId>();
+    for (const link of links) {
+      if (!parents.has(link.sourceId) || (scope && scope(request.ctx, link) !== true)) continue;
+      const linked = children.get(link.sourceId) ?? new Set<EntityId>();
+      linked.add(link.targetId);
+      children.set(link.sourceId, linked);
+      targetIds.add(link.targetId);
+    }
+    if (!targetIds.size) return byParent;
+    const rows = await target.adapter.loadByIds({
+      ctx: request.ctx, request, ids: [...targetIds], ...(tx !== undefined ? { tx } : {}),
+    });
+    const byId = new Map(rows.map((row) => [target.getPrimaryId(row), row]));
+    for (const [parent, linked] of children) {
+      const visible: SourceRow[] = [];
+      for (const id of linked) {
+        const row = byId.get(id);
+        if (row) visible.push(row);
+      }
+      byParent.set(parent, visible);
+    }
+    return byParent;
+  };
 
   const loadRow = (raw: object): LoadedRow => {
     const fields: Record<string, unknown> = {};
@@ -468,24 +526,48 @@ export function createSourceEntity<
     adapter: {
       async select(input): Promise<EntitySelectResult<Record<string, unknown>>> {
         const { filters, conditions, limit, offset = 0, aggregate, tx } = input;
+        const request = getScopeRequest(input);
+        const collectionFilters = new Map<SourceManyToManyConfig<TScope, TCtx, TTx>, SourceCondition[]>();
+        const where: SourceCondition[] = [];
+        for (const condition of resolveFilterConditions(entity, filters, conditions)) {
+          const relation = condition.relationName && collections.get(condition.relationName);
+          if (!relation) {
+            where.push(toSourceCondition(condition));
+            continue;
+          }
+          const predicates = collectionFilters.get(relation) ?? [];
+          predicates.push({ field: condition.column, operator: condition.operator, value: condition.value });
+          collectionFilters.set(relation, predicates);
+        }
+        for (const { target } of collectionFilters.keys()) await authorizeRelationRead(target, request);
         const query: SourceQuery = {
-          where: resolveFilterConditions(entity, filters, conditions).map(toSourceCondition),
+          where,
           orderBy: toSourceOrder(input.groupBy ? entity.defaultOrderBy : input.orderBy),
           limit,
           offset,
         };
-        const readInput = await toReadInput(getScopeRequest(input), tx);
+        const readInput = await toReadInput(request, tx);
         const answer =
           source.query !== undefined
             ? await source.query({ ...readInput, ...query })
             : await source.list(readInput);
+        if (isSourcePage(answer) && collectionFilters.size) {
+          throw new TalvyError("INVALID_INPUT", "Many-to-many filtering requires a complete source array");
+        }
+        let candidates = isSourcePage(answer) ? [] : loadRows(answer);
+        for (const [relation, predicates] of collectionFilters) {
+          const ids = candidates.map(({ row }) => entity.getPrimaryId(row));
+          const visible = await loadCollection(relation, ids, request, tx);
+          candidates = candidates.filter(({ row }) => visible.get(entity.getPrimaryId(row))
+            ?.some((target) => predicates.every((condition) => satisfies(target, condition))));
+        }
         if (input.groupBy) {
           const { groupBy, orderBy } = input;
           if (isSourcePage(answer) || groupBy.some(isOnDemand) ||
               (aggregate.kind !== "count" && isOnDemand(aggregate.field))) {
             throw new TalvyError("INVALID_INPUT", "Grouping requires a complete source array and loaded fields");
           }
-          const matches = applyQuery(loadRows(answer), { ...query, offset: 0, limit: answer.length });
+          const matches = applyQuery(candidates, { ...query, offset: 0, limit: answer.length });
           const groups = new Map<string, { keys: SourceRow; members: SourceRow[] }>();
           for (const { row } of matches.rows) {
             const keys = Object.fromEntries(groupBy.map((path) => [path, readPath(row, path) ?? null]));
@@ -510,7 +592,7 @@ export function createSourceEntity<
             ids: [], total: null, offset, totalCount: groups.size, sqlQueries: 0,
           };
         }
-        const page = isSourcePage(answer) ? checkPage(answer, query) : applyQuery(loadRows(answer), query);
+        const page = isSourcePage(answer) ? checkPage(answer, query) : applyQuery(candidates, query);
 
         const rows = page.rows.map(({ row }) => ({ ...row }));
         return {
@@ -540,19 +622,31 @@ export function createSourceEntity<
 
       async expand({ parentIds, relations, limitPerParent, ...call }): Promise<EntityExpandResult> {
         const loadRelation = source.expand;
-        if (loadRelation === undefined) {
-          throw new TalvyError("INVALID_ENTITY", `The source of entity "${name}" has no "expand"`);
-        }
-        const scope = await resolveSourceScope(getScopeRequest(call));
+        const request = getScopeRequest(call);
+        const scope = await resolveSourceScope(request);
         const loaded = await Promise.all(
           relations.map(async (relation) => {
             const most = entity.relationMeta[relation]?.maxItemsPerParent ?? 1;
+            const limit = Math.min(limitPerParent ?? most, most);
+            const collection = collections.get(relation);
+            if (collection) {
+              const visible = await loadCollection(collection, parentIds, request);
+              const expose = collection.expose ?? collection.target.expose;
+              const byParent = Object.fromEntries(parentIds.map((id) => [
+                id, (visible.get(id) ?? []).slice(0, limit).map((row) =>
+                  Object.fromEntries(expose.map((key) => [key, row[key]]))),
+              ]));
+              return { relation, byParent };
+            }
+            if (!loadRelation) {
+              throw new TalvyError("INVALID_ENTITY", `The source of entity "${name}" has no "expand"`);
+            }
             const byParent = await loadRelation({
               ctx: call.ctx,
               scope,
               relation,
               parentIds,
-              limitPerParent: Math.min(limitPerParent ?? most, most),
+              limitPerParent: limit,
             });
             return { relation, byParent };
           }),
@@ -572,7 +666,7 @@ export function createSourceEntity<
     },
   });
 
-  if (entity.lazyRelationNames.length > 0 && source.expand === undefined) {
+  if (entity.lazyRelationNames.some((name) => !collections.has(name)) && source.expand === undefined) {
     throw new TalvyError(
       "INVALID_ENTITY",
       `Entity "${name}" has lazy relations (${entity.lazyRelationNames.join(", ")}), so its source needs "expand"`,

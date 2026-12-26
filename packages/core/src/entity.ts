@@ -421,7 +421,31 @@ export type CompiledAction<
   TTx = unknown,
 > = CompiledTransactionAction<TRow, TCtx, TTx> | CompiledExternalAction<TRow, TCtx>;
 
+export type RelationTarget<TCtx extends TalvyContext = TalvyContext> = Pick<
+  CompiledEntity<Record<string, unknown>, TCtx>,
+  "name" | "key" | "expose" | "exposedSchema" | "filterOperators" | "authorizeRead"
+>;
+
+export interface ManyToManyConfig<TTarget> {
+  readonly kind: "manyToMany";
+  readonly target: TTarget;
+  /** A subset of the target's exposed columns. Defaults to all of them. */
+  readonly expose?: readonly string[];
+  readonly maxItemsPerParent?: number;
+  readonly lazy?: true;
+}
+
+export async function authorizeRelationRead<TCtx extends TalvyContext>(
+  target: RelationTarget<TCtx>,
+  request: ScopeRequest<TCtx>,
+): Promise<void> {
+  if (target.authorizeRead && await request.once(target.authorizeRead) !== true) {
+    throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${target.name}"`);
+  }
+}
+
 export interface RelationExposeConfig {
+  readonly kind?: never;
   /** Optional exposed foreign key of an unscoped to-one relation. */
   readonly localIdField?: string;
   readonly expose: readonly string[];
@@ -431,6 +455,7 @@ export interface RelationExposeConfig {
 }
 
 export interface CompiledRelationMetadata {
+  readonly manyToMany?: true;
   readonly name: string;
   readonly expose: readonly string[];
   readonly lazy: boolean;
@@ -450,7 +475,8 @@ export interface EntityConfig<
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
-  readonly relations?: Readonly<Record<string, RelationExposeConfig>>;
+  readonly privateColumns?: readonly string[];
+  readonly relations?: Readonly<Record<string, RelationExposeConfig | ManyToManyConfig<RelationTarget<TCtx>>>>;
   readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
   readonly actions?: Readonly<Record<string, ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
   readonly maxRows?: number;
@@ -487,6 +513,7 @@ export interface CompiledEntity<
   readonly exposedSchema: z.ZodObject<z.ZodRawShape>;
   readonly filterRules: Readonly<Record<string, FilterRule>>;
   readonly filterablePaths: readonly string[];
+  readonly filterOperators: Readonly<Record<string, readonly FilterOperator[]>>;
   readonly filterSchema: z.ZodObject<z.ZodRawShape>;
   readonly idsSchema: z.ZodArray<z.ZodType>;
   readonly aggregateSpecs: Readonly<Record<string, AggregateSpec>>;
@@ -852,6 +879,9 @@ export function defineEntity<
   const fieldList: FieldMetadata[] = [];
 
   for (const fieldName of config.expose) {
+    if (config.privateColumns?.includes(fieldName)) {
+      throw new TalvyError("INVALID_ENTITY", `Entity "${config.name}" cannot expose private column "${fieldName}"`);
+    }
     if (exposedBaseSet.has(fieldName)) {
       throw new TalvyError(
         "INVALID_ENTITY",
@@ -1024,6 +1054,8 @@ export function defineEntity<
     );
   }
 
+  // Collection predicates never become scalar projections, sort keys or aggregate operands.
+  const collectionFields: Record<string, FieldMetadata> = {};
   const relationsMap: Record<string, readonly string[]> = {};
   const relationMeta: Record<string, CompiledRelationMetadata> = {};
   const lazyRelationNames: string[] = [];
@@ -1047,7 +1079,12 @@ export function defineEntity<
         );
       }
 
-      const rawRelationSchema = getOwnProperty(baseShape, relationName);
+      const target = relationConfig.kind === "manyToMany" ? relationConfig.target : undefined;
+      if (relationConfig.kind === "manyToMany" && !target) {
+        throw new TalvyError("INVALID_ENTITY", `Relation "${relationName}" needs a target entity`);
+      }
+      const expose = relationConfig.expose ?? target?.expose;
+      const rawRelationSchema = target ? z.array(target.exposedSchema) : getOwnProperty(baseShape, relationName);
       if (rawRelationSchema === undefined) {
         throw new TalvyError(
           "INVALID_ENTITY",
@@ -1055,14 +1092,17 @@ export function defineEntity<
         );
       }
 
-      if (!Array.isArray(relationConfig.expose) || relationConfig.expose.length === 0) {
+      if (!Array.isArray(expose) || expose.length === 0) {
         throw new TalvyError(
           "INVALID_ENTITY",
           `Entity "${config.name}" relation "${relationName}" must expose at least one field`,
         );
       }
 
-      const lazy = relationConfig.lazy ?? false;
+      const lazy = relationConfig.lazy ?? (target !== undefined);
+      if (target && !lazy) {
+        throw new TalvyError("INVALID_ENTITY", `Many-to-many relation "${relationName}" must be lazy`);
+      }
       if (typeof lazy !== "boolean") {
         throw new TalvyError(
           "INVALID_ENTITY",
@@ -1070,7 +1110,7 @@ export function defineEntity<
         );
       }
 
-      const cardinality: RelationCardinality = relationConfig.cardinality ?? "one";
+      const cardinality: RelationCardinality = relationConfig.kind === "manyToMany" ? "many" : relationConfig.cardinality ?? "one";
       if (cardinality !== "one" && cardinality !== "many") {
         throw new TalvyError(
           "INVALID_ENTITY",
@@ -1134,7 +1174,10 @@ export function defineEntity<
       const exposedRelationShape: Record<string, z.core.$ZodType> = {};
       const exposedRelationFields = new Set<string>();
 
-      for (const relField of relationConfig.expose) {
+      for (const relField of expose) {
+        if (target && !target.expose.includes(relField)) {
+          throw new TalvyError("INVALID_ENTITY", `Relation "${relationName}" cannot expose "${relField}" on "${target.name}"`);
+        }
         if (exposedRelationFields.has(relField)) {
           throw new TalvyError(
             "INVALID_ENTITY",
@@ -1157,22 +1200,27 @@ export function defineEntity<
         exposedRelationFields.add(relField);
         exposedRelationShape[relField] = rawRelFieldSchema;
 
-        // Only "one" relations participate in flat base filters, orderBy, and aggregates to prevent SQL row multiplication.
-        if (cardinality === "one") {
+        if (cardinality === "one" || target) {
           const isFieldNullable = unwrappedRelField.isNullable || unwrappedRelation.isNullable;
           const metadata: FieldMetadata = {
             path,
             column: relField,
             relationName,
             kind: info.kind,
-            allowedOps: defaultAllowedOpsForKind(info.kind),
-            whereOps: defaultWhereOpsForKind(info.kind, isFieldNullable),
+            allowedOps: target ? [] : defaultAllowedOpsForKind(info.kind),
+            whereOps: target
+              ? getOwnProperty(target.filterOperators, relField) ?? []
+              : defaultWhereOpsForKind(info.kind, isFieldNullable),
             schema: unwrappedRelField.inner,
             ...(info.enumValues !== undefined ? { enumValues: info.enumValues } : {}),
             ...(isFieldNullable ? { nullable: true } : {}),
           };
-          fields[path] = metadata;
-          fieldList.push(metadata);
+          if (target) {
+            collectionFields[path] = metadata;
+          } else {
+            fields[path] = metadata;
+            fieldList.push(metadata);
+          }
         }
       }
 
@@ -1189,11 +1237,12 @@ export function defineEntity<
         prunedRelationSchema = prunedRelationSchema.readonly();
       }
 
-      exposedShape[relationName] = prunedRelationSchema;
-      relationsMap[relationName] = [...relationConfig.expose];
+      if (!target) exposedShape[relationName] = prunedRelationSchema;
+      relationsMap[relationName] = [...expose];
       relationMeta[relationName] = {
+        ...(target ? { manyToMany: true } : {}),
         name: relationName,
-        expose: [...relationConfig.expose],
+        expose: [...expose],
         lazy,
         cardinality,
         maxItemsPerParent,
@@ -1237,10 +1286,11 @@ export function defineEntity<
   const filterShape: Record<string, z.ZodType> = {};
   const whereAllowedOpsByField: Record<string, readonly FilterOperator[]> = {};
 
+  const filterField = (path: string) => getOwnProperty(fields, path) ?? getOwnProperty(collectionFields, path);
   const configuredFilters: (readonly [FieldMetadata, readonly FilterOperator[]])[] = [];
   if (config.filters !== undefined) {
     for (const [path, ops] of Object.entries(config.filters)) {
-      const field = getOwnProperty(fields, path);
+      const field = filterField(path);
       if (field === undefined) {
         throw new TalvyError(
           "INVALID_ENTITY",
@@ -1270,7 +1320,7 @@ export function defineEntity<
       whereAllowedOpsByField[path] = [...ops];
     }
   } else {
-    for (const field of fieldList) {
+    for (const field of [...fieldList, ...Object.values(collectionFields)]) {
       if (field.allowedOps.length > 0) {
         configuredFilters.push([field, field.allowedOps]);
       }
@@ -1517,8 +1567,13 @@ export function defineEntity<
   const filterablePaths = Object.keys(whereAllowedOpsByField).filter((path) => whereAllowedOpsByField[path]?.length);
   const relationFilters = new Map<string, string | undefined>();
   for (const relation of Object.values(relationMeta)) {
+    if (relation.manyToMany) {
+      relationFilters.set(relation.name, undefined);
+      continue;
+    }
     if (relation.cardinality !== "one") continue;
-    const localId = config.relations?.[relation.name]?.localIdField;
+    const declaration = config.relations?.[relation.name];
+    const localId = declaration?.kind === "manyToMany" ? undefined : declaration?.localIdField;
     const alias = !relation.expose.includes("id") && localId && getOwnProperty(whereAllowedOpsByField, localId)?.length
       ? localId : undefined;
     relationFilters.set(relation.name, alias);
@@ -1531,7 +1586,7 @@ export function defineEntity<
       if (rawSpec === undefined) {
         throw new TalvyError("INVALID_INPUT", `Missing filter value for "${fieldPath}"`);
       }
-      const field = getOwnProperty(fields, fieldPath);
+      const field = filterField(fieldPath);
       const allowedOps = getOwnProperty(whereAllowedOpsByField, fieldPath);
       if (field === undefined || allowedOps === undefined || allowedOps.length === 0) {
         throw new TalvyError(
@@ -1827,7 +1882,7 @@ export function defineEntity<
       }
       filters[paramName] = value;
       const rule = getOwnProperty(filterRules, paramName);
-      const field = rule !== undefined ? getOwnProperty(fields, rule.path) : undefined;
+      const field = rule !== undefined ? filterField(rule.path) : undefined;
       if (rule !== undefined && field !== undefined) {
         flatConditions.push(buildCondition(field, rule.operator, value));
       }
@@ -2141,6 +2196,7 @@ export function defineEntity<
     exposedSchema,
     filterRules,
     filterablePaths,
+    filterOperators: whereAllowedOpsByField,
     filterSchema,
     idsSchema,
     aggregateSpecs,
