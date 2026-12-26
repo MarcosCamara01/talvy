@@ -182,6 +182,26 @@ function readRelations(
 ): readonly ScannedRelation[] {
   return [...relations.properties].map(([name, definition]) => {
     const config = readOptions(index, definition);
+    if (index.readString(config.properties.get("kind")) === "manyToMany") {
+      const target = config.properties.get("target");
+      const call = target && !ts.isMethodDeclaration(target) ? index.resolve(target) : null;
+      const callee = call && ts.isCallExpression(call) ? index.exportedName(call.expression) : null;
+      const options = call && ts.isCallExpression(call) && callee && isTalvyModule(callee.module)
+        && ENTITY_FACTORIES.get(callee.name) === factory
+        ? readOptions(index, call.arguments[0])
+        : UNREADABLE_OBJECT;
+      return {
+        label: `${entityLabel}.${name}`,
+        location: locate(definition),
+        table: findTable(index, options, factory, tables),
+        expose: readExpose(index, config.properties.has("expose") ? config : options),
+        scope: factory === "custom" ? { kind: "adapter" } : readScope(index, options),
+        cardinality: "many",
+        lazy: true,
+        hasItemLimit: true,
+        hasHiddenOptions: !config.complete || !options.complete,
+      };
+    }
     const known = parent?.relations.find((relation) => relation.name === name);
     const table =
       factory !== "custom"

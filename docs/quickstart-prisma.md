@@ -212,3 +212,5 @@ The audit looks for private columns that agents can read, rows without an owner 
 - Set `APP_URL` to the address of your site, so that the approval links point there.
 - Read `talvy/entities.ts` again. `init` finds private columns by their names, and only you know the rest.
 - Teach your coding agent to use Talvy with `npx @talvy/cli skill install`.
+
+See [many-to-many relations](many-to-many.md) to filter documents by tag and load their visible tags in one call.

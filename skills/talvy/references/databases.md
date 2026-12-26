@@ -153,7 +153,7 @@ Give Talvy its own Drizzle or Prisma client, with a role that skips the policies
 
 ## Relations
 
-A relation needs an entry in `relations` and, if you declare the whole `schema`, a key with the same name in it.
+A direct relation needs an entry in `relations` and, if you declare the whole `schema`, a key with the same name in it.
 
 | | One | Many |
 | --- | --- | --- |
@@ -169,20 +169,22 @@ A relation needs an entry in `relations` and, if you declare the whole `schema`,
 
 ### Many to many
 
-A relation follows one key, so it can't cross a table that joins two others, such as the tags of a document. Create a view with one text column and expose that. The agent can then read the tags and filter by them in one call.
+Point `target` at a compiled entity. It supplies the schema, scope, read guard and filter permissions. Use the same database or Prisma client. The relation can expose fewer target columns. Leave join fields out of `expose`.
 
-```sql
-create view document_list as
-select d.id, d.org_id, d.title,
-  (select string_agg(t.name, ', ' order by t.name)
-   from document_tags dt join tags t on t.id = dt.tag_id
-   where dt.document_id = d.id and t.org_id = d.org_id) as tags
-from documents d where d.deleted_at is null;
+```ts
+relations: {
+  tags: {
+    kind: "manyToMany", target: tags, through: documentTags,
+    sourceKey: "documentId", targetKey: "tagId",
+    scope: (ctx, link) => eq(link.tenantId, ctx.tenantId),
+    expose: ["name"], maxItemsPerParent: 5,
+  },
+},
 ```
 
-Describe it as a table, as in [Totals](#totals), with `tags: ["contains"]` in `filters`. In SQLite the function is `group_concat(t.name, ', ')`. Actions can stay on this entity: `execute` writes to the real table.
+In Drizzle both keys name join columns. For an implicit Prisma list use `tags: { kind: "manyToMany", target: tags }`. For an explicit model add `through: { relation: "documentTags", target: "tag", scope: ctx => ({ tenantId: ctx.tenantId }) }`.
 
-If you can't add a view, use `createSourceEntity` with your own query. It is in `references/services.md`.
+Use `where: { tags: { name: "urgent" } }` or `where: { "tags.name": "urgent" }`. If the parent sets `filters`, allow the dotted path there too. One visible tag must match every condition. Add `include: ["tags"]` to load visible tags up to the per-parent cap. Omit it for grouped queries.
 
 ## Totals
 

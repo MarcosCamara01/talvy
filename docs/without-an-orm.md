@@ -286,3 +286,5 @@ npx tsx scripts/create-talvy-tables.mts
 ```
 
 In `talvy/runtime.ts`, import `store` from `./sessions` and delete the two lines that create the memory store.
+
+See [many-to-many relations](many-to-many.md) to filter documents by tag and load their visible tags in one call.

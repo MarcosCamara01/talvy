@@ -750,6 +750,26 @@ describe("row-level isolation", () => {
     });
   });
 
+  it("follows a many-to-many target for its exposure and scope, and recognizes the default cap", async () => {
+    const report = await auditEntity("", {
+      "src/talvy/entities.ts": `${ENTITY_IMPORTS}
+        const target = drizzleEntity({
+          name: "orders", table: orders, expose: ["id"],
+          scope: (ctx, table) => and(eq(table.tenantId, ctx.tenantId), eq(table.userId, ctx.userId)),
+        });
+        drizzleEntity({
+          name: "products", table: products, expose: ["id"],
+          relations: { orders: {
+            kind: "manyToMany", target, through: productOrders, sourceKey: "productId", targetKey: "orderId",
+            scope: (ctx, link) => eq(link.accountId, ctx.tenantId),
+          } },
+        });`,
+    });
+    expect(readCheck(report, "context-relations")).toEqual({ units: "1/1", findings: [] });
+    expect(readCheck(report, "exposure-allowlists")).toEqual({ units: "3/3", findings: [] });
+    expect(readCheck(report, "isolation-scope").findings).toEqual([]);
+  });
+
   it("leaves the filters of a custom adapter and of an unknown table to the reader", async () => {
     const report = await auditEntity("", {
       "src/talvy/entities.ts": `${ENTITY_IMPORTS}
