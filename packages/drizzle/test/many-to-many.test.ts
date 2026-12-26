@@ -60,6 +60,20 @@ async function fixture(allowed = true, validScope = true) {
 }
 
 describe("Drizzle many-to-many relations", () => {
+  it("rejects unknown join keys, private target columns and eager collections at declaration", () => {
+    const client = createClient({ url: ":memory:" });
+    clients.push(client);
+    const db = sqlite(client);
+    const target = drizzleEntity({ name: "tags", db, table: tags, expose: ["id", "name"] });
+    const base = { name: "docs", db, table: docs, expose: ["id"] } as const;
+    const relation = { kind: "manyToMany", target, through: links, sourceKey: "doc", targetKey: "tag" } as const;
+    // @ts-expect-error The join table has no "missing" column.
+    expect(() => drizzleEntity({ ...base, relations: { tags: { ...relation, targetKey: "missing" } } })).toThrow(/join columns/);
+    // @ts-expect-error A collection cannot be eager.
+    expect(() => drizzleEntity({ ...base, relations: { tags: { ...relation, lazy: false } } })).toThrow(/must be lazy/);
+    expect(() => drizzleEntity({ ...base, relations: { tags: { ...relation, expose: ["secret"] } } })).toThrow(/cannot expose/);
+  });
+
   it("uses one ranked join for a page and applies both scopes before limiting", async () => {
     const { query, statements } = await fixture();
     const card = await query({ include: ["tags"], limitPerParent: 10 });

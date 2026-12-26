@@ -439,7 +439,7 @@ export async function authorizeRelationRead<TCtx extends TalvyContext>(
   target: RelationTarget<TCtx>,
   request: ScopeRequest<TCtx>,
 ): Promise<void> {
-  if (target.authorizeRead && await request.once(target.authorizeRead) !== true) {
+  if (target.authorizeRead && (await request.once(target.authorizeRead)) !== true) {
     throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${target.name}"`);
   }
 }
@@ -454,8 +454,9 @@ export interface RelationExposeConfig {
   readonly maxItemsPerParent?: number;
 }
 
-export interface CompiledRelationMetadata {
+export interface CompiledRelationMetadata<TCtx extends TalvyContext = TalvyContext> {
   readonly manyToMany?: true;
+  readonly authorizeRead?: (request: ScopeRequest<TCtx>) => Promise<void>;
   readonly name: string;
   readonly expose: readonly string[];
   readonly lazy: boolean;
@@ -503,7 +504,7 @@ export interface CompiledEntity<
   readonly expose: readonly string[];
   readonly computedFields: Readonly<Record<string, CompiledComputedField>>;
   readonly relations: Readonly<Record<string, readonly string[]>>;
-  readonly relationMeta: Readonly<Record<string, CompiledRelationMetadata>>;
+  readonly relationMeta: Readonly<Record<string, CompiledRelationMetadata<TCtx>>>;
   readonly lazyRelationNames: readonly string[];
   readonly maxRows: number;
   readonly defaultLimit: number;
@@ -1057,7 +1058,7 @@ export function defineEntity<
   // Collection predicates never become scalar projections, sort keys or aggregate operands.
   const collectionFields: Record<string, FieldMetadata> = {};
   const relationsMap: Record<string, readonly string[]> = {};
-  const relationMeta: Record<string, CompiledRelationMetadata> = {};
+  const relationMeta: Record<string, CompiledRelationMetadata<TCtx>> = {};
   const lazyRelationNames: string[] = [];
 
   if (config.relations !== undefined) {
@@ -1240,7 +1241,10 @@ export function defineEntity<
       if (!target) exposedShape[relationName] = prunedRelationSchema;
       relationsMap[relationName] = [...expose];
       relationMeta[relationName] = {
-        ...(target ? { manyToMany: true } : {}),
+        ...(target ? {
+          manyToMany: true,
+          authorizeRead: (request: ScopeRequest<TCtx>) => authorizeRelationRead(target, request),
+        } : {}),
         name: relationName,
         expose: [...expose],
         lazy,
@@ -2233,6 +2237,17 @@ export function resolveFilterConditions<
   conditions?: readonly ParsedFilterCondition[],
 ): readonly ParsedFilterCondition[] {
   if (conditions !== undefined) {
+    for (const condition of conditions) {
+      const { relationName, column, path, operator, value } = condition;
+      if (relationName === null || !getOwnProperty(entity.relationMeta, relationName)?.manyToMany) continue;
+      const permitted = getOwnProperty(entity.filterOperators, path) ?? [];
+      // The parser translates equality with null into an isNull predicate.
+      const nullEquality = operator === "isNull" && value === true && permitted.includes("eq");
+      if (path !== `${relationName}.${column}` || condition.sourceColumn !== undefined ||
+          !(permitted.includes(operator) || nullEquality)) {
+        throw new TalvyError("INVALID_INPUT", `Invalid collection filter "${path}" for entity "${entity.name}"`);
+      }
+    }
     return conditions;
   }
   const out: ParsedFilterCondition[] = [];

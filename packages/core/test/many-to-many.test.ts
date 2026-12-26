@@ -47,7 +47,7 @@ function fixture(allowed = true, expose = ["id", "name", "color"], paged = false
   });
   const runtime = createTalvyRuntime({ entities: [entity], store: createMemorySessionStore() });
   const query = async (input: Record<string, unknown>) => (await runtime.query(ctx, entity.name, input)).card;
-  return { query, through, authorizeRead, entity, runtime };
+  return { query, through, authorizeRead, entity, runtime, target };
 }
 
 describe("source many-to-many relations", () => {
@@ -59,6 +59,54 @@ describe("source many-to-many relations", () => {
       name: "tags", schema: z.object({ id: z.number() }), expose: ["id"], privateColumns: ["id"],
       source: { list: async () => [] },
     })).toThrow(/private column/);
+  });
+
+  it("checks target access on empty pages and again when expanding a reference", async () => {
+    const { query, runtime, authorizeRead } = fixture();
+    const { ref } = await query({ limit: 1 });
+    if (!ref) throw new Error("Missing document reference");
+    const request = { ref, relations: ["tags"], relationFields: { tags: ["name"] } };
+    expect((await runtime.expand(ctx, "documents", request)).items).toEqual([
+      { id: 1, data: { tags: [{ name: "first" }] } },
+    ]);
+    authorizeRead.mockReturnValue(false);
+    await expect(runtime.expand(ctx, "documents", request)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(query({ where: { id: 999 }, include: ["tags"] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("allows the parent to narrow the target filters but never widen them", async () => {
+    const { target, through } = fixture();
+    const define = (filters: Record<string, ("eq" | "contains")[]>) => createSourceEntity({
+      name: "documents", schema: z.object({ id: z.number() }), expose: ["id"], filters,
+      relations: { tags: { kind: "manyToMany", target, through } },
+      source: { list: async () => docs },
+    });
+    expect(() => define({ "tags.color": ["eq"] })).toThrow(/not allowed/);
+    expect(() => define({ "tags.name": ["contains"] })).toThrow(/not allowed/);
+    const entity = define({ "tags.name": ["eq"] });
+    expect(() => entity.parseWhere({ tags: { id: 1 } })).toThrow(/cannot be filtered/);
+    expect(entity.parseWhere({ tags: { name: "first" } })).toMatchObject([{ path: "tags.name", value: "first" }]);
+  });
+
+  it("rejects a condition copied from an entity with wider filter permissions", async () => {
+    const { entity, through } = fixture();
+    await expect(entity.adapter.select({
+      ctx, filters: {}, orderBy: entity.defaultOrderBy, limit: 1, aggregate: { kind: "count" },
+      conditions: [{
+        relationName: "tags", path: "tags.color", column: "color", kind: "string", operator: "eq", value: "red",
+      }],
+    })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(through).not.toHaveBeenCalled();
+  });
+
+  it("returns groups through the tool without refs or target data", async () => {
+    const { runtime } = fixture();
+    const result = await runtime.callTool(ctx, "talvy_query", {
+      entity: "documents", where: { tags: { name: "urgent" } }, groupBy: ["category"],
+    });
+    expect(result).toMatchObject({ cols: ["category", "count"], rows: [["x", 2]] });
+    expect(result).not.toHaveProperty("ref");
+    expect(result).not.toHaveProperty("_talvyCard.ref");
   });
 
   it("loads scoped targets in a batch, projects them and caps each parent", async () => {

@@ -859,6 +859,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const parsedQuery = entity.parseFilter(rawParams);
+    // An empty page skips expansion, but must still deny a forbidden include.
+    for (const name of parsedQuery.include ?? []) {
+      await entity.relationMeta[name]?.authorizeRead?.(request);
+    }
     const selectResult = await entity.adapter.select({
       ctx,
       request,
@@ -1268,6 +1272,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           `Relation "${relName}" is not a declared lazy relation on entity "${entity.name}"`,
         );
       }
+      await meta.authorizeRead?.(request);
       seenRelations.add(relName);
     }
 
