@@ -16,6 +16,9 @@ npx @talvy/cli audit --dir apps/web --fail-under 80
 # Emit machine-readable JSON (schemaVersion: 2) and a standalone HTML report
 npx @talvy/cli audit --dir apps/web --json audit.json --html audit.html
 
+# Print Markdown for GitHub Actions job summaries or PR comments
+npx @talvy/cli audit --dir apps/web --format markdown --fail-under 90
+
 # Combine static code checks with a live page inspection (requires Playwright)
 npx -p @talvy/cli -p playwright talvy audit --dir apps/web --url https://app.example.com
 ```
@@ -24,6 +27,7 @@ npx -p @talvy/cli -p playwright talvy audit --dir apps/web --url https://app.exa
 | --- | --- |
 | `--dir <path>` | App directory containing `package.json`. Defaults to `.` when `--url` is omitted. |
 | `--url <http(s)://...>` | Live page URL to inspect in headless Chromium (45-second timeout, requires Playwright). |
+| `--format <text\|markdown\|json>` | Output format printed to stdout (`text` by default). Use `markdown` for CI job summaries and PR comments. |
 | `--json <path>` | Write the structured `schemaVersion: 2` JSON report to this path. |
 | `--html <path>` | Write a self-contained HTML report to this path. |
 | `--fail-under <score>` | Integer or number from `0` to `100`. Exits with status `1` when `score === null` or `score < score`. |
@@ -92,9 +96,46 @@ Read `coverage` and `notJudged` before `score`:
 | `categories[].verdict` | `"scored" \| "notJudged" \| "notApplicable"` | Only `"scored"` categories carry a numeric `score` |
 | `steps` | array | Prioritized fixes with `severity` (`"critical"` or `"warning"`), `points`, `findings`, and optional `example` |
 
-## GitHub Actions PR workflow
+## Reusable GitHub Action (`.github/actions/talvy-audit`)
 
-Install dependencies first so workspace packages and internal schema modules exist in `node_modules`. The workflow below writes `audit.json` and `audit.html`, uploads both artifacts even when the check fails, and blocks the PR if the audit returns `not judged`, reports any `critical` finding, or drops below your score threshold.
+This repository ships a reusable composite Action at [`.github/actions/talvy-audit`](../.github/actions/talvy-audit/README.md). It runs `talvy audit`, uses `--format markdown` directly when `@talvy/cli` supports it, writes the Markdown report to the GitHub job summary, keeps a single sticky PR comment updated per `working-directory`, and enforces a `fail-on` severity policy (`none`, `critical`, `high`, or `medium`).
+
+```yaml
+name: Talvy audit
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Install workspace and internal schema packages so the audit can read them.
+      - run: npm ci
+
+      - name: Run Talvy audit
+        uses: MarcosCamara01/talvy/.github/actions/talvy-audit@main
+        with:
+          working-directory: "."
+          talvy-version: "0.7.0"
+          fail-on: critical
+```
+
+On fork pull requests where `github.token` is read-only, the Action logs a warning instead of crashing and still writes the Markdown report to `$GITHUB_STEP_SUMMARY`.
+
+## Custom GitHub Actions PR workflow
+
+If you prefer calling the CLI directly without the composite Action, install dependencies first so workspace packages and internal schema modules exist in `node_modules`. The workflow below writes `audit.json` and `audit.html`, appends `--format markdown` to the job summary, uploads both artifacts even when the check fails, and blocks the PR if the audit returns `not judged`, reports any `critical` finding, or drops below your score threshold.
 
 ```yaml
 name: Talvy audit
@@ -120,8 +161,9 @@ jobs:
         run: |
           npx @talvy/cli audit \
             --dir . \
+            --format markdown \
             --json audit.json \
-            --html audit.html
+            --html audit.html >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload audit reports
         if: always()

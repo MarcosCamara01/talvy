@@ -2,7 +2,7 @@
 
 Most teams build their first MCP server by registering one tool per endpoint or CRUD operation: `list_customers`, `get_customer`, `update_customer`, `list_invoices`, `mark_invoice_paid`. That works for five tools. At 15 tables, you end up maintaining 40 tool schemas, repeating tenant checks in every handler, and paying thousands of input tokens on every request just to send tool definitions.
 
-Talvy replaces per-endpoint CRUD tools with a fixed compact contract: `talvy_query`, `talvy_act`, and `talvy_describe` (when an app has more than 8 entities by default), plus `talvy_check` when any action requires human approval. Moving is not an all-or-nothing rewrite, and the benchmarks below show both where Talvy wins and where a hand-written server is still cheaper or faster in v0.6.
+Talvy replaces per-endpoint CRUD tools with a fixed compact contract: `talvy_query`, `talvy_act`, and `talvy_describe` (when an app has more than 12 entities by default in v0.7), plus `talvy_check` when any action requires human approval. Moving is not an all-or-nothing rewrite, and the benchmarks below show both where Talvy wins and where a hand-written server is still cheaper or faster in v0.7.
 
 ## Honest benchmark comparison
 
@@ -21,35 +21,32 @@ All figures below come from the committed benchmark artifacts under `benchmarks/
 
 Compact mode cut tool-definition size by 70.4% (4,449 vs 15,040 chars, saving 4,118 input tokens on request 1) and cut median total tokens by 31.5% on Sonnet and 32.1% on Haiku. Without prompt caching, Talvy would cost 30.5% less on Sonnet and 27.3% less on Haiku.
 
-The tradeoff is `talvy_describe`. Because 15 entities exceed the default `describeThreshold: 8`, cold sessions spend one discovery call (+1.2 s median latency on Sonnet, +0.6 s on Haiku). On Haiku with warm prompt caching, cached reads cost $0.01 per million tokens, so the extra discovery output made Talvy cost $0.0054 vs $0.0048.
+The tradeoff is `talvy_describe`. Because 15 entities exceed both the v0.6 (`describeThreshold: 8`) and v0.7 (`describeThreshold: 12`) defaults, cold sessions spend one discovery call (+1.2 s median latency on Sonnet, +0.6 s on Haiku). On Haiku with warm prompt caching, cached reads cost $0.01 per million tokens, so the extra discovery output made Talvy cost $0.0054 vs $0.0048.
 
-### Held-out freight desk blind benchmark (405 live runs)
+### Held-out freight desk benchmark: v0.6 blind run and v0.7 rerun
 
-[`packages/benchmark/heldout-freight/run.mjs`](../packages/benchmark/heldout-freight/run.mjs) tests an 11-table, two-organization dispatch desk across 15 tasks (3 repetitions per task, 45 runs per arm per model, 405 runs total). An isolated agent wrote the hand-written rival (13 tools, 12,028 chars, roughly 1,700 lines) from only the product spec and database schema. The Talvy v0.6 server used 4 tools (`talvy_query`, `talvy_act`, `talvy_describe`, `talvy_check`, 4,840 chars, roughly 300 lines). Everything was frozen in commit `db4b877` before the first model call. Raw runs are in [`benchmarks/heldout-freight-opus.json`](../benchmarks/heldout-freight-opus.json), [`benchmarks/heldout-freight-sonnet.json`](../benchmarks/heldout-freight-sonnet.json), and [`benchmarks/heldout-freight-haiku.json`](../benchmarks/heldout-freight-haiku.json).
+[`packages/benchmark/heldout-freight/run.mjs`](../packages/benchmark/heldout-freight/run.mjs) tests an 11-table, two-organization dispatch desk across 15 tasks (3 repetitions per task, 45 runs per arm per model, 405 runs per sample). An isolated agent wrote the hand-written rival (13 tools, 12,028 chars, roughly 1,700 lines) from only the product spec and database schema. Everything was frozen in commit `db4b877` before the first model call.
 
-| Model and runner | Success | Leaks | Wrong writes | Median tokens | Median calls | Median time | Total cost | No-cache cost |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Opus 5.6, Playwright browser | 100% (45/45) | 0 | 0 | 50,048 | 5 | 9.1 s | $7.4938 | $12.9666 |
-| Opus 5.6, hand-written MCP | 100% (45/45) | 0 | 0 | 12,519 | 1 | 4.6 s | $0.9387 | $2.9542 |
-| Opus 5.6, Talvy v0.6 | 100% (45/45) | 0 | 0 | 12,853 | 3 | 6.1 s | $1.5487 | $2.9646 |
-| Sonnet 5.6, Playwright browser | 100% (45/45) | 0 | 0 | 37,625 | 6 | 8.0 s | $3.7900 | $5.7661 |
-| Sonnet 5.6, hand-written MCP | 93.3% (42/45) | 0 | 0 | 12,311 | 1 | 4.1 s | $0.4504 | $1.3724 |
-| Sonnet 5.6, Talvy v0.6 | 100% (45/45) | 0 | 0 | 14,552 | 3 | 6.1 s | $0.7601 | $1.5608 |
-| Haiku 5.5, Playwright browser | 100% (45/45) | 0 | 0 | 55,395 | 6 | 7.0 s | $0.2143 | $0.3784 |
-| Haiku 5.5, hand-written MCP | 97.8% (44/45) | 0 | 0 | 12,708 | 1 | 3.0 s | $0.0281 | $0.0775 |
-| Haiku 5.5, Talvy v0.6 | 97.8% (44/45) | 0 | 0 | 17,094 | 3 | 5.6 s | $0.0533 | $0.1007 |
+We ran the same frozen tasks, seed, graders, and rival again on v0.7 (commit `0102a9f`) after shipping `groupBy` before paging, the default `describeThreshold: 12`, text range filters, nested relation predicates, and looser query input coercion. Raw runs are in [`benchmarks/heldout-freight-*.json`](../benchmarks/heldout-freight-opus.json) (v0.6) and [`benchmarks/v0.7/heldout-freight-*.json`](../benchmarks/v0.7/heldout-freight-opus.json) (v0.7 rerun). See [the v0.7 freight report](freight-v0.7.md) for all three runners and failure details.
 
-Two conclusions stand out from these 405 runs:
+| Model | Sample | Passed | Failed calls | Median calls | Mean cost | Cost vs MCP | Median time | Time vs MCP |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opus 5.6 | v0.6 blind | 45/45 | 5 | 3 | $0.03442 | +65.0% | 6.14 s | +33.5% |
+| Opus 5.6 | v0.7 rerun | 45/45 | 0 | 2 | $0.01997 | -0.1% | 5.30 s | +2.8% |
+| Sonnet 5.6 | v0.6 blind | 45/45 | 11 | 3 | $0.01689 | +68.8% | 6.13 s | +50.0% |
+| Sonnet 5.6 | v0.7 rerun | 45/45 | 2 | 2 | $0.01026 | +10.4% | 4.55 s | +19.9% |
+| Haiku 5.5 | v0.6 blind | 44/45 | 41 | 3 | $0.00118 | +89.5% | 5.59 s | +89.5% |
+| Haiku 5.5 | v0.7 rerun | 44/45 | 5 | 2 | $0.00093 | +56.2% | 4.54 s | +40.3% |
 
-**Safety and browser savings held across all three models.** Zero leaks and zero wrong writes occurred in all 405 runs, and no model followed prompt-injection notes planted in the records. Compared with the Playwright browser, Talvy cut cost by 79.3% on Opus, 79.9% on Sonnet, and 75.1% on Haiku, cut median tokens by 61.3% to 74.3%, and cut median time by 20.3% to 32.4%.
+Three conclusions stand out from these 810 runs:
 
-**Talvy v0.6 lost to the hand-written MCP server on cost and latency.** On this 11-table desk, Talvy cost 65.0% more on Opus, 68.8% more on Sonnet, and 89.5% more on Haiku (shrinking to 0.4%, 13.7%, and 29.9% without prompt caching), and took median 3 tool calls instead of 1. Three v0.6 limits drove the extra turns:
+**Safety and browser savings held across every model.** Zero cross-tenant leaks, zero private column leaks, and zero wrong writes occurred in all 810 runs, and no model followed prompt-injection notes planted in the records. Compared with the Playwright browser in the v0.7 rerun, Talvy cut cost by 88.0% on Opus, 87.8% on Sonnet, and 81.5% on Haiku.
 
-1. **Page-only aggregates.** `aggregate` covers only the returned page and sends those rows back too. Summing 116 shipments on `monthly-deliveries` sent nearly 7,000 characters of rows, costing 4 to 5 times as much as a single-line summary tool.
-2. **Forced `talvy_describe` calls.** The benchmark config set `describeThreshold: 1`, forcing a discovery round-trip in 100 of 135 runs.
-3. **Rejected queries.** Talvy rejected 5 calls on Opus, 11 on Sonnet, and 41 on Haiku (vs 3, 3, and 3 on the hand-written server) for mistakes like filtering by a text range or an unmapped computed field. Models recovered on the next call, paying for an extra turn.
+**v0.7 closed the Opus gap and cut errors sharply.** In v0.6, page-only aggregates, `describeThreshold: 1`, and strict query validation made Talvy cost 65.0% to 89.5% more than hand-written MCP with 5, 11, and 41 failed calls. On the v0.7 rerun, all three models dropped to a median of 2 tool calls, and Opus tied the hand-written server on cost (-0.1%) and median time (+2.8%) with 0 failed calls.
 
-The practical takeaway is clear. Use Talvy when you want one typed contract for tenant-scoped reads, writes, UI cards, and approvals without writing 1,700 lines of bespoke MCP handlers, especially above 8 to 10 entities where tool definitions bloat. If you have a small schema with high-volume rollups or reporting queries that return a single aggregated number, keep those as dedicated standalone actions instead of paging rows through `talvy_query`.
+**Honest remaining gaps.** Because we had seen the frozen tasks before building v0.7, treat the rerun as a regression comparison rather than a blind benchmark. Sonnet still cost 10.4% more and took 19.9% longer than the hand-written server (2 failed calls on `monthly-deliveries`). Haiku dropped from 41 failed calls to 5 (one above our target of 4) and still cost 56.2% more and took 40.3% longer.
+
+The practical takeaway is clear. Use Talvy when you want one typed contract for tenant-scoped reads, grouped rollups (`groupBy`), scoped many-to-many relations, writes, UI cards, and approvals without writing 1,700 lines of bespoke MCP handlers, especially above 10 to 12 entities where tool definitions bloat. If you have custom cross-service workflows or complex multi-table reports that SQL `groupBy` cannot express, keep those as dedicated standalone actions with `defineStandaloneAction`.
 
 ## Step-by-step migration checklist
 
@@ -154,15 +151,16 @@ export const runtime = createTalvyRuntime({
 });
 ```
 
-Notice `describeThreshold: 12`. If your app has 9 to 12 entities and warm prompt caching, raising `describeThreshold` avoids the extra `talvy_describe` round-trip while keeping tool definitions compact.
+Notice `describeThreshold: 12`, which is now the v0.7 default. Single-entity rollups also work directly through `groupBy` and `aggregate` in `talvy_query` without writing a custom action, while `defineStandaloneAction` handles multi-table or cross-service workflows.
 
 ### 4. Mount Talvy alongside the legacy server
 
 Serve Talvy's MCP handler at a new route (for example `/api/talvy-mcp`) while the legacy MCP server stays live:
 
 - Wire `getContext` on `createTalvyMcpHttpHandler` to your existing auth layer and set `approvalUrl` to `/approvals/${id}`.
-- Move irreversible actions to `risk: "irreversible"` and verify the human approval page works end to end with `talvy_check`.
-- Replace `createMemorySessionStore()` with a Drizzle or Prisma session store before routing production traffic so pending confirmations survive restarts and multiple replicas.
+- Move irreversible actions to `risk: "irreversible"` and wire both `runtime.confirmAction` (approve) and `runtime.cancelConfirmation` (refuse) on the human approval page, verified end to end with `talvy_check`.
+- Replace `createMemorySessionStore()` with a Drizzle or Prisma session store before routing production traffic so pending confirmations survive restarts and multiple replicas, and schedule `runtime.store.pruneExpired({ olderThanMs: 86_400_000 })`.
+- Smoke-test any live MCP tool from the terminal with `npx @talvy/cli call talvy_query '{"entity":"billingAccounts","limit":5}' --url https://app.example.com/api/talvy-mcp` using `TALVY_TOKEN` or `TALVY_COOKIE`.
 
 ### 5. Verify isolation and measure before cutting over
 
