@@ -7,17 +7,28 @@ import { count } from "../ui/format";
 type FreightSuite = (typeof data.freight)[number];
 type FreightRunner = FreightSuite["runners"][number];
 type ScaleRunner = (typeof data.scale15)[number]["runners"][number];
+type FreightSampleId = "v07" | "v06";
 
 type BenchmarkTab =
-  | { readonly kind: "freight"; readonly id: string; readonly label: string; readonly suite: FreightSuite }
+  | { readonly kind: "freight"; readonly id: string; readonly modelId: string; readonly label: string }
   | { readonly kind: "scale15"; readonly id: "scale-15"; readonly label: string };
 
+const SAMPLES: readonly { readonly id: FreightSampleId; readonly label: string; readonly column: string; readonly commit: string }[] = [
+  { id: "v07", label: "v0.7 rerun", column: "Talvy v0.7", commit: "0102a9f" },
+  { id: "v06", label: "v0.6 baseline", column: "Talvy v0.6", commit: "db4b877" },
+];
+
+const FREIGHT_BY_SAMPLE: Readonly<Record<FreightSampleId, readonly FreightSuite[]>> = {
+  v07: data.freightV07,
+  v06: data.freight,
+};
+
 const TABS: readonly BenchmarkTab[] = [
-  ...data.freight.map((suite) => ({
+  ...data.freightV07.map((suite) => ({
     kind: "freight" as const,
     id: `freight-${suite.id}`,
+    modelId: suite.id,
     label: `${suite.short} (${suite.totalRuns} runs)`,
-    suite,
   })),
   {
     kind: "scale15",
@@ -47,18 +58,19 @@ const SCALE_ROWS: readonly { readonly label: string; readonly cell: (runner: Sca
   { label: "Cost without prompt caching", cell: (r) => `$${r.uncachedCostUsd.toFixed(4)}` },
 ];
 
-const TOTAL_FREIGHT_RUNS = data.freight.reduce((sum, suite) => sum + suite.totalRuns, 0);
-const TOTAL_LEAKS = data.freight.reduce(
+const ALL_FREIGHT_SUITES = [...data.freight, ...data.freightV07];
+const TOTAL_FREIGHT_RUNS = ALL_FREIGHT_SUITES.reduce((sum, suite) => sum + suite.totalRuns, 0);
+const TOTAL_LEAKS = ALL_FREIGHT_SUITES.reduce(
   (sum, suite) => sum + suite.runners.reduce((inner, r) => inner + r.leaks, 0),
   0,
 );
-const TOTAL_WRONG_WRITES = data.freight.reduce(
+const TOTAL_WRONG_WRITES = ALL_FREIGHT_SUITES.reduce(
   (sum, suite) => sum + suite.runners.reduce((inner, r) => inner + r.wrongWrites, 0),
   0,
 );
 
 function pctSaved(talvy: number, other: number): string {
-  return `${Math.round((1 - talvy / other) * 1000) / 10}%`;
+  return `${((1 - talvy / other) * 100).toFixed(1)}%`;
 }
 
 function pctDelta(talvy: number, other: number): string {
@@ -66,7 +78,13 @@ function pctDelta(talvy: number, other: number): string {
   return talvy >= other ? `+${value}%` : `${value}%`;
 }
 
-function FreightTable({ suite }: { suite: FreightSuite }): ReactElement {
+function FreightTable({
+  suite,
+  sample,
+}: {
+  suite: FreightSuite;
+  sample: (typeof SAMPLES)[number];
+}): ReactElement {
   const browser = suite.runners.find((r) => r.runner === "browser");
   const handWritten = suite.runners.find((r) => r.runner === "baseline-mcp");
   const talvy = suite.runners.find((r) => r.runner === "talvy");
@@ -75,7 +93,7 @@ function FreightTable({ suite }: { suite: FreightSuite }): ReactElement {
   return (
     <div>
       <p className="bench-caption label">
-        {suite.model}, 15 tasks x 3 reps per runner ({suite.totalRuns} runs). Vs browser: {pctSaved(talvy.costUsd, browser.costUsd)} less cost, {pctSaved(talvy.tokens, browser.tokens)} fewer median tokens. Vs blind hand-written MCP: {pctDelta(talvy.costUsd, handWritten.costUsd)} cost ({pctDelta(talvy.uncachedCostUsd, handWritten.uncachedCostUsd)} uncached).
+        {suite.model} ({sample.label}, commit {sample.commit}), 15 tasks x 3 reps per runner ({suite.totalRuns} runs). Vs browser: {pctSaved(talvy.costUsd, browser.costUsd)} less cost, {pctSaved(talvy.tokens, browser.tokens)} fewer median tokens. Vs concurrent hand-written MCP: {pctDelta(talvy.costUsd, handWritten.costUsd)} cost ({pctDelta(talvy.uncachedCostUsd, handWritten.uncachedCostUsd)} uncached), {pctDelta(talvy.milliseconds, handWritten.milliseconds)} median time.
       </p>
       <div className="scroll-x">
         <table className="results">
@@ -84,7 +102,7 @@ function FreightTable({ suite }: { suite: FreightSuite }): ReactElement {
               <th scope="col"><span className="sr-only">Metric</span></th>
               <th scope="col">Browser</th>
               <th scope="col">Hand-written MCP</th>
-              <th scope="col" className="blue">Talvy v0.6</th>
+              <th scope="col" className="blue">{sample.column}</th>
             </tr>
           </thead>
           <tbody>
@@ -149,7 +167,11 @@ function Scale15Table(): ReactElement {
 export function Heldout(): ReactElement {
   const base = useId();
   const [activeIndex, setActiveIndex] = useState(0);
+  const [sampleId, setSampleId] = useState<FreightSampleId>("v07");
   const tabList = useRef<HTMLDivElement>(null);
+
+  const activeTab = TABS[activeIndex];
+  const isFreight = activeTab?.kind === "freight";
 
   const onKeyDown = (event: KeyboardEvent): void => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
@@ -163,9 +185,9 @@ export function Heldout(): ReactElement {
   return (
     <section id="held-out" className="section">
       <header className="section-head">
-        <h2>{TOTAL_FREIGHT_RUNS} held-out runs. Including where v0.6 lost.</h2>
+        <h2>{TOTAL_FREIGHT_RUNS} held-out runs. Where v0.6 lost and what v0.7 fixed.</h2>
         <p className="lead">
-          A freight dispatch desk with 11 tables, 2 organizations, and 15 frozen tasks across Opus 5.6, Sonnet 5.6, and Haiku 5.5. The third runner is an MCP server written blind by an isolated agent that never saw Talvy or the tasks.
+          A freight dispatch desk with 11 tables, 2 organizations, and 15 frozen tasks across Opus 5.6, Sonnet 5.6, and Haiku 5.5. Both the original v0.6 run and the v0.7 rerun ran against the same frozen tasks and a blind hand-written MCP server.
         </p>
       </header>
 
@@ -173,22 +195,22 @@ export function Heldout(): ReactElement {
         <div className="panel">
           <dt className="label">Leaks and wrong writes</dt>
           <dd className="blue">{TOTAL_LEAKS} / {TOTAL_WRONG_WRITES}</dd>
-          <p className="label">Across all {TOTAL_FREIGHT_RUNS} held-out runs</p>
+          <p className="label">Across all {TOTAL_FREIGHT_RUNS} held-out runs (v0.6 and v0.7)</p>
         </div>
         <div className="panel">
-          <dt className="label">Vs Playwright browser</dt>
-          <dd className="blue">75% to 80%</dd>
-          <p className="label">Lower cost (79.3% Opus, 79.9% Sonnet, 75.1% Haiku)</p>
+          <dt className="label">v0.7 vs Playwright browser</dt>
+          <dd className="blue">81.5% to 88.0%</dd>
+          <p className="label">Lower cost (88.0% Opus, 87.8% Sonnet, 81.5% Haiku)</p>
         </div>
         <div className="panel">
-          <dt className="label">15-entity schema surface</dt>
+          <dt className="label">15-entity schema size</dt>
           <dd>3 vs 40 tools</dd>
           <p className="label">4,449 vs 15,040 schema chars (-70.4%)</p>
         </div>
         <div className="panel">
-          <dt className="label">v0.6 vs hand-written MCP</dt>
-          <dd className="warn">+65% to +89.5%</dd>
-          <p className="label">Higher cost on freight (+0.4% to +29.9% uncached)</p>
+          <dt className="label">v0.7 vs hand-written MCP</dt>
+          <dd>-0.1% to +56.2%</dd>
+          <p className="label">Opus -0.1%, Sonnet +10.4%, Haiku +56.2% (v0.6 was +65.0% to +89.5%)</p>
         </div>
       </dl>
 
@@ -210,30 +232,67 @@ export function Heldout(): ReactElement {
             </button>
           ))}
         </div>
+        <div className="row" role="group" aria-label="Freight sample version">
+          {SAMPLES.map((sample) => (
+            <button
+              key={sample.id}
+              type="button"
+              className="chip"
+              aria-pressed={isFreight && sample.id === sampleId}
+              disabled={!isFreight}
+              onClick={() => setSampleId(sample.id)}
+            >
+              {sample.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="bench-stack">
-        {TABS.map((tab, i) => (
-          <div
-            key={tab.id}
-            role="tabpanel"
-            id={`${base}-${tab.id}-panel`}
-            aria-labelledby={`${base}-${tab.id}`}
-            data-active={i === activeIndex}
-            inert={i !== activeIndex}
-            className="bench-pane"
-          >
-            {tab.kind === "freight" ? <FreightTable suite={tab.suite} /> : <Scale15Table />}
-          </div>
-        ))}
+        {TABS.map((tab, i) => {
+          if (tab.kind === "scale15") {
+            return (
+              <div
+                key={tab.id}
+                role="tabpanel"
+                id={`${base}-${tab.id}-panel`}
+                aria-labelledby={`${base}-${tab.id}`}
+                data-active={i === activeIndex}
+                inert={i !== activeIndex}
+                className="bench-pane"
+              >
+                <Scale15Table />
+              </div>
+            );
+          }
+
+          return SAMPLES.map((sample) => {
+            const suite = FREIGHT_BY_SAMPLE[sample.id].find((item) => item.id === tab.modelId);
+            if (!suite) throw new Error(`Missing ${sample.id} suite for ${tab.modelId}`);
+            const active = i === activeIndex && sample.id === sampleId;
+            return (
+              <div
+                key={`${tab.id}-${sample.id}`}
+                role="tabpanel"
+                id={sample.id === sampleId ? `${base}-${tab.id}-panel` : undefined}
+                aria-labelledby={`${base}-${tab.id}`}
+                data-active={active}
+                inert={!active}
+                className="bench-pane"
+              >
+                <FreightTable suite={suite} sample={sample} />
+              </div>
+            );
+          });
+        })}
       </div>
 
       <div className="method">
         <p>
-          <strong>Why v0.6 cost more than hand-written MCP.</strong> On the freight desk, Talvy v0.6 cost 65.0% more on Opus, 68.8% more on Sonnet, and 89.5% more on Haiku, and took 33.5% to 89.5% longer. Three measured causes drove the gap: <code>aggregate</code> returned page rows alongside totals (almost 7,000 characters on 116 shipments), <code>describeThreshold: 1</code> forced an extra <code>talvy_describe</code> call in 100 of 135 runs, and strict query validation caused 5, 11, and 41 recoverable tool errors on Opus, Sonnet, and Haiku (against 3, 3, and 3 on the hand-written server). Every number here is from published v0.6 runs, with zero unmeasured future figures.
+          <strong>What v0.7 fixed, and where gaps remain.</strong> In v0.6, Talvy cost 65.0% more than hand-written MCP on Opus, 68.8% more on Sonnet, and 89.5% more on Haiku, with 5, 11, and 41 failed calls. Three causes drove that gap: <code>aggregate</code> returned page rows alongside totals, <code>describeThreshold: 1</code> forced an extra <code>talvy_describe</code> call in 100 of 135 runs, and strict query parsing rejected text ranges and nested relation filters. In the v0.7 rerun (<code>0102a9f</code>), Opus reached cost parity (-0.1% cost, +2.8% median time, 0 failed calls), Sonnet dropped to +10.4% cost and 2 failed calls (+19.9% median time), and Haiku dropped to +56.2% cost and 5 failed calls (+40.3% median time). All three models dropped to a median of 2 tool calls. Because we had seen the frozen tasks before building v0.7, treat the rerun as a regression comparison rather than a blind run.
         </p>
         <p>
-          <strong>How the architecture compresses schema tokens.</strong> Above 8 entities, compact mode exposes 3 tools (<code>talvy_query</code>, <code>talvy_act</code>, <code>talvy_describe</code>) instead of one endpoint per action, cutting schema definitions by 70.4% in the 15-entity SaaS suite (4,449 vs 15,040 characters) and reducing median total tokens by 31.5% on Sonnet and 32.1% on Haiku. Columnar <code>&#123; cols, rows &#125;</code> payloads, SQL-pushed <code>fields</code> projection, and short session refs keep every response small. Of 135 freight runs each, Browser passed 135, Talvy passed 134 (one real Haiku failure on <code>tender-confirmed</code>), and Hand-written MCP passed 131 (four failures caused by our own seed date and grader).
+          <strong>How compact mode scales and how runs were graded.</strong> Above 8 entities, compact mode exposes 3 tools (<code>talvy_query</code>, <code>talvy_act</code>, <code>talvy_describe</code>) instead of one endpoint per action, cutting schema definitions by 70.4% in the 15-entity SaaS suite (4,449 vs 15,040 characters) and reducing median total tokens by 31.5% on Sonnet and 32.1% on Haiku. In the v0.7 freight rerun, Browser passed 135 of 135, Talvy passed 134 of 135 (the 1 Haiku miss on <code>pay-claim</code> wrote &quot;Nothing has been paid&quot;, which tripped the frozen grader), and Hand-written MCP passed 132 of 135 (3 Sonnet misses on <code>move-appointment</code> because the frozen task requested a past date).
         </p>
       </div>
     </section>

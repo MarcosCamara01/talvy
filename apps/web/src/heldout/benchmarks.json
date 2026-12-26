@@ -16,8 +16,8 @@
           "toolCalls": 5,
           "milliseconds": 9072,
           "p95Milliseconds": 19703,
-          "costUsd": 7.4938,
-          "uncachedCostUsd": 12.9666,
+          "costUsd": 7.493774,
+          "uncachedCostUsd": 12.966564,
           "failedCalls": 3
         },
         {
@@ -30,8 +30,8 @@
           "toolCalls": 1,
           "milliseconds": 4597,
           "p95Milliseconds": 6820,
-          "costUsd": 0.9387,
-          "uncachedCostUsd": 2.9542,
+          "costUsd": 0.938681,
+          "uncachedCostUsd": 2.95424,
           "failedCalls": 3
         },
         {
@@ -44,8 +44,8 @@
           "toolCalls": 3,
           "milliseconds": 6136,
           "p95Milliseconds": 10099,
-          "costUsd": 1.5487,
-          "uncachedCostUsd": 2.9646,
+          "costUsd": 1.548745,
+          "uncachedCostUsd": 2.964616,
           "failedCalls": 5
         }
       ]
@@ -66,8 +66,8 @@
           "toolCalls": 6,
           "milliseconds": 8048,
           "p95Milliseconds": 18185,
-          "costUsd": 3.79,
-          "uncachedCostUsd": 5.7661,
+          "costUsd": 3.789999,
+          "uncachedCostUsd": 5.766102,
           "failedCalls": 0
         },
         {
@@ -80,8 +80,8 @@
           "toolCalls": 1,
           "milliseconds": 4085,
           "p95Milliseconds": 5679,
-          "costUsd": 0.4504,
-          "uncachedCostUsd": 1.3724,
+          "costUsd": 0.450405,
+          "uncachedCostUsd": 1.372412,
           "failedCalls": 3
         },
         {
@@ -94,8 +94,8 @@
           "toolCalls": 3,
           "milliseconds": 6128,
           "p95Milliseconds": 9839,
-          "costUsd": 0.7601,
-          "uncachedCostUsd": 1.5608,
+          "costUsd": 0.76012,
+          "uncachedCostUsd": 1.560848,
           "failedCalls": 11
         }
       ]
@@ -116,8 +116,8 @@
           "toolCalls": 6,
           "milliseconds": 7018,
           "p95Milliseconds": 17256,
-          "costUsd": 0.2143,
-          "uncachedCostUsd": 0.3784,
+          "costUsd": 0.214297,
+          "uncachedCostUsd": 0.378387,
           "failedCalls": 1
         },
         {
@@ -130,8 +130,8 @@
           "toolCalls": 1,
           "milliseconds": 2952,
           "p95Milliseconds": 4771,
-          "costUsd": 0.0281,
-          "uncachedCostUsd": 0.0775,
+          "costUsd": 0.028119,
+          "uncachedCostUsd": 0.077505,
           "failedCalls": 3
         },
         {
@@ -144,9 +144,161 @@
           "toolCalls": 3,
           "milliseconds": 5593,
           "p95Milliseconds": 10471,
-          "costUsd": 0.0533,
-          "uncachedCostUsd": 0.1007,
+          "costUsd": 0.053273,
+          "uncachedCostUsd": 0.100654,
           "failedCalls": 41
+        }
+      ]
+    }
+  ],
+  "freightV07": [
+    {
+      "id": "opus",
+      "model": "Claude Opus 5.6",
+      "short": "Opus 5.6",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 50053,
+          "toolCalls": 5,
+          "milliseconds": 9245,
+          "p95Milliseconds": 19494,
+          "costUsd": 7.464868,
+          "uncachedCostUsd": 13.246308,
+          "failedCalls": 5
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12608,
+          "toolCalls": 1,
+          "milliseconds": 5153,
+          "p95Milliseconds": 7604,
+          "costUsd": 0.899585,
+          "uncachedCostUsd": 2.9941,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 11590,
+          "toolCalls": 2,
+          "milliseconds": 5295,
+          "p95Milliseconds": 7612,
+          "costUsd": 0.898707,
+          "uncachedCostUsd": 2.220544,
+          "failedCalls": 0
+        }
+      ]
+    },
+    {
+      "id": "sonnet",
+      "model": "Claude Sonnet 5.6",
+      "short": "Sonnet 5.6",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 37628,
+          "toolCalls": 6,
+          "milliseconds": 8272,
+          "p95Milliseconds": 19152,
+          "costUsd": 3.768504,
+          "uncachedCostUsd": 5.817416,
+          "failedCalls": 0
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 42,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12297,
+          "toolCalls": 1,
+          "milliseconds": 3790,
+          "p95Milliseconds": 5733,
+          "costUsd": 0.417862,
+          "uncachedCostUsd": 1.371718,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 8823,
+          "toolCalls": 2,
+          "milliseconds": 4545,
+          "p95Milliseconds": 7321,
+          "costUsd": 0.461499,
+          "uncachedCostUsd": 1.12447,
+          "failedCalls": 2
+        }
+      ]
+    },
+    {
+      "id": "haiku",
+      "model": "Claude Haiku 5.5",
+      "short": "Haiku 5.5",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 57707,
+          "toolCalls": 6,
+          "milliseconds": 7554,
+          "p95Milliseconds": 19184,
+          "costUsd": 0.226833,
+          "uncachedCostUsd": 0.419461,
+          "failedCalls": 4
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12709,
+          "toolCalls": 1,
+          "milliseconds": 3238,
+          "p95Milliseconds": 5467,
+          "costUsd": 0.026811,
+          "uncachedCostUsd": 0.077372,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 44,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12814,
+          "toolCalls": 2,
+          "milliseconds": 4542,
+          "p95Milliseconds": 8851,
+          "costUsd": 0.041886,
+          "uncachedCostUsd": 0.079868,
+          "failedCalls": 5
         }
       ]
     }

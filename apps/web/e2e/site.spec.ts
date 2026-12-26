@@ -77,23 +77,29 @@ test("the audit simulator demonstrates real findings and honest not-judged behav
   await expect(activePanel).toContainText("Exit code 0");
 });
 
-test("the held-out benchmark switcher shows verified 405-run freight and 15-entity scale results honestly", async ({ page }) => {
+test("the held-out benchmark switcher shows verified v0.7 rerun, v0.6 baseline, and 15-entity scale results honestly", async ({ page }) => {
   await page.goto("/");
   const section = page.locator("#held-out");
-  await expect(section).toContainText("405 held-out runs. Including where v0.6 lost.");
-  await expect(section).toContainText("75% to 80%");
+  await expect(section).toContainText("810 held-out runs. Where v0.6 lost and what v0.7 fixed.");
+  await expect(section).toContainText("81.5% to 88.0%");
   await expect(section).toContainText("3 vs 40 tools");
-  await expect(section).toContainText("65.0% more on Opus");
+  await expect(section).toContainText("Opus -0.1%, Sonnet +10.4%, Haiku +56.2%");
 
-  for (const suite of benchmarks.freight) {
-    await section.getByRole("tab", { name: `${suite.short} (${suite.totalRuns} runs)` }).click();
-    const pane = section.locator('.bench-pane[data-active="true"]');
-    const rowOf = (label: string) => pane.getByRole("row", { name: new RegExp(`^${label}`) }).getByRole("cell");
-    await expect(rowOf("Tasks passed")).toHaveText(suite.runners.map((r) => `${r.passed} of ${r.runs}`));
-    await expect(rowOf("Leaks")).toHaveText(suite.runners.map((r) => String(r.leaks)));
-    await expect(rowOf("Wrong writes")).toHaveText(suite.runners.map((r) => String(r.wrongWrites)));
-    await expect(rowOf("Cost of all runs")).toHaveText(suite.runners.map((r) => `$${r.costUsd.toFixed(4)}`));
-    await expect(rowOf("Failed tool calls")).toHaveText(suite.runners.map((r) => String(r.failedCalls)));
+  for (const [sampleLabel, suites] of [
+    ["v0.7 rerun", benchmarks.freightV07],
+    ["v0.6 baseline", benchmarks.freight],
+  ] as const) {
+    await section.getByRole("button", { name: sampleLabel }).click();
+    for (const suite of suites) {
+      await section.getByRole("tab", { name: `${suite.short} (${suite.totalRuns} runs)` }).click();
+      const pane = section.locator('.bench-pane[data-active="true"]');
+      const rowOf = (label: string) => pane.getByRole("row", { name: new RegExp(`^${label}`) }).getByRole("cell");
+      await expect(rowOf("Tasks passed")).toHaveText(suite.runners.map((r) => `${r.passed} of ${r.runs}`));
+      await expect(rowOf("Leaks")).toHaveText(suite.runners.map((r) => String(r.leaks)));
+      await expect(rowOf("Wrong writes")).toHaveText(suite.runners.map((r) => String(r.wrongWrites)));
+      await expect(rowOf("Cost of all runs")).toHaveText(suite.runners.map((r) => `$${r.costUsd.toFixed(4)}`));
+      await expect(rowOf("Failed tool calls")).toHaveText(suite.runners.map((r) => String(r.failedCalls)));
+    }
   }
 
   await section.getByRole("tab", { name: "15-entity scale (32 runs)" }).click();
@@ -413,6 +419,10 @@ for (const width of [1440, 390]) {
       await heldout.getByRole("tab", { name: label }).click();
       expect(await height()).toBe(before);
     }
+    await heldout.getByRole("button", { name: "v0.6 baseline" }).click();
+    expect(await height()).toBe(before);
+    await heldout.getByRole("button", { name: "v0.7 rerun" }).click();
+    expect(await height()).toBe(before);
 
     const start = page.locator("#start");
     await start.getByRole("button", { name: "2. Scaffold safely" }).click();
