@@ -1,0 +1,192 @@
+import type {
+  CardDescriptor,
+  PendingConfirmationRecord,
+  TalvyContext,
+  TalvyRuntime,
+} from "@talvy/core";
+import { Hono } from "hono";
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function renderApprovalHtml(options: {
+  readonly title: string;
+  readonly heading: string;
+  readonly entity: string;
+  readonly card?: CardDescriptor;
+  readonly statusMessage?: string;
+}): string {
+  const cardAttr =
+    options.card !== undefined
+      ? ` card="${escapeHtml(JSON.stringify(options.card))}"`
+      : "";
+  const statusBanner =
+    options.statusMessage !== undefined
+      ? `<p class="status">${escapeHtml(options.statusMessage)}</p>`
+      : "";
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="same-origin" />
+    <title>${escapeHtml(options.title)}</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 32px 20px;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+      }
+      main {
+        max-width: 820px;
+        margin: 0 auto;
+        display: grid;
+        gap: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+      }
+      .status {
+        margin: 0;
+        padding: 10px 14px;
+        border-radius: 8px;
+        background: #e2e8f0;
+        font-size: 13px;
+      }
+    </style>
+    <script type="module" src="/assets/talvy-client.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>${escapeHtml(options.heading)}</h1>
+      ${statusBanner}
+      <talvy-card endpoint="/api/talvy" entity="${escapeHtml(options.entity)}"${cardAttr}></talvy-card>
+    </main>
+  </body>
+</html>`;
+}
+
+async function buildConfirmationCard(
+  runtime: TalvyRuntime<TalvyContext>,
+  ctx: TalvyContext,
+  record: PendingConfirmationRecord,
+): Promise<CardDescriptor> {
+  const queried = await runtime.query(
+    ctx,
+    record.entity,
+    {},
+    { actor: "human", recordUiEvent: false },
+  );
+  const idSet = new Set(record.ids.map((id) => String(id)));
+  const matchedRows = queried.card.rows.filter((row) => idSet.has(String(row["id"])));
+  const rows = matchedRows.length > 0 ? matchedRows : queried.card.rows;
+
+  return {
+    kind: "talvy_card",
+    entity: record.entity,
+    query: queried.card.query,
+    rows,
+    ids: record.ids,
+    total: rows.length,
+    aggregate: { kind: "count" },
+    count: rows.length,
+    ...(record.status === "pending"
+      ? {
+          pendingConfirmation: {
+            confirmationId: record.confirmationId,
+            entity: record.entity,
+            action: record.action,
+            summary: record.summary,
+            ids: record.ids,
+            total: rows.length,
+            expiresAt: new Date(record.expiresAt).toISOString(),
+          },
+        }
+      : {}),
+  };
+}
+
+export interface ApprovalsRouterConfig {
+  readonly runtime: TalvyRuntime<TalvyContext>;
+  readonly getContext: (req: Request) => Promise<TalvyContext | null> | TalvyContext | null;
+}
+
+export function createApprovalsRouter(config: ApprovalsRouterConfig): Hono {
+  const approvals = new Hono();
+
+  approvals.get("/", async (c) => {
+    const confirmationId = c.req.query("confirmationId")?.trim();
+    if (confirmationId === undefined || confirmationId.length === 0) {
+      return c.html(
+        renderApprovalHtml({
+          title: "Billing Approvals",
+          heading: "Billing Approvals",
+          entity: "invoices",
+          statusMessage:
+            "Select an approval link from your agent or review workspace invoices below.",
+        }),
+      );
+    }
+
+    const ctx = await config.getContext(c.req.raw);
+    if (ctx === null) {
+      return c.text("Authentication required", 401);
+    }
+
+    const record = await config.runtime.store.getConfirmation(ctx, confirmationId);
+    if (record === null) {
+      return c.text("Approval request not found", 404);
+    }
+
+    const card = await buildConfirmationCard(config.runtime, ctx, record);
+    return c.html(
+      renderApprovalHtml({
+        title: `Approve ${record.action}`,
+        heading: "Review Pending Action",
+        entity: record.entity,
+        card,
+        ...(record.status !== "pending"
+          ? { statusMessage: `This confirmation is already ${record.status}.` }
+          : {}),
+      }),
+    );
+  });
+
+  approvals.get("/:id", async (c) => {
+    const ctx = await config.getContext(c.req.raw);
+    if (ctx === null) {
+      return c.text("Authentication required", 401);
+    }
+
+    const confirmationId = c.req.param("id");
+    const record = await config.runtime.store.getConfirmation(ctx, confirmationId);
+    if (record === null) {
+      return c.text("Approval request not found", 404);
+    }
+
+    const card = await buildConfirmationCard(config.runtime, ctx, record);
+    return c.html(
+      renderApprovalHtml({
+        title: `Approve ${record.action}`,
+        heading: "Review Pending Action",
+        entity: record.entity,
+        card,
+        ...(record.status !== "pending"
+          ? { statusMessage: `This confirmation is already ${record.status}.` }
+          : {}),
+      }),
+    );
+  });
+
+  return approvals;
+}

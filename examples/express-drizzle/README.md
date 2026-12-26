@@ -1,0 +1,27 @@
+# Express + Drizzle + Talvy example
+
+A multi-tenant operations and ticketing API built with Express, Drizzle SQLite (`@libsql/client`), `@talvy/mcp`, and `@talvy/client` Web Components. No React or Next.js dependencies are used.
+
+## What this example covers
+
+- Multi-tenant schema (`organizations`, `accounts`, `tickets`) with private columns (`webhookSecret`, `internalApiKey`, `internalNotes`) excluded by explicit `expose` allowlists.
+- Row-level tenant scoping by `orgId` and role-gated reads via `authorizeRead`.
+- Irreversible `closeAccount` and `escalateTicket` actions staged for human approval and executed once via `POST /api/talvy/confirm`.
+- Fail-closed HMAC Bearer/cookie session authentication returning `401` on unauthenticated MCP and RPC requests.
+- Plain HTML `/approvals` and `/approvals/:id` pages rendering the `<talvy-card>` Web Component served from `/assets/talvy-client.js`.
+
+## Commands
+
+Run from the repository root after `pnpm install` and `pnpm build`:
+
+```bash
+pnpm --filter @talvy/example-express-drizzle typecheck
+pnpm --filter @talvy/example-express-drizzle test
+```
+
+Run the server locally with a SQLite database:
+
+```bash
+DATABASE_URL="file:./ops.db" pnpm --filter @talvy/example-express-drizzle seed
+DATABASE_URL="file:./ops.db" pnpm --filter @talvy/example-express-drizzle dev
+```
