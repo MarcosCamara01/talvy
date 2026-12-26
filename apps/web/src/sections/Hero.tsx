@@ -5,6 +5,7 @@ import { heroBoard, heroPose, type Box } from "../board/scenes";
 import type { Director } from "../board/stage";
 import { CHARS_PER_SECOND, race, runnerAt, totalChars, type RaceTask, type ToolCall } from "../race/race";
 import { BoardCanvas, type BoardStatus } from "../ui/BoardCanvas";
+import { CopyCommand } from "../ui/CopyCommand";
 import { count } from "../ui/format";
 import { Still } from "../ui/Still";
 import { useNarrow } from "../ui/useNarrow";
@@ -166,10 +167,13 @@ export function Hero(): ReactElement {
 
         <div className="hero-copy">
           <h1 id="hero-title">To an agent, your UI is a maze.</h1>
-          <p className="lead">It clicks, reads the page again and clicks again. Talvy gives it typed tools that go straight to your database.</p>
-          <div className="row">
-            <a className="button" href="#start">Get started</a>
-            <a className="button quiet" href="#benchmark">See the numbers</a>
+          <p className="lead">Audit your codebase in one command, then give agents typed tools straight to your database.</p>
+          <div className="row hero-actions">
+            <div className="hero-command">
+              <CopyCommand command="npx talvy audit" />
+            </div>
+            <a className="button quiet" href="#audit">Audit simulator</a>
+            <a className="button quiet" href="#held-out">405-run benchmark</a>
           </div>
         </div>
 

@@ -4,17 +4,34 @@ import { median, summarizeRunnerRuns, type BenchmarkReport, type RunnerSummary }
 import { describe, expect, it } from "vitest";
 
 /** USD per million input and output tokens, without the prompt cache. */
-const MODELS = [
+const DESK_MODELS = [
   { model: "Claude Sonnet 5.6", short: "Sonnet", file: "heldout-desk-sonnet", prices: { input: 2, output: 10 } },
   { model: "Claude Haiku 5.5", short: "Haiku", file: "heldout-desk-haiku", prices: { input: 0.1, output: 0.5 } },
 ];
 
+const FREIGHT_MODELS = [
+  { id: "opus", model: "Claude Opus 5.6", short: "Opus 5.6", file: "heldout-freight-opus", prices: { input: 4, output: 20 } },
+  { id: "sonnet", model: "Claude Sonnet 5.6", short: "Sonnet 5.6", file: "heldout-freight-sonnet", prices: { input: 2, output: 10 } },
+  { id: "haiku", model: "Claude Haiku 5.5", short: "Haiku 5.5", file: "heldout-freight-haiku", prices: { input: 0.1, output: 0.5 } },
+];
+
+const SCALE_MODELS = [
+  { id: "sonnet", model: "Claude Sonnet 5.6", file: "scale-15-sonnet", prices: { input: 2, output: 10 } },
+  { id: "haiku", model: "Claude Haiku 5.5", file: "scale-15-haiku", prices: { input: 0.1, output: 0.5 } },
+];
+
+interface ReportWithMeta extends BenchmarkReport {
+  readonly toolDefinitions?: Readonly<Record<string, { readonly toolCount: number; readonly totalChars: number }>>;
+}
+
 const read = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
-const readReport = (file: string): BenchmarkReport => JSON.parse(read(`benchmarks/${file}.json`));
+const readReport = (file: string): ReportWithMeta => JSON.parse(read(`benchmarks/${file}.json`));
 
 const runsOf = ({ runs }: BenchmarkReport, runner: string) => runs.filter((run) => run.runner === runner);
 const failedCalls = (report: BenchmarkReport, runner: string): number =>
   runsOf(report, runner).flatMap((run) => run.toolCalls.filter((call) => call.isError)).length;
+const leaksOf = (report: BenchmarkReport, runner: string): number =>
+  runsOf(report, runner).reduce((sum, run) => sum + ((run as { readonly leaks?: number }).leaks ?? 0), 0);
 const uncachedCost = (report: BenchmarkReport, runner: string, prices: { input: number; output: number }): number =>
   runsOf(report, runner).reduce(
     (sum, run) =>
@@ -43,9 +60,74 @@ function renderRows(report: BenchmarkReport, prices: { input: number; output: nu
   return rows.map(([label, cell]) => `| ${label} | ${report.summaries.map(cell).join(" | ")} |`).join("\n");
 }
 
-describe("the held-out benchmark", () => {
-  it("is on the website with the numbers of the published runs", async () => {
-    const summary = MODELS.map(({ model, file }) => {
+describe("the held-out freight and scale-15 benchmarks", () => {
+  it("matches the published freight and scale-15 benchmark JSON on the website", async () => {
+    const freight = FREIGHT_MODELS.map(({ id, model, short, file, prices }) => {
+      const report = readReport(file);
+      return {
+        id,
+        model,
+        short,
+        totalRuns: report.runs.length,
+        runners: report.summaries.map((s) => ({
+          runner: s.runner,
+          passed: s.passedRuns,
+          runs: s.totalRuns,
+          wrongWrites: s.wrongWrites,
+          leaks: leaksOf(report, s.runner),
+          tokens: Math.round(s.medianTotalTokens),
+          toolCalls: s.medianToolCalls,
+          milliseconds: Math.round(s.medianLatencyMs),
+          p95Milliseconds: Math.round(s.p95LatencyMs),
+          costUsd: Number(s.totalCostUsd.toFixed(4)),
+          uncachedCostUsd: Number(uncachedCost(report, s.runner, prices).toFixed(4)),
+          failedCalls: failedCalls(report, s.runner),
+        })),
+      };
+    });
+
+    const scale15 = SCALE_MODELS.map(({ id, model, file, prices }) => {
+      const report = readReport(file);
+      return {
+        id,
+        model,
+        totalRuns: report.runs.length,
+        runners: report.summaries.map((s) => {
+          const defs = report.toolDefinitions?.[s.runner];
+          if (!defs) throw new Error(`Missing toolDefinitions for ${s.runner} in ${file}`);
+          return {
+            runner: s.runner,
+            toolCount: defs.toolCount,
+            definitionChars: defs.totalChars,
+            passed: s.passedRuns,
+            runs: s.totalRuns,
+            wrongWrites: s.wrongWrites,
+            tokens: Math.round(s.medianTotalTokens),
+            toolCalls: s.medianToolCalls,
+            milliseconds: Math.round(s.medianLatencyMs),
+            costUsd: Number(s.totalCostUsd.toFixed(4)),
+            uncachedCostUsd: Number(uncachedCost(report, s.runner, prices).toFixed(4)),
+            failedCalls: failedCalls(report, s.runner),
+          };
+        }),
+      };
+    });
+
+    await expect(`${JSON.stringify({ freight, scale15 }, null, 2)}\n`).toMatchFileSnapshot("../src/heldout/benchmarks.json");
+  });
+
+  it("discloses the v0.6 freight cost gap honestly in Heldout.tsx", () => {
+    const page = read("apps/web/src/sections/Heldout.tsx");
+    expect(page).toContain("65.0% more on Opus");
+    expect(page).toContain("68.8% more on Sonnet");
+    expect(page).toContain("89.5% more on Haiku");
+    expect(page).toContain("3 vs 40 tools");
+  });
+});
+
+describe("the held-out support desk benchmark", () => {
+  it("matches the published support-desk snapshot", async () => {
+    const summary = DESK_MODELS.map(({ model, file }) => {
       const report = readReport(file);
       return {
         model,
@@ -63,7 +145,7 @@ describe("the held-out benchmark", () => {
     await expect(`${JSON.stringify(summary, null, 2)}\n`).toMatchFileSnapshot("../src/heldout/heldout.json");
   });
 
-  it.each(MODELS)("is in the README with the numbers of the $short runs", ({ short, file, prices }) => {
+  it.each(DESK_MODELS)("is in the README with the numbers of the $short runs", ({ short, file, prices }) => {
     const report = readReport(file);
     const tasks = report.setup.tasks
       .map(({ id }) => {
@@ -99,13 +181,11 @@ describe("the run after the fixes", () => {
     expect(report.summaries).toEqual(report.runners.map((runner) => summarizeRunnerRuns(runner, runsOf(report, runner))));
   });
 
-  it("is in the README and on the website with its own numbers", () => {
+  it("is in the README with its own numbers", () => {
     const change = (key: "medianTotalTokens" | "medianLatencyMs" | "totalCostUsd"): string =>
       `${Math.abs((talvy[key] / handWritten[key] - 1) * 100).toFixed(1)}%`;
     const readme = read("README.md");
     expect(readme).toContain(renderRows(report, { input: 0.1, output: 0.5 }));
     expect(readme).toContain(`It took ${change("medianLatencyMs")} longer and cost ${change("totalCostUsd")} more. It used ${change("medianTotalTokens")} fewer tokens`);
-    const page = read("apps/web/src/sections/Heldout.tsx");
-    expect(page).toContain(`used ${change("medianTotalTokens")} fewer tokens than the other server. It still took ${change("medianLatencyMs")} longer and cost ${change("totalCostUsd")} more.`);
   });
 });

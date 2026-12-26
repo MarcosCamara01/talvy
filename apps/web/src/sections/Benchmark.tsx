@@ -22,7 +22,7 @@ export function Benchmark(): ReactElement {
     <section id="benchmark" className="section">
       <header className="section-head">
         <h2>Count it yourself.</h2>
-        <p className="lead">Characters each approach hands to the model for the same three tasks on the example store. Talvy’s tool definitions are longer, so they are in the count.</p>
+        <p className="lead">Characters each approach hands to the model for the same three tasks on the example store. Talvy uses columnar payloads, SQL-pushed column projection, and compact tool definitions, and those definitions stay in the count.</p>
       </header>
       <div className="scroll-x">
         <table className="results">
