@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { describeIssues } from "./arguments.js";
 import { TalvyError } from "./errors.js";
+import { normalizeActionParamsInput } from "./normalize-input.js";
 
 type Params = Readonly<Record<string, unknown>>;
 
@@ -27,7 +28,8 @@ export function parseActionParams<TShape extends z.ZodRawShape>(
   if (isConvertedBy(params, schema.shape)) {
     return params as z.infer<z.ZodObject<TShape>>;
   }
-  const parsed = schema.safeParse(params);
+  const normalized = normalizeActionParamsInput(schema, params);
+  const parsed = schema.safeParse(normalized);
   if (!parsed.success) {
     throw new TalvyError("INVALID_INPUT", message, {
       details: parsed.error.issues,

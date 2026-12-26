@@ -414,6 +414,7 @@ interface DynamicSelect<TTable, TColumn>
   leftJoin(table: TTable, on: SQL): DynamicSelect<TTable, TColumn>;
   innerJoin(table: TTable, on: SQL): DynamicSelect<TTable, TColumn>;
   where(where: SQL | undefined): DynamicSelect<TTable, TColumn>;
+  groupBy(...columns: TColumn[]): DynamicSelect<TTable, TColumn>;
   orderBy(...columns: (TColumn | SQL | SQL.Aliased)[]): DynamicSelect<TTable, TColumn>;
   limit(limit: number): DynamicSelect<TTable, TColumn>;
   offset(offset: number): DynamicSelect<TTable, TColumn>;
@@ -706,7 +707,7 @@ function parseNumericAggregate(
 
 function buildAggregateSql(
   kind: Exclude<AggregateSpec["kind"], "count">,
-  columnRef: SQL.Aliased<number | null>,
+  columnRef: SQL.Aliased<number | null> | SQL,
 ): SQL<number | null> {
   switch (kind) {
     case "sum":
@@ -1549,6 +1550,10 @@ function compileDrizzleEntityWithDriver<
         }
       }
 
+      for (const key of input.groupBy ?? []) {
+        const relation = entity.fields[key]?.relationName;
+        if (relation) referencedRelations.add(relation);
+      }
       const isProjected = fields !== undefined;
       const requestedBaseCols: string[] = [];
       const requestedComputedNames: string[] = [];
@@ -1611,6 +1616,48 @@ function compileDrizzleEntityWithDriver<
 
       const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
+      const joins = await resolveJoins(activeRelations, request);
+      const selectMatching = (projection: Record<string, TColumn | SQL>) =>
+        applyJoins(
+          driver.selectDynamic(executor, projection, config.table),
+          joins,
+        ).where(whereClause);
+
+      if (input.groupBy) {
+        const projection: Record<string, TColumn | SQL> = { count: sql`count(*)` };
+        const columns = input.groupBy.map((key) => {
+          const column = columnByPath.get(key);
+          if (!column) throw new TalvyError("INVALID_INPUT", "Unknown group column");
+          projection[key] = column;
+          return column;
+        });
+        const mapping = aggregate.kind === "count" ? undefined : computedConfigs[aggregate.field]?.mapFilter;
+        const descending = mapping?.ascending === false;
+        if (aggregate.kind !== "count") {
+          const column = columnByPath.get(aggregate.field);
+          if (!column) throw new TalvyError("INVALID_INPUT", "Unknown aggregate column");
+          const kind = descending && aggregate.kind === "min" ? "max"
+            : descending && aggregate.kind === "max" ? "min" : aggregate.kind;
+          projection[(aggregate.kind + "_" + aggregate.field)] = buildAggregateSql(kind, sql`${column}`);
+        }
+        const order = projection[orderBy.field];
+        if (!order) throw new TalvyError("INVALID_INPUT", "Unknown group order");
+        const flip = descending && aggregate.kind !== "count" && orderBy.field === (aggregate.kind + "_" + aggregate.field);
+        const sort = (orderBy.direction === "desc") !== flip ? desc : asc;
+        const result = await selectMatching(projection).groupBy(...columns)
+          .orderBy(sort(order), ...columns.map((column) => asc(column))).limit(limit + 1).offset(offset);
+        const rows = result.slice(0, limit).map((row) => {
+          row["count"] = Number(row["count"]);
+          if (aggregate.kind !== "count") {
+            const name = (aggregate.kind + "_" + aggregate.field);
+            const value = parseNumericAggregate(row[name], aggregate.kind);
+            row[name] = value !== null && mapping?.fromAggregate ? mapping.fromAggregate(value, aggregate.kind) : value;
+          }
+          return row;
+        });
+        return { grouped: true, rows, ids: [], total: null, sqlQueries: 1, offset, hasMore: result.length > limit };
+      }
+
       const orderCol = columnByPath.get(orderBy.field);
       if (orderCol === undefined) {
         throw new TalvyError(
@@ -1632,13 +1679,6 @@ function compileDrizzleEntityWithDriver<
         effectiveOrderDir === "desc" ? desc(orderCol) : asc(orderCol);
       const orderClauses: readonly SQL[] =
         orderBy.field === keyName ? [primaryOrder] : [primaryOrder, asc(baseKeyCol)];
-
-      const joins = await resolveJoins(activeRelations, request);
-      const selectMatching = (projection: Record<string, TColumn | SQL>) =>
-        applyJoins(
-          driver.selectDynamic(executor, projection, config.table),
-          joins,
-        ).where(whereClause);
 
       const pageQuery = selectMatching(selectProjection).orderBy(...orderClauses).limit(limit);
       const rawRows = await (offset > 0 ? pageQuery.offset(offset) : pageQuery);

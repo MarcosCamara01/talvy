@@ -26,7 +26,7 @@ import {
   type ScopeRequest,
   type TalvyContext,
 } from "@talvy/core";
-import { invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
+import { callDelegateMethod, invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
 import type {
   PrismaClientLike,
   PrismaModelDelegate,
@@ -916,6 +916,43 @@ export function createPrismaEntity<
       }
 
       const whereClause = mergeWhereConditions(conditions);
+      if (input.groupBy) {
+        const by = input.groupBy;
+        if (literalContainsChecks.length || by.some((path) => path.includes(".")) ||
+            (aggregate.kind !== "count" && aggregate.field.includes("."))) {
+          throw new TalvyError("INVALID_INPUT", "Prisma grouping requires base columns and SQL filters");
+        }
+        const mapping = aggregate.kind === "count" ? undefined : computedConfigs[aggregate.field]?.mapFilter;
+        const descending = mapping?.ascending === false;
+        const kind = descending && aggregate.kind === "min" ? "max"
+          : descending && aggregate.kind === "max" ? "min" : aggregate.kind;
+        const metric = "_" + kind;
+        const target = aggregate.kind === "count" ? keyName : mapping?.column ?? aggregate.field;
+        const direction = orderBy.direction;
+        const primary = by.includes(orderBy.field) ? { [orderBy.field]: direction }
+          : orderBy.field === "count" ? { _count: { [keyName]: direction } }
+          : { [metric]: { [target]: descending ? (direction === "asc" ? "desc" : "asc") : direction } };
+        const raw = await callDelegateMethod(delegate, "groupBy", {
+          by, where: whereClause, _count: { _all: true },
+          ...(kind === "count" ? {} : { [metric]: { [target]: true } }),
+          orderBy: [primary, ...by.filter((key) => key !== orderBy.field).map((key) => ({ [key]: "asc" }))],
+          skip: offset, take: limit + 1,
+        });
+        const result = z.array(z.record(z.string(), z.unknown())).parse(raw);
+        const rows = result.slice(0, limit).map((group) => {
+          const row = Object.fromEntries(by.map((key) => [key, group[key]]));
+          row["count"] = z.object({ _all: z.number() }).parse(group["_count"])._all;
+          if (aggregate.kind !== "count") {
+            const values = group[metric];
+            if (!isPlainRecord(values)) throw new TalvyError("INTERNAL_ERROR", "Missing group aggregate");
+            const value = parseNumericValue(values[target]);
+            row[aggregate.kind + "_" + aggregate.field] = value !== null && mapping?.fromAggregate
+              ? mapping.fromAggregate(value, aggregate.kind) : value;
+          }
+          return row;
+        });
+        return { grouped: true, rows, ids: [], total: null, sqlQueries: 1, offset, hasMore: result.length > limit };
+      }
       const rawRows = await invokeFindMany(delegate, {
         ...(whereClause !== undefined ? { where: whereClause } : {}),
         select: selectClause,

@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { strictArguments } from "./arguments.js";
 import type { CompiledEntity, FieldMetadata } from "./entity.js";
+import {
+  parseJsonString,
+  normalizeNumberInput,
+  normalizeOrderByInput,
+  normalizeStringArrayInput,
+  optionalNormalized,
+} from "./normalize-input.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
 import { reportsRowActions } from "./row-actions.js";
 import {
@@ -23,8 +30,9 @@ export type TalvyToolKind =
   | "apply_selection"
   | "commit";
 
-export const DEFAULT_DESCRIBE_THRESHOLD = 8;
+export const DEFAULT_DESCRIBE_THRESHOLD = 12;
 export const MAX_BATCH_QUERIES = 10;
+export const MAX_GROUP_BY_FIELDS = 5;
 const MAX_INLINE_ENUM_VALUES = 12;
 
 export interface TalvyToolDescriptor {
@@ -187,7 +195,7 @@ function formatActionSignature(
   return `${name}(${params.join(",")})${riskTag}`;
 }
 
-/** Formats one entity's complete terse single-line DSL specification (fields, enums, lazy relations). */
+/** Formats one entity's complete terse single-line DSL specification (description, fields, enums, lazy relations). */
 export function formatEntityCatalogLine<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
@@ -195,7 +203,9 @@ export function formatEntityCatalogLine<
 >(entity: CompiledEntity<TRow, TCtx, TTx>): string {
   const fieldsDsl = formatEntityFieldsDsl(entity);
   const lazyDsl = formatLazyRelationsDsl(entity);
-  return `- ${entity.name}(max:${entity.maxRows}): ${fieldsDsl}${lazyDsl}`;
+  const desc = entity.description?.trim();
+  const descPart = desc !== undefined && desc.length > 0 ? ` ${desc} |` : "";
+  return `- ${entity.name}(max:${entity.maxRows}):${descPart} ${fieldsDsl}${lazyDsl}`;
 }
 
 /** Formats one entity's brief summary line used when `entities.length > describeThreshold`. */
@@ -210,21 +220,29 @@ export function formatEntitySummaryLine<
   return `- ${entity.name}: ${desc}${lazy}${acts}`;
 }
 
-/** Formats one entity's action catalog line. */
+/** Formats one entity's action catalog line, including action descriptions when declared. */
 export function formatEntityActionLine<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
 >(entity: CompiledEntity<TRow, TCtx, TTx>, includeParams = true): string {
   const actions: string[] = [];
+  let hasDescriptions = false;
   for (const actionName of entity.actionNames) {
     const action = entity.actions[actionName];
     if (action === undefined) {
       continue;
     }
-    actions.push(formatActionSignature(actionName, action.risk, action.paramSchema, includeParams));
+    const sig = formatActionSignature(actionName, action.risk, action.paramSchema, includeParams);
+    const desc = action.description?.trim();
+    if (desc !== undefined && desc.length > 0) {
+      hasDescriptions = true;
+      actions.push(`${sig}: ${desc}`);
+    } else {
+      actions.push(sig);
+    }
   }
-  return `- ${entity.name}: ${actions.join(", ")}`;
+  return `- ${entity.name}: ${actions.join(hasDescriptions ? "; " : ", ")}`;
 }
 
 /** Builds a detailed on-demand description block returned by `talvy_describe`. */
@@ -263,7 +281,7 @@ export function buildStandaloneToolDescriptors(
   }
   const inputSchema = strictArguments({
     action: z.enum(toNonEmptyTuple(actions.map(({ name }) => name))),
-    params: z.looseObject({}).exactOptional(),
+    params: optionalNormalized(parseJsonString, z.looseObject({})),
   });
   return [
     {
@@ -278,6 +296,43 @@ export function buildStandaloneToolDescriptors(
       jsonSchema: toCleanJsonSchema(inputSchema),
     },
   ];
+}
+
+function queryOptions(hasAnyLazy: boolean): z.ZodRawShape {
+  const intInput = (v: unknown) => normalizeNumberInput(v, { integer: true });
+  const groupBySchema = z.array(z.string().min(1)).min(1).max(MAX_GROUP_BY_FIELDS);
+
+  return {
+    where: optionalNormalized(parseJsonString, z.looseObject({})),
+    fields: optionalNormalized(normalizeStringArrayInput, requestNamesSchema),
+    ...(hasAnyLazy
+      ? {
+          include: optionalNormalized(
+            normalizeStringArrayInput,
+            requestNamesSchema.describe(
+              "Lazy relations to include; pair with orderBy+limit for top-N queries",
+            ),
+          ),
+          limitPerParent: optionalNormalized(intInput, z.number().int().min(1).max(100)),
+          ref: optionalNormalized((v) => v, z.string()),
+        }
+      : {}),
+    orderBy: optionalNormalized(
+      normalizeOrderByInput,
+      z.string().describe("field:asc, rel.field:desc, count:desc, or aggregate:desc"),
+    ),
+    limit: optionalNormalized(intInput, z.number().int().min(1)),
+    offset: optionalNormalized(intInput, z.number().int().min(0).max(MAX_QUERY_OFFSET)),
+    aggregate: optionalNormalized((v) => v, z.string()),
+    groupBy: optionalNormalized(
+      normalizeStringArrayInput,
+      groupBySchema.describe("Group all matches before paging"),
+    ),
+    batch: optionalNormalized(
+      parseJsonString,
+      z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES),
+    ),
+  };
 }
 
 function toNonEmptyTuple(values: readonly string[]): [string, ...string[]] {
@@ -314,25 +369,7 @@ export function buildCompactToolDescriptors<
   const hasAnyLazy = entities.some((e) => e.lazyRelationNames.length > 0);
   const hasAnyRowActions = entities.some((e) => reportsRowActions(e));
 
-  const queryShape: z.ZodRawShape = {
-    entity: entityEnum.exactOptional(),
-    where: z.looseObject({}).exactOptional(),
-    fields: requestNamesSchema.exactOptional(),
-    ...(hasAnyLazy
-      ? {
-          include: requestNamesSchema
-            .exactOptional()
-            .describe("Lazy relations to include; pair with orderBy+limit for top-N queries"),
-          limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-          ref: z.string().exactOptional(),
-        }
-      : {}),
-    orderBy: z.string().exactOptional().describe("field:asc or rel.field:desc"),
-    limit: z.number().int().min(1).exactOptional(),
-    offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
-    aggregate: z.string().exactOptional(),
-    batch: z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
-  };
+  const queryShape = { entity: optionalNormalized((v) => v, entityEnum), ...queryOptions(hasAnyLazy) };
   const querySchema = strictArguments(queryShape);
 
   const rowActionsNote = hasAnyRowActions
@@ -347,7 +384,7 @@ export function buildCompactToolDescriptors<
 
   const queryDescription = [
     `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include (pair with orderBy+limit for top-N)" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
-    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
+    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (page totals by default. Use groupBy:[f,...] for all matches and orderBy count:desc or sum_f:desc). Returns {cols,rows}.`,
     catalogLines,
   ].join("\n");
 
@@ -369,14 +406,17 @@ export function buildCompactToolDescriptors<
     const actSchema = strictArguments({
       // Results name STANDALONE_ENTITY, so a model may send it back instead of leaving the entity out.
       entity: hasStandalone
-        ? z.enum(toNonEmptyTuple([...actEntityNames, STANDALONE_ENTITY])).exactOptional()
+        ? optionalNormalized((v) => v, z.enum(toNonEmptyTuple([...actEntityNames, STANDALONE_ENTITY])))
         : z.enum(toNonEmptyTuple(actEntityNames)),
       action: z.string(),
-      where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
-      expect: z.literal("unique").exactOptional(),
-      ids: requestIdsSchema.exactOptional(),
-      ref: z.string().exactOptional(),
-      params: z.looseObject({}).exactOptional(),
+      where: optionalNormalized(
+        parseJsonString,
+        z.looseObject({}).describe('Filter directly without querying first (requires expect:"unique")'),
+      ),
+      expect: optionalNormalized((v) => v, z.literal("unique")),
+      ids: optionalNormalized(parseJsonString, requestIdsSchema),
+      ref: optionalNormalized((v) => v, z.string()),
+      params: optionalNormalized(parseJsonString, z.looseObject({})),
     });
 
     const actionLines = entitiesWithActions
@@ -403,7 +443,7 @@ export function buildCompactToolDescriptors<
 
   if (needsDescribe) {
     const describeSchema = strictArguments({
-      entities: z.array(entityEnum).min(1).max(10),
+      entities: z.preprocess(normalizeStringArrayInput, z.array(entityEnum).min(1).max(10)),
     });
     descriptors.push({
       name: "talvy_describe",
@@ -435,28 +475,11 @@ export function buildEntityToolDescriptors<
   const rowActionsNote = reportsRowActions(entity)
     ? ` ${ROW_ACTIONS_KEY} lists allowed actions when restricted.`
     : "";
-
-  const selectShape: z.ZodRawShape = {
-    where: z.looseObject({}).exactOptional(),
-    fields: requestNamesSchema.exactOptional(),
-    ...(hasLazy
-      ? {
-          include: requestNamesSchema.exactOptional(),
-          limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-          ref: z.string().exactOptional(),
-        }
-      : {}),
-    orderBy: z.string().exactOptional().describe("field:asc or rel.field:desc"),
-    limit: z.number().int().min(1).exactOptional(),
-    offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
-    aggregate: z.string().exactOptional(),
-    batch: z.array(z.looseObject({})).min(1).max(MAX_BATCH_QUERIES).exactOptional(),
-  };
-  const selectSchema = strictArguments(selectShape);
+  const selectSchema = strictArguments(queryOptions(hasLazy));
 
   const selectDescription = [
     `Query "${entity.name}" or batch:[{...}]. Combine where, orderBy, limit, fields${hasLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${rowActionsNote}`,
-    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f. Returns {cols,rows}.`,
+    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (add groupBy:[f,...] to group in SQL). Returns {cols,rows}.`,
     formatEntityCatalogLine(entity),
   ].join("\n");
 
@@ -474,11 +497,14 @@ export function buildEntityToolDescriptors<
     const actionEnum = z.enum([firstAction, ...restActions]);
     const actSchema = strictArguments({
       action: actionEnum,
-      where: z.looseObject({}).exactOptional().describe("Filter directly without querying first (requires expect:\"unique\")"),
-      expect: z.literal("unique").exactOptional(),
-      ids: entity.idsSchema.exactOptional(),
-      ref: z.string().exactOptional(),
-      params: z.looseObject({}).exactOptional(),
+      where: optionalNormalized(
+        parseJsonString,
+        z.looseObject({}).describe('Filter directly without querying first (requires expect:"unique")'),
+      ),
+      expect: optionalNormalized((v) => v, z.literal("unique")),
+      ids: optionalNormalized(parseJsonString, entity.idsSchema),
+      ref: optionalNormalized((v) => v, z.string()),
+      params: optionalNormalized(parseJsonString, z.looseObject({})),
     });
 
     const actDescription = [

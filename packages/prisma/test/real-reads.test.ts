@@ -359,6 +359,19 @@ describe("offset pagination on a real Prisma client", () => {
     });
   });
 
+  it("orders scoped groups by aggregate before applying the limit", async () => {
+    const card = await query({
+      groupBy: "stock", aggregate: "sum_stock", orderBy: "sum_stock DESC", limit: "2",
+      where: { stock: { gte: "1" } },
+    });
+    expect(card.ids).toEqual([]);
+    expect(card.hasMore).toBe(true);
+    expect(card.rows).toEqual([4, 3].map((stock) => {
+      const count = visible.filter((item) => item.stock === stock).length;
+      return { stock, count, sum_stock: count * stock };
+    }));
+  });
+
   it("aggregates the rows of the requested page", async () => {
     const page = visible.slice(10, 20);
     expect(await query({ limit: 10, offset: 10, aggregate: "sum_stock" })).toMatchObject({

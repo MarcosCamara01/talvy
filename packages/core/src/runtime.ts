@@ -1,3 +1,4 @@
+import { normalizeQueryInput, parseJsonString } from "./normalize-input.js";
 import { z } from "zod";
 import { acceptStoredParams, parseActionParams } from "./action-params.js";
 import { describeCall, keepReadingOrder } from "./approval-text.js";
@@ -113,6 +114,7 @@ const subQueryItemSchema = strictArguments({
   limit: z.number().int().min(1).exactOptional(),
   offset: z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional(),
   aggregate: z.string().min(1).exactOptional(),
+  groupBy: requestNamesSchema.exactOptional(),
 });
 
 interface RuntimeActionRules<TCtx extends TalvyContext> {
@@ -176,7 +178,7 @@ export interface TalvyRuntimeConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly compose?: boolean;
   /** Tool layout: `"compact"` emits `talvy_query` + `talvy_act` (plus `talvy_describe` over threshold); `"entity"` emits `{entity}_select` + `{entity}_act`. */
   readonly toolMode?: TalvyToolMode;
-  /** Entity count above which compact mode switches to summary catalog + `talvy_describe` (default 8). */
+  /** Entity count above which compact mode switches to summary catalog + `talvy_describe` (default 12). */
   readonly describeThreshold?: number;
   readonly now?: () => number;
 }
@@ -860,6 +862,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ctx,
       request,
       filters: parsedQuery.filters,
+      ...(parsedQuery.groupBy ? { groupBy: parsedQuery.groupBy } : {}),
       ...(parsedQuery.conditions !== undefined ? { conditions: parsedQuery.conditions } : {}),
       ...(parsedQuery.fields !== undefined ? { fields: parsedQuery.fields } : {}),
       orderBy: parsedQuery.orderBy,
@@ -869,15 +872,33 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     });
     const pageInfo = readPageInfo(entity.name, parsedQuery.offset, selectResult);
 
-    const requestedFields = parsedQuery.fields;
+    const { groupBy, aggregateName } = parsedQuery;
+    const groupColumns = groupBy && [...groupBy, "count", ...(aggregateName === "count" ? [] : [aggregateName])];
+    if (groupBy && (!selectResult.grouped || selectResult.ids.length)) {
+      throw new TalvyError("INVALID_ENTITY", "The adapter did not return groups");
+    }
+    const requestedFields = groupColumns ?? parsedQuery.fields;
     const isProjected = requestedFields !== undefined;
-    const baseSafeRows =
-      requestedFields !== undefined
+    const baseSafeRows = groupBy
+      ? selectResult.rows.map((row) => {
+          const keys = groupBy.map((path) => {
+            const field = entity.fields[path];
+            if (!field) throw new TalvyError("INVALID_ENTITY", "Missing group key");
+            const schema = field.nullable ? field.schema.nullable() : field.schema;
+            return [path, schema.parse(row[path])];
+          });
+          return {
+            ...Object.fromEntries(keys),
+            count: z.number().int().positive().parse(row["count"]),
+            ...(aggregateName === "count" ? {} : { [aggregateName]: z.number().nullable().parse(row[aggregateName]) }),
+          };
+        })
+      : requestedFields !== undefined
         ? selectResult.rows.map((row) => entity.parseProjectedRow(row, requestedFields))
         : selectResult.rows.map((row) => entity.parseRow(row));
 
     const ids: readonly EntityId[] =
-      selectResult.ids.length > 0
+      groupBy ? [] : selectResult.ids.length > 0
         ? parseValidatedIds(entity, selectResult.ids)
         : baseSafeRows.map((row) => entity.getPrimaryId(row));
 
@@ -907,6 +928,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
     const querySummary: Record<string, unknown> = {
       ...appliedFilters,
+      ...(groupBy ? { groupBy } : {}),
       orderBy: `${parsedQuery.orderBy.field}:${parsedQuery.orderBy.direction}`,
       limit: parsedQuery.limit,
       ...(parsedQuery.offset > 0 ? { offset: parsedQuery.offset } : {}),
@@ -1033,7 +1055,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       turn: session.currentTurn,
       parsedFilters: appliedFilters,
       aggregateName: parsedQuery.aggregateName,
-      ...(parsedQuery.fields !== undefined ? { requestedFields: parsedQuery.fields } : {}),
+      ...(requestedFields ? { requestedFields } : {}),
       ...(parsedQuery.include !== undefined ? { includedRelations: parsedQuery.include } : {}),
       ...(parsedQuery.relationFields !== undefined
         ? { relationFields: parsedQuery.relationFields }
@@ -2226,7 +2248,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }> = [];
 
     for (let i = 0; i < rawBatch.length; i += 1) {
-      const parsedItem = subQueryItemSchema.safeParse(rawBatch[i]);
+      const parsedItem = subQueryItemSchema.safeParse(normalizeQueryInput(rawBatch[i]));
       if (!parsedItem.success) {
         throw new TalvyError(
           "INVALID_INPUT",
@@ -2388,7 +2410,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError("INVALID_INPUT", `Unknown tool "${toolName}"`);
     }
 
-    const parsed = descriptor.inputSchema.safeParse(rawArgs ?? {});
+    const parsed = descriptor.inputSchema.safeParse(parseJsonString(rawArgs ?? {}));
     if (!parsed.success) {
       throw new TalvyError(
         "INVALID_INPUT",
@@ -2419,7 +2441,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         });
       }
       case "act": {
-        const args = actArgsSchema.parse(parsed.data);
+        const args = actArgsSchema.parse(Object.fromEntries(Object.entries(parsed.data).filter(([, value]) => value !== undefined)));
         const targetEntity =
           descriptor.entity === "*" ? (args.entity ?? STANDALONE_ENTITY) : descriptor.entity;
         const result = await executeForTool(

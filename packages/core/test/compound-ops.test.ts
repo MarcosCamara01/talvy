@@ -672,6 +672,7 @@ describe("talvy_describe automatic threshold at scale", () => {
         actions: {
           close: defineAction({
             risk: "reversible",
+            description: "Close this record",
             params: { note: z.string().exactOptional() },
             authorize: () => true,
             execute: async () => ({ ok: true }),
@@ -680,6 +681,13 @@ describe("talvy_describe automatic threshold at scale", () => {
       });
 
     const entities10 = Array.from({ length: 10 }, (_, i) => makeSimpleEntity(i + 1));
+    const compact = createTalvyRuntime({
+      entities: [...entities10, makeSimpleEntity(11), makeSimpleEntity(12)],
+      store: createInMemoryTestStore(),
+    }).getToolDescriptors();
+    expect(compact).toHaveLength(2);
+    expect(compact[0]?.description).toContain("Entity number 12");
+    expect(compact[1]?.description).toContain("Close this record");
     const runtime = createTalvyRuntime({
       entities: entities10,
       store: createInMemoryTestStore(),

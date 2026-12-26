@@ -470,7 +470,7 @@ export function createSourceEntity<
         const { filters, conditions, limit, offset = 0, aggregate, tx } = input;
         const query: SourceQuery = {
           where: resolveFilterConditions(entity, filters, conditions).map(toSourceCondition),
-          orderBy: toSourceOrder(input.orderBy),
+          orderBy: toSourceOrder(input.groupBy ? entity.defaultOrderBy : input.orderBy),
           limit,
           offset,
         };
@@ -479,6 +479,36 @@ export function createSourceEntity<
           source.query !== undefined
             ? await source.query({ ...readInput, ...query })
             : await source.list(readInput);
+        if (input.groupBy) {
+          const { groupBy, orderBy } = input;
+          if (isSourcePage(answer) || groupBy.some(isOnDemand)) {
+            throw new TalvyError("INVALID_INPUT", "Grouping requires a complete source array and loaded keys");
+          }
+          const matches = applyQuery(loadRows(answer), { ...query, offset: 0, limit: answer.length });
+          const groups = new Map<string, { keys: SourceRow; members: SourceRow[] }>();
+          for (const { row } of matches.rows) {
+            const keys = Object.fromEntries(groupBy.map((path) => [path, readPath(row, path) ?? null]));
+            const key = JSON.stringify(keys);
+            const group = groups.get(key) ?? { keys, members: [] };
+            group.members.push(row);
+            groups.set(key, group);
+          }
+          const grouped = Array.from(groups.values(), ({ keys, members }) => {
+            const row = {
+              ...keys, count: members.length,
+              ...(aggregate.kind === "count" ? {} : {
+                [aggregate.kind + "_" + aggregate.field]: aggregateRows(members, aggregate),
+              }),
+            };
+            return { row, comparable: row };
+          });
+          const sorts = [compareBy(orderBy.field, orderBy.direction), ...groupBy.map((path) => compareBy(path, "asc"))];
+          grouped.sort((a, b) => sorts.reduce((result, compare) => result || compare(a, b), 0));
+          return {
+            grouped: true, rows: grouped.slice(offset, offset + limit).map(({ row }) => row),
+            ids: [], total: null, offset, totalCount: groups.size, sqlQueries: 0,
+          };
+        }
         const page = isSourcePage(answer) ? checkPage(answer, query) : applyQuery(loadRows(answer), query);
 
         const rows = page.rows.map(({ row }) => ({ ...row }));

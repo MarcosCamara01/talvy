@@ -293,7 +293,6 @@ export function createFreightTalvyRuntime(db, { carrierUrl }) {
       }),
     ],
     store: createDrizzleSessionStore(db),
-    describeThreshold: 1,
     optimization: { maxResponseTokens: 2_000 },
   });
 }

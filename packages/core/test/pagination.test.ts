@@ -255,7 +255,9 @@ describe("offset input", () => {
     const notes = createNotesRuntime().getEntity("notes");
     expect(notes?.parseFilter({}).offset).toBe(0);
     expect(notes?.parseFilter({ offset: 10_000 }).offset).toBe(10_000);
-    for (const offset of [-1, 1.5, 10_001, "20", null, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expect(notes?.parseFilter({ offset: "20" }).offset).toBe(20);
+    expect(notes?.parseFilter({ offset: null }).offset).toBe(0);
+    for (const offset of [-1, 1.5, 10_001, "20x", Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(catchCode(() => notes?.parseFilter({ offset })), String(offset)).toBe("INVALID_INPUT");
     }
   });

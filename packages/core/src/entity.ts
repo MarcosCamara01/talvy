@@ -1,3 +1,4 @@
+import { normalizeFilterValueForField, normalizeQueryInput } from "./normalize-input.js";
 import { z } from "zod";
 import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
@@ -16,7 +17,7 @@ import {
   type TalvyContext,
 } from "./types.js";
 
-const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate"]);
+const RESERVED_FILTER_KEYS = new Set(["orderBy", "limit", "offset", "aggregate", "groupBy"]);
 const QUERY_OPTION_KEYS = new Set([
   "where",
   "fields",
@@ -26,6 +27,7 @@ const QUERY_OPTION_KEYS = new Set([
   "limit",
   "offset",
   "aggregate",
+  "groupBy",
 ]);
 const RESERVED_OPTIONS = [...RESERVED_FILTER_KEYS].join(", ");
 const DEFAULT_MAX_ROWS = 100;
@@ -130,6 +132,7 @@ export interface ParsedFilterQuery {
   readonly orderBy: OrderBySpec;
   readonly limit: number;
   readonly offset: number;
+  readonly groupBy?: readonly string[];
   readonly aggregate: AggregateSpec;
   readonly aggregateName: string;
 }
@@ -146,12 +149,14 @@ export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext = Ta
   readonly limit: number;
   /** Matching rows to skip. The runtime always sends it, and a missing value means 0. */
   readonly offset?: number;
+  readonly groupBy?: readonly string[];
   readonly aggregate: AggregateSpec;
   /** Optional transaction handle so compound operations can re-verify predicates atomically. */
   readonly tx?: TTx;
 }
 
 export interface EntitySelectResult<TRow> {
+  readonly grouped?: true;
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
   /** Aggregate over the returned rows. The number of matching rows is `totalCount`. */
@@ -651,7 +656,7 @@ function defaultWhereOpsForKind(kind: FieldKind, nullable = false): readonly Fil
   const nullOps: readonly FilterOperator[] = nullable ? ["isNull"] : [];
   switch (kind) {
     case "string":
-      return ["eq", "contains", "in", ...nullOps];
+      return ["eq", "contains", "in", "gt", "gte", "lt", "lte", ...nullOps];
     case "number":
     case "integer":
       return ["eq", "gt", "gte", "lt", "lte", "in", ...nullOps];
@@ -700,6 +705,9 @@ function filterValueSchemaForOp(field: FieldMetadata, op: FilterOperator): z.Zod
     case "gte":
     case "lt":
     case "lte":
+      if (field.kind === "string") {
+        return z.intersection(field.schema, z.union([z.iso.date(), z.iso.datetime({ offset: true })]));
+      }
       return field.kind === "integer" ? z.number().int() : z.number();
     case "in":
       return z.array(field.schema).max(MAX_IN_FILTER_VALUES);
@@ -1289,7 +1297,7 @@ export function defineEntity<
         operator: op,
         kind: field.kind,
       };
-      filterShape[paramName] = filterValueSchemaForOp(field, op).exactOptional();
+      filterShape[paramName] = z.preprocess((value) => normalizeFilterValueForField(field.kind, op, value), filterValueSchemaForOp(field, op)).exactOptional();
     }
   }
 
@@ -1335,7 +1343,8 @@ export function defineEntity<
   const orderByTuple = toNonEmptyTuple(orderByOptions, "orderBy option");
   const aggregateTuple = toNonEmptyTuple(aggregateNames, "aggregate name");
 
-  filterShape["orderBy"] = z.enum(orderByTuple).exactOptional();
+  filterShape["orderBy"] = z.enum([...orderByTuple, ...aggregateNames.flatMap((name) => [name + ":asc", name + ":desc"])]).exactOptional();
+  filterShape["groupBy"] = z.array(z.string().min(1)).min(1).max(5).exactOptional();
   filterShape["limit"] = z.number().int().min(1).exactOptional();
   filterShape["offset"] = z.number().int().min(0).max(MAX_QUERY_OFFSET).exactOptional();
   filterShape["aggregate"] = z.enum(aggregateTuple).exactOptional();
@@ -1457,7 +1466,7 @@ export function defineEntity<
     }
 
     const valueSchema = filterValueSchemaForOp(field, op);
-    const parsedVal = valueSchema.safeParse(rawValue);
+    const parsedVal = valueSchema.safeParse(normalizeFilterValueForField(field.kind, op, rawValue));
     if (!parsedVal.success) {
       throw new TalvyError(
         "INVALID_INPUT",
@@ -1529,7 +1538,7 @@ export function defineEntity<
       }
 
       const allowedSet = new Set(allowedOps);
-      if (isPlainObjectRecord(rawSpec)) {
+      if (isPlainObjectRecord(rawSpec) && !(rawSpec instanceof Date)) {
         const entries = Object.entries(rawSpec).filter(([, v]) => v !== undefined);
         if (entries.length === 0) {
           throw new TalvyError(
@@ -1724,7 +1733,7 @@ export function defineEntity<
   };
 
   const parseFilter = (input?: unknown): ParsedFilterQuery => {
-    const candidate = input === undefined ? {} : input;
+    const candidate = normalizeQueryInput(input === undefined ? {} : input);
     if (!isPlainObjectRecord(candidate)) {
       throw new TalvyError(
         "INVALID_INPUT",
@@ -1761,7 +1770,7 @@ export function defineEntity<
 
     let flatCandidate: Readonly<Record<string, unknown>> = candidate;
     if (hasExtendedKeys) {
-      const stripped: Record<string, unknown> = {};
+      const stripped: Record<string, unknown> = Object.create(null);
       for (const [key, value] of Object.entries(candidate)) {
         if (
           (key === "where" && rawWhere !== undefined) ||
@@ -1814,7 +1823,7 @@ export function defineEntity<
     // A card repeats its query, and `patchQuery` replaces the flat names. What has no free flat name stays in `where`.
     const where: Record<string, Record<string, unknown>> = {};
     for (const [path, spec] of Object.entries(isPlainObjectRecord(rawWhere) ? rawWhere : {})) {
-      for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) ? spec : { eq: spec })) {
+      for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) && !(spec instanceof Date) ? spec : { eq: spec })) {
         if (value === undefined) continue;
         const flatName = isFilterOperatorKey(operator) ? filterParamNameForOp(path, operator) : operator;
         if (getOwnProperty(filterRules, flatName)?.path === path && !(flatName in filters)) {
@@ -1889,7 +1898,6 @@ export function defineEntity<
     }
 
     const rawOrderBy = data["orderBy"];
-    const orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined);
 
     const rawLimit = data["limit"];
     const limit = typeof rawLimit === "number" ? Math.min(rawLimit, maxRows) : defaultLimit;
@@ -1900,6 +1908,27 @@ export function defineEntity<
     const rawAggregate = data["aggregate"];
     const aggregateName = typeof rawAggregate === "string" ? rawAggregate : "count";
     const aggregate = parseAggregate(aggregateName);
+
+    const groupBy = z.array(z.string()).optional().parse(data["groupBy"]);
+    let orderBy: OrderBySpec;
+    if (groupBy === undefined) {
+      orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined);
+    } else {
+      if (parsedFields || include || limitPerParent !== undefined || new Set(groupBy).size !== groupBy.length) {
+        throw new TalvyError("INVALID_INPUT", "Use distinct groupBy fields without fields or include");
+      }
+      for (const path of groupBy) {
+        const field = getOwnProperty(fields, path);
+        if (!field || field.computed || path === "count" || path === aggregateName) {
+          throw new TalvyError("INVALID_INPUT", `Cannot group by "${path}"`);
+        }
+      }
+      const [field, direction] = typeof rawOrderBy === "string" ? rawOrderBy.split(":") : [groupBy[0], "asc"];
+      if (!field || (!groupBy.includes(field) && field !== "count" && field !== aggregateName)) {
+        throw new TalvyError("INVALID_INPUT", "Order by a group key, count or the requested aggregate");
+      }
+      orderBy = { field, direction: direction === "desc" ? "desc" : "asc" };
+    }
 
     const hasComputedCondition = allConditions.some((c) => c.sourceColumn !== undefined);
 
@@ -1918,6 +1947,7 @@ export function defineEntity<
       offset,
       aggregate,
       aggregateName,
+      ...(groupBy ? { groupBy } : {}),
     };
   };
 

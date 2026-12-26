@@ -444,3 +444,34 @@ describe("createSourceEntity configuration", () => {
     expect(error.message).toContain('"team.name"');
   });
 });
+
+describe("grouped source reads", () => {
+  it("applies scope and date ranges before grouping and paging", async () => {
+    const runtime = openRuntime(listSource);
+    const result = await runtime.callTool(acme, "talvy_query", {
+      entity: "invoices", groupBy: "status", aggregate: "sum_amount",
+      where: JSON.stringify({ issuedAt: { gte: "2026-01-01", lt: "2026-04-01" } }),
+      limit: "1", offset: null, orderBy: { sum_amount: "desc" },
+    });
+    expect(result).toMatchObject({
+      cols: ["status", "count", "sum_amount"], rows: [["open", 2, 920]],
+      hasMore: true, _talvyCard: { ids: [], totalCount: 2 },
+    });
+    expect(result).not.toHaveProperty("ref");
+    const { card } = await runtime.query(acme, "invoices", {
+      where: { issuedAt: { gte: new Date("2026-02-01") }, amount: { gt: "100" } },
+      groupBy: ["status"],
+    });
+    expect(card.rows).toEqual([{ status: "open", count: 1 }]);
+  });
+
+  it("rejects hidden fields, malformed dates and ambiguous group projections", async () => {
+    for (const input of [
+      { groupBy: ["bankAccount"] }, { groupBy: ["status", "status"] },
+      { groupBy: ["status"], orderBy: "number:asc" }, { groupBy: ["status"], fields: ["id"] },
+      { where: { issuedAt: { lt: "2026-02-30" } } }, { where: { tenantId: "zeta" } },
+    ]) {
+      await expect(openRuntime(listSource).query(acme, "invoices", input)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+});

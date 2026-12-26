@@ -24,7 +24,7 @@ export function isPlainRecord(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function callDelegateMethod(
+export async function callDelegateMethod(
   delegate: object,
   methodName: string,
   args?: unknown,

@@ -236,8 +236,8 @@ describe("Talvy", () => {
     await runMcpScript("/talvy-mcp", taskId, script);
   });
 
-  it("offers four tools, with a describe tool and a check tool", async () => {
-    expect((await servers.describeTools("/talvy-mcp")).toolNames).toEqual(["talvy_query", "talvy_act", "talvy_describe", "talvy_check"]);
+  it("offers the catalog inline and a check tool", async () => {
+    expect((await servers.describeTools("/talvy-mcp")).toolNames).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
   });
 
   it("shows nothing private in any entity, with every relation included", async () => {
@@ -245,7 +245,8 @@ describe("Talvy", () => {
     const toolkit = await openMcp("/talvy-mcp");
     try {
       for (const entity of ["shipments", "claims", "dockAppointments", "stock", "customers", "carriers", "drivers", "warehouses"]) {
-        await toolkit.callTool("talvy_describe", { entities: [entity] });
+        expect(toolkit.tools["talvy_query"]?.description).toContain(entity);
+        expect(toolkit.tools["talvy_query"]?.description).not.toMatch(PRIVATE_PATTERN);
         await toolkit.callTool("talvy_query", {
           entity,
           limit: 100,
