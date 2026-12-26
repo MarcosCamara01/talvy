@@ -167,6 +167,39 @@ export function describeSessionStore(
       expect(await store.listRecentUiEvents(key, 0)).toEqual([]);
     });
 
+    it("lets only one decision win and scopes refusals to the caller", async () => {
+      const { confirmationId: id } = await store.createConfirmation(key, CONFIRMATION);
+      for (const other of strangers) {
+        expect(await store.cancelPendingConfirmation(other, id)).toEqual({ ok: false, reason: "not_found" });
+      }
+      const decisions = await Promise.all([store.cancelPendingConfirmation(key, id), store.consumeConfirmation(key, id)]);
+      expect(decisions.filter((decision) => decision.ok)).toHaveLength(1);
+      expect(await store.cancelPendingConfirmation(key, id)).toMatchObject({ ok: false });
+      const second = await store.createConfirmation(key, CONFIRMATION);
+      expect(await store.cancelPendingConfirmation(key, second.confirmationId)).toMatchObject({ ok: true, record: { status: "cancelled" } });
+      expect(await store.consumeConfirmation(key, second.confirmationId)).toEqual({ ok: false, reason: "cancelled" });
+    });
+
+    it("prunes old data without recycling refs or dropping live confirmations", async () => {
+      await store.getOrCreateSession(key);
+      await store.updateSession(key, { currentTurn: 7 });
+      const ref = await store.saveRef(key, REF);
+      const old = await store.createConfirmation(key, CONFIRMATION);
+      const live = await store.createConfirmation(key, { ...CONFIRMATION, ttlMs: 5000 });
+      time += 2000;
+      await expect(store.pruneExpired({ olderThanMs: -1 })).rejects.toThrow();
+      await store.pruneExpired({ olderThanMs: 500 });
+      await store.pruneExpired({ olderThanMs: 500 });
+      expect(await store.getRef(key, ref.refId)).toBeNull();
+      expect(await store.getConfirmation(key, old.confirmationId)).toBeNull();
+      expect(await store.getConfirmation(key, live.confirmationId)).toMatchObject({ status: "pending" });
+      expect((await store.getOrCreateSession(key)).currentTurn).toBe(7);
+      time += 5000;
+      await store.pruneExpired({ olderThanMs: 500 });
+      expect((await store.getOrCreateSession(key)).currentTurn).toBe(0);
+      expect((await store.saveRef(key, REF)).refId).not.toBe(ref.refId);
+    });
+
     it("consumes a confirmation once, even when two calls race", async () => {
       const staged = await store.createConfirmation(key, CONFIRMATION);
       expect(staged).toMatchObject({

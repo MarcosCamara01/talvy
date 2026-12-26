@@ -72,12 +72,25 @@ describe("an action that ran is reported as run", () => {
     };
     const { runtime, refunds } = openShop({ risk: "reversible", store });
 
-    const outcome = await runtime
-      .executeAction(ana, "orders", "refund", { ids: ["o1"], params: { cents: 5 } })
-      .then(({ status }) => status, (error: unknown) => `threw ${String(error)}`);
-
+    await expect(runtime.executeAction(ana, "orders", "refund", { ids: ["o1"], params: { cents: 5 } }))
+      .rejects.toMatchObject({ committed: true, receiptId: expect.stringMatching(/^rcpt_/), message: expect.stringContaining("Do not retry") });
     expect(refunds).toEqual([5]);
-    expect(outcome).toBe("executed");
-    expect(logged).toHaveBeenCalledOnce();
   });
+});
+
+it("marks a committed failure in HTTP without exposing the cause", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const store = createMemorySessionStore();
+    vi.spyOn(store, "invalidateRefs").mockRejectedValue(new Error("private diagnostic"));
+    const { runtime, refunds } = openShop({ risk: "reversible", store });
+    const handler = createTalvyFetchHandler({ runtime, getContext: () => ana });
+    const response = await handler(post("action", { entity: "orders", action: "refund", ids: ["o1"], params: { cents: 5 } }));
+    const body: unknown = await response.json();
+    expect(body).toMatchObject({ error: { committed: true, receiptId: expect.stringMatching(/^rcpt_/) } });
+    expect(JSON.stringify(body)).not.toContain("private diagnostic");
+    expect(refunds).toEqual([5]);
+  } finally {
+    logged.mockRestore();
+  }
 });

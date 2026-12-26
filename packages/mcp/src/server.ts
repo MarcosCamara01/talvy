@@ -7,6 +7,7 @@ import {
   omitCard,
   strictArguments,
   toPublicError,
+  toSerializableResult,
   type TalvyContext,
   type TalvyRuntime,
   type TalvyToolDescriptor,
@@ -33,6 +34,8 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly runtime: TalvyRuntime<TCtx>;
   readonly resolveContext: () => Promise<TCtx> | TCtx;
   readonly appEndpoint?: string;
+  /** Enable forms only for clients trusted to present the decision to a person. */
+  readonly elicitation?: boolean;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
   readonly approvalUrl?: (confirmationId: string) => string;
   /**
@@ -147,6 +150,9 @@ function describeEffects<TCtx extends TalvyContext>(
 export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
   config: TalvyMcpServerConfig<TCtx>,
 ): McpServer {
+  const approvalUrl = config.approvalUrl ?? (config.elicitation
+    ? (id: string) => "/approvals/" + encodeURIComponent(id)
+    : undefined);
   const mcpAppsMode: McpAppsMode = config.mcpApps ?? "auto";
   const server = new McpServer({
     name: config.name,
@@ -223,6 +229,30 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             descriptor.name,
             args,
           );
+          if (config.elicitation && "status" in result && result.status === "awaiting_human_confirmation") {
+            const capabilities = server.server.getClientCapabilities()?.elicitation;
+            if (capabilities && ("form" in capabilities || !("url" in capabilities))) {
+              const { confirmationId, summary, entity, action } = result.confirmation;
+              const answer = await server.server.elicitInput({
+                mode: "form",
+                message: [entity + "." + action, summary].join("\n"),
+                requestedSchema: {
+                  type: "object",
+                  properties: { approve: { type: "boolean", title: "Approve this action?", default: false } },
+                  required: ["approve"],
+                },
+              }).catch(() => undefined);
+              if (answer?.action === "accept" && answer.content?.["approve"] === true) {
+                const approved = await config.runtime.confirmAction(ctx, confirmationId);
+                return toToolResult(toSerializableResult(approved), approvalUrl, false, {});
+              }
+              if (answer?.action === "decline" || answer?.action === "cancel" ||
+                  (answer?.action === "accept" && answer.content?.["approve"] === false)) {
+                const refused = await config.runtime.cancelConfirmation(ctx, confirmationId);
+                return { content: [{ type: "text", text: JSON.stringify(refused) }], structuredContent: { ...refused } };
+              }
+            }
+          }
           const includeUiCard = shouldIncludeUiCard(ctx);
           const card = includeUiCard ? extractCard(result) : undefined;
           const callMeta: Record<string, unknown> =
@@ -231,7 +261,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
               : staticToolMeta;
           return toToolResult(
             result,
-            config.approvalUrl,
+            approvalUrl,
             includeUiCard,
             callMeta,
           );

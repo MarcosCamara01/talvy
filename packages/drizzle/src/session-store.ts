@@ -7,6 +7,9 @@ import {
   encodeScopedRefId,
   entityIdSchema,
   formatShortRef,
+  idleSessions,
+  pruneCutoff,
+  pruneStoredRefs,
   ledgerMessageEntrySchema,
   ledgerMutationEntrySchema,
   ledgerSelectionEntrySchema,
@@ -487,7 +490,141 @@ function createDrizzleSqliteSessionStore(
       eq(talvyUiState.sessionId, key.sessionId),
     );
 
+  async function decide(
+    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+  ): Promise<ConsumeConfirmationResult> {
+    const currentTime = nowMs ?? now();
+
+    const consumedRows = await withBusyRetry(() =>
+      db
+        .update(talvyConfirmations)
+        .set({
+          status: decision,
+          consumedAt: decision === "consumed" ? currentTime : null,
+        })
+        .where(
+          and(
+            eq(talvyConfirmations.confirmationId, confirmationId),
+            eq(talvyConfirmations.tenantId, key.tenantId),
+            eq(talvyConfirmations.userId, key.userId),
+            eq(talvyConfirmations.sessionId, key.sessionId),
+            eq(talvyConfirmations.status, "pending"),
+            gt(talvyConfirmations.expiresAt, currentTime),
+          ),
+        )
+        .returning(),
+    );
+
+    const consumedRow = consumedRows[0];
+    if (consumedRow !== undefined) {
+      return { ok: true, record: toConfirmationRecord(consumedRow) };
+    }
+
+    const existingRows = await db
+      .select()
+      .from(talvyConfirmations)
+      .where(
+        and(
+          eq(talvyConfirmations.confirmationId, confirmationId),
+          eq(talvyConfirmations.tenantId, key.tenantId),
+          eq(talvyConfirmations.userId, key.userId),
+          eq(talvyConfirmations.sessionId, key.sessionId),
+        ),
+      )
+      .limit(1);
+
+    const existing = existingRows[0];
+    if (existing === undefined) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const status = parseStatus(existing.status);
+    switch (status) {
+      case "consumed":
+        return { ok: false, reason: "already_consumed" };
+      case "cancelled":
+        return { ok: false, reason: "cancelled" };
+      case "expired":
+        return { ok: false, reason: "expired" };
+      case "pending":
+        if (existing.expiresAt <= currentTime) {
+          await db
+            .update(talvyConfirmations)
+            .set({ status: "expired" })
+            .where(
+              and(
+                eq(talvyConfirmations.confirmationId, confirmationId),
+                eq(talvyConfirmations.tenantId, key.tenantId),
+                eq(talvyConfirmations.userId, key.userId),
+                eq(talvyConfirmations.sessionId, key.sessionId),
+                eq(talvyConfirmations.status, "pending"),
+                lte(talvyConfirmations.expiresAt, currentTime),
+              ),
+            );
+          return { ok: false, reason: "expired" };
+        }
+        return { ok: false, reason: "already_consumed" };
+      default: {
+        const _exhaustive: never = status;
+        return _exhaustive;
+      }
+    }
+  }
+
   return {
+    async pruneExpired({ olderThanMs }) {
+      const cutoff = pruneCutoff(now(), olderThanMs);
+      await db.delete(talvyConfirmations).where(lte(talvyConfirmations.expiresAt, cutoff));
+      const expired = await db.select({ refId: talvyRefs.refId }).from(talvyRefs).where(lte(talvyRefs.expiresAt, cutoff));
+      await pruneStoredRefs(
+        expired.map(({ refId }) => refId),
+        async (ids) => db.update(talvyRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
+          .where(inArray(talvyRefs.refId, ids)),
+        async (ids) => db.delete(talvyRefs).where(inArray(talvyRefs.refId, ids)),
+      );
+      const sessions = await db.select({
+        tenantId: talvySessions.tenantId, userId: talvySessions.userId, sessionId: talvySessions.sessionId,
+      }).from(talvySessions).where(lt(talvySessions.updatedAt, cutoff));
+      if (!sessions.length) return;
+      const refs = await db.select({
+        tenantId: talvyRefs.tenantId, userId: talvyRefs.userId, sessionId: talvyRefs.sessionId,
+      }).from(talvyRefs).where(gte(talvyRefs.expiresAt, cutoff))
+        .groupBy(talvyRefs.tenantId, talvyRefs.userId, talvyRefs.sessionId);
+      const confirmations = await db.select({
+        tenantId: talvyConfirmations.tenantId, userId: talvyConfirmations.userId, sessionId: talvyConfirmations.sessionId,
+      }).from(talvyConfirmations).where(gte(talvyConfirmations.expiresAt, cutoff))
+        .groupBy(talvyConfirmations.tenantId, talvyConfirmations.userId, talvyConfirmations.sessionId);
+      const ledgerEntries = await db.select({
+        tenantId: talvyLedgerEntries.tenantId, userId: talvyLedgerEntries.userId, sessionId: talvyLedgerEntries.sessionId,
+      }).from(talvyLedgerEntries).where(gte(talvyLedgerEntries.createdAt, cutoff))
+        .groupBy(talvyLedgerEntries.tenantId, talvyLedgerEntries.userId, talvyLedgerEntries.sessionId);
+      const uiEvents = await db.select({
+        tenantId: talvyUiEvents.tenantId, userId: talvyUiEvents.userId, sessionId: talvyUiEvents.sessionId,
+      }).from(talvyUiEvents).where(gte(talvyUiEvents.createdAt, cutoff))
+        .groupBy(talvyUiEvents.tenantId, talvyUiEvents.userId, talvyUiEvents.sessionId);
+      const uiState = await db.select({
+        tenantId: talvyUiState.tenantId, userId: talvyUiState.userId, sessionId: talvyUiState.sessionId,
+      }).from(talvyUiState).where(gte(talvyUiState.updatedAt, cutoff))
+        .groupBy(talvyUiState.tenantId, talvyUiState.userId, talvyUiState.sessionId);
+      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
+        await db.delete(talvyLedgerEntries).where(and(
+          eq(talvyLedgerEntries.tenantId, key.tenantId), eq(talvyLedgerEntries.userId, key.userId),
+          eq(talvyLedgerEntries.sessionId, key.sessionId), lt(talvyLedgerEntries.createdAt, cutoff),
+        ));
+        await db.delete(talvyUiEvents).where(and(
+          eq(talvyUiEvents.tenantId, key.tenantId), eq(talvyUiEvents.userId, key.userId),
+          eq(talvyUiEvents.sessionId, key.sessionId), lt(talvyUiEvents.createdAt, cutoff),
+        ));
+        await db.delete(talvyUiState).where(and(
+          eq(talvyUiState.tenantId, key.tenantId), eq(talvyUiState.userId, key.userId),
+          eq(talvyUiState.sessionId, key.sessionId), lt(talvyUiState.updatedAt, cutoff),
+        ));
+        await db.delete(talvySessions).where(and(
+          eq(talvySessions.tenantId, key.tenantId), eq(talvySessions.userId, key.userId),
+          eq(talvySessions.sessionId, key.sessionId), lt(talvySessions.updatedAt, cutoff),
+        ));
+      }
+    },
     ...createUiStateMethods({
       list: (key, limit) =>
         db
@@ -630,7 +767,7 @@ function createDrizzleSqliteSessionStore(
         .limit(1);
 
       const row = rows[0];
-      return row === undefined ? null : toRefRecord(row);
+      return row === undefined || row.entity === "" ? null : toRefRecord(row);
     },
 
     async invalidateRefs(key: SessionKey, entity?: string) {
@@ -825,88 +962,8 @@ function createDrizzleSqliteSessionStore(
       return row === undefined ? null : toConfirmationRecord(row);
     },
 
-    async consumeConfirmation(
-      key: SessionKey,
-      confirmationId: string,
-      nowMs?: number,
-    ): Promise<ConsumeConfirmationResult> {
-      const currentTime = nowMs ?? now();
-
-      const consumedRows = await withBusyRetry(() =>
-        db
-          .update(talvyConfirmations)
-          .set({
-            status: "consumed",
-            consumedAt: currentTime,
-          })
-          .where(
-            and(
-              eq(talvyConfirmations.confirmationId, confirmationId),
-              eq(talvyConfirmations.tenantId, key.tenantId),
-              eq(talvyConfirmations.userId, key.userId),
-              eq(talvyConfirmations.sessionId, key.sessionId),
-              eq(talvyConfirmations.status, "pending"),
-              gt(talvyConfirmations.expiresAt, currentTime),
-            ),
-          )
-          .returning(),
-      );
-
-      const consumedRow = consumedRows[0];
-      if (consumedRow !== undefined) {
-        return { ok: true, record: toConfirmationRecord(consumedRow) };
-      }
-
-      const existingRows = await db
-        .select()
-        .from(talvyConfirmations)
-        .where(
-          and(
-            eq(talvyConfirmations.confirmationId, confirmationId),
-            eq(talvyConfirmations.tenantId, key.tenantId),
-            eq(talvyConfirmations.userId, key.userId),
-            eq(talvyConfirmations.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const existing = existingRows[0];
-      if (existing === undefined) {
-        return { ok: false, reason: "not_found" };
-      }
-
-      const status = parseStatus(existing.status);
-      switch (status) {
-        case "consumed":
-          return { ok: false, reason: "already_consumed" };
-        case "cancelled":
-          return { ok: false, reason: "cancelled" };
-        case "expired":
-          return { ok: false, reason: "expired" };
-        case "pending":
-          if (existing.expiresAt <= currentTime) {
-            await db
-              .update(talvyConfirmations)
-              .set({ status: "expired" })
-              .where(
-                and(
-                  eq(talvyConfirmations.confirmationId, confirmationId),
-                  eq(talvyConfirmations.tenantId, key.tenantId),
-                  eq(talvyConfirmations.userId, key.userId),
-                  eq(talvyConfirmations.sessionId, key.sessionId),
-                  eq(talvyConfirmations.status, "pending"),
-                  lte(talvyConfirmations.expiresAt, currentTime),
-                ),
-              );
-            return { ok: false, reason: "expired" };
-          }
-          return { ok: false, reason: "already_consumed" };
-        default: {
-          const _exhaustive: never = status;
-          return _exhaustive;
-        }
-      }
-    },
+    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
+    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
 }
 
@@ -959,7 +1016,139 @@ export function createDrizzlePgSessionStore(
       eq(talvyPgUiState.sessionId, key.sessionId),
     );
 
+  async function decide(
+    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+  ): Promise<ConsumeConfirmationResult> {
+    const currentTime = nowMs ?? now();
+
+    const consumedRows = await db
+      .update(talvyPgConfirmations)
+      .set({
+        status: decision,
+        consumedAt: decision === "consumed" ? currentTime : null,
+      })
+      .where(
+        and(
+          eq(talvyPgConfirmations.confirmationId, confirmationId),
+          eq(talvyPgConfirmations.tenantId, key.tenantId),
+          eq(talvyPgConfirmations.userId, key.userId),
+          eq(talvyPgConfirmations.sessionId, key.sessionId),
+          eq(talvyPgConfirmations.status, "pending"),
+          gt(talvyPgConfirmations.expiresAt, currentTime),
+        ),
+      )
+      .returning();
+
+    const consumedRow = consumedRows[0];
+    if (consumedRow !== undefined) {
+      return { ok: true, record: toConfirmationRecord(consumedRow) };
+    }
+
+    const existingRows = await db
+      .select()
+      .from(talvyPgConfirmations)
+      .where(
+        and(
+          eq(talvyPgConfirmations.confirmationId, confirmationId),
+          eq(talvyPgConfirmations.tenantId, key.tenantId),
+          eq(talvyPgConfirmations.userId, key.userId),
+          eq(talvyPgConfirmations.sessionId, key.sessionId),
+        ),
+      )
+      .limit(1);
+
+    const existing = existingRows[0];
+    if (existing === undefined) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const status = parseStatus(existing.status);
+    switch (status) {
+      case "consumed":
+        return { ok: false, reason: "already_consumed" };
+      case "cancelled":
+        return { ok: false, reason: "cancelled" };
+      case "expired":
+        return { ok: false, reason: "expired" };
+      case "pending":
+        if (existing.expiresAt <= currentTime) {
+          await db
+            .update(talvyPgConfirmations)
+            .set({ status: "expired" })
+            .where(
+              and(
+                eq(talvyPgConfirmations.confirmationId, confirmationId),
+                eq(talvyPgConfirmations.tenantId, key.tenantId),
+                eq(talvyPgConfirmations.userId, key.userId),
+                eq(talvyPgConfirmations.sessionId, key.sessionId),
+                eq(talvyPgConfirmations.status, "pending"),
+                lte(talvyPgConfirmations.expiresAt, currentTime),
+              ),
+            );
+          return { ok: false, reason: "expired" };
+        }
+        return { ok: false, reason: "already_consumed" };
+      default: {
+        const _exhaustive: never = status;
+        return _exhaustive;
+      }
+    }
+  }
+
   return {
+    async pruneExpired({ olderThanMs }) {
+      const cutoff = pruneCutoff(now(), olderThanMs);
+      await db.delete(talvyPgConfirmations).where(lte(talvyPgConfirmations.expiresAt, cutoff));
+      const expired = await db.select({ refId: talvyPgRefs.refId }).from(talvyPgRefs).where(lte(talvyPgRefs.expiresAt, cutoff));
+      await pruneStoredRefs(
+        expired.map(({ refId }) => refId),
+        async (ids) => db.update(talvyPgRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
+          .where(inArray(talvyPgRefs.refId, ids)),
+        async (ids) => db.delete(talvyPgRefs).where(inArray(talvyPgRefs.refId, ids)),
+      );
+      const sessions = await db.select({
+        tenantId: talvyPgSessions.tenantId, userId: talvyPgSessions.userId, sessionId: talvyPgSessions.sessionId,
+      }).from(talvyPgSessions).where(lt(talvyPgSessions.updatedAt, cutoff));
+      if (!sessions.length) return;
+      const refs = await db.select({
+        tenantId: talvyPgRefs.tenantId, userId: talvyPgRefs.userId, sessionId: talvyPgRefs.sessionId,
+      }).from(talvyPgRefs).where(gte(talvyPgRefs.expiresAt, cutoff))
+        .groupBy(talvyPgRefs.tenantId, talvyPgRefs.userId, talvyPgRefs.sessionId);
+      const confirmations = await db.select({
+        tenantId: talvyPgConfirmations.tenantId, userId: talvyPgConfirmations.userId, sessionId: talvyPgConfirmations.sessionId,
+      }).from(talvyPgConfirmations).where(gte(talvyPgConfirmations.expiresAt, cutoff))
+        .groupBy(talvyPgConfirmations.tenantId, talvyPgConfirmations.userId, talvyPgConfirmations.sessionId);
+      const ledgerEntries = await db.select({
+        tenantId: talvyPgLedgerEntries.tenantId, userId: talvyPgLedgerEntries.userId, sessionId: talvyPgLedgerEntries.sessionId,
+      }).from(talvyPgLedgerEntries).where(gte(talvyPgLedgerEntries.createdAt, cutoff))
+        .groupBy(talvyPgLedgerEntries.tenantId, talvyPgLedgerEntries.userId, talvyPgLedgerEntries.sessionId);
+      const uiEvents = await db.select({
+        tenantId: talvyPgUiEvents.tenantId, userId: talvyPgUiEvents.userId, sessionId: talvyPgUiEvents.sessionId,
+      }).from(talvyPgUiEvents).where(gte(talvyPgUiEvents.createdAt, cutoff))
+        .groupBy(talvyPgUiEvents.tenantId, talvyPgUiEvents.userId, talvyPgUiEvents.sessionId);
+      const uiState = await db.select({
+        tenantId: talvyPgUiState.tenantId, userId: talvyPgUiState.userId, sessionId: talvyPgUiState.sessionId,
+      }).from(talvyPgUiState).where(gte(talvyPgUiState.updatedAt, cutoff))
+        .groupBy(talvyPgUiState.tenantId, talvyPgUiState.userId, talvyPgUiState.sessionId);
+      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
+        await db.delete(talvyPgLedgerEntries).where(and(
+          eq(talvyPgLedgerEntries.tenantId, key.tenantId), eq(talvyPgLedgerEntries.userId, key.userId),
+          eq(talvyPgLedgerEntries.sessionId, key.sessionId), lt(talvyPgLedgerEntries.createdAt, cutoff),
+        ));
+        await db.delete(talvyPgUiEvents).where(and(
+          eq(talvyPgUiEvents.tenantId, key.tenantId), eq(talvyPgUiEvents.userId, key.userId),
+          eq(talvyPgUiEvents.sessionId, key.sessionId), lt(talvyPgUiEvents.createdAt, cutoff),
+        ));
+        await db.delete(talvyPgUiState).where(and(
+          eq(talvyPgUiState.tenantId, key.tenantId), eq(talvyPgUiState.userId, key.userId),
+          eq(talvyPgUiState.sessionId, key.sessionId), lt(talvyPgUiState.updatedAt, cutoff),
+        ));
+        await db.delete(talvyPgSessions).where(and(
+          eq(talvyPgSessions.tenantId, key.tenantId), eq(talvyPgSessions.userId, key.userId),
+          eq(talvyPgSessions.sessionId, key.sessionId), lt(talvyPgSessions.updatedAt, cutoff),
+        ));
+      }
+    },
     ...createUiStateMethods({
       list: (key, limit) =>
         db
@@ -1098,7 +1287,7 @@ export function createDrizzlePgSessionStore(
         .limit(1);
 
       const row = rows[0];
-      return row === undefined ? null : toRefRecord(row);
+      return row === undefined || row.entity === "" ? null : toRefRecord(row);
     },
 
     async invalidateRefs(key: SessionKey, entity?: string) {
@@ -1293,86 +1482,8 @@ export function createDrizzlePgSessionStore(
       return row === undefined ? null : toConfirmationRecord(row);
     },
 
-    async consumeConfirmation(
-      key: SessionKey,
-      confirmationId: string,
-      nowMs?: number,
-    ): Promise<ConsumeConfirmationResult> {
-      const currentTime = nowMs ?? now();
-
-      const consumedRows = await db
-        .update(talvyPgConfirmations)
-        .set({
-          status: "consumed",
-          consumedAt: currentTime,
-        })
-        .where(
-          and(
-            eq(talvyPgConfirmations.confirmationId, confirmationId),
-            eq(talvyPgConfirmations.tenantId, key.tenantId),
-            eq(talvyPgConfirmations.userId, key.userId),
-            eq(talvyPgConfirmations.sessionId, key.sessionId),
-            eq(talvyPgConfirmations.status, "pending"),
-            gt(talvyPgConfirmations.expiresAt, currentTime),
-          ),
-        )
-        .returning();
-
-      const consumedRow = consumedRows[0];
-      if (consumedRow !== undefined) {
-        return { ok: true, record: toConfirmationRecord(consumedRow) };
-      }
-
-      const existingRows = await db
-        .select()
-        .from(talvyPgConfirmations)
-        .where(
-          and(
-            eq(talvyPgConfirmations.confirmationId, confirmationId),
-            eq(talvyPgConfirmations.tenantId, key.tenantId),
-            eq(talvyPgConfirmations.userId, key.userId),
-            eq(talvyPgConfirmations.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const existing = existingRows[0];
-      if (existing === undefined) {
-        return { ok: false, reason: "not_found" };
-      }
-
-      const status = parseStatus(existing.status);
-      switch (status) {
-        case "consumed":
-          return { ok: false, reason: "already_consumed" };
-        case "cancelled":
-          return { ok: false, reason: "cancelled" };
-        case "expired":
-          return { ok: false, reason: "expired" };
-        case "pending":
-          if (existing.expiresAt <= currentTime) {
-            await db
-              .update(talvyPgConfirmations)
-              .set({ status: "expired" })
-              .where(
-                and(
-                  eq(talvyPgConfirmations.confirmationId, confirmationId),
-                  eq(talvyPgConfirmations.tenantId, key.tenantId),
-                  eq(talvyPgConfirmations.userId, key.userId),
-                  eq(talvyPgConfirmations.sessionId, key.sessionId),
-                  eq(talvyPgConfirmations.status, "pending"),
-                  lte(talvyPgConfirmations.expiresAt, currentTime),
-                ),
-              );
-            return { ok: false, reason: "expired" };
-          }
-          return { ok: false, reason: "already_consumed" };
-        default: {
-          const _exhaustive: never = status;
-          return _exhaustive;
-        }
-      }
-    },
+    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
+    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
 }
 
@@ -1425,7 +1536,159 @@ export function createDrizzleMysqlSessionStore(
       eq(talvyMysqlUiState.sessionId, key.sessionId),
     );
 
+  async function decide(
+    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+  ): Promise<ConsumeConfirmationResult> {
+    const currentTime = nowMs ?? now();
+
+    // MySQL lacks RETURNING on UPDATE, so check affectedRows from the conditional atomic UPDATE.
+    const updateResult: unknown = await db
+      .update(talvyMysqlConfirmations)
+      .set({
+        status: decision,
+        consumedAt: decision === "consumed" ? currentTime : null,
+      })
+      .where(
+        and(
+          eq(talvyMysqlConfirmations.confirmationId, confirmationId),
+          eq(talvyMysqlConfirmations.tenantId, key.tenantId),
+          eq(talvyMysqlConfirmations.userId, key.userId),
+          eq(talvyMysqlConfirmations.sessionId, key.sessionId),
+          eq(talvyMysqlConfirmations.status, "pending"),
+          gt(talvyMysqlConfirmations.expiresAt, currentTime),
+        ),
+      );
+
+    const affectedRows = extractAffectedRows(updateResult);
+    if (affectedRows === 1) {
+      const consumedRows = await db
+        .select()
+        .from(talvyMysqlConfirmations)
+        .where(
+          and(
+            eq(talvyMysqlConfirmations.confirmationId, confirmationId),
+            eq(talvyMysqlConfirmations.tenantId, key.tenantId),
+            eq(talvyMysqlConfirmations.userId, key.userId),
+            eq(talvyMysqlConfirmations.sessionId, key.sessionId),
+          ),
+        )
+        .limit(1);
+
+      const consumedRow = consumedRows[0];
+      if (consumedRow === undefined) {
+        throw new TalvyError(
+          "INTERNAL_ERROR",
+          "Confirmation was consumed but could not be reloaded",
+        );
+      }
+      return { ok: true, record: toConfirmationRecord(consumedRow) };
+    }
+
+    const existingRows = await db
+      .select()
+      .from(talvyMysqlConfirmations)
+      .where(
+        and(
+          eq(talvyMysqlConfirmations.confirmationId, confirmationId),
+          eq(talvyMysqlConfirmations.tenantId, key.tenantId),
+          eq(talvyMysqlConfirmations.userId, key.userId),
+          eq(talvyMysqlConfirmations.sessionId, key.sessionId),
+        ),
+      )
+      .limit(1);
+
+    const existing = existingRows[0];
+    if (existing === undefined) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const status = parseStatus(existing.status);
+    switch (status) {
+      case "consumed":
+        return { ok: false, reason: "already_consumed" };
+      case "cancelled":
+        return { ok: false, reason: "cancelled" };
+      case "expired":
+        return { ok: false, reason: "expired" };
+      case "pending":
+        if (existing.expiresAt <= currentTime) {
+          await db
+            .update(talvyMysqlConfirmations)
+            .set({ status: "expired" })
+            .where(
+              and(
+                eq(talvyMysqlConfirmations.confirmationId, confirmationId),
+                eq(talvyMysqlConfirmations.tenantId, key.tenantId),
+                eq(talvyMysqlConfirmations.userId, key.userId),
+                eq(talvyMysqlConfirmations.sessionId, key.sessionId),
+                eq(talvyMysqlConfirmations.status, "pending"),
+                lte(talvyMysqlConfirmations.expiresAt, currentTime),
+              ),
+            );
+          return { ok: false, reason: "expired" };
+        }
+        return { ok: false, reason: "already_consumed" };
+      default: {
+        const _exhaustive: never = status;
+        return _exhaustive;
+      }
+    }
+  }
+
   return {
+    async pruneExpired({ olderThanMs }) {
+      const cutoff = pruneCutoff(now(), olderThanMs);
+      await db.delete(talvyMysqlConfirmations).where(lte(talvyMysqlConfirmations.expiresAt, cutoff));
+      const expired = await db.select({ refId: talvyMysqlRefs.refId }).from(talvyMysqlRefs).where(lte(talvyMysqlRefs.expiresAt, cutoff));
+      await pruneStoredRefs(
+        expired.map(({ refId }) => refId),
+        async (ids) => db.update(talvyMysqlRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
+          .where(inArray(talvyMysqlRefs.refId, ids)),
+        async (ids) => db.delete(talvyMysqlRefs).where(inArray(talvyMysqlRefs.refId, ids)),
+      );
+      const sessions = await db.select({
+        tenantId: talvyMysqlSessions.tenantId, userId: talvyMysqlSessions.userId, sessionId: talvyMysqlSessions.sessionId,
+      }).from(talvyMysqlSessions).where(lt(talvyMysqlSessions.updatedAt, cutoff));
+      if (!sessions.length) return;
+      const refs = await db.select({
+        tenantId: talvyMysqlRefs.tenantId, userId: talvyMysqlRefs.userId, sessionId: talvyMysqlRefs.sessionId,
+      }).from(talvyMysqlRefs).where(gte(talvyMysqlRefs.expiresAt, cutoff))
+        .groupBy(talvyMysqlRefs.tenantId, talvyMysqlRefs.userId, talvyMysqlRefs.sessionId);
+      const confirmations = await db.select({
+        tenantId: talvyMysqlConfirmations.tenantId, userId: talvyMysqlConfirmations.userId, sessionId: talvyMysqlConfirmations.sessionId,
+      }).from(talvyMysqlConfirmations).where(gte(talvyMysqlConfirmations.expiresAt, cutoff))
+        .groupBy(talvyMysqlConfirmations.tenantId, talvyMysqlConfirmations.userId, talvyMysqlConfirmations.sessionId);
+      const ledgerEntries = await db.select({
+        tenantId: talvyMysqlLedgerEntries.tenantId, userId: talvyMysqlLedgerEntries.userId, sessionId: talvyMysqlLedgerEntries.sessionId,
+      }).from(talvyMysqlLedgerEntries).where(gte(talvyMysqlLedgerEntries.createdAt, cutoff))
+        .groupBy(talvyMysqlLedgerEntries.tenantId, talvyMysqlLedgerEntries.userId, talvyMysqlLedgerEntries.sessionId);
+      const uiEvents = await db.select({
+        tenantId: talvyMysqlUiEvents.tenantId, userId: talvyMysqlUiEvents.userId, sessionId: talvyMysqlUiEvents.sessionId,
+      }).from(talvyMysqlUiEvents).where(gte(talvyMysqlUiEvents.createdAt, cutoff))
+        .groupBy(talvyMysqlUiEvents.tenantId, talvyMysqlUiEvents.userId, talvyMysqlUiEvents.sessionId);
+      const uiState = await db.select({
+        tenantId: talvyMysqlUiState.tenantId, userId: talvyMysqlUiState.userId, sessionId: talvyMysqlUiState.sessionId,
+      }).from(talvyMysqlUiState).where(gte(talvyMysqlUiState.updatedAt, cutoff))
+        .groupBy(talvyMysqlUiState.tenantId, talvyMysqlUiState.userId, talvyMysqlUiState.sessionId);
+      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
+        await db.delete(talvyMysqlLedgerEntries).where(and(
+          eq(talvyMysqlLedgerEntries.tenantId, key.tenantId), eq(talvyMysqlLedgerEntries.userId, key.userId),
+          eq(talvyMysqlLedgerEntries.sessionId, key.sessionId), lt(talvyMysqlLedgerEntries.createdAt, cutoff),
+        ));
+        await db.delete(talvyMysqlUiEvents).where(and(
+          eq(talvyMysqlUiEvents.tenantId, key.tenantId), eq(talvyMysqlUiEvents.userId, key.userId),
+          eq(talvyMysqlUiEvents.sessionId, key.sessionId), lt(talvyMysqlUiEvents.createdAt, cutoff),
+        ));
+        await db.delete(talvyMysqlUiState).where(and(
+          eq(talvyMysqlUiState.tenantId, key.tenantId), eq(talvyMysqlUiState.userId, key.userId),
+          eq(talvyMysqlUiState.sessionId, key.sessionId), lt(talvyMysqlUiState.updatedAt, cutoff),
+        ));
+        await db.delete(talvyMysqlSessions).where(and(
+          eq(talvyMysqlSessions.tenantId, key.tenantId), eq(talvyMysqlSessions.userId, key.userId),
+          eq(talvyMysqlSessions.sessionId, key.sessionId), lt(talvyMysqlSessions.updatedAt, cutoff),
+        ));
+      }
+    },
     ...createUiStateMethods({
       list: (key, limit) =>
         db
@@ -1567,7 +1830,7 @@ export function createDrizzleMysqlSessionStore(
         .limit(1);
 
       const row = rows[0];
-      return row === undefined ? null : toRefRecord(row);
+      return row === undefined || row.entity === "" ? null : toRefRecord(row);
     },
 
     async invalidateRefs(key: SessionKey, entity?: string) {
@@ -1787,106 +2050,8 @@ export function createDrizzleMysqlSessionStore(
       return row === undefined ? null : toConfirmationRecord(row);
     },
 
-    async consumeConfirmation(
-      key: SessionKey,
-      confirmationId: string,
-      nowMs?: number,
-    ): Promise<ConsumeConfirmationResult> {
-      const currentTime = nowMs ?? now();
-
-      // MySQL lacks RETURNING on UPDATE, so check affectedRows from the conditional atomic UPDATE.
-      const updateResult: unknown = await db
-        .update(talvyMysqlConfirmations)
-        .set({
-          status: "consumed",
-          consumedAt: currentTime,
-        })
-        .where(
-          and(
-            eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-            eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-            eq(talvyMysqlConfirmations.userId, key.userId),
-            eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-            eq(talvyMysqlConfirmations.status, "pending"),
-            gt(talvyMysqlConfirmations.expiresAt, currentTime),
-          ),
-        );
-
-      const affectedRows = extractAffectedRows(updateResult);
-      if (affectedRows === 1) {
-        const consumedRows = await db
-          .select()
-          .from(talvyMysqlConfirmations)
-          .where(
-            and(
-              eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-              eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-              eq(talvyMysqlConfirmations.userId, key.userId),
-              eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-            ),
-          )
-          .limit(1);
-
-        const consumedRow = consumedRows[0];
-        if (consumedRow === undefined) {
-          throw new TalvyError(
-            "INTERNAL_ERROR",
-            "Confirmation was consumed but could not be reloaded",
-          );
-        }
-        return { ok: true, record: toConfirmationRecord(consumedRow) };
-      }
-
-      const existingRows = await db
-        .select()
-        .from(talvyMysqlConfirmations)
-        .where(
-          and(
-            eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-            eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-            eq(talvyMysqlConfirmations.userId, key.userId),
-            eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const existing = existingRows[0];
-      if (existing === undefined) {
-        return { ok: false, reason: "not_found" };
-      }
-
-      const status = parseStatus(existing.status);
-      switch (status) {
-        case "consumed":
-          return { ok: false, reason: "already_consumed" };
-        case "cancelled":
-          return { ok: false, reason: "cancelled" };
-        case "expired":
-          return { ok: false, reason: "expired" };
-        case "pending":
-          if (existing.expiresAt <= currentTime) {
-            await db
-              .update(talvyMysqlConfirmations)
-              .set({ status: "expired" })
-              .where(
-                and(
-                  eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-                  eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-                  eq(talvyMysqlConfirmations.userId, key.userId),
-                  eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-                  eq(talvyMysqlConfirmations.status, "pending"),
-                  lte(talvyMysqlConfirmations.expiresAt, currentTime),
-                ),
-              );
-            return { ok: false, reason: "expired" };
-          }
-          return { ok: false, reason: "already_consumed" };
-        default: {
-          const _exhaustive: never = status;
-          return _exhaustive;
-        }
-      }
-    },
+    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
+    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
 }
 

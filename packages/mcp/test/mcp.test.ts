@@ -1,3 +1,4 @@
+import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createClient, type Client as LibsqlClient } from "@libsql/client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -891,5 +892,40 @@ describe("@talvy/mcp", () => {
       "ui://talvy/entity/products",
       undefined,
     ]);
+  });
+});
+
+describe("opt-in MCP approval forms", () => {
+  it.each(["approve", "refuse", "unsupported"])("handles %s", async (decision) => {
+    const { runtime } = await createSqliteFixture();
+    const server = createTalvyMcpServer({
+      name: "shop", version: "1", runtime, resolveContext: () => acmeAdminCtx, elicitation: true,
+    });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "1" }, {
+      capabilities: decision === "unsupported" ? {} : { elicitation: { form: {} } },
+    });
+    if (decision !== "unsupported") {
+      client.setRequestHandler(ElicitRequestSchema, async () =>
+        decision === "approve" ? { action: "accept", content: { approve: true } } : { action: "decline" });
+    }
+    await server.connect(right);
+    await client.connect(left);
+    try {
+      const result = await client.callTool({ name: "talvy_act", arguments: { entity: "products", ids: [1], action: "discontinue" } });
+      if (decision === "unsupported") {
+        expect(result.structuredContent).toMatchObject({ status: "awaiting_human_confirmation", approvalUrl: expect.stringMatching(/^\/approvals\//) });
+      } else {
+        expect(result.structuredContent).toMatchObject({ status: decision === "approve" ? "executed" : "refused" });
+        if (decision === "refuse") {
+          const { confirmationId } = z.object({ confirmationId: z.string() }).parse(result.structuredContent);
+          const checked = await client.callTool({ name: "talvy_check", arguments: { confirmationId } });
+          expect(checked.structuredContent).toMatchObject({ status: "refused" });
+        }
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 });

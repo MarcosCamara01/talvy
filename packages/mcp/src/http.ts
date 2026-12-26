@@ -51,6 +51,7 @@ export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly runtime: TalvyRuntime<TCtx>;
   readonly getContext: (req: Request) => Promise<TCtx | null> | TCtx | null;
   readonly appEndpoint?: string;
+  readonly elicitation?: boolean;
   readonly enableJsonResponse?: boolean;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
   readonly approvalUrl?: (confirmationId: string) => string;
@@ -145,6 +146,7 @@ export function createTalvyMcpHttpHandler<
       ...(config.appEndpoint !== undefined
         ? { appEndpoint: config.appEndpoint }
         : {}),
+      ...(config.elicitation ? { elicitation: true } : {}),
       ...(config.approvalUrl !== undefined ? { approvalUrl: config.approvalUrl } : {}),
       ...(config.mcpApps !== undefined ? { mcpApps: config.mcpApps } : {}),
       resolveMcpAppsSupport: (activeCtx) => lookupMcpAppsSupport(config.runtime, activeCtx),

@@ -1,3 +1,4 @@
+import { TalvyError } from "./errors.js";
 import { z } from "zod";
 import {
   entityIdSchema,
@@ -309,9 +310,52 @@ export interface SessionStore extends UiStateMethods {
     key: SessionKey,
     confirmationId: string,
   ): Promise<PendingConfirmationRecord | null>;
+  pruneExpired(options: { readonly olderThanMs: number }): Promise<void>;
+  cancelPendingConfirmation(key: SessionKey, confirmationId: string, nowMs?: number): Promise<ConsumeConfirmationResult>;
   consumeConfirmation(
     key: SessionKey,
     confirmationId: string,
     nowMs?: number,
   ): Promise<ConsumeConfirmationResult>;
+}
+
+export function pruneCutoff(now: number, olderThanMs: number): number {
+  if (!Number.isSafeInteger(olderThanMs) || olderThanMs < 0) {
+    throw new TalvyError("INVALID_INPUT", "olderThanMs must be a nonnegative integer");
+  }
+  return now - olderThanMs;
+}
+
+/** Keep one empty row per scope so an old ref can never select a different row after a restart. */
+export async function pruneStoredRefs(
+  expired: readonly string[],
+  scrub: (ids: string[]) => Promise<unknown>,
+  remove: (ids: string[]) => Promise<unknown>,
+): Promise<void> {
+  const latest = new Map<string, string>();
+  const discard: string[] = [];
+  for (const id of expired) {
+    const match = /^(s:[a-f0-9]+:)r(\d+)$/.exec(id);
+    const prefix = match?.[1];
+    if (!prefix) {
+      discard.push(id);
+      continue;
+    }
+    const previous = latest.get(prefix);
+    if (!previous || previous.length < id.length || (previous.length === id.length && previous < id)) {
+      if (previous) discard.push(previous);
+      latest.set(prefix, id);
+    } else {
+      discard.push(id);
+    }
+  }
+  const markers = [...latest.values()];
+  for (let i = 0; i < markers.length; i += 400) await scrub(markers.slice(i, i + 400));
+  for (let i = 0; i < discard.length; i += 400) await remove(discard.slice(i, i + 400));
+}
+
+export function idleSessions(candidates: readonly SessionKey[], active: readonly SessionKey[]): SessionKey[] {
+  const id = (key: SessionKey) => JSON.stringify([key.tenantId, key.userId, key.sessionId]);
+  const keep = new Set(active.map(id));
+  return candidates.filter((key) => !keep.has(id(key)));
 }

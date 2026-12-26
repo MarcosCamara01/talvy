@@ -6,6 +6,9 @@ import {
   encodeScopedRefId,
   entityIdSchema,
   formatShortRef,
+  idleSessions,
+  pruneCutoff,
+  pruneStoredRefs,
   ledgerMessageEntrySchema,
   ledgerMutationEntrySchema,
   ledgerSelectionEntrySchema,
@@ -347,25 +350,6 @@ export function createPrismaSessionStore(
   options?: PrismaSessionStoreOptions,
 ): SessionStore {
   const now = options?.now ?? Date.now;
-  const MAX_REF_CACHE_ENTRIES = 2048;
-  const sessionRefHighWater = new Map<string, number>();
-
-  const refCacheKey = (key: SessionKey): string =>
-    `${key.tenantId.length}:${key.tenantId}|${key.userId.length}:${key.userId}|${key.sessionId.length}:${key.sessionId}`;
-
-  const rememberHighWater = (cacheKey: string, seq: number): void => {
-    if (!sessionRefHighWater.has(cacheKey) && sessionRefHighWater.size >= MAX_REF_CACHE_ENTRIES) {
-      const oldest = sessionRefHighWater.keys().next().value;
-      if (oldest !== undefined) {
-        sessionRefHighWater.delete(oldest);
-      }
-    }
-    const prev = sessionRefHighWater.get(cacheKey) ?? 0;
-    if (seq > prev) {
-      sessionRefHighWater.set(cacheKey, seq);
-    }
-  };
-
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
     const timestamp = now();
     const row = await invokeUpsert(prisma.talvySession, {
@@ -386,7 +370,120 @@ export function createPrismaSessionStore(
     return toSessionRecord(row);
   };
 
+  async function decide(
+    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+  ): Promise<ConsumeConfirmationResult> {
+    const currentTime = nowMs ?? now();
+
+    const updated = await invokeUpdateMany(prisma.talvyConfirmation, {
+      where: {
+        confirmationId,
+        tenantId: key.tenantId,
+        userId: key.userId,
+        sessionId: key.sessionId,
+        status: "pending",
+        expiresAt: { gt: currentTime },
+      },
+      data: {
+        status: decision,
+        consumedAt: decision === "consumed" ? currentTime : null,
+      },
+    });
+
+    if (updated.count === 1) {
+      const consumedRow = await invokeFindFirst(prisma.talvyConfirmation, {
+        where: {
+          confirmationId,
+          tenantId: key.tenantId,
+          userId: key.userId,
+          sessionId: key.sessionId,
+        },
+      });
+      if (consumedRow === null) {
+        throw new TalvyError(
+          "INTERNAL_ERROR",
+          "Confirmation was consumed but could not be reloaded",
+        );
+      }
+      return { ok: true, record: toConfirmationRecord(consumedRow) };
+    }
+
+    const existingRaw = await invokeFindFirst(prisma.talvyConfirmation, {
+      where: {
+        confirmationId,
+        tenantId: key.tenantId,
+        userId: key.userId,
+        sessionId: key.sessionId,
+      },
+    });
+    if (existingRaw === null) {
+      return { ok: false, reason: "not_found" };
+    }
+
+    const existing = toConfirmationRecord(existingRaw);
+    switch (existing.status) {
+      case "consumed":
+        return { ok: false, reason: "already_consumed" };
+      case "cancelled":
+        return { ok: false, reason: "cancelled" };
+      case "expired":
+        return { ok: false, reason: "expired" };
+      case "pending":
+        if (existing.expiresAt <= currentTime) {
+          await invokeUpdateMany(prisma.talvyConfirmation, {
+            where: {
+              confirmationId,
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              status: "pending",
+              expiresAt: { lte: currentTime },
+            },
+            data: { status: "expired" },
+          });
+          return { ok: false, reason: "expired" };
+        }
+        return { ok: false, reason: "already_consumed" };
+      default: {
+        const _exhaustive: never = existing.status;
+        return _exhaustive;
+      }
+    }
+  }
+
   return {
+    async pruneExpired({ olderThanMs }) {
+      const cutoff = pruneCutoff(now(), olderThanMs);
+      const old = { lt: cutoff };
+      const recent = { gte: cutoff };
+      const select = { tenantId: true, userId: true, sessionId: true } as const;
+      const keys = async (model: object, where: Record<string, unknown>) =>
+        z.array(storedSessionRowSchema.pick(select)).parse(await invokeFindMany(model, { select, where }));
+      await invokeDeleteMany(prisma.talvyConfirmation, { where: { expiresAt: { lte: cutoff } } });
+      const refs = await invokeFindMany(prisma.talvyRef, { where: { expiresAt: { lte: cutoff } }, select: { refId: true } });
+      await pruneStoredRefs(
+        refs.map((row) => z.string().parse(row["refId"])),
+        (ids) => invokeUpdateMany(prisma.talvyRef, {
+          where: { refId: { in: ids } }, data: { stale: true, entity: "", idsJson: "[]", queryJson: "{}" },
+        }),
+        (ids) => invokeDeleteMany(prisma.talvyRef, { where: { refId: { in: ids } } }),
+      );
+      const candidates = await keys(prisma.talvySession, { updatedAt: old });
+      if (!candidates.length) return;
+      const active = [
+        ...await keys(prisma.talvyConfirmation, { expiresAt: recent }),
+        ...await keys(prisma.talvyRef, { expiresAt: recent }),
+        ...await keys(prisma.talvyLedgerEntry, { createdAt: recent }),
+        ...await keys(prisma.talvyUiEvent, { createdAt: recent }),
+        ...await keys(prisma.talvyUiState, { updatedAt: recent }),
+      ];
+      for (const key of idleSessions(candidates, active)) {
+        await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
+        await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
+        await invokeDeleteMany(prisma.talvyUiState, { where: { ...key, updatedAt: old } });
+        await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
+      }
+    },
     ...createUiStateMethods({
       async list(key, limit) {
         const rows = await invokeFindMany(requireUiStateModel(prisma), {
@@ -457,7 +554,6 @@ export function createPrismaSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
-      const cacheKey = refCacheKey(key);
       const readNextSeqFromDb = async (): Promise<number> => {
         const existingRows = await invokeFindMany(prisma.talvyRef, {
           where: {
@@ -472,8 +568,7 @@ export function createPrismaSessionStore(
           .filter((id) => id.length > 0);
         return nextShortRefSequence(existingIds);
       };
-      const cachedHigh = sessionRefHighWater.get(cacheKey);
-      let seq = cachedHigh !== undefined ? cachedHigh + 1 : await readNextSeqFromDb();
+      let seq = await readNextSeqFromDb();
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
@@ -494,7 +589,6 @@ export function createPrismaSessionStore(
               createdAt,
             },
           });
-          rememberHighWater(cacheKey, seq);
           return {
             refId: shortRef,
             entity: input.entity,
@@ -506,10 +600,8 @@ export function createPrismaSessionStore(
           };
         } catch (error) {
           if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            sessionRefHighWater.delete(cacheKey);
             const refreshed = await readNextSeqFromDb();
             seq = Math.max(seq + 1, refreshed);
-            rememberHighWater(cacheKey, seq - 1);
             continue;
           }
           throw error;
@@ -529,7 +621,7 @@ export function createPrismaSessionStore(
           sessionId: key.sessionId,
         },
       });
-      return row === null ? null : toRefRecord(row);
+      return row === null || row["entity"] === "" ? null : toRefRecord(row);
     },
 
     async invalidateRefs(key: SessionKey, entity?: string) {
@@ -770,87 +862,7 @@ export function createPrismaSessionStore(
       return row === null ? null : toConfirmationRecord(row);
     },
 
-    async consumeConfirmation(
-      key: SessionKey,
-      confirmationId: string,
-      nowMs?: number,
-    ): Promise<ConsumeConfirmationResult> {
-      const currentTime = nowMs ?? now();
-
-      const updated = await invokeUpdateMany(prisma.talvyConfirmation, {
-        where: {
-          confirmationId,
-          tenantId: key.tenantId,
-          userId: key.userId,
-          sessionId: key.sessionId,
-          status: "pending",
-          expiresAt: { gt: currentTime },
-        },
-        data: {
-          status: "consumed",
-          consumedAt: currentTime,
-        },
-      });
-
-      if (updated.count === 1) {
-        const consumedRow = await invokeFindFirst(prisma.talvyConfirmation, {
-          where: {
-            confirmationId,
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-          },
-        });
-        if (consumedRow === null) {
-          throw new TalvyError(
-            "INTERNAL_ERROR",
-            "Confirmation was consumed but could not be reloaded",
-          );
-        }
-        return { ok: true, record: toConfirmationRecord(consumedRow) };
-      }
-
-      const existingRaw = await invokeFindFirst(prisma.talvyConfirmation, {
-        where: {
-          confirmationId,
-          tenantId: key.tenantId,
-          userId: key.userId,
-          sessionId: key.sessionId,
-        },
-      });
-      if (existingRaw === null) {
-        return { ok: false, reason: "not_found" };
-      }
-
-      const existing = toConfirmationRecord(existingRaw);
-      switch (existing.status) {
-        case "consumed":
-          return { ok: false, reason: "already_consumed" };
-        case "cancelled":
-          return { ok: false, reason: "cancelled" };
-        case "expired":
-          return { ok: false, reason: "expired" };
-        case "pending":
-          if (existing.expiresAt <= currentTime) {
-            await invokeUpdateMany(prisma.talvyConfirmation, {
-              where: {
-                confirmationId,
-                tenantId: key.tenantId,
-                userId: key.userId,
-                sessionId: key.sessionId,
-                status: "pending",
-                expiresAt: { lte: currentTime },
-              },
-              data: { status: "expired" },
-            });
-            return { ok: false, reason: "expired" };
-          }
-          return { ok: false, reason: "already_consumed" };
-        default: {
-          const _exhaustive: never = existing.status;
-          return _exhaustive;
-        }
-      }
-    },
+    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
+    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
 }

@@ -95,6 +95,21 @@ export class TalvyError extends Error {
   }
 }
 
+export class TalvyPostCommitError extends TalvyError {
+  readonly committed = true;
+  constructor(readonly receiptId: string, cause: unknown) {
+    super("INTERNAL_ERROR", `The write committed. Do not retry. Check receipt ${receiptId}.`, { cause });
+  }
+
+  override toPublicJson() {
+    return { error: { ...super.toPublicJson().error, committed: this.committed, receiptId: this.receiptId } };
+  }
+
+  override toJSON() {
+    return { ...super.toJSON(), committed: this.committed, receiptId: this.receiptId };
+  }
+}
+
 export function isTalvyError(value: unknown): value is TalvyError {
   return value instanceof TalvyError;
 }

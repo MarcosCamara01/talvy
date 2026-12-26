@@ -25,7 +25,7 @@ import type {
   GuardResult,
   ParsedFilterCondition,
 } from "./entity.js";
-import { TalvyError, isTalvyError } from "./errors.js";
+import { TalvyError, TalvyPostCommitError, isTalvyError } from "./errors.js";
 import { toSerializableResult } from "./json-result.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
@@ -305,6 +305,7 @@ export interface TalvyRuntime<TCtx extends TalvyContext = TalvyContext> {
     input: ExecuteActionInput,
     options?: ExecuteActionOptions,
   ): Promise<ActionExecutionResult>;
+  cancelConfirmation(ctx: TCtx, confirmationId: string, reason?: string): Promise<ApprovalReport>;
   confirmAction(ctx: TCtx, confirmationId: string): Promise<ActionExecutionResult>;
   /** Tells what became of an action that waits for a person. It approves nothing, so agents may call it. */
   checkApproval(ctx: TCtx, confirmationId: string): Promise<ApprovalReport>;
@@ -1383,16 +1384,15 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
   };
 
-  /**
-   * Writes the receipt of an action that ran, or may have, and marks what the session read before it as outdated. A
-   * failure goes to the log and not to the caller, who would take it for a failed action and run it again.
-   */
   const recordMutation = async (
     key: SessionKey,
     { receiptId, entity, action, ids, actor, uiEvent }: ExecutionRecord,
     outcome: Pick<LedgerMutationEntry, "outcome"> = {},
   ): Promise<void> => {
     try {
+      // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
+      await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
+
       const session = await store.getOrCreateSession(key);
       await store.appendLedgerEntry(key, {
         epoch: session.currentEpoch,
@@ -1400,9 +1400,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         kind: "mutation",
         payload: { turn: session.currentTurn, receiptId, entity, action, ids, total: null, actor, ...outcome },
       });
-
-      // Talvy does not know what a standalone action changed, so no selection made before it can be trusted.
-      await (entity === STANDALONE_ENTITY ? store.invalidateRefs(key) : store.invalidateRefs(key, entity));
 
       if (uiEvent !== undefined) {
         await store.appendUiEvent(key, {
@@ -1412,6 +1409,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         });
       }
     } catch (error) {
+      if (outcome.outcome !== "unknown") throw new TalvyPostCommitError(receiptId, error);
       console.error(`Action "${action}" ran with receipt "${receiptId}", but the session store failed afterwards.`, error);
     }
   };
@@ -1530,11 +1528,14 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   };
 
   /** Reads the clock again, because the checks before it can outlast the confirmation and `checkApproval` would say so. */
-  const consumeConfirmation = async (
+  const decideConfirmation = async (
     key: SessionKey,
     confirmationId: string,
+    decision: "approve" | "refuse",
   ): Promise<PendingConfirmationRecord> => {
-    const consumed = await store.consumeConfirmation(key, confirmationId, now());
+    const consumed = decision === "approve"
+      ? await store.consumeConfirmation(key, confirmationId, now())
+      : await store.cancelPendingConfirmation(key, confirmationId, now());
     if (!consumed.ok) {
       switch (consumed.reason) {
         case "not_found":
@@ -1656,7 +1657,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const key = toSessionKey(ctx);
-    await consumeConfirmation(key, confirmationId);
+    await decideConfirmation(key, confirmationId, "approve");
     return runExternalAction(key, action, input, {
       ...call,
       receiptId: createReceiptId(confirmationId),
@@ -2120,7 +2121,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       }
     }
 
-    const record = await consumeConfirmation(key, confirmationId);
+    const record = await decideConfirmation(key, confirmationId, "approve");
     const execution: ExecutionRecord = {
       receiptId: createReceiptId(confirmationId),
       entity: entity.name,
@@ -2524,6 +2525,20 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     expand,
     executeAction,
     confirmAction,
+    async cancelConfirmation(ctx, confirmationId, reason) {
+      const key = toSessionKey(ctx);
+      const pending = await loadPendingConfirmation(ctx, confirmationId, now());
+      if (reason !== undefined && (typeof reason !== "string" || reason.length > 1000)) {
+        throw new TalvyError("INVALID_INPUT", "The reason must be at most 1000 characters");
+      }
+      await decideConfirmation(key, confirmationId, "refuse");
+      if (reason) {
+        await store.appendUiEvent(key, {
+          entity: pending.entity, eventType: "confirm", summary: { confirmationId, status: "refused", reason },
+        });
+      }
+      return readApproval(store, key, confirmationId, now());
+    },
     checkApproval: (ctx, confirmationId) => readApproval(store, toSessionKey(ctx), confirmationId, now()),
     callTool,
   };

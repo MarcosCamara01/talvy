@@ -7,9 +7,9 @@ import type { EntityId, SessionKey } from "./types.js";
  * - `executed`: somebody approved it, and it ran.
  * - `outcome_unknown`: somebody approved it, and nobody knows whether all of it was done.
  * - `no_receipt`: somebody approved it, and nothing says that it ran. It was refused, it failed, or it is still running.
- * - `expired` and `cancelled`: it never ran.
+ * - `expired` and `refused`: it never ran.
  */
-export type ApprovalStatus = "waiting" | "executed" | "outcome_unknown" | "no_receipt" | "expired" | "cancelled";
+export type ApprovalStatus = "waiting" | "executed" | "outcome_unknown" | "no_receipt" | "expired" | "refused";
 
 /** What became of an action that needs the approval of a person. */
 export interface ApprovalReport {
@@ -31,7 +31,7 @@ const NOTES: Readonly<Record<ApprovalStatus, string>> = {
   no_receipt:
     "It was approved, but nothing says that it ran. It was refused, it failed, or it is still running. Check the records before you run it again.",
   expired: "Nobody approved it in time, so it did not run. Run the action again to ask again.",
-  cancelled: "It was cancelled, so it did not run.",
+  refused: "The person refused this action. It did not run.",
 };
 
 /**
@@ -52,8 +52,9 @@ async function readOutcome(
     case "pending":
       return { status: expiresAt <= nowMs ? "expired" : "waiting" };
     case "expired":
-    case "cancelled":
       return { status };
+    case "cancelled":
+      return { status: "refused" };
     case "consumed": {
       const receiptId = createReceiptId(confirmationId);
       const mutations = await store.listLedgerEntries(key, { kind: "mutation" });

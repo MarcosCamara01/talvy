@@ -51,6 +51,15 @@ async function stageReport(send: () => Promise<unknown> = async () => undefined)
 }
 
 describe("checkApproval", () => {
+  it("reports a refusal only after the staging user cancels", async () => {
+    const { runtime, confirmationId, check, approve } = await stageReport();
+    await expect(runtime.cancelConfirmation({ ...ana, userId: "eve" }, confirmationId)).rejects.toThrow();
+    expect(await check()).toMatchObject({ status: "waiting" });
+    await runtime.cancelConfirmation(ana, confirmationId, "No longer needed");
+    expect(await check()).toMatchObject({ status: "refused" });
+    await expect(approve()).rejects.toThrow();
+  });
+
   it("approves nothing, however often an agent asks", async () => {
     const send = vi.fn(async () => undefined);
     const { check, approve, confirmationId } = await stageReport(send);

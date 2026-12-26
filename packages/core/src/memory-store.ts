@@ -1,6 +1,8 @@
 import { TalvyError } from "./errors.js";
 import {
   formatShortRef,
+  pruneCutoff,
+  type ConsumeConfirmationResult,
   type LedgerEntryRecord,
   type PendingConfirmationRecord,
   type SelectionRefRecord,
@@ -125,14 +127,65 @@ export function createMemorySessionStore(options?: MemorySessionStoreOptions): S
     return created;
   };
 
+  // No await between the status check and the write. Only one caller can decide.
+  async function decide(
+    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+  ): Promise<ConsumeConfirmationResult> {
+    const confirmations = find(key)?.confirmations;
+    const existing = confirmations?.get(confirmationId);
+    if (confirmations === undefined || existing === undefined) {
+      return { ok: false, reason: "not_found" };
+    }
+    switch (existing.status) {
+      case "consumed":
+        return { ok: false, reason: "already_consumed" };
+      case "cancelled":
+        return { ok: false, reason: "cancelled" };
+      case "expired":
+        return { ok: false, reason: "expired" };
+      case "pending": {
+        const currentTime = nowMs ?? now();
+        if (existing.expiresAt <= currentTime) {
+          confirmations.set(confirmationId, { ...existing, status: "expired" });
+          return { ok: false, reason: "expired" };
+        }
+        const record: PendingConfirmationRecord = {
+          ...existing,
+          status: decision,
+          consumedAt: decision === "consumed" ? currentTime : null,
+        };
+        confirmations.set(confirmationId, record);
+        return { ok: true, record: jsonCopy(record) };
+      }
+      default: {
+        const _exhaustive: never = existing.status;
+        return _exhaustive;
+      }
+    }
+  }
+
   return {
+    async pruneExpired({ olderThanMs }) {
+      const cutoff = pruneCutoff(now(), olderThanMs);
+      for (const [id, session] of sessions) {
+        for (const [ref, row] of session.refs) if (row.expiresAt <= cutoff) session.refs.delete(ref);
+        for (const [key, row] of session.confirmations) if (row.expiresAt <= cutoff) session.confirmations.delete(key);
+        if (session.refs.size || session.confirmations.size || session.record.updatedAt >= cutoff ||
+            session.ledger.some((entry) => entry.createdAt >= cutoff) ||
+            session.uiEvents.some((entry) => entry.createdAt >= cutoff)) continue;
+        highestDroppedRef = Math.max(highestDroppedRef, session.lastRef);
+        sessions.delete(id);
+      }
+    },
     ...createUiStateMethods({
       async list(key, limit) {
         const rows = [...(find(key)?.uiState ?? [])];
         return rows.slice(0, limit).map(([stateKey, valueJson]) => ({ stateKey, valueJson }));
       },
       async upsert(key, { stateKey, valueJson }) {
-        open(key).uiState.set(stateKey, valueJson);
+        const session = open(key);
+        session.record = { ...session.record, updatedAt: now() };
+        session.uiState.set(stateKey, valueJson);
       },
       async remove(key, stateKey) {
         find(key)?.uiState.delete(stateKey);
@@ -247,39 +300,7 @@ export function createMemorySessionStore(options?: MemorySessionStoreOptions): S
       return jsonCopy(find(key)?.confirmations.get(confirmationId) ?? null);
     },
 
-    // Nothing in here may await, because one uninterrupted run is what lets a single caller win a race.
-    async consumeConfirmation(key, confirmationId, nowMs) {
-      const confirmations = find(key)?.confirmations;
-      const existing = confirmations?.get(confirmationId);
-      if (confirmations === undefined || existing === undefined) {
-        return { ok: false, reason: "not_found" };
-      }
-      switch (existing.status) {
-        case "consumed":
-          return { ok: false, reason: "already_consumed" };
-        case "cancelled":
-          return { ok: false, reason: "cancelled" };
-        case "expired":
-          return { ok: false, reason: "expired" };
-        case "pending": {
-          const currentTime = nowMs ?? now();
-          if (existing.expiresAt <= currentTime) {
-            confirmations.set(confirmationId, { ...existing, status: "expired" });
-            return { ok: false, reason: "expired" };
-          }
-          const record: PendingConfirmationRecord = {
-            ...existing,
-            status: "consumed",
-            consumedAt: currentTime,
-          };
-          confirmations.set(confirmationId, record);
-          return { ok: true, record: jsonCopy(record) };
-        }
-        default: {
-          const _exhaustive: never = existing.status;
-          return _exhaustive;
-        }
-      }
-    },
+    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
+    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
 }
