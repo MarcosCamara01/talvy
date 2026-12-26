@@ -1,5 +1,6 @@
 import { createTalvyHandler, type TalvyNextRouteContext } from "@talvy/next";
-import type { NextRequest, NextResponse } from "next/server";
+import { TALVY_ROUTES, TALVY_SOURCE_HEADER, TALVY_WEBMCP_SOURCE } from "@talvy/client/protocol";
+import { NextResponse, type NextRequest } from "next/server";
 import { getServerTalvyContext } from "../../../../talvy/auth";
 import { getStoreRuntime } from "../../../../talvy/runtime";
 
@@ -48,6 +49,14 @@ export async function POST(
   req: NextRequest,
   routeCtx: TalvyNextRouteContext,
 ): Promise<NextResponse> {
+  const { talvy } = await routeCtx.params;
+  const source = req.headers.get(TALVY_SOURCE_HEADER)?.trim().toLowerCase();
+  if (talvy?.[0] === TALVY_ROUTES.confirm && source === TALVY_WEBMCP_SOURCE) {
+    return NextResponse.json(
+      { error: { code: "FORBIDDEN", message: "A shopper must confirm this action" } },
+      { status: 403 },
+    );
+  }
   const handler = await buildHandler();
   return handler.POST(req, routeCtx);
 }

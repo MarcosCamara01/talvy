@@ -3,8 +3,8 @@ import { z } from "zod";
 
 export const SESSION_COOKIE_NAME = "talvy_session";
 
-// Demo-only cookie signer for examples/next-store. Production apps must replace this with a real server-side auth session provider and a secret from env.
-const DEFAULT_DEMO_SESSION_SECRET = "talvy-demo-only-session-secret-v01";
+// Next bundles routes separately. Share a random fallback for the lifetime of this demo server.
+const server: typeof globalThis & { talvySessionSecret?: string } = globalThis;
 const DEFAULT_TENANT_ID = "demo-store";
 export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24;
 
@@ -13,6 +13,7 @@ const sessionPayloadSchema = z.strictObject({
   userId: z.string().min(1),
   sessionId: z.string().min(1),
   roles: z.array(z.string().min(1)).min(1),
+  expiresAt: z.number().int().positive(),
 });
 
 export interface MintSessionInput {
@@ -33,7 +34,7 @@ function getSessionSecret(): string {
   const configured = process.env["TALVY_SESSION_SECRET"];
   return configured !== undefined && configured.trim().length > 0
     ? configured
-    : DEFAULT_DEMO_SESSION_SECRET;
+    : (server.talvySessionSecret ??= crypto.randomUUID());
 }
 
 async function importHmacKey(secret: string): Promise<CryptoKey> {
@@ -105,7 +106,7 @@ export async function mintSessionToken(
 ): Promise<MintedSession> {
   const tenantId = input?.tenantId?.trim() || DEFAULT_TENANT_ID;
   const userId =
-    input?.userId?.trim() || `buyer_${globalThis.crypto.randomUUID().slice(0, 8)}`;
+    input?.userId?.trim() || `buyer_${globalThis.crypto.randomUUID()}`;
   const sessionId =
     input?.sessionId?.trim() || `sess_${globalThis.crypto.randomUUID()}`;
 
@@ -116,7 +117,8 @@ export async function mintSessionToken(
     roles: ["buyer"],
   };
 
-  const payloadBytes = textEncoder.encode(JSON.stringify(ctx));
+  const expiresAt = Date.now() + SESSION_MAX_AGE_SECONDS * 1000;
+  const payloadBytes = textEncoder.encode(JSON.stringify({ ...ctx, expiresAt }));
   const payloadB64 = encodeBase64Url(payloadBytes);
   const key = await importHmacKey(getSessionSecret());
   const signatureBuffer = await globalThis.crypto.subtle.sign(
@@ -134,6 +136,7 @@ export async function mintSessionToken(
 
 export async function verifySessionToken(
   token: string,
+  now = Date.now(),
 ): Promise<TalvyContext | null> {
   const parts = token.split(".");
   if (parts.length !== 2) {
@@ -178,7 +181,7 @@ export async function verifySessionToken(
   }
 
   const parsed = sessionPayloadSchema.safeParse(decoded);
-  if (!parsed.success) {
+  if (!parsed.success || parsed.data.expiresAt <= now) {
     return null;
   }
 

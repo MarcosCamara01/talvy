@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { talvyDiscoveryManifestSchema } from "@talvy/client/protocol";
 import { z } from "zod";
+import { mintSessionToken, SESSION_MAX_AGE_SECONDS, verifySessionToken } from "../src/talvy/auth";
 
 const FORBIDDEN_PRIVATE_TOKENS = [
   "wholesaleCostCents",
@@ -78,6 +79,97 @@ function assertNoPrivateLeak(payload: string, source: string): void {
 }
 
 test.describe("Talvy Store E2E", () => {
+  test("expires signed guest sessions on the server", async () => {
+    const { token, ctx } = await mintSessionToken();
+    expect(await verifySessionToken(token)).toEqual(ctx);
+    expect(await verifySessionToken(token, Date.now() + SESSION_MAX_AGE_SECONDS * 1000)).toBeNull();
+  });
+
+  test("independent demo servers do not share the fallback signing key", async ({ request }) => {
+    const configured = process.env["TALVY_SESSION_SECRET"];
+    try {
+      delete process.env["TALVY_SESSION_SECRET"];
+      const { token } = await mintSessionToken();
+      const session = await request.get(`${process.env["TALVY_BENCHMARK_URL"]}/api/session`, {
+        headers: { cookie: `talvy_session=${token}` },
+      });
+      expect(await session.json()).toEqual({ authenticated: false });
+    } finally {
+      if (configured !== undefined) process.env["TALVY_SESSION_SECRET"] = configured;
+    }
+  });
+
+  test("guest creation rejects identity overrides and does not replace the current session", async ({ request }) => {
+    const created = await request.post("/api/session");
+    const original = await created.json();
+    for (const data of [{ tenantId: "other" }, { userId: "other" }, { sessionId: "other" }, { roles: ["admin"] }]) {
+      const response = await request.post("/api/session", { data });
+      expect.soft(response.status()).toBe(400);
+      expect.soft(response.headers()["set-cookie"]).toBeUndefined();
+    }
+    expect(await (await request.get("/api/session")).json()).toEqual(original);
+  });
+
+  test("rejects foreign browser origins before executing store requests", async ({ request }) => {
+    await request.post("/api/session");
+    for (const path of ["/api/session", "/api/chat", "/api/mcp", "/api/baseline-mcp", "/api/talvy/confirm"]) {
+      const response = await request.post(path, { headers: { origin: "https://other.test" }, data: {} });
+      expect.soft(response.status(), path).toBe(403);
+      expect.soft(response.headers()["set-cookie"]).toBeUndefined();
+    }
+  });
+
+  test("requires a signed session on every private route", async ({ request }) => {
+    const headers = { cookie: "talvy_session=invalid" };
+    for (const path of ["chat", "mcp", "baseline-mcp", "talvy/query", "talvy/action", "talvy/confirm", "talvy/ui-state", "talvy/expand"]) {
+      const response = await request.post(`/api/${path}`, { headers, data: {} });
+      expect(response.status(), path).toBe(401);
+    }
+    for (const path of ["mcp", "talvy/state", "talvy/ui-state"]) {
+      expect((await request.get(`/api/${path}`, { headers })).status(), path).toBe(401);
+    }
+    expect((await request.delete("/api/mcp", { headers })).status()).toBe(401);
+  });
+
+  test("unavailable approval links never redirect or claim success", async ({ request }) => {
+    for (const path of ["/approvals", "/approvals/unknown"]) {
+      const response = await request.get(path, {
+        params: { returnUrl: "//other.test", result: "done", status: "approved" },
+        maxRedirects: 0,
+      });
+      expect(response.status()).toBe(404);
+      expect(response.headers()["location"]).toBeUndefined();
+      expect(await response.text()).not.toContain("Order confirmed!");
+    }
+  });
+
+  test("only the shopper can confirm once, even when two requests race", async ({ request }) => {
+    await request.post("/api/session");
+    const added = await request.post("/api/talvy/action", {
+      data: { entity: "products", action: "addToCart", ids: [1] },
+    });
+    expect(added.ok()).toBe(true);
+    const cart = await request.post("/api/talvy/query", { data: { entity: "cartItems" } });
+    const { card } = z.object({ card: z.object({ ids: z.array(z.string()).min(1) }) }).parse(await cart.json());
+    const staged = await request.post("/api/talvy/action", {
+      data: { entity: "cartItems", action: "checkout", ids: card.ids },
+    });
+    const { result } = z.object({ result: z.object({
+      confirmation: z.object({ confirmationId: z.string() }),
+    }) }).parse(await staged.json());
+    const data = result.confirmation;
+    const url = "/api/talvy/confirm";
+    const invalid = await request.post(url, { data: { ...data, userId: "other" } });
+    expect(invalid.status()).toBe(400);
+    const agent = await request.post(url, { data, headers: { "x-talvy-source": "webmcp" } });
+    expect(agent.status()).toBe(403);
+    const responses = await Promise.all([request.post(url, { data }), request.post(url, { data })]);
+    expect(responses.map((response) => response.status()).sort()).toEqual([200, 409]);
+    const orders = await request.post("/api/talvy/query", { data: { entity: "orders" } });
+    expect(await orders.json()).toMatchObject({ card: { count: 1 } });
+    assertNoPrivateLeak(await orders.text(), "order history");
+  });
+
   test("zero-inference card actions, UI-to-agent sync, human-confirmed checkout, Web Component parity, and security boundaries", async ({
     page,
     request,
@@ -190,18 +282,13 @@ test.describe("Talvy Store E2E", () => {
     const currentUserId = sessionBadgeText.replace("Signed in as", "").trim();
     expect(currentUserId.length).toBeGreaterThan(0);
 
-    const sameUserOtherSessionRes = await request.post(`${baseURL}/api/session`, {
-      data: { userId: currentUserId },
-    });
-    expect(sameUserOtherSessionRes.status()).toBe(200);
-    const sameUserOtherCookie = sameUserOtherSessionRes.headers()["set-cookie"] ?? "";
-    expect(sameUserOtherCookie).toContain("talvy_session=");
+    const { token: otherSession } = await mintSessionToken({ userId: currentUserId });
 
     const sameUserCrossSessionConfirmRes = await request.post(
       `${baseURL}/api/talvy/confirm`,
       {
         headers: {
-          cookie: sameUserOtherCookie.split(";")[0] ?? "",
+          cookie: `talvy_session=${otherSession}`,
           "content-type": "application/json",
         },
         data: { confirmationId },
@@ -209,9 +296,16 @@ test.describe("Talvy Store E2E", () => {
     );
     expect([403, 404]).toContain(sameUserCrossSessionConfirmRes.status());
 
-    const bobSessionRes = await request.post(`${baseURL}/api/session`, {
-      data: { userId: "buyer_bob" },
-    });
+    const currentSession = await page.request.get("/api/session");
+    const { sessionId } = z.object({ sessionId: z.string() }).parse(await currentSession.json());
+    const otherTenant = await mintSessionToken({ tenantId: "other", userId: currentUserId, sessionId });
+    const headers = { cookie: `talvy_session=${otherTenant.token}` };
+    const scopedCart = await request.post("/api/talvy/query", { headers, data: { entity: "cartItems" } });
+    expect(await scopedCart.json()).toMatchObject({ card: { count: 0 } });
+    const crossTenant = await request.post("/api/talvy/confirm", { headers, data: { confirmationId } });
+    expect([403, 404]).toContain(crossTenant.status());
+
+    const bobSessionRes = await request.post(`${baseURL}/api/session`);
     expect(bobSessionRes.status()).toBe(200);
     const bobCookie = bobSessionRes.headers()["set-cookie"] ?? "";
     expect(bobCookie).toContain("talvy_session=");

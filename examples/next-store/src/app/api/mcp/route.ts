@@ -1,3 +1,5 @@
+import { validateOrigin } from "@talvy/next";
+import { NextResponse } from "next/server";
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { getServerTalvyContext } from "../../../talvy/auth";
 import { getStoreRuntime } from "../../../talvy/runtime";
@@ -5,6 +7,9 @@ import { getStoreRuntime } from "../../../talvy/runtime";
 export const runtime = "nodejs";
 
 async function handleMcpRequest(req: Request): Promise<Response> {
+  if (!validateOrigin(req)) {
+    return NextResponse.json({ error: { code: "FORBIDDEN", message: "Cross-origin request rejected" } }, { status: 403 });
+  }
   const { runtime: talvyRuntime } = await getStoreRuntime();
   const handler = createTalvyMcpHttpHandler({
     name: "talvy-next-store",
