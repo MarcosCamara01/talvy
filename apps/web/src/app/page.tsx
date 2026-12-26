@@ -42,7 +42,7 @@ export default async function HomePage(): Promise<ReactElement> {
         <Start />
       </main>
       <footer className="footer">
-        <span>Talvy v0.6</span>
+        <span>Talvy v0.7</span>
         <span>Built on Drizzle, SQLite, the AI SDK and MCP</span>
       </footer>
     </>

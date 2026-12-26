@@ -15,7 +15,7 @@ import { FREIGHT_TASKS } from "./tasks.mjs";
 export const RUNNERS = ["browser", "baseline-mcp", "talvy"];
 export const MAX_STEPS = 40;
 const TIMEOUT_MS = 300_000;
-const NAME = "Held-out freight desk (11 tables, 15 tasks: browser, blind hand-written MCP, Talvy v0.6)";
+const NAME = "Held-out freight desk (11 tables, 15 tasks: browser, blind hand-written MCP, Talvy v0.7)";
 /** What has to be the same as in the frozen commit. */
 const FROZEN_PATHS = ["packages", "pnpm-lock.yaml"];
 
