@@ -1,0 +1,32 @@
+{
+  "name": "@talvy/example-hono-prisma",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push --skip-generate",
+    "seed": "node --experimental-strip-types src/db/seed.ts",
+    "dev": "node --experimental-strip-types src/server.ts",
+    "typecheck": "prisma generate && tsc --noEmit",
+    "test": "prisma generate && vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@prisma/client": "^6.19.3",
+    "@talvy/client": "workspace:*",
+    "@talvy/core": "workspace:*",
+    "@talvy/mcp": "workspace:*",
+    "@talvy/prisma": "workspace:*",
+    "esbuild": "^0.28.2",
+    "hono": "^4.13.27",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "prisma": "^6.19.3",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

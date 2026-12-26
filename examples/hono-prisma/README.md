@@ -1,0 +1,29 @@
+# Hono + Prisma + Talvy example
+
+A multi-tenant billing API built with Hono, Prisma SQLite, `@talvy/mcp`, and `@talvy/client` Web Components. No React or Next.js dependencies are used.
+
+## What this example covers
+
+- Multi-tenant schema (`Workspace`, `Customer`, `Invoice`) with private columns (`billingSecret`, `taxIdHash`, `email`) excluded by explicit `expose` allowlists.
+- Row-level tenant scoping by `workspaceId` and role-gated reads via `authorizeRead`.
+- Irreversible `voidInvoice` action staged for human approval and executed once via `POST /api/talvy/confirm`.
+- Fail-closed HMAC Bearer/cookie session authentication returning `401` on unauthenticated MCP and RPC requests.
+- Plain HTML `/approvals` and `/approvals/:id` pages rendering the `<talvy-card>` Web Component served from `/assets/talvy-client.js`.
+
+## Commands
+
+Run from the repository root after `pnpm install` and `pnpm build`:
+
+```bash
+pnpm --filter @talvy/example-hono-prisma typecheck
+pnpm --filter @talvy/example-hono-prisma test
+```
+
+Run the server locally with a SQLite database:
+
+```bash
+DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma db:generate
+DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma db:push
+DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma seed
+DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma dev
+```
