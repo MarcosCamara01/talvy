@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   TalvyError,
   defineAction,
+  authorizeRelationRead,
   defineEntity,
   resolveFilterConditions,
   resolvePage,
@@ -20,6 +21,8 @@ import {
   type OptimizationConfig,
   type OrderBySpec,
   type PageInfo,
+  type ManyToManyConfig,
+  type RelationTarget,
   type RelationCardinality,
   type RelationExposeConfig,
   type ScopeQuestion,
@@ -43,7 +46,33 @@ const MAX_ROWS_IN_MEMORY = 10_000;
 
 export type PrismaContainsMode = "insensitive" | "default";
 
-export interface PrismaRelationConfig {
+const prismaTarget = Symbol("Prisma relation target");
+
+export interface PrismaRelationTarget<TCtx extends TalvyContext> extends RelationTarget<TCtx> {
+  readonly [prismaTarget]: {
+    readonly client: object;
+    readonly model: string | PrismaModelDelegate;
+    readonly containsMode: PrismaContainsMode;
+    readonly resolveScope: (request: ScopeRequest) => Promise<readonly PrismaWhereInput[]>;
+  };
+}
+
+export interface PrismaManyToManyConfig<TCtx extends TalvyContext = TalvyContext>
+  extends ManyToManyConfig<PrismaRelationTarget<TCtx>> {
+  /** Omit for an implicit list. For a join model, name the parent list and its to-one target field. */
+  readonly through?: {
+    readonly relation: string;
+    readonly target: string;
+    readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TCtx>;
+  };
+}
+
+export type PrismaRelationConfig<TCtx extends TalvyContext = TalvyContext> =
+  | PrismaDirectRelationConfig
+  | PrismaManyToManyConfig<TCtx>;
+
+interface PrismaDirectRelationConfig {
+  readonly kind?: never;
   readonly model: string | PrismaModelDelegate;
   readonly localKey: string;
   readonly targetKey?: string;
@@ -76,7 +105,8 @@ export interface PrismaEntityConfig<
   readonly key?: keyof TShape & string;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly containsMode?: PrismaContainsMode;
-  readonly relations?: Readonly<Record<string, PrismaRelationConfig>>;
+  readonly privateColumns?: readonly string[];
+  readonly relations?: Readonly<Record<string, PrismaRelationConfig<TCtx>>>;
   /**
    * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
    * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
@@ -363,7 +393,7 @@ function compareSortValues(a: unknown, b: unknown, direction: "asc" | "desc"): n
 function compileRelation(
   entityName: string,
   relName: string,
-  relConfig: PrismaRelationConfig,
+  relConfig: PrismaDirectRelationConfig,
 ): CompiledPrismaRelation {
   const cardinality: RelationCardinality = relConfig.cardinality ?? "one";
   if (cardinality !== "one" && cardinality !== "many") {
@@ -487,7 +517,7 @@ export function createPrismaEntity<
   TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
 >(
   config: PrismaEntityConfig<TShape, TCtx, TTx>,
-): CompiledEntity<Record<string, unknown>, TCtx, TTx> {
+): CompiledEntity<Record<string, unknown>, TCtx, TTx> & PrismaRelationTarget<TCtx> {
   if (!Array.isArray(config.expose) || config.expose.length === 0) {
     throw new TalvyError(
       "INVALID_ENTITY",
@@ -503,10 +533,23 @@ export function createPrismaEntity<
 
   const compiledRelations: CompiledPrismaRelation[] = [];
   const relationByName = new Map<string, CompiledPrismaRelation>();
-  const entityRelations: Record<string, RelationExposeConfig> = {};
+  const collections = new Map<string, PrismaManyToManyConfig<TCtx>>();
+  const entityRelations: Record<string, RelationExposeConfig | PrismaManyToManyConfig<TCtx>> = {};
 
   if (config.relations !== undefined) {
     for (const [relName, relConfig] of Object.entries(config.relations)) {
+      if (relConfig.kind === "manyToMany") {
+        if (relConfig.target[prismaTarget]?.client !== config.prisma) {
+          throw new TalvyError("INVALID_ENTITY", `Relation "${relName}" needs a target on the same Prisma client`);
+        }
+        const { through } = relConfig;
+        if (through !== undefined && (!through?.relation || !through.target)) {
+          throw new TalvyError("INVALID_ENTITY", `Relation "${relName}" needs both join model fields`);
+        }
+        collections.set(relName, relConfig);
+        entityRelations[relName] = relConfig;
+        continue;
+      }
       resolveModelDelegate(
         config.prisma,
         relConfig.model,
@@ -702,7 +745,23 @@ export function createPrismaEntity<
     );
   };
 
-  const adapter: EntityAdapter<Record<string, unknown>, TTx> = {
+  const collectionWhere = async (
+    { target, through }: PrismaManyToManyConfig<TCtx>,
+    request: ScopeRequest<TCtx>,
+    predicates: readonly PrismaWhereInput[],
+  ): Promise<PrismaWhereInput> => {
+    await authorizeRelationRead(target, request);
+    const targetScope = await target[prismaTarget].resolveScope(request);
+    const where = mergeWhereConditions([...targetScope, ...predicates]) ?? {};
+    if (!through) return where;
+    const match = { [through.target]: { is: where } };
+    const scope = through.scope;
+    if (!scope) return match;
+    const linkScope = await resolvePrismaScope(`join model "${through.relation}"`, () => request.once(scope));
+    return { AND: [linkScope, match] };
+  };
+
+  const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx> = {
     async select(input) {
       const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
       const request = getScopeRequest(input);
@@ -716,6 +775,11 @@ export function createPrismaEntity<
       );
       const rootScope = await resolveRootScope(request);
       const conditions: PrismaWhereInput[] = [...rootScope];
+      const collectionFilters = new Map<string, {
+        collection: PrismaManyToManyConfig<TCtx>;
+        predicates: PrismaWhereInput[];
+        literals: LiteralContainsCheck[];
+      }>();
       const relationConditions: { readonly relationName: string; readonly relCond: PrismaWhereInput }[] = [];
       const referencedRelations = new Set<string>();
       const literalContainsChecks: LiteralContainsCheck[] = [];
@@ -725,11 +789,21 @@ export function createPrismaEntity<
         const targetField = cond.sourceColumn ?? cond.path;
         const targetValue = cond.sourceColumn !== undefined ? cond.sourceValue : cond.value;
 
-        if (
-          cond.operator === "contains" &&
-          typeof targetValue === "string" &&
-          (targetValue.includes("%") || targetValue.includes("_"))
-        ) {
+        const needsLiteralCheck = cond.operator === "contains" && typeof targetValue === "string" &&
+          (targetValue.includes("%") || targetValue.includes("_"));
+        const name = cond.relationName;
+        const collection = name === null ? undefined : collections.get(name);
+        if (name !== null && collection) {
+          const group = collectionFilters.get(name) ?? { collection, predicates: [], literals: [] };
+          if (needsLiteralCheck) {
+            group.literals.push({ field: cond.column, relationName: null, needle: targetValue });
+          }
+          const mode = collection.target[prismaTarget].containsMode;
+          group.predicates.push(buildFieldCondition(cond.column, cond.operator, targetValue, mode));
+          collectionFilters.set(name, group);
+          continue;
+        }
+        if (needsLiteralCheck) {
           literalContainsChecks.push({
             field:
               cond.relationName !== null
@@ -755,6 +829,30 @@ export function createPrismaEntity<
             buildFieldCondition(targetField, cond.operator, targetValue, containsMode),
           );
         }
+      }
+
+      let targetQueries = 0;
+      for (const [name, { collection, predicates, literals }] of collectionFilters) {
+        const { target } = collection;
+        if (literals.length) {
+          // Prisma translates % and _ to LIKE wildcards. Verify literal matches before paging parents.
+          await authorizeRelationRead(target, request);
+          const info = target[prismaTarget];
+          const targetDelegate = resolveModelDelegate(activeClient, info.model, target.name, activeClient !== config.prisma);
+          const candidates = await invokeFindMany(targetDelegate, {
+            where: { AND: [...await info.resolveScope(request), ...predicates] },
+            select: { [target.key]: true, ...Object.fromEntries(literals.map(({ field }) => [field, true])) },
+            take: MAX_ROWS_IN_MEMORY + 1,
+          });
+          targetQueries += 1;
+          if (candidates.length > MAX_ROWS_IN_MEMORY) {
+            throw new TalvyError("INVALID_INPUT", `Too many "${name}" rows to check a literal search`);
+          }
+          const ids = candidates.filter((row) => matchesLiteralContains(row, literals)).map((row) => row[target.key]);
+          predicates.push({ [target.key]: { in: ids } });
+        }
+        const where = await collectionWhere(collection, request, predicates);
+        conditions.push({ [collection.through?.relation ?? name]: { some: where } });
       }
 
       const orderField = Object.prototype.hasOwnProperty.call(entity.fields, orderBy.field)
@@ -953,7 +1051,7 @@ export function createPrismaEntity<
           }
           return row;
         });
-        return { grouped: true, rows, ids: [], total: null, sqlQueries: 1, offset, hasMore: result.length > limit };
+        return { grouped: true, rows, ids: [], total: null, sqlQueries: 1 + targetQueries, offset, hasMore: result.length > limit };
       }
       const rawRows = await invokeFindMany(delegate, {
         ...(whereClause !== undefined ? { where: whereClause } : {}),
@@ -984,7 +1082,7 @@ export function createPrismaEntity<
         ...(isProjected ? { relationColumns: requestedRelColumns } : {}),
       });
 
-      let sqlQueries = 1 + hydratedResult.extraQueries;
+      let sqlQueries = 1 + targetQueries + hydratedResult.extraQueries;
       let paired = rawRows.map((rawRow, index) => ({
         rawRow,
         draft: hydratedResult.drafts[index] ?? {},
@@ -1200,8 +1298,14 @@ export function createPrismaEntity<
       // Every scope is checked before the first query, including the entity's own when no base row has to be read.
       const request = getScopeRequest(call);
       const rootScope = await resolveRootScope(request);
+      const requestedCollections = await Promise.all(relations.flatMap((name) => {
+        const collection = collections.get(name);
+        return collection ? [{ name, collection }] : [];
+      }).map(async ({ name, collection }) => ({
+        name, collection, where: await collectionWhere(collection, request, []),
+      })));
       const requestedRelations = await Promise.all(
-        relations.map(async (relName) => {
+        relations.filter((name) => !collections.has(name)).map(async (relName) => {
           const rel = relationByName.get(relName);
           if (rel === undefined) {
             throw new TalvyError(
@@ -1219,6 +1323,42 @@ export function createPrismaEntity<
       }
 
       let sqlQueries = 0;
+
+      for (const { name, collection, where } of requestedCollections) {
+        const { through, target } = collection;
+        const meta = requireCompiled().relationMeta[name];
+        if (!meta) throw new TalvyError("INVALID_ENTITY", `Missing relation "${name}"`);
+        const fields = relationFields?.[name] ?? meta.expose;
+        if (!fields.length || fields.some((field) => !meta.expose.includes(field))) {
+          throw new TalvyError("INVALID_INPUT", `Invalid projection for relation "${name}"`);
+        }
+        const relation = through?.relation ?? name;
+        const select = Object.fromEntries(fields.map((field) => [field, true]));
+        const orderBy = { [target.key]: "asc" };
+        const take = Math.min(meta.maxItemsPerParent, limitPerParent ?? meta.maxItemsPerParent);
+        const parents = await invokeFindMany(resolveModelDelegate(config.prisma, config.model, config.name), {
+          where: mergeWhereConditions([...rootScope, { [keyName]: { in: parentIds } }]) ?? {},
+          select: {
+            [keyName]: true,
+            [relation]: {
+              where, take,
+              orderBy: through ? { [through.target]: orderBy } : orderBy,
+              select: through ? { [through.target]: { select } } : select,
+            },
+          },
+        });
+        sqlQueries += 1;
+        for (const parent of parents) {
+          const bucket = expandedByParentId[String(readRawId(parent))];
+          const rows = parent[relation];
+          if (!bucket || !Array.isArray(rows)) throw new TalvyError("INTERNAL_ERROR", `Invalid list "${relation}"`);
+          bucket[name] = rows.slice(0, take).map((row: unknown) => {
+            const item = through && isPlainRecord(row) ? row[through.target] : row;
+            if (!isPlainRecord(item)) throw new TalvyError("INTERNAL_ERROR", `Invalid item in "${relation}"`);
+            return extractExposedFields(item, fields);
+          });
+        }
+      }
 
       const neededLocalKeys = new Set<string>();
       for (const { rel } of requestedRelations) {
@@ -1436,6 +1576,7 @@ export function createPrismaEntity<
     name: config.name,
     schema: config.schema,
     expose: config.expose,
+    ...(config.privateColumns ? { privateColumns: config.privateColumns } : {}),
     ...(config.key !== undefined ? { key: config.key } : {}),
     ...(config.computed !== undefined ? { computed: config.computed } : {}),
     ...(Object.keys(entityRelations).length > 0 ? { relations: entityRelations } : {}),
@@ -1455,5 +1596,7 @@ export function createPrismaEntity<
     ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
   });
 
-  return compiled;
+  return Object.assign(compiled, {
+    [prismaTarget]: { client: config.prisma, model: config.model, containsMode, resolveScope: resolveRootScope },
+  });
 }
