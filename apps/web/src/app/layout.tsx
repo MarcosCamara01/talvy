@@ -4,8 +4,8 @@ import type { Metadata, Viewport } from "next";
 import type { ReactElement, ReactNode } from "react";
 import "./globals.css";
 
-const title = "Talvy. Typed tools for agents, cards for people";
-const description = "Define an entity once over your Drizzle table. Agents call it through the AI SDK or MCP, people click it, and nobody has to parse the page.";
+const title = "Talvy. Audit your app, then give agents typed tools";
+const description = "Run npx talvy audit to catch unscoped tables and exposed columns, then define entities once over Drizzle or Prisma for MCP, the AI SDK, and interactive cards.";
 
 const siteUrl = process.env["NEXT_PUBLIC_SITE_URL"];
 

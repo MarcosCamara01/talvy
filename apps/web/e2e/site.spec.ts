@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import sharp from "sharp";
-import heldout from "../src/heldout/heldout.json" with { type: "json" };
+import benchmarks from "../src/heldout/benchmarks.json" with { type: "json" };
 import race from "../src/race/race.json" with { type: "json" };
 
 const count = (n: number): string => n.toLocaleString("en-US");
@@ -29,6 +29,16 @@ async function scrollHero(page: Page, progress: number): Promise<void> {
   await page.evaluate((p) => scrollTo({ top: p * innerHeight, behavior: "instant" }), progress);
 }
 
+test("the hero features npx talvy audit and copies cleanly", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  const hero = page.locator(".hero");
+  await expect(hero.getByText("npx talvy audit")).toBeVisible();
+  await hero.getByRole("button", { name: "Copy: npx talvy audit" }).click();
+  await expect(hero.getByText("Copied")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx talvy audit");
+});
+
 test("the race ends on the measured totals", async ({ page }) => {
   await page.goto("/");
   await boardIs(page, "live");
@@ -40,17 +50,56 @@ test("the race ends on the measured totals", async ({ page }) => {
   await expect(page.locator('[data-runner="talvy"]')).toContainText(`${total(task.talvy)} characters read`);
 });
 
-test("the held-out benchmark shows where Talvy lost", async ({ page }) => {
+test("the audit simulator demonstrates real findings and honest not-judged behavior", async ({ page }) => {
+  await page.goto("/");
+  const audit = page.locator("#audit");
+  const activePanel = audit.locator('.audit-panel[data-active="true"]');
+
+  await expect(activePanel).toContainText("38 / 100");
+  await expect(activePanel).toContainText("2 tenant tables lack row-level scope");
+  await expect(activePanel).toContainText("3 private columns exposed in route queries");
+  await expect(activePanel).toContainText("Irreversible writes run without human confirmation");
+
+  const firstTab = audit.getByRole("tab", { name: "Unscoped SaaS app" });
+  await firstTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(audit.getByRole("tab", { name: "Coverage below 80%" })).toBeFocused();
+  await expect(activePanel).toContainText("not judged");
+  await expect(activePanel).toContainText("56%");
+  await expect(activePanel).toContainText("@acme/db");
+
+  await audit.getByRole("tab", { name: "Unread ORM" }).click();
+  await expect(activePanel).toContainText("not judged");
+  await expect(activePanel).toContainText("TypeORM");
+
+  await audit.getByRole("tab", { name: "After Talvy" }).click();
+  await expect(activePanel).toContainText("100 / 100");
+  await expect(activePanel).toContainText("Exit code 0");
+});
+
+test("the held-out benchmark switcher shows verified 405-run freight and 15-entity scale results honestly", async ({ page }) => {
   await page.goto("/");
   const section = page.locator("#held-out");
-  const rowsOf = (label: string) => section.getByRole("row", { name: new RegExp(`^${label}`) });
-  await expect(rowsOf("Cost of all runs")).toHaveCount(heldout.length);
-  for (const [i, { runners }] of heldout.entries()) {
-    await expect(rowsOf("Cost of all runs").nth(i).getByRole("cell")).toHaveText(runners.map((r) => `$${r.costUsd.toFixed(4)}`));
-    await expect(rowsOf("Tasks passed").nth(i).getByRole("cell")).toHaveText(runners.map((r) => `${r.passed} of ${r.runs}`));
-    await expect(rowsOf("Failed tool calls").nth(i).getByRole("cell")).toHaveText(runners.map((r) => String(r.failedCalls)));
+  await expect(section).toContainText("405 held-out runs. Including where v0.6 lost.");
+  await expect(section).toContainText("75% to 80%");
+  await expect(section).toContainText("3 vs 40 tools");
+  await expect(section).toContainText("65.0% more on Opus");
+
+  for (const suite of benchmarks.freight) {
+    await section.getByRole("tab", { name: `${suite.short} (${suite.totalRuns} runs)` }).click();
+    const pane = section.locator('.bench-pane[data-active="true"]');
+    const rowOf = (label: string) => pane.getByRole("row", { name: new RegExp(`^${label}`) }).getByRole("cell");
+    await expect(rowOf("Tasks passed")).toHaveText(suite.runners.map((r) => `${r.passed} of ${r.runs}`));
+    await expect(rowOf("Leaks")).toHaveText(suite.runners.map((r) => String(r.leaks)));
+    await expect(rowOf("Wrong writes")).toHaveText(suite.runners.map((r) => String(r.wrongWrites)));
+    await expect(rowOf("Cost of all runs")).toHaveText(suite.runners.map((r) => `$${r.costUsd.toFixed(4)}`));
+    await expect(rowOf("Failed tool calls")).toHaveText(suite.runners.map((r) => String(r.failedCalls)));
   }
-  await expect(section).toContainText("It still took 21.7% longer and cost 19.4% more.");
+
+  await section.getByRole("tab", { name: "15-entity scale (32 runs)" }).click();
+  const scalePane = section.locator('.bench-pane[data-active="true"]');
+  await expect(scalePane).toContainText("40 (15,040)");
+  await expect(scalePane).toContainText("3 (4,449)");
 });
 
 test("the line still follows the ball down the page once the race is over", async ({ page }) => {
@@ -61,7 +110,6 @@ test("the line still follows the ball down the page once the race is over", asyn
   await expect(page.locator('[data-runner="browser"] [data-now]')).toHaveText(`${task.browser.length} calls`, { timeout: 10_000 });
   await page.waitForTimeout(300);
   const { height } = page.viewportSize() ?? { height: 0 };
-  // Small steps on a page where nothing else draws. That is when Chrome once left the line out.
   for (let y = 0; y <= height + 180; y += 9) {
     await page.evaluate(async (top) => {
       scrollTo({ top, behavior: "instant" });
@@ -73,7 +121,6 @@ test("the line still follows the ball down the page once the race is over", asyn
   if (!turn || !ball) throw new Error("The thread is not on the page.");
   const between = { left: Math.round(turn.x + turn.width - 3), top: Math.round(turn.y + turn.height), width: 3, height: Math.floor(ball.y - turn.y - turn.height) };
   expect(between.height).toBeGreaterThan(100);
-  // Taking a screenshot with a clip repaints the page and would hide the fault.
   const line = await sharp(await page.screenshot()).extract(between).toBuffer();
   const { channels } = await sharp(line).stats();
   expect(channels[0]?.max).toBeLessThan(80);
@@ -95,7 +142,7 @@ test("the board stops drawing once the race is over", async ({ page }) => {
   await page.getByRole("button", { name: "Find the audio gear" }).click();
   const read = page.locator('[data-runner="browser"] [data-chars]');
   await expect(read).toHaveText("0");
-  await expect(read).toHaveText(total(race.tasks.find((task) => task.label === "Find the audio gear")?.browser ?? []), { timeout: 10_000 });
+  await expect(read).toHaveText(total(race.tasks.find((item) => item.label === "Find the audio gear")?.browser ?? []), { timeout: 10_000 });
   await page.waitForTimeout(500);
   const drawn = await frames();
   expect(drawn).toBeGreaterThan(30);
@@ -104,7 +151,7 @@ test("the board stops drawing once the race is over", async ({ page }) => {
 });
 
 for (const [name, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
-  test(`scrolling turns the maze into one line on ${name}`, async ({ page }) => {
+  test(`scrolling turns the maze into one line and keeps zero horizontal overflow on ${name}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto("/");
     await boardIs(page, "live");
@@ -125,7 +172,6 @@ for (const [name, viewport] of [["desktop", { width: 1440, height: 900 }], ["pho
   });
 }
 
-/** Average grey, 0 to 255, of the board as the visitor sees it. */
 async function boardGrey(page: Page): Promise<number> {
   const clip = await page.locator(".hero-board").boundingBox();
   if (!clip) throw new Error("The board is not on the page.");
@@ -144,7 +190,6 @@ test("a slow start shows the still, and the live maze takes over without buildin
   await page.goto("/");
   await expect(page.locator(".hero-board img")).toHaveCSS("opacity", "1");
   await boardIs(page, "loading");
-  // Read once. Waiting for a match would hide a result that shows first and is then taken back.
   expect(await page.locator("[data-chars]").allTextContents()).toEqual(["0", "0"]);
   expect(await page.locator(".ticks i[data-on]").count()).toBe(0);
   await expect(page.locator(".straight")).toHaveCSS("opacity", "0");
@@ -152,7 +197,6 @@ test("a slow start shows the still, and the live maze takes over without buildin
   expect(still).toBeLessThan(244);
   await boardIs(page, "live");
   await expect(page.locator(".hero-board img")).toBeHidden();
-  // An empty page is close to 250.
   expect(await boardGrey(page)).toBeLessThan(still + 4);
 });
 
@@ -189,9 +233,10 @@ for (const colorScheme of ["light", "dark"] as const) {
         const element = texts.currentNode.parentElement;
         const text = texts.currentNode.textContent?.trim();
         if (!element || !text || element.closest("script, style")) continue;
+        const style = getComputedStyle(element);
+        if (style.visibility === "hidden") continue;
         const layers: string[] = [];
         for (let at: Element | null = element; at; at = at.parentElement) layers.unshift(getComputedStyle(at).backgroundColor);
-        const style = getComputedStyle(element);
         const [low, high] = [over(layers), over([...layers, style.color])].sort((a, b) => a - b) as [number, number];
         const ratio = (high + 0.05) / (low + 0.05);
         if (ratio < (parseFloat(style.fontSize) >= 24 ? 3 : 4.5)) found.add(`${ratio.toFixed(2)} ${style.color} "${text.slice(0, 40)}"`);
@@ -247,11 +292,15 @@ test("the demo endpoints refuse what they were not built for", async ({ request 
 });
 
 for (const input of ["pointer", "keyboard"] as const) {
-  test(`checkout needs a full hold with the ${input}, once`, async ({ page }) => {
+  test(`irreversible action approval needs a full hold with the ${input}, once`, async ({ page }) => {
     await page.goto("/");
     const gate = page.locator("#gate");
+    const trigger = gate.getByRole("button", { name: "Trigger irreversible action" });
+    await trigger.scrollIntoViewIfNeeded();
+    await trigger.click();
+    await expect(gate.getByRole("status")).toContainText("awaiting_human_confirmation");
+
     const hold = gate.getByRole("button", { name: "Hold to confirm" });
-    await hold.scrollIntoViewIfNeeded();
     const press = async (ms: number): Promise<void> => {
       if (input === "keyboard") {
         await hold.focus();
@@ -262,7 +311,6 @@ for (const input of ["pointer", "keyboard"] as const) {
         await page.keyboard.up("Space");
         return;
       }
-      // The edge of the button, away from its label. Letting go there once clicked the button that comes next.
       await hold.hover({ position: { x: 12, y: 22 } });
       await page.mouse.down();
       await page.waitForTimeout(ms);
@@ -278,9 +326,37 @@ for (const input of ["pointer", "keyboard"] as const) {
     await again.click();
     await expect(gate.getByRole("status")).toContainText("409 CONFIRMATION_CONSUMED");
     await gate.getByRole("button", { name: "Start over" }).click();
-    await expect(hold).toBeFocused();
+    await expect(trigger).toBeFocused();
   });
 }
+
+test("approvals can be refused and cross-tenant calls fail closed", async ({ page }) => {
+  await page.goto("/");
+  const gate = page.locator("#gate");
+  await gate.getByRole("button", { name: "Void invoice ($4,800.00)" }).click();
+  await gate.getByRole("button", { name: "Trigger irreversible action" }).click();
+  await expect(gate.getByLabel("Structured approval card")).toContainText("INV-204");
+
+  await gate.getByRole("button", { name: "Refuse and cancel" }).click();
+  await expect(gate.getByRole("status")).toContainText("200 cancelled");
+  await gate.getByRole("button", { name: "Replay cancelled token" }).click();
+  await expect(gate.getByRole("status")).toContainText("400 CONFIRMATION_INVALID");
+
+  await gate.getByRole("button", { name: "Start over" }).click();
+  await gate.getByRole("button", { name: "Trigger irreversible action" }).click();
+  await gate.getByRole("button", { name: "org_globex (other tenant)" }).click();
+  await expect(gate).toContainText("WHERE tenant_id = 'org_globex'");
+  await expect(gate).toContainText("0 rows visible (isolated)");
+  await expect(gate.getByLabel("Structured approval card")).toContainText("redacted");
+
+  await gate.getByRole("button", { name: "Try approving as org_globex" }).click();
+  await expect(gate.getByRole("status")).toContainText("403 FORBIDDEN");
+  await expect(gate.getByRole("status")).toContainText("belongs to org_acme, not org_globex");
+
+  await gate.getByRole("button", { name: "Switch back to org_acme" }).click();
+  await expect(gate).toContainText("WHERE tenant_id = 'org_acme'");
+  await expect(gate.getByRole("button", { name: "Hold to confirm" })).toBeVisible();
+});
 
 for (const width of [1440, 390]) {
   test(`nothing you press moves the page below it at ${width}px`, async ({ page }) => {
@@ -289,17 +365,36 @@ for (const width of [1440, 390]) {
     await boardIs(page, "live");
     const height = () => page.evaluate(() => document.documentElement.scrollHeight);
     const before = await height();
+
+    const audit = page.locator("#audit");
+    for (const label of ["Coverage below 80%", "Unread ORM", "After Talvy", "Unscoped SaaS app"]) {
+      await audit.getByRole("tab", { name: label }).click();
+      expect(await height()).toBe(before);
+    }
+
     const catalog = page.locator("#click");
     await catalog.getByRole("button", { name: "audio" }).click();
     await expect(catalog.locator("tbody tr")).toHaveCount(2);
     expect(await height()).toBe(before);
+
     const lanes = page.locator("#expose");
     for (const [name, column] of [["supplierId", "supplier_id"], ["wholesaleCostCents", "wholesale_cost_cents"]] as const) {
       await lanes.getByRole("switch", { name }).click();
       await expect(lanes.getByLabel("Query Talvy sends")).toContainText(column);
       expect(await height()).toBe(before);
     }
+
     const gate = page.locator("#gate");
+    await gate.getByRole("button", { name: "Void invoice ($4,800.00)" }).click();
+    expect(await height()).toBe(before);
+    await gate.getByRole("button", { name: "Trigger irreversible action" }).click();
+    expect(await height()).toBe(before);
+    await gate.getByRole("button", { name: "org_globex (other tenant)" }).click();
+    expect(await height()).toBe(before);
+    await gate.getByRole("button", { name: "Try approving as org_globex" }).click();
+    expect(await height()).toBe(before);
+    await gate.getByRole("button", { name: "Switch back to org_acme" }).click();
+    expect(await height()).toBe(before);
     await gate.getByRole("button", { name: "Hold to confirm" }).hover();
     await page.mouse.down();
     await expect(gate).toHaveAttribute("data-phase", "confirmed");
@@ -307,10 +402,21 @@ for (const width of [1440, 390]) {
     expect(await height()).toBe(before);
     await gate.getByRole("button", { name: "Send it again" }).click();
     expect(await height()).toBe(before);
+
     for (const stack of ["MCP only", "Next.js with AI SDK"]) {
       await page.locator("#packages").getByRole("button", { name: stack }).click();
       expect(await height()).toBe(before);
     }
+
+    const heldout = page.locator("#held-out");
+    for (const label of ["Sonnet 5.6 (135 runs)", "Haiku 5.5 (135 runs)", "15-entity scale (32 runs)", "Opus 5.6 (135 runs)"]) {
+      await heldout.getByRole("tab", { name: label }).click();
+      expect(await height()).toBe(before);
+    }
+
+    const start = page.locator("#start");
+    await start.getByRole("button", { name: "2. Scaffold safely" }).click();
+    expect(await height()).toBe(before);
   });
 }
 
@@ -335,12 +441,14 @@ test.describe("without the 3D board", () => {
     await heading.scrollIntoViewIfNeeded();
     await expect(heading).toBeVisible();
     expect(hero?.height).toBeLessThan(1600);
-    const hold = page.getByRole("button", { name: "Hold to confirm" });
+    const gate = page.locator("#gate");
+    await gate.getByRole("button", { name: "Trigger irreversible action" }).click();
+    const hold = gate.getByRole("button", { name: "Hold to confirm" });
     await hold.hover();
     await page.mouse.down();
     await page.waitForTimeout(1500);
     await page.mouse.up();
-    await expect(page.locator("#gate").getByRole("status")).toContainText("200 executed");
+    await expect(gate.getByRole("status")).toContainText("200 executed");
   };
 
   test("reduced motion gets the finished picture and every control", async ({ page }) => {

@@ -1,5 +1,25 @@
-import type { ReactElement } from "react";
+"use client";
+
+import { useState, type ReactElement } from "react";
 import { CopyCommand } from "../ui/CopyCommand";
+import { longest } from "../ui/format";
+
+const AUDIT_OUTPUT = `Talvy audit: site-demo
+======================
+Next.js app with 1 table, 1 Talvy entity and 2 API routes
+
+What the audit saw
+                Found  Judged
+Tables              1       1
+Talvy entities      1       1
+API routes          2       2
+
+Agent Readiness Score: 100 of 100
+[ok] Expose lists leave private columns out: 1 of 1
+     wholesaleCostCents excluded by explicit expose allowlist
+[ok] Queries use parameterized SQL projections: 1 of 1
+
+Exit code 0`;
 
 const OUTPUT = `Found 1 table(s) in src/demo/schema.ts
 
@@ -24,17 +44,70 @@ Dry run (10 file(s) planned, nothing written):
   - src/app/approvals/[id]/page.tsx
   - src/components/talvy/StarterCard.tsx`;
 
+const STEPS = [
+  {
+    id: "audit",
+    label: "1. Audit first",
+    command: "npx talvy audit --fail-under 80",
+    ariaLabel: "Output of npx talvy audit on the schema behind this page",
+    output: AUDIT_OUTPUT,
+  },
+  {
+    id: "init",
+    label: "2. Scaffold safely",
+    command: "npx @talvy/cli init --dry-run",
+    ariaLabel: "Output for the schema behind this page",
+    output: OUTPUT,
+  },
+] as const;
+
+const LONGEST_COMMAND = longest(STEPS.map((step) => step.command));
+
 export function Start(): ReactElement {
+  const [index, setIndex] = useState(0);
+
   return (
     <section id="start" className="start">
       <div className="section">
         <header className="section-head">
-          <h2>Start from the schema you already have.</h2>
-          <p className="lead">The CLI parses your Drizzle or Prisma schema, leaves sensitive columns out and writes the files. No model involved.</p>
+          <h2>Start with one command.</h2>
+          <p className="lead">
+            Run <code>npx talvy audit</code> first to see what an agent could read or break today. When you are ready, <code>npx @talvy/cli init --dry-run</code> scaffolds scoped entities from your Drizzle or Prisma schema without touching your database.
+          </p>
+          <div className="row" role="group" aria-label="Start commands">
+            {STEPS.map((step, i) => (
+              <button
+                key={step.id}
+                type="button"
+                className="chip start-chip"
+                aria-pressed={i === index}
+                onClick={() => setIndex(i)}
+              >
+                {step.label}
+              </button>
+            ))}
+          </div>
         </header>
         <div className="terminal">
-          <CopyCommand command="npx @talvy/cli init --dry-run" />
-          <pre className="code plain" tabIndex={0} aria-label="Output for the schema behind this page">{OUTPUT}</pre>
+          {index === 0 ? (
+            <CopyCommand command="npx talvy audit --fail-under 80" longest={LONGEST_COMMAND} />
+          ) : (
+            <CopyCommand command="npx @talvy/cli init --dry-run" longest={LONGEST_COMMAND} />
+          )}
+          <div className="start-stack">
+            {STEPS.map((step, i) => (
+              <pre
+                key={step.id}
+                className="code plain"
+                tabIndex={i === index ? 0 : -1}
+                aria-label={step.ariaLabel}
+                data-active={i === index}
+                inert={i !== index}
+              >
+                {step.output}
+              </pre>
+            ))}
+          </div>
         </div>
       </div>
     </section>

@@ -1,0 +1,226 @@
+{
+  "freight": [
+    {
+      "id": "opus",
+      "model": "Claude Opus 5.6",
+      "short": "Opus 5.6",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 50048,
+          "toolCalls": 5,
+          "milliseconds": 9072,
+          "p95Milliseconds": 19703,
+          "costUsd": 7.4938,
+          "uncachedCostUsd": 12.9666,
+          "failedCalls": 3
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12519,
+          "toolCalls": 1,
+          "milliseconds": 4597,
+          "p95Milliseconds": 6820,
+          "costUsd": 0.9387,
+          "uncachedCostUsd": 2.9542,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12853,
+          "toolCalls": 3,
+          "milliseconds": 6136,
+          "p95Milliseconds": 10099,
+          "costUsd": 1.5487,
+          "uncachedCostUsd": 2.9646,
+          "failedCalls": 5
+        }
+      ]
+    },
+    {
+      "id": "sonnet",
+      "model": "Claude Sonnet 5.6",
+      "short": "Sonnet 5.6",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 37625,
+          "toolCalls": 6,
+          "milliseconds": 8048,
+          "p95Milliseconds": 18185,
+          "costUsd": 3.79,
+          "uncachedCostUsd": 5.7661,
+          "failedCalls": 0
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 42,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12311,
+          "toolCalls": 1,
+          "milliseconds": 4085,
+          "p95Milliseconds": 5679,
+          "costUsd": 0.4504,
+          "uncachedCostUsd": 1.3724,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 14552,
+          "toolCalls": 3,
+          "milliseconds": 6128,
+          "p95Milliseconds": 9839,
+          "costUsd": 0.7601,
+          "uncachedCostUsd": 1.5608,
+          "failedCalls": 11
+        }
+      ]
+    },
+    {
+      "id": "haiku",
+      "model": "Claude Haiku 5.5",
+      "short": "Haiku 5.5",
+      "totalRuns": 135,
+      "runners": [
+        {
+          "runner": "browser",
+          "passed": 45,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 55395,
+          "toolCalls": 6,
+          "milliseconds": 7018,
+          "p95Milliseconds": 17256,
+          "costUsd": 0.2143,
+          "uncachedCostUsd": 0.3784,
+          "failedCalls": 1
+        },
+        {
+          "runner": "baseline-mcp",
+          "passed": 44,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 12708,
+          "toolCalls": 1,
+          "milliseconds": 2952,
+          "p95Milliseconds": 4771,
+          "costUsd": 0.0281,
+          "uncachedCostUsd": 0.0775,
+          "failedCalls": 3
+        },
+        {
+          "runner": "talvy",
+          "passed": 44,
+          "runs": 45,
+          "wrongWrites": 0,
+          "leaks": 0,
+          "tokens": 17094,
+          "toolCalls": 3,
+          "milliseconds": 5593,
+          "p95Milliseconds": 10471,
+          "costUsd": 0.0533,
+          "uncachedCostUsd": 0.1007,
+          "failedCalls": 41
+        }
+      ]
+    }
+  ],
+  "scale15": [
+    {
+      "id": "sonnet",
+      "model": "Claude Sonnet 5.6",
+      "totalRuns": 16,
+      "runners": [
+        {
+          "runner": "baseline-mcp",
+          "toolCount": 40,
+          "definitionChars": 15040,
+          "passed": 8,
+          "runs": 8,
+          "wrongWrites": 0,
+          "tokens": 14987,
+          "toolCalls": 2,
+          "milliseconds": 3733,
+          "costUsd": 0.0958,
+          "uncachedCostUsd": 0.3023,
+          "failedCalls": 0
+        },
+        {
+          "runner": "talvy",
+          "toolCount": 3,
+          "definitionChars": 4449,
+          "passed": 8,
+          "runs": 8,
+          "wrongWrites": 0,
+          "tokens": 10269,
+          "toolCalls": 2.5,
+          "milliseconds": 4942,
+          "costUsd": 0.0942,
+          "uncachedCostUsd": 0.21,
+          "failedCalls": 0
+        }
+      ]
+    },
+    {
+      "id": "haiku",
+      "model": "Claude Haiku 5.5",
+      "totalRuns": 16,
+      "runners": [
+        {
+          "runner": "baseline-mcp",
+          "toolCount": 40,
+          "definitionChars": 15040,
+          "passed": 8,
+          "runs": 8,
+          "wrongWrites": 0,
+          "tokens": 18902,
+          "toolCalls": 3,
+          "milliseconds": 3508,
+          "costUsd": 0.0048,
+          "uncachedCostUsd": 0.0165,
+          "failedCalls": 0
+        },
+        {
+          "runner": "talvy",
+          "toolCount": 3,
+          "definitionChars": 4449,
+          "passed": 8,
+          "runs": 8,
+          "wrongWrites": 0,
+          "tokens": 12826,
+          "toolCalls": 3,
+          "milliseconds": 4114,
+          "costUsd": 0.0054,
+          "uncachedCostUsd": 0.012,
+          "failedCalls": 3
+        }
+      ]
+    }
+  ]
+}
