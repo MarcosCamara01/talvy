@@ -64,6 +64,7 @@ See the [freight comparison](docs/freight-v0.7.md) for the measured cost, latenc
 | [Without an ORM](docs/without-an-orm.md) | Agents on top of an API or a service |
 | [Outside Next.js](docs/other-servers.md) | The same routes on Hono, Express or any server with standard requests, also behind a proxy |
 | [Permissions and writes in another service](docs/other-services.md) | A permission service that decides who sees what, and orders that go to a supplier |
+| [Many-to-many relations](docs/many-to-many.md) | Scoped join tables and implicit relations across Drizzle, Prisma and API sources |
 | [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a public manifest, and tools for agents in the browser |
 
 Talvy needs Zod 4.5 or later. An app on Zod 3 can install Zod 4 and keep its own code on `zod/v3`, which Zod 4 includes. [Zod 3, Zod 4 and Standard Schema](docs/zod-compatibility.md) says what fails with Zod 3 and what supporting it would take.
