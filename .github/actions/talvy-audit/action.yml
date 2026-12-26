@@ -1,0 +1,149 @@
+name: "Talvy Audit"
+description: "Run talvy audit on a repository, render a Markdown summary, post a sticky PR comment, and enforce a severity gate."
+
+inputs:
+  working-directory:
+    description: "Path to the application directory to audit."
+    required: false
+    default: "."
+  talvy-version:
+    description: "Version or dist-tag of @talvy/cli to install and run (for example: latest, 0.6.0, 0.7.0)."
+    required: false
+    default: "latest"
+  fail-on:
+    description: "Fail the step when findings reach or exceed this severity (none, critical, high, medium)."
+    required: false
+    default: "critical"
+  url:
+    description: "Optional live page URL to include with --url."
+    required: false
+    default: ""
+  comment:
+    description: "Post or update a single sticky pull request comment when running on a pull request."
+    required: false
+    default: "true"
+  github-token:
+    description: "GitHub token used to post or update the sticky pull request comment."
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  score:
+    description: "Numeric audit score (0-100) or not-judged."
+    value: ${{ steps.audit.outputs.score }}
+  status:
+    description: "Audit status: passed, failed, or not-judged."
+    value: ${{ steps.audit.outputs.status }}
+  critical-count:
+    description: "Number of critical findings."
+    value: ${{ steps.audit.outputs.critical-count }}
+  high-count:
+    description: "Number of high findings."
+    value: ${{ steps.audit.outputs.high-count }}
+  medium-count:
+    description: "Number of medium findings."
+    value: ${{ steps.audit.outputs.medium-count }}
+  gate-passed:
+    description: "Whether the configured fail-on policy passed (true or false)."
+    value: ${{ steps.audit.outputs.gate-passed }}
+  report-path:
+    description: "Path to the generated JSON audit report."
+    value: ${{ steps.audit.outputs.report-path }}
+  markdown-path:
+    description: "Path to the rendered Markdown summary."
+    value: ${{ steps.audit.outputs.markdown-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run talvy audit and render report
+      id: audit
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_TALVY_VERSION: ${{ inputs.talvy-version }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+
+        case "$INPUT_FAIL_ON" in
+          none|critical|high|medium) ;;
+          *)
+            echo "::error::Invalid fail-on input \"${INPUT_FAIL_ON}\". Expected one of: none, critical, high, medium." >&2
+            exit 1
+            ;;
+        esac
+
+        if ! command -v node >/dev/null 2>&1; then
+          echo "::error::Node.js 22 or newer is required before running talvy-audit." >&2
+          exit 1
+        fi
+
+        WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/talvy-audit-XXXXXX")"
+        TOOL_DIR="${WORK_DIR}/cli"
+        JSON_PATH="${WORK_DIR}/talvy-audit.json"
+        CLI_MD_PATH="${WORK_DIR}/talvy-audit-cli.md"
+        RENDERED_MD_PATH="${WORK_DIR}/talvy-audit.md"
+
+        cleanup() {
+          rm -rf "$TOOL_DIR"
+        }
+        trap cleanup EXIT
+
+        if [ -n "${TALVY_AUDIT_CLI_BIN:-}" ]; then
+          TALVY_CMD=(node "$TALVY_AUDIT_CLI_BIN")
+        else
+          mkdir -p "$TOOL_DIR"
+          npm install --prefix "$TOOL_DIR" --no-save --no-audit --no-fund "@talvy/cli@${INPUT_TALVY_VERSION}" >/dev/null
+          TALVY_CMD=("${TOOL_DIR}/node_modules/.bin/talvy")
+        fi
+
+        AUDIT_ARGS=(audit --dir "$INPUT_WORKING_DIRECTORY")
+        if [ -n "$INPUT_URL" ]; then
+          AUDIT_ARGS+=(--url "$INPUT_URL")
+        fi
+
+        set +e
+        "${TALVY_CMD[@]}" "${AUDIT_ARGS[@]}" --json "$JSON_PATH"
+        AUDIT_EXIT=$?
+        set -e
+
+        if [ ! -s "$JSON_PATH" ]; then
+          echo "::error::talvy audit failed (exit ${AUDIT_EXIT}) and did not produce a JSON report." >&2
+          exit "${AUDIT_EXIT:-1}"
+        fi
+
+        HELP_TEXT="$("${TALVY_CMD[@]}" audit --help 2>&1 || true)"
+        MD_ARGS=()
+        if printf '%s' "$HELP_TEXT" | grep -Eq -- '--format\b'; then
+          set +e
+          "${TALVY_CMD[@]}" "${AUDIT_ARGS[@]}" --format markdown > "$CLI_MD_PATH" 2>/dev/null
+          MD_EXIT=$?
+          set -e
+          if [ "$MD_EXIT" -eq 0 ] && [ -s "$CLI_MD_PATH" ]; then
+            MD_ARGS=(--markdown "$CLI_MD_PATH")
+          fi
+        fi
+
+        echo "report-path=${JSON_PATH}" >> "$GITHUB_OUTPUT"
+        echo "markdown-path=${RENDERED_MD_PATH}" >> "$GITHUB_OUTPUT"
+
+        RENDER_ARGS=(
+          "${ACTION_PATH}/render-report.mjs"
+          --json "$JSON_PATH"
+          --out "$RENDERED_MD_PATH"
+          --working-directory "$INPUT_WORKING_DIRECTORY"
+          --fail-on "$INPUT_FAIL_ON"
+        )
+        if [ "${#MD_ARGS[@]}" -gt 0 ]; then
+          RENDER_ARGS+=("${MD_ARGS[@]}")
+        fi
+        if [ "$INPUT_COMMENT" = "true" ]; then
+          RENDER_ARGS+=(--comment)
+        fi
+
+        node "${RENDER_ARGS[@]}"
