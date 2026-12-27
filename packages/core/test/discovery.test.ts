@@ -384,13 +384,24 @@ function createFiveEntityOpsRuntime() {
 }
 
 describe("talvy_query zero-error operator polish", () => {
+  it("describes the configured ID operators and optional approval URL accurately", () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const card = renderLlmsMarkdown(runtime, { tenantId: "t", userId: "u", sessionId: "s", roles: [] });
+    expect(runtime.getEntity("customers")?.filterOperators["id"]).toContain("contains");
+    expect(runtime.getEntity("orders")?.filterOperators["id"]).toEqual(["eq", "in"]);
+    expect(card).toContain("id(eq|in)");
+    expect(card).toContain("id(eq|contains|in");
+    expect(card).toContain("optional `approvalUrl`");
+    expect(card).not.toContain("never `contains`");
+  });
+
   it("clarifies eq/in operator and ID type rules while keeping 5-entity tools/list <= 4400 bytes", () => {
     const runtime = createFiveEntityOpsRuntime();
     const descriptors = runtime.getToolDescriptors();
     const queryTool = descriptors.find((d) => d.name === "talvy_query");
     expect(queryTool).toBeDefined();
     expect(queryTool?.description).toContain(
-      "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).",
+      "Operators vary by field. Prefer eq/in for IDs and enums. Match in values to field types.",
     );
 
     const mcpToolsPayload = descriptors.map((d) => ({

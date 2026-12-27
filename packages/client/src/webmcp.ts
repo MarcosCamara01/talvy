@@ -98,7 +98,7 @@ export interface TalvyWebMcpRegistration {
 const DEFAULT_MANIFEST_URL = "/.well-known/talvy.json";
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const COMPACT_QUERY_OPERATOR_NOTE =
-  "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).";
+  "Operators vary by field. Prefer eq/in for IDs and enums. Match in values to field types.";
 
 const WEBMCP_REQUEST_OPTIONS: TalvyRequestOptions = {
   headers: {

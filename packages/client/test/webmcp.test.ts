@@ -926,7 +926,7 @@ describe("@talvy/client/webmcp", () => {
     );
     expect(Buffer.byteLength(serializedSchemas, "utf8")).toBeLessThanOrEqual(4300);
     expect(page.tools.get("talvy_query")?.description).toContain(
-      "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).",
+      "Operators vary by field. Prefer eq/in for IDs and enums. Match in values to field types.",
     );
 
     const queryOut = await page.tools.get("talvy_query")?.execute({

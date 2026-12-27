@@ -647,18 +647,11 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
         field.relationName === null &&
         field.enumValues !== undefined &&
         field.enumValues.length > 0 &&
-        primary.filterablePaths.includes(field.path),
+        primary.filterOperators[field.path]?.includes("eq") && !field.computed,
     );
-    const groupField =
-      primary.fieldList.find(
-        (field) =>
-          field.relationName !== null &&
-          primary.relationMeta[field.relationName]?.lazy !== true &&
-          field.column !== primary.key,
-      )?.path ??
-      enumField?.path ??
-      primary.fieldList.find((field) => field.column !== primary.key)?.path ??
-      primary.key;
+    const groupField = enumField?.path ??
+      primary.fieldList.find((field) => !field.computed && field.relationName === null &&
+        field.column !== primary.key)?.path ?? primary.key;
 
     const sampleWhere =
       enumField !== undefined && enumField.enumValues?.[0] !== undefined
@@ -696,13 +689,6 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
       limit: 10,
     };
     examples.push(`- Batch read: \`${JSON.stringify({ batch: [batchItemA, batchItemB] })}\``);
-  } else {
-    examples.push(
-      '- Grouped aggregate: `{"entity":"orders","where":{"status":"paid"},"groupBy":["customer.name"],"aggregate":"sum_amountCents","orderBy":"sum_amountCents:desc"}`',
-    );
-    examples.push(
-      '- Batch read: `{"batch":[{"entity":"orders","where":{"status":"paid"},"aggregate":"count"},{"entity":"tickets","limit":10}]}`',
-    );
   }
 
   if (firstAction !== undefined) {
@@ -791,8 +777,9 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
         : `${relName}.{${meta.expose.join(",")}}`,
     );
     const relSuffix = relations.length > 0 ? `; rel: ${relations.join(", ")}` : "";
-    const filterSuffix =
-      entity.filterablePaths.length > 0 ? `; filters: ${entity.filterablePaths.join(", ")}` : "";
+    const filters = entity.filterablePaths.map((path) =>
+      `${path}(${entity.filterOperators[path]?.join("|")})`);
+    const filterSuffix = filters.length > 0 ? `; filters: ${filters.join(", ")}` : "";
     const aggSuffix =
       entity.aggregateNames.length > 0 ? `; aggregates: ${entity.aggregateNames.join("|")}` : "";
     entityLines.push(`- \`${entity.name}\`: ${fields.join(", ")}${relSuffix}${filterSuffix}${aggSuffix}`);
@@ -841,17 +828,17 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     ...(options.notes !== undefined ? [options.notes] : []),
     ...(options.description !== undefined || options.notes !== undefined ? [""] : []),
     "## Endpoints",
-    `- \`POST ${paths.rpc}/query\`: Query or batch-query entities across all matching records.`,
-    `- \`POST ${paths.rpc}/action\`: Execute or stage an action. Irreversible actions return \`status: "awaiting_human_confirmation"\` and \`approvalUrl\`.`,
+    `- \`POST ${paths.rpc}/query\`: Query one page or a batch. Use \`groupBy\` to aggregate all matches.`,
+    `- \`POST ${paths.rpc}/action\`: Execute or stage an action. Irreversible actions return \`status: "awaiting_human_confirmation"\` and optional \`approvalUrl\`.`,
     `- \`POST ${paths.rpc}/confirmations\`: Read-only approval status check \`{"confirmationId":"<id>"}\`.`,
     ...(paths.mcp !== null
-      ? [`- \`POST ${paths.mcp}\`: Streamable HTTP MCP endpoint (\`talvy_query\`, \`talvy_act\`, \`talvy_check\`).`]
+      ? [`- \`POST ${paths.mcp}\`: Streamable HTTP MCP endpoint. Use \`tools/list\` for available tools.`]
       : []),
     `- \`GET ${paths.manifest}\`: Machine-readable discovery manifest.`,
     "",
     "## Query Rules & 1-Line JSON Examples",
     '- `aggregate` MUST be a single string (`"sum_<field>"` or `"count"`), NEVER an array.',
-    '- `where` supports `eq`/`in` only for IDs and enums (never `contains`); shorthand `{"field":"value"}` equals `{"field":{"eq":"value"}}`.',
+    '- Use the listed `where` operators for each field. With `eq`, shorthand `{"field":"value"}` equals `{"field":{"eq":"value"}}`.',
     "- `include` is ONLY for lazy relations; eager relation fields (`rel.field`) go directly in `fields`, `where`, or `groupBy`.",
     ...exampleLines,
     ...(entityLines.length > 0 ? ["", "## Entities", ...entityLines] : []),

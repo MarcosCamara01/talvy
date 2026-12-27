@@ -35,7 +35,7 @@ export const MAX_BATCH_QUERIES = 10;
 export const MAX_GROUP_BY_FIELDS = 5;
 const MAX_INLINE_ENUM_VALUES = 12;
 const QUERY_OPERATOR_CLARIFICATION =
-  "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).";
+  "Operators vary by field. Prefer eq/in for IDs and enums. Match in values to field types.";
 
 export interface TalvyToolDescriptor {
   readonly name: string;
