@@ -11,7 +11,7 @@ body:
     id: package
     attributes:
       label: Affected package(s) and version
-      placeholder: "@talvy/core 0.7.0, @talvy/drizzle 0.7.0"
+      placeholder: "@talvy/core 0.8.0, @talvy/drizzle 0.8.0"
     validations:
       required: true
   - type: textarea

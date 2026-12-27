@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Synchronizes the shared version across all publishable packages under `packages/`.
+ * Synchronizes the shared version across all publishable packages under `packages/`
+ * and `CLI_VERSION` in `packages/cli/src/cli.ts`.
  *
  * Usage:
  *   node scripts/bump-version.mjs --check
@@ -12,7 +13,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLI_ENTRY = join(ROOT, "packages", "cli", "src", "cli.ts");
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const CLI_VERSION_PATTERN = /const CLI_VERSION = "([^"]+)";/;
 
 function readPublishablePackages() {
   const packagesDir = join(ROOT, "packages");
@@ -40,13 +43,21 @@ function main() {
     process.exit(1);
   }
 
+  const cliRaw = readFileSync(CLI_ENTRY, "utf8");
+  const cliMatch = CLI_VERSION_PATTERN.exec(cliRaw);
+  if (cliMatch === null) {
+    console.error(`Could not find CLI_VERSION in ${CLI_ENTRY}`);
+    process.exit(1);
+  }
+  const cliVersion = cliMatch[1];
+
   if (checkOnly) {
-    const versions = [...new Set(packages.map(({ manifest }) => manifest.version))];
+    const versions = [...new Set([...packages.map(({ manifest }) => manifest.version), cliVersion])];
     if (versions.length !== 1 || !SEMVER_PATTERN.test(versions[0])) {
-      console.error(`Expected one valid shared semver version, found: ${versions.join(", ")}`);
+      console.error(`Expected one valid shared semver version (including CLI_VERSION=${cliVersion}), found: ${versions.join(", ")}`);
       process.exit(1);
     }
-    console.log(`Shared version verified across ${packages.length} packages: ${versions[0]}`);
+    console.log(`Shared version verified across ${packages.length} packages + CLI: ${versions[0]}`);
     for (const { manifest } of packages) {
       console.log(`  - ${manifest.name}@${manifest.version}`);
     }
@@ -60,10 +71,7 @@ function main() {
   }
 
   for (const { file, raw, manifest } of packages) {
-    const updated = raw.replace(
-      /"version":\s*"[^"]+"/,
-      `"version": "${nextVersion}"`,
-    );
+    const updated = raw.replace(/"version":\s*"[^"]+"/, `"version": "${nextVersion}"`);
     if (updated === raw && manifest.version !== nextVersion) {
       console.error(`Failed to update version field in ${file}`);
       process.exit(1);
@@ -73,6 +81,12 @@ function main() {
     }
     console.log(`${dryRun ? "[dry-run] " : ""}${manifest.name}: ${manifest.version} -> ${nextVersion}`);
   }
+
+  const nextCliRaw = cliRaw.replace(CLI_VERSION_PATTERN, `const CLI_VERSION = "${nextVersion}";`);
+  if (!dryRun) {
+    writeFileSync(CLI_ENTRY, nextCliRaw, "utf8");
+  }
+  console.log(`${dryRun ? "[dry-run] " : ""}packages/cli/src/cli.ts CLI_VERSION: ${cliVersion} -> ${nextVersion}`);
 }
 
 main();

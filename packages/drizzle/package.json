@@ -1,6 +1,6 @@
 {
   "name": "@talvy/drizzle",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Drizzle ORM adapter and session store for Talvy, for SQLite, PostgreSQL and MySQL.",
   "keywords": [
     "talvy",

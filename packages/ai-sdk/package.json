@@ -1,6 +1,6 @@
 {
   "name": "@talvy/ai-sdk",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Use Talvy entities as Vercel AI SDK tools and show the results as cards in the chat.",
   "keywords": [
     "talvy",

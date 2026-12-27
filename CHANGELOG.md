@@ -2,7 +2,7 @@
 
 All notable changes to Talvy are documented in this file.
 
-## Unreleased
+## 0.8.0 - 2026-12-27
 
 ### Added
 

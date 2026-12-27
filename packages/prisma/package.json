@@ -1,6 +1,6 @@
 {
   "name": "@talvy/prisma",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Prisma adapter and session store for Talvy.",
   "keywords": [
     "talvy",
