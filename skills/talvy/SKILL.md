@@ -219,11 +219,11 @@ Use `npx @talvy/cli call talvy_query '{"entity":"products","limit":1}' --url htt
 | Refusing | The same signed-in person can call `runtime.cancelConfirmation(ctx, id, reason)`. The reason is optional. `talvy_check` then returns `refused`. Only enable MCP `elicitation: true` for trusted clients that ask the person. Keep `approvalUrl` for other clients. |
 | Cleanup | Run `runtime.store.pruneExpired({ olderThanMs: 86_400_000 })` in a maintenance job for a one-day grace period. This also removes idle sessions and their history. |
 | `ref` from a select | Short session-scoped handle (`r1`, `r2`, ...) that lasts 15 minutes (`refTtlMs`) in the same session. Any action on that entity makes its refs stale. |
-| MCP UI cards | Attached in `CallToolResult._meta.talvyCard` (never in `structuredContent` or `content`) and omitted when the MCP client does not declare MCP Apps UI support (`mcpApps: "auto"`). |
+| MCP UI cards | Attached in `CallToolResult._meta.talvyCard` (never in `structuredContent` or `content`) and omitted in auto mode when known client capabilities lack MCP Apps support. When capabilities are unknown, auto mode includes the card. |
 
 ## Rules that keep data safe
 
-- **`expose` is an allowlist on every entity and every relation.** Fields left out never reach the SQL `SELECT`. Leave out credentials, contact details, internal costs and margins, internal notes and the scope column itself.
+- **`expose` is an allowlist on every entity and every relation.** The adapter can select unexposed source columns for computed fields. Review their `from` lists and what the computation returns. Leave out credentials, contact details, internal costs and margins, internal notes and the scope column itself.
 - **Every tenant or user table needs a `scope`.** Without one, everyone's rows come back. Take the value from `ctx.tenantId` or `ctx.userId`, which `getTalvyContext` guarantees.
 - **A `scope` has to return a condition for every caller.** It can be async and ask a permission service. On `undefined`, `null`, Prisma's `{ orgId: undefined }`, an error or a rejected promise, Talvy answers `FORBIDDEN` before it reads anything. For a role that may read every row, return `` sql`1 = 1` `` with Drizzle or `{}` with Prisma.
 - **Relations don't inherit the parent's scope.** Give each one its own, using the `table` argument rather than the imported table, because joins are aliased.

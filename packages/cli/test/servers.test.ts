@@ -285,3 +285,11 @@ it("documents the audit formats and route coverage requirement", async () => {
     expect(text).toMatch(/80%[^.\n]*routes/);
   }
 });
+
+it("explains MCP card delivery without initialization and computed SQL inputs", async () => {
+  for (const file of ["README.md", "skills/talvy/SKILL.md", "skills/talvy/references/mcp-webmcp.md"]) {
+    const text = await readFile(new URL("../../../" + file, import.meta.url), "utf8");
+    expect(text).toMatch(/unknown capabilities|capabilities are unknown/i);
+    expect(text).not.toContain("Fields left out never reach the SQL");
+  }
+});

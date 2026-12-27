@@ -105,7 +105,7 @@ Then add a page where a signed-in person creates a token, sees it once with the 
 - **Don't generate `sessionId` per request.** Each MCP call is a separate HTTP request, so a random id makes every `ref` fail with `UNKNOWN_REF` and every approval with `NOT_FOUND`.
 - An argument that a tool doesn't have fails, and the error lists the valid ones. A model that misspells a filter can correct itself.
 - Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
-- **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted altogether when the client does not declare MCP Apps UI support (`mcpApps: "auto"`). MCP resource listing and reads check each entity's `authorizeRead` before exposing its UI resource.
+- **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted in auto mode when known client capabilities lack MCP Apps support. When capabilities are unknown, auto mode includes the card. MCP resource listing and reads check each entity's `authorizeRead` before exposing its UI resource.
 - **Leave `optimization.deduplicate` off.** All of a person's MCP conversations share one Talvy session. With it on, unchanged rows from an earlier conversation are moved into `seenIds` instead of `rows`.
 
 Check it without a client. Both headers are required:
