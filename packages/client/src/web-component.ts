@@ -440,7 +440,6 @@ function buildActionFormElement(
     }
 
     control.id = inputId;
-    control.name = field.name;
     // HTML requires a required checkbox to be checked, but false is a valid boolean.
     control.required = field.required && control.type !== "checkbox";
     control.disabled = props.busy;
@@ -492,9 +491,10 @@ function buildActionFormElement(
   };
 
   form.addEventListener("submit", handleSubmit);
-  cleanups.push(() => {
-    form.removeEventListener("submit", handleSubmit);
-  });
+  cleanups.push(form.removeEventListener.bind(form, "submit", handleSubmit));
+
+  // Named controls can shadow methods on HTMLFormElement.
+  for (const { element, field } of boundControls) element.name = field.name;
 
   return form;
 }

@@ -341,6 +341,22 @@ describe("<talvy-card> Web Component", () => {
     expect(el.shadowRoot?.querySelector("table")).not.toBeNull();
   });
 
+  it("allows action parameter names that shadow native form methods", () => {
+    const el = createCardElement();
+    const names = ["appendChild", "addEventListener", "removeEventListener"];
+    el.card = makeCard({ actions: [{
+      name: "update", risk: "reversible",
+      paramsSchema: { properties: Object.fromEntries(names.map((name) => [name, { type: "string" }])) },
+    }] });
+    document.body.append(el);
+    const form = el.shadowRoot!.querySelector("form")!;
+    expect([...form.querySelectorAll("input")].map((control) => control.name)).toEqual(names);
+    // jsdom does not expose named controls as properties of the form like browsers do.
+    Object.defineProperty(form, "removeEventListener", { value: form.elements.namedItem("removeEventListener") });
+    el.actions = [];
+    expect(form.dispatchEvent(new Event("submit", { cancelable: true }))).toBe(true);
+  });
+
   it("submits false and decimal parameters and honors the server review URL", async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(jsonResponse({
       approvalUrl: "/human/review/c1",
