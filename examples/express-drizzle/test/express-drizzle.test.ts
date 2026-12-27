@@ -79,11 +79,11 @@ const confirmResponseSchema = z.object({
 });
 
 function authHeaderFor(ctx: TalvyContext): string {
-  return `Bearer ${signSessionToken(ctx, { signingKey: SIGNING_KEY })}`;
+  return `Bearer ${signSessionToken(ctx, "mcp", { signingKey: SIGNING_KEY })}`;
 }
 
 function cookieHeaderFor(ctx: TalvyContext): string {
-  const token = signSessionToken(ctx, { signingKey: SIGNING_KEY });
+  const token = signSessionToken(ctx, "browser", { signingKey: SIGNING_KEY });
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`;
 }
 
@@ -151,8 +151,8 @@ describe("Express + Drizzle Talvy example", () => {
   it("requires a configured key for both signing and accepting sessions", () => {
     vi.stubEnv("SESSION_SIGNING_KEY", " ");
     try {
-      expect(() => signSessionToken(atlasAdminCtx)).toThrow("SESSION_SIGNING_KEY");
-      expect(verifySessionToken(signSessionToken(atlasAdminCtx, { signingKey: SIGNING_KEY }))).toBeNull();
+      expect(() => signSessionToken(atlasAdminCtx, "browser")).toThrow("SESSION_SIGNING_KEY");
+      expect(verifySessionToken(signSessionToken(atlasAdminCtx, "browser", { signingKey: SIGNING_KEY }), "browser")).toBeNull();
     } finally {
       vi.unstubAllEnvs();
     }
@@ -161,6 +161,26 @@ describe("Express + Drizzle Talvy example", () => {
   it("loads the server modules with the same Node loader as the dev command", () => {
     execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e",
       'import "./src/app.ts"; import "./src/db/seed.ts";']);
+  });
+
+  it("keeps agent credentials out of human decisions and browser cookies out of MCP", async () => {
+    const authorization = authHeaderFor(atlasAdminCtx);
+    const token = authorization.slice("Bearer ".length);
+    for (const headers of [{ authorization }, { cookie: `${SESSION_COOKIE_NAME}=${token}` }]) {
+      const response = await fetch(`${baseUrl}/api/talvy/confirm`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json", origin: baseUrl },
+        body: JSON.stringify({ confirmationId: "conf_missing" }),
+      });
+      expect(response.status).toBe(401);
+      const refusal = await fetch(`${baseUrl}/approvals/conf_missing/refuse`, {
+        method: "POST", headers: { ...headers, origin: baseUrl },
+      });
+      expect(refusal.status).toBe(401);
+    }
+    const mcp = await callMcp(baseUrl, { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { cookie: cookieHeaderFor(atlasAdminCtx) });
+    expect(mcp.status).toBe(401);
   });
 
   it("fails closed with 401 on unauthenticated MCP and confirmation requests", async () => {
@@ -236,7 +256,7 @@ describe("Express + Drizzle Talvy example", () => {
         method: "tools/call",
         params: { name: "talvy_query", arguments: { entity: "tickets" } },
       },
-      { cookie: cookieHeaderFor(atlasAdminCtx) },
+      { authorization: authHeaderFor(atlasAdminCtx) },
     );
     expect(ticketsRes.status).toBe(200);
     const rawTicketsBody = await ticketsRes.text();

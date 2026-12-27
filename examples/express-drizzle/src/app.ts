@@ -7,7 +7,7 @@ import type { DrizzleSqliteDb } from "@talvy/drizzle";
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import express, { type Express } from "express";
 import { createApprovalsRouter } from "./approvals.ts";
-import { createFetchSessionResolver, resolveExpressSession } from "./auth.ts";
+import { createSessionResolver, resolveExpressSession } from "./auth.ts";
 import { getTalvyClientBundle } from "./client-bundle.ts";
 import { createOpsRuntime } from "./talvy/runtime.ts";
 
@@ -21,7 +21,6 @@ export function createOpsApp(config: OpsAppConfig): Express {
   const runtime = createOpsRuntime(config.db);
   const authConfig =
     config.signingKey !== undefined ? { signingKey: config.signingKey } : undefined;
-  const getFetchContext = createFetchSessionResolver(authConfig);
   const baseUrl = (config.baseUrl ?? process.env["APP_URL"] ?? "http://127.0.0.1:3300").replace(
     /\/+$/u,
     "",
@@ -29,7 +28,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
 
   const talvyPages = createTalvyFetchHandler({
     runtime,
-    getContext: getFetchContext,
+    getContext: createSessionResolver("browser", authConfig),
     afterActionCard: async (ctx, entity) => {
       const refreshed = await runtime.query(
         ctx,
@@ -45,7 +44,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
     name: "express-drizzle-ops",
     version: "0.1.0",
     runtime,
-    getContext: getFetchContext,
+    getContext: createSessionResolver("mcp", authConfig),
     approvalUrl: (confirmationId) => `${baseUrl}/approvals/${confirmationId}`,
   });
 

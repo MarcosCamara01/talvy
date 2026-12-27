@@ -5,11 +5,14 @@ import { z } from "zod";
 export const SESSION_COOKIE_NAME = "talvy_billing_session";
 
 const sessionPayloadSchema = z.strictObject({
+  audience: z.enum(["browser", "mcp"]),
   tenantId: z.string().min(1),
   userId: z.string().min(1),
   sessionId: z.string().min(1),
   roles: z.array(z.string().min(1)).min(1),
 });
+
+type Audience = z.infer<typeof sessionPayloadSchema>["audience"];
 
 export interface SessionAuthConfig {
   readonly signingKey?: string;
@@ -25,9 +28,11 @@ function computeSignature(payloadB64: string, signingKey: string): Buffer {
 
 export function signSessionToken(
   ctx: TalvyContext,
+  audience: Audience,
   config?: SessionAuthConfig,
 ): string {
   const payload = sessionPayloadSchema.parse({
+    audience,
     tenantId: ctx.tenantId,
     userId: ctx.userId,
     sessionId: ctx.sessionId,
@@ -42,6 +47,7 @@ export function signSessionToken(
 
 export function verifySessionToken(
   token: string,
+  audience: Audience,
   config?: SessionAuthConfig,
 ): TalvyContext | null {
   const dotIndex = token.indexOf(".");
@@ -80,7 +86,7 @@ export function verifySessionToken(
   }
 
   const parsed = sessionPayloadSchema.safeParse(decoded);
-  if (!parsed.success) {
+  if (!parsed.success || parsed.data.audience !== audience) {
     return null;
   }
 
@@ -124,15 +130,13 @@ function readBearerToken(authHeader: string | null): string | null {
 }
 
 export function createSessionResolver(
+  audience: Audience,
   config?: SessionAuthConfig,
 ): (req: Request) => TalvyContext | null {
-  return (req: Request): TalvyContext | null => {
-    const token =
-      readBearerToken(req.headers.get("authorization")) ??
-      readCookie(req.headers.get("cookie"), SESSION_COOKIE_NAME);
-    if (token === null) {
-      return null;
-    }
-    return verifySessionToken(token, config);
+  return (req) => {
+    const token = audience === "mcp"
+      ? readBearerToken(req.headers.get("authorization"))
+      : readCookie(req.headers.get("cookie"), SESSION_COOKIE_NAME);
+    return token === null ? null : verifySessionToken(token, audience, config);
   };
 }

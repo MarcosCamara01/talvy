@@ -18,9 +18,8 @@ export interface BillingAppConfig {
 
 export function createBillingApp(config: BillingAppConfig): Hono {
   const runtime = createBillingRuntime(config.prisma);
-  const getContext = createSessionResolver(
-    config.signingKey !== undefined ? { signingKey: config.signingKey } : undefined,
-  );
+  const authConfig = config.signingKey !== undefined ? { signingKey: config.signingKey } : undefined;
+  const getContext = createSessionResolver("browser", authConfig);
   const baseUrl = (config.baseUrl ?? process.env["APP_URL"] ?? "http://127.0.0.1:3200").replace(
     /\/+$/u,
     "",
@@ -44,7 +43,7 @@ export function createBillingApp(config: BillingAppConfig): Hono {
     name: "hono-prisma-billing",
     version: "0.1.0",
     runtime,
-    getContext,
+    getContext: createSessionResolver("mcp", authConfig),
     approvalUrl: (confirmationId) => `${baseUrl}/approvals/${confirmationId}`,
   });
 
