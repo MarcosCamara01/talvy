@@ -113,6 +113,37 @@ await registerTalvyWebMcp({
 });
 ```
 
+## Opt-in `window.talvy` and automated-browser text surface
+
+For automated browsers that do not expose WebMCP, `registerTalvyAgentSurface` from `@talvy/client` attaches a frozen `window.talvy` API (`describe`, `query`, `act`, and read-only `check`, never `confirm`) and can mount a zero-input text surface.
+
+- **Zero impact on human browsers:** When `navigator.webdriver !== true` (unless overridden via `detectAutomatedBrowser`), `registerTalvyAgentSurface` returns `{ state: { kind: "inactive", reason: "not-webdriver" }, api: null }` with zero network requests and zero DOM changes.
+- **Escape hatch (`?talvy_ui=human`):** Any page URL with `?talvy_ui=human` (configurable via `humanQueryParam`) returns `{ kind: "inactive", reason: "human-override" }` with zero fetches and zero DOM changes.
+- **WebMCP precedence:** When `document.modelContext` or `navigator.modelContext` is already present, `registerTalvyAgentSurface` skips by default (`skipWhenWebMcpSupported: true`).
+- **Fail-closed auth:** Fetching `/.well-known/talvy.json` uses `credentials: "same-origin"`. A `401`, network failure, or invalid manifest leaves `window.talvy` unset and the DOM untouched (`reason: "unauthenticated"`).
+- **Reversible pure surface vs. `api-only`:** Default `mode: "surface"` hides sibling elements of `target` (default `document.body`) in place without detaching them, then renders `[data-talvy-agent-surface="js-pure"]` via `createElement` and `textContent` with a compact 3-line guide from `formatAgentSurfaceGuide` and one **Switch to standard UI** button. Clicking that button or calling `switchToStandardUi()` restores every hidden sibling, keeps `window.talvy` active, and sets `?talvy_ui=human`. Pass `mode: "api-only"` to attach `window.talvy` with zero DOM changes.
+- **No self-approval:** Every RPC call sends `x-talvy-source: webmcp`, and `window.talvy` never exposes `confirm`. Irreversible actions stage confirmations, sanitize origin-safe `approvalUrl` values, and emit `talvy:confirmation-required`.
+- **Playwright and Selenium CI caveat:** Browser test runners set `navigator.webdriver = true`. Disable `registerTalvyAgentSurface` in E2E test builds, pass `?talvy_ui=human` on test routes, or use `mode: "api-only"` when tests assert against the human DOM.
+
+```ts
+import { registerTalvyAgentSurface } from "@talvy/client";
+
+const controller = new AbortController();
+
+const registration = await registerTalvyAgentSurface({
+  mode: "surface",
+  signal: controller.signal,
+  approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}`,
+  onConfirmationRequired: (confirmation) => {
+    console.info("Approval pending:", confirmation.confirmationId);
+  },
+});
+
+if (registration.state.kind === "surface-active") {
+  registration.switchToStandardUi();
+}
+```
+
 ## Consistent `401` challenges on RPC and standalone well-known routes
 
 Both `createTalvyWellKnownFetchHandler` from `@talvy/core/http` and `createTalvyWellKnownHandler` from `@talvy/next` require a session by default. Pass `getContext` and forward the incoming request. Only set `requireAuthForCatalog: false` for a public catalog.

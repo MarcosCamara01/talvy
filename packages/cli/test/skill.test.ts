@@ -337,7 +337,7 @@ export const members = pgTable("members", { orgId: text("org_id").notNull(), use
       'import type { TalvyContext } from "@talvy/core"; export declare function getTalvyContext(req: Request): Promise<TalvyContext | null>;');
     const guide = await readFile(join(repoRoot, "docs/zero-context-discovery.md"), "utf8");
     const snippets = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)];
-    expect(snippets).toHaveLength(3);
+    expect(snippets).toHaveLength(4);
     for (const [index, match] of snippets.entries()) {
       await writeFile(join(dir, `example-${index}.ts`), match[1] ?? "");
     }

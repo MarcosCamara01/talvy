@@ -446,3 +446,23 @@ export function WebMcpTools() {
 - Tools are named per action here (`products_archive`), unlike MCP and the AI SDK (`talvy_act` or `products_act` with `action: "archive"`).
 - Cards and lists on the page don't notice what an agent changes. Reload them after a write; [web-components.md](web-components.md#webmcp-without-react) shows one way.
 - Some page has to handle `onConfirmationRequired`. Otherwise irreversible actions stay staged until they expire.
+
+### Automated browsers without WebMCP
+
+For automated browsers that lack `document.modelContext`, call `registerTalvyAgentSurface` from `@talvy/client`. It stays inactive on human browsers (`navigator.webdriver !== true`), respects `?talvy_ui=human`, skips by default when WebMCP is present, and fails closed if `/.well-known/talvy.json` returns `401`.
+
+When active, it attaches a frozen `window.talvy` API (`describe`, `query`, `act`, and read-only `check`, never `confirm`) that sends `x-talvy-source: webmcp`. In default `mode: "surface"`, it reversibly hides sibling DOM elements without detaching them and shows a 3-line guide from `formatAgentSurfaceGuide` from `@talvy/client` plus a **Switch to standard UI** button. Pass `mode: "api-only"` to expose `window.talvy` without touching the DOM.
+
+```ts
+import { registerTalvyAgentSurface } from "@talvy/client";
+
+const controller = new AbortController();
+
+await registerTalvyAgentSurface({
+  mode: "surface",
+  signal: controller.signal,
+  approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}`,
+});
+```
+
+Playwright and Selenium set `navigator.webdriver = true`. Disable `registerTalvyAgentSurface` in E2E test builds, append `?talvy_ui=human`, or pass `mode: "api-only"` so UI tests still see the standard DOM.
