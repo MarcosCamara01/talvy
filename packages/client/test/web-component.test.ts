@@ -291,6 +291,199 @@ describe("<talvy-card> Web Component", () => {
     expect(telemetryEvents[0]?.telemetry.zeroInferenceActions).toBe(1);
     expect(telemetryEvents[0]?.telemetry.sqlQueries).toBe(2);
   });
+
+  it("re-renders connected <talvy-card> elements reactively when registerTalvyView is called after mount", () => {
+    defineTalvyCardElement("talvy-card");
+    const el = createCardElement();
+    el.card = makeCard({ entity: "orders" });
+    document.body.appendChild(el);
+
+    // Default table rendered before any custom view is registered.
+    expect(el.shadowRoot?.querySelector("table.talvy-table")).not.toBeNull();
+    expect(el.shadowRoot?.querySelector("[data-late-view]")).toBeNull();
+
+    const cleanupSpy = vi.fn();
+    const unregister = registerTalvyView("orders", (container, props) => {
+      const box = document.createElement("div");
+      box.setAttribute("data-late-view", "orders");
+      box.textContent = `Late view (${props.card.count})`;
+      container.replaceChildren(box);
+      return cleanupSpy;
+    });
+
+    // Connected card immediately upgraded to the newly registered custom view.
+    expect(el.shadowRoot?.querySelector("table.talvy-table")).toBeNull();
+    expect(el.shadowRoot?.querySelector("[data-late-view]")?.textContent).toBe("Late view (2)");
+
+    // Unregistering reverts the connected card back to default rendering and runs cleanup.
+    unregister();
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    expect(el.shadowRoot?.querySelector("[data-late-view]")).toBeNull();
+    expect(el.shadowRoot?.querySelector("table.talvy-table")).not.toBeNull();
+  });
+
+  it("renders accessible action param forms in default view, submits params to /api/talvy/action, shows /approvals link without auto-approving, and prevents XSS", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
+      jsonResponse({
+        result: {
+          status: "awaiting_human_confirmation",
+          done: false,
+          confirmation: {
+            confirmationId: "conf_ord_101",
+            entity: "orders",
+            action: "refundOrder",
+            summary: "Refund ORD-101 - Reason: Shipment arrived damaged",
+            ids: ["ORD-101"],
+            total: 120000,
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          },
+        },
+        sqlQueries: 1,
+      }),
+    );
+
+    const el = createCardElement();
+    el.client = createTalvyClient({ endpoint: "/api/talvy", fetch: fetchMock });
+    el.actions = [
+      {
+        name: "refundOrder",
+        description: "Issue an irreversible refund",
+        risk: "irreversible",
+        paramsSchema: {
+          type: "object",
+          properties: {
+            reason: { type: "string", title: "Refund reason", description: "Reason for refund" },
+          },
+          required: ["reason"],
+        },
+      },
+    ];
+    el.card = makeCard({
+      entity: "orders",
+      rows: [
+        { id: "ORD-101", status: "paid", _actions: ["refundOrder"] },
+        { id: "ORD-102", status: "pending", _actions: [] },
+      ],
+      ids: ["ORD-101", "ORD-102"],
+      count: 2,
+    });
+    document.body.appendChild(el);
+
+    const forms = el.shadowRoot?.querySelectorAll("form.talvy-action-form") ?? [];
+    expect(forms).toHaveLength(1);
+
+    const form = forms[0] as HTMLFormElement;
+    // Declarative WebMCP attributes are OFF by default.
+    expect(form.hasAttribute("toolname")).toBe(false);
+    expect(form.hasAttribute("tooldescription")).toBe(false);
+
+    const input = form.querySelector<HTMLInputElement>('input[name="reason"]');
+    const label = form.querySelector<HTMLLabelElement>("label");
+    expect(input).not.toBeNull();
+    expect(label?.getAttribute("for")).toBe(input?.id);
+    expect(input?.hasAttribute("toolparamdescription")).toBe(false);
+
+    input!.value = "Shipment arrived damaged";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector("[data-talvy-confirmation]")).not.toBeNull();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/talvy/action",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({
+          entity: "orders",
+          action: "refundOrder",
+          ids: ["ORD-101"],
+          params: { reason: "Shipment arrived damaged" },
+        }),
+      }),
+    );
+
+    const approvalLink = el.shadowRoot?.querySelector<HTMLAnchorElement>(
+      'a[data-talvy-approval-link="conf_ord_101"]',
+    );
+    expect(approvalLink?.getAttribute("href")).toBe("/approvals/conf_ord_101");
+    expect(approvalLink?.textContent).toBe("/approvals/conf_ord_101");
+
+    // XSS safety: hostile strings in action labels and javascript: approval URLs are neutralized.
+    el.actions = [
+      {
+        name: "<img src=x onerror=alert(1)>",
+        description: "<b>bad</b>",
+        risk: "irreversible",
+        paramsSchema: {
+          type: "object",
+          properties: {
+            note: { type: "string", title: "<script>alert(1)</script>" },
+          },
+        },
+      },
+    ];
+    el.card = makeCard({
+      entity: "orders",
+      rows: [{ id: "ORD-1", status: "paid" }],
+      ids: ["ORD-1"],
+      count: 1,
+      pendingConfirmation: {
+        confirmationId: "c_bad",
+        entity: "orders",
+        action: "refundOrder",
+        summary: "Pending",
+        ids: ["ORD-1"],
+        total: null,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        approvalUrl: "javascript:alert(1)",
+      },
+    });
+    expect(el.shadowRoot?.querySelector("img, script, b")).toBeNull();
+    expect(el.shadowRoot?.querySelector("a[data-talvy-approval-link]")).toBeNull();
+  });
+
+  it("emits W3C WebMCP declarative attributes only when webmcp-declarative is opted in", () => {
+    const el = createCardElement();
+    el.actions = [
+      {
+        name: "refundOrder",
+        description: "Refund a paid order",
+        risk: "irreversible",
+        paramsSchema: {
+          type: "object",
+          properties: {
+            reason: { type: "string", description: "Reason for refund" },
+          },
+        },
+      },
+    ];
+    el.card = makeCard({
+      entity: "orders",
+      rows: [{ id: "ORD-101", status: "paid" }],
+      ids: ["ORD-101"],
+      count: 1,
+    });
+    document.body.appendChild(el);
+
+    expect(el.webMcpDeclarative).toBe(false);
+    expect(el.shadowRoot?.querySelector("form[toolname]")).toBeNull();
+
+    el.setAttribute("webmcp-declarative", "");
+    expect(el.webMcpDeclarative).toBe(true);
+
+    const form = el.shadowRoot?.querySelector("form.talvy-action-form");
+    const input = form?.querySelector('input[name="reason"]');
+    expect(form?.getAttribute("toolname")).toBe("orders_refundOrder_ORD_101");
+    expect(form?.getAttribute("tooldescription")).toContain("Refund a paid order");
+    expect(form?.getAttribute("tooldescription")).toContain("Requires human approval.");
+    expect(input?.getAttribute("toolparamdescription")).toContain("Reason for refund");
+
+    el.setAttribute("webmcp-declarative", "false");
+    expect(el.webMcpDeclarative).toBe(false);
+    expect(el.shadowRoot?.querySelector("form[toolname]")).toBeNull();
+  });
 });
 
 describe("createMcpAppTransport", () => {

@@ -24,16 +24,34 @@ export type TalvyVanillaRenderer<TRow = Record<string, unknown>> = (
   props: TalvyCardViewProps<TRow>,
 ) => void | (() => void);
 
+export type TalvyViewListener = (entity: string) => void;
+
 const viewRegistry = new Map<string, TalvyVanillaRenderer>();
+const viewListeners = new Set<TalvyViewListener>();
+
+function notifyViewChange(entity: string): void {
+  for (const listener of [...viewListeners]) {
+    listener(entity);
+  }
+}
+
+export function subscribeTalvyViews(listener: TalvyViewListener): () => void {
+  viewListeners.add(listener);
+  return () => {
+    viewListeners.delete(listener);
+  };
+}
 
 export function registerTalvyView(
   entity: string,
   renderer: TalvyVanillaRenderer,
 ): () => void {
   viewRegistry.set(entity, renderer);
+  notifyViewChange(entity);
   return () => {
     if (viewRegistry.get(entity) === renderer) {
       viewRegistry.delete(entity);
+      notifyViewChange(entity);
     }
   };
 }
@@ -43,5 +61,9 @@ export function getTalvyView(entity: string): TalvyVanillaRenderer | undefined {
 }
 
 export function clearTalvyViews(): void {
+  const entities = [...viewRegistry.keys()];
   viewRegistry.clear();
+  for (const entity of entities) {
+    notifyViewChange(entity);
+  }
 }

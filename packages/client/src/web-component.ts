@@ -1,13 +1,22 @@
 import {
   ROW_ACTIONS_KEY,
   cardDescriptorSchema,
+  isActionAvailable,
+  talvyDiscoveryActionSchema,
   type CardDescriptor,
+  type EntityId,
+  type TalvyDiscoveryAction,
   type TalvyTelemetry,
 } from "@talvy/core/client";
+import { z } from "zod";
 import { createCardController, type CardController } from "./controller.js";
 import { isReservedKey } from "./input.js";
 import { createMcpAppTransport } from "./mcp-bridge.js";
-import { getTalvyView, type TalvyCardViewProps } from "./registry.js";
+import {
+  getTalvyView,
+  subscribeTalvyViews,
+  type TalvyCardViewProps,
+} from "./registry.js";
 import { createTalvyClient, type TalvyClient } from "./rpc.js";
 
 export interface TalvyCardChangeDetail {
@@ -23,12 +32,18 @@ export interface TalvyCardElementInstance extends HTMLElement {
   client: TalvyClient | null;
   endpoint: string;
   entity: string;
+  actions: readonly TalvyDiscoveryAction[] | null;
+  webMcpDeclarative: boolean;
+  approvalBaseUrl: string | null;
 }
 
 type TalvyTransportMode = "http" | "mcp-app";
 
 const DEFAULT_ENDPOINT = "/api/talvy";
 const DEFAULT_TAG_NAME = "talvy-card";
+const DEFAULT_APPROVAL_BASE_URL = "/approvals";
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const actionsAttributeSchema = z.array(talvyDiscoveryActionSchema);
 
 const DEFAULT_STYLES = `
 :host {
@@ -80,12 +95,18 @@ const DEFAULT_STYLES = `
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 12px 16px;
   background: #fffbeb;
   border-bottom: 1px solid #fde68a;
   font-size: 13px;
   color: #92400e;
+}
+.talvy-approval-link {
+  color: #1d4ed8;
+  font-weight: 500;
+  text-decoration: underline;
 }
 .talvy-confirm-btn {
   padding: 6px 12px;
@@ -114,6 +135,7 @@ const DEFAULT_STYLES = `
   text-align: left;
   padding: 8px 12px;
   border-bottom: 1px solid #f3f4f6;
+  vertical-align: middle;
 }
 .talvy-table th {
   font-size: 11px;
@@ -122,6 +144,48 @@ const DEFAULT_STYLES = `
   letter-spacing: 0.03em;
   color: #6b7280;
 }
+.talvy-actions-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.talvy-action-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.talvy-param-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.talvy-param-label {
+  font-size: 11px;
+  color: #4b5563;
+}
+.talvy-param-input {
+  padding: 4px 8px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #111827;
+  background: #ffffff;
+}
+.talvy-action-submit {
+  padding: 5px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #111827;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.talvy-action-submit:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .talvy-empty {
   margin: 0;
   padding: 16px;
@@ -129,6 +193,75 @@ const DEFAULT_STYLES = `
   color: #6b7280;
 }
 `;
+
+interface DefaultCardRenderOptions {
+  readonly actions: readonly TalvyDiscoveryAction[];
+  readonly webMcpDeclarative: boolean;
+  readonly approvalBaseUrl: string | null;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stripBidiControls(value: string): string {
+  return value.replace(/\p{Bidi_Control}/gu, "");
+}
+
+function sanitizeToolToken(raw: string): string {
+  const token = raw.replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
+  return token === "" ? "item" : token;
+}
+
+function toSafeApprovalHref(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "" || CONTROL_CHAR_PATTERN.test(trimmed) || trimmed.includes("\\")) {
+    return null;
+  }
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//")) {
+      return null;
+    }
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (
+      typeof globalThis.location === "object" &&
+      globalThis.location !== null &&
+      typeof globalThis.location.origin === "string" &&
+      globalThis.location.origin !== "null" &&
+      parsed.origin !== globalThis.location.origin
+    ) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function resolveApprovalHref(
+  confirmationId: string,
+  explicitUrl: string | undefined,
+  approvalBaseUrl: string | null,
+  hasDeclaredActions: boolean,
+): string | null {
+  if (explicitUrl !== undefined) {
+    return toSafeApprovalHref(explicitUrl);
+  }
+  if (approvalBaseUrl !== null) {
+    const cleanBase = approvalBaseUrl.replace(/\/+$/, "");
+    return toSafeApprovalHref(`${cleanBase}/${encodeURIComponent(confirmationId)}`);
+  }
+  if (hasDeclaredActions) {
+    return toSafeApprovalHref(`${DEFAULT_APPROVAL_BASE_URL}/${encodeURIComponent(confirmationId)}`);
+  }
+  return null;
+}
 
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) {
@@ -158,9 +291,241 @@ function collectColumns(rows: readonly Record<string, unknown>[]): string[] {
   return columns;
 }
 
+function resolveRowId(
+  row: Readonly<Record<string, unknown>>,
+  ids: readonly EntityId[],
+  rowIndex: number,
+): EntityId | undefined {
+  const indexed = ids[rowIndex];
+  if (indexed !== undefined) {
+    return indexed;
+  }
+  const candidate = row["id"];
+  return typeof candidate === "string" || typeof candidate === "number" ? candidate : undefined;
+}
+
+interface ActionParamField {
+  readonly name: string;
+  readonly label: string;
+  readonly description: string;
+  readonly required: boolean;
+  readonly schema: Readonly<Record<string, unknown>>;
+}
+
+function extractActionParamFields(action: TalvyDiscoveryAction): readonly ActionParamField[] {
+  const props = isPlainRecord(action.paramsSchema["properties"])
+    ? action.paramsSchema["properties"]
+    : {};
+  const requiredSet = new Set(
+    Array.isArray(action.paramsSchema["required"])
+      ? action.paramsSchema["required"].filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+
+  const fields: ActionParamField[] = [];
+  for (const [name, rawSchema] of Object.entries(props)) {
+    if (isReservedKey(name)) {
+      continue;
+    }
+    const schema = isPlainRecord(rawSchema) ? rawSchema : {};
+    const title = typeof schema["title"] === "string" ? stripBidiControls(schema["title"]) : name;
+    const description =
+      typeof schema["description"] === "string"
+        ? stripBidiControls(schema["description"])
+        : title;
+    fields.push({
+      name,
+      label: title,
+      description,
+      required: requiredSet.has(name),
+      schema,
+    });
+  }
+  return fields;
+}
+
+interface BoundParamControl {
+  readonly field: ActionParamField;
+  readonly element: HTMLInputElement | HTMLSelectElement;
+}
+
+function readParamValue(control: BoundParamControl): unknown {
+  const { field, element } = control;
+  if (element instanceof HTMLSelectElement) {
+    const raw = element.value;
+    if (raw === "" && !field.required) {
+      return undefined;
+    }
+    const enumValues = Array.isArray(field.schema["enum"]) ? field.schema["enum"] : [];
+    const matched = enumValues.find((candidate) => String(candidate) === raw);
+    return matched !== undefined ? matched : raw;
+  }
+
+  if (element.type === "checkbox") {
+    return element.checked;
+  }
+
+  const raw = element.value.trim();
+  if (raw === "" && !field.required) {
+    return undefined;
+  }
+
+  const schemaType = field.schema["type"];
+  if (schemaType === "integer" || schemaType === "number") {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : raw;
+  }
+
+  return raw;
+}
+
+function buildActionFormElement(
+  doc: Document,
+  props: TalvyCardViewProps,
+  action: TalvyDiscoveryAction,
+  rowId: EntityId | undefined,
+  rowIndex: number,
+  webMcpDeclarative: boolean,
+  cleanups: Array<() => void>,
+): HTMLFormElement {
+  const entityName = stripBidiControls(props.card.entity);
+  const actionLabel = stripBidiControls(action.name);
+  const rowSuffix = rowId !== undefined ? ` for ${stripBidiControls(String(rowId))}` : "";
+
+  const form = doc.createElement("form");
+  form.className = "talvy-action-form";
+  form.setAttribute("data-talvy-action-form", action.name);
+  if (rowId !== undefined) {
+    form.setAttribute("data-talvy-row-id", String(rowId));
+  }
+  form.setAttribute("aria-label", `${actionLabel}${rowSuffix}`);
+
+  if (webMcpDeclarative) {
+    const tokenParts = [
+      sanitizeToolToken(entityName),
+      sanitizeToolToken(action.name),
+      ...(rowId !== undefined ? [sanitizeToolToken(String(rowId))] : []),
+    ];
+    form.setAttribute("toolname", tokenParts.join("_"));
+    const baseDescription =
+      action.description !== undefined && action.description.trim() !== ""
+        ? stripBidiControls(action.description.trim())
+        : `Execute ${actionLabel}`;
+    const approvalHint =
+      action.risk === "irreversible" ? " Requires human approval." : "";
+    form.setAttribute("tooldescription", `${baseDescription}${rowSuffix}.${approvalHint}`);
+  }
+
+  const paramFields = extractActionParamFields(action);
+  const boundControls: BoundParamControl[] = [];
+
+  for (const field of paramFields) {
+    const group = doc.createElement("span");
+    group.className = "talvy-param-group";
+
+    const inputId = `talvy-${sanitizeToolToken(entityName)}-${sanitizeToolToken(action.name)}-${rowIndex}-${sanitizeToolToken(field.name)}`;
+    const label = doc.createElement("label");
+    label.className = "talvy-param-label";
+    label.setAttribute("for", inputId);
+    label.textContent = field.label;
+
+    let control: HTMLInputElement | HTMLSelectElement;
+    const enumValues = Array.isArray(field.schema["enum"]) ? field.schema["enum"] : null;
+
+    if (enumValues !== null && enumValues.length > 0) {
+      const select = doc.createElement("select");
+      select.className = "talvy-param-input";
+      if (!field.required) {
+        const blank = doc.createElement("option");
+        blank.value = "";
+        blank.textContent = "";
+        select.appendChild(blank);
+      }
+      for (const optionValue of enumValues) {
+        const opt = doc.createElement("option");
+        opt.value = String(optionValue);
+        opt.textContent = stripBidiControls(String(optionValue));
+        select.appendChild(opt);
+      }
+      control = select;
+    } else {
+      const input = doc.createElement("input");
+      input.className = "talvy-param-input";
+      const schemaType = field.schema["type"];
+      if (schemaType === "boolean") {
+        input.type = "checkbox";
+      } else if (schemaType === "integer" || schemaType === "number") {
+        input.type = "number";
+        if (schemaType === "integer") {
+          input.step = "1";
+        }
+        if (typeof field.schema["minimum"] === "number") {
+          input.min = String(field.schema["minimum"]);
+        }
+        if (typeof field.schema["maximum"] === "number") {
+          input.max = String(field.schema["maximum"]);
+        }
+      } else {
+        input.type = "text";
+        input.placeholder = field.label;
+      }
+      control = input;
+    }
+
+    control.id = inputId;
+    control.name = field.name;
+    control.required = field.required;
+    control.disabled = props.busy;
+    control.setAttribute("aria-label", `${field.label}${rowSuffix}`);
+    if (webMcpDeclarative) {
+      control.setAttribute("toolparamdescription", `${field.description}${rowSuffix}`);
+    }
+
+    group.appendChild(label);
+    group.appendChild(control);
+    form.appendChild(group);
+    boundControls.push({ field, element: control });
+  }
+
+  const submitBtn = doc.createElement("button");
+  submitBtn.type = "submit";
+  submitBtn.className = "talvy-action-submit";
+  submitBtn.disabled = props.busy;
+  submitBtn.textContent =
+    rowId !== undefined ? `${actionLabel} ${stripBidiControls(String(rowId))}` : actionLabel;
+  form.appendChild(submitBtn);
+
+  const handleSubmit = (event: Event): void => {
+    event.preventDefault();
+    const params: Record<string, unknown> = {};
+    for (const bound of boundControls) {
+      const value = readParamValue(bound);
+      if (value !== undefined) {
+        params[bound.field.name] = value;
+      }
+    }
+    void props
+      .runAction(action.name, {
+        ...(rowId !== undefined ? { ids: [rowId] } : {}),
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+      })
+      .catch(() => {
+        // Controller snapshot surfaces the error state in the card view.
+      });
+  };
+
+  form.addEventListener("submit", handleSubmit);
+  cleanups.push(() => {
+    form.removeEventListener("submit", handleSubmit);
+  });
+
+  return form;
+}
+
 function renderDefaultCardView(
   container: HTMLElement,
   props: TalvyCardViewProps,
+  options: DefaultCardRenderOptions,
 ): () => void {
   const doc = container.ownerDocument;
   const cleanups: Array<() => void> = [];
@@ -176,7 +541,7 @@ function renderDefaultCardView(
 
   const titleEl = doc.createElement("h3");
   titleEl.className = "talvy-title";
-  titleEl.textContent = props.card.entity.replace(/\p{Bidi_Control}/gu, "");
+  titleEl.textContent = stripBidiControls(props.card.entity);
   headerEl.appendChild(titleEl);
 
   const metaEl = doc.createElement("div");
@@ -221,8 +586,23 @@ function renderDefaultCardView(
     confirmBar.setAttribute("data-talvy-confirmation", pending.confirmationId);
 
     const summaryEl = doc.createElement("span");
-    summaryEl.textContent = pending.summary.replace(/\p{Bidi_Control}/gu, "");
+    summaryEl.textContent = stripBidiControls(pending.summary);
     confirmBar.appendChild(summaryEl);
+
+    const approvalHref = resolveApprovalHref(
+      pending.confirmationId,
+      pending.approvalUrl,
+      options.approvalBaseUrl,
+      options.actions.length > 0,
+    );
+    if (approvalHref !== null) {
+      const approvalLink = doc.createElement("a");
+      approvalLink.className = "talvy-approval-link";
+      approvalLink.setAttribute("data-talvy-approval-link", pending.confirmationId);
+      approvalLink.href = approvalHref;
+      approvalLink.textContent = approvalHref;
+      confirmBar.appendChild(approvalLink);
+    }
 
     const confirmBtn = doc.createElement("button");
     confirmBtn.type = "button";
@@ -254,6 +634,7 @@ function renderDefaultCardView(
     cardEl.appendChild(emptyEl);
   } else {
     const columns = collectColumns(props.card.rows);
+    const hasActions = options.actions.length > 0;
     const tableWrap = doc.createElement("div");
     tableWrap.className = "talvy-table-wrap";
 
@@ -267,19 +648,52 @@ function renderDefaultCardView(
       th.textContent = column;
       headRow.appendChild(th);
     }
+    if (hasActions) {
+      const actionsTh = doc.createElement("th");
+      actionsTh.textContent = "Actions";
+      headRow.appendChild(actionsTh);
+    }
     thead.appendChild(headRow);
     table.appendChild(thead);
 
     const tbody = doc.createElement("tbody");
-    for (const row of props.card.rows) {
+    props.card.rows.forEach((row, rowIndex) => {
       const tr = doc.createElement("tr");
       for (const column of columns) {
         const td = doc.createElement("td");
         td.textContent = formatCellValue(row[column]);
         tr.appendChild(td);
       }
+
+      if (hasActions) {
+        const actionsTd = doc.createElement("td");
+        const actionsWrap = doc.createElement("div");
+        actionsWrap.className = "talvy-actions-cell";
+        const rowId = resolveRowId(row, props.card.ids, rowIndex);
+
+        for (const action of options.actions) {
+          if (!isActionAvailable(row, action.name)) {
+            continue;
+          }
+          actionsWrap.appendChild(
+            buildActionFormElement(
+              doc,
+              props,
+              action,
+              rowId,
+              rowIndex,
+              options.webMcpDeclarative,
+              cleanups,
+            ),
+          );
+        }
+
+        actionsTd.appendChild(actionsWrap);
+        tr.appendChild(actionsTd);
+      }
+
       tbody.appendChild(tr);
-    }
+    });
     table.appendChild(tbody);
     tableWrap.appendChild(table);
     cardEl.appendChild(tableWrap);
@@ -297,7 +711,7 @@ function renderDefaultCardView(
 function parseCardJson(raw: string): { card: CardDescriptor } | { error: string } {
   let decoded: unknown;
   try {
-    decoded = JSON.parse(raw, (key, value: unknown) => isReservedKey(key) ? undefined : value);
+    decoded = JSON.parse(raw, (key, value: unknown) => (isReservedKey(key) ? undefined : value));
   } catch {
     return { error: "Invalid JSON in card attribute" };
   }
@@ -308,6 +722,17 @@ function parseCardJson(raw: string): { card: CardDescriptor } | { error: string 
   }
 
   return { card: parsed.data };
+}
+
+function parseActionsJson(raw: string): readonly TalvyDiscoveryAction[] | null {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(raw, (key, value: unknown) => (isReservedKey(key) ? undefined : value));
+  } catch {
+    return null;
+  }
+  const parsed = actionsAttributeSchema.safeParse(decoded);
+  return parsed.success ? parsed.data : null;
 }
 
 function createTalvyCardElementClass():
@@ -326,6 +751,9 @@ function createTalvyCardElementClass():
       "entity",
       "transport",
       "card",
+      "actions",
+      "webmcp-declarative",
+      "approval-base-url",
     ] as const;
 
     readonly #root: ShadowRoot;
@@ -338,11 +766,13 @@ function createTalvyCardElementClass():
     #activeClient: TalvyClient | null = null;
     #controller: CardController | null = null;
     #pendingCard: CardDescriptor | null = null;
+    #declaredActions: readonly TalvyDiscoveryAction[] | null = null;
     #parseError: string | null = null;
     #lastDispatchedCard: CardDescriptor | null = null;
     #lastDispatchedTelemetry: TalvyTelemetry | null = null;
     #unsubscribeController: (() => void) | null = null;
     #unsubscribeClient: (() => void) | null = null;
+    #unsubscribeViews: (() => void) | null = null;
     #rendererCleanup: (() => void) | null = null;
 
     constructor() {
@@ -377,6 +807,42 @@ function createTalvyCardElementClass():
 
     set entity(value: string) {
       this.setAttribute("entity", value);
+    }
+
+    get actions(): readonly TalvyDiscoveryAction[] | null {
+      return this.#declaredActions;
+    }
+
+    set actions(next: readonly TalvyDiscoveryAction[] | null) {
+      this.#declaredActions = next === null ? null : [...next];
+      if (this.#connected) {
+        this.#render();
+      }
+    }
+
+    get webMcpDeclarative(): boolean {
+      const attr = this.getAttribute("webmcp-declarative");
+      return attr !== null && attr.trim().toLowerCase() !== "false";
+    }
+
+    set webMcpDeclarative(enabled: boolean) {
+      if (enabled) {
+        this.setAttribute("webmcp-declarative", "");
+      } else {
+        this.removeAttribute("webmcp-declarative");
+      }
+    }
+
+    get approvalBaseUrl(): string | null {
+      return this.getAttribute("approval-base-url");
+    }
+
+    set approvalBaseUrl(value: string | null) {
+      if (value === null) {
+        this.removeAttribute("approval-base-url");
+      } else {
+        this.setAttribute("approval-base-url", value);
+      }
     }
 
     get client(): TalvyClient | null {
@@ -427,6 +893,12 @@ function createTalvyCardElementClass():
     connectedCallback(): void {
       this.#connected = true;
       this.#ensureClient();
+      this.#subscribeViews();
+
+      const attrActions = this.getAttribute("actions");
+      if (this.#declaredActions === null && attrActions !== null) {
+        this.#declaredActions = parseActionsJson(attrActions);
+      }
 
       const attrCard = this.getAttribute("card");
       if (this.#pendingCard === null && this.#controller === null && attrCard !== null) {
@@ -461,6 +933,8 @@ function createTalvyCardElementClass():
       this.#unsubscribeController = null;
       this.#unsubscribeClient?.();
       this.#unsubscribeClient = null;
+      this.#unsubscribeViews?.();
+      this.#unsubscribeViews = null;
     }
 
     attributeChangedCallback(
@@ -477,6 +951,21 @@ function createTalvyCardElementClass():
           this.card = null;
         } else {
           this.#applyCardAttribute(newValue);
+        }
+        return;
+      }
+
+      if (name === "actions") {
+        this.#declaredActions = newValue === null ? null : parseActionsJson(newValue);
+        if (this.#connected) {
+          this.#render();
+        }
+        return;
+      }
+
+      if (name === "webmcp-declarative" || name === "approval-base-url") {
+        if (this.#connected) {
+          this.#render();
         }
         return;
       }
@@ -505,6 +994,18 @@ function createTalvyCardElementClass():
           void this.#loadInitialEntity(newValue.trim());
         }
       }
+    }
+
+    #subscribeViews(): void {
+      this.#unsubscribeViews?.();
+      this.#unsubscribeViews = subscribeTalvyViews((changedEntity) => {
+        if (!this.#connected || this.#controller === null) {
+          return;
+        }
+        if (this.#controller.getSnapshot().card.entity === changedEntity) {
+          this.#render();
+        }
+      });
     }
 
     #transportMode(): TalvyTransportMode {
@@ -712,7 +1213,12 @@ function createTalvyCardElementClass():
         return;
       }
 
-      this.#rendererCleanup = renderDefaultCardView(this.#mount, props);
+      const actions = this.#declaredActions ?? snapshot.card.actions ?? [];
+      this.#rendererCleanup = renderDefaultCardView(this.#mount, props, {
+        actions,
+        webMcpDeclarative: this.webMcpDeclarative,
+        approvalBaseUrl: this.approvalBaseUrl,
+      });
     }
   }
 

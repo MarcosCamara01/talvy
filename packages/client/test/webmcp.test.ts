@@ -9,6 +9,7 @@ import {
 } from "../src/protocol.js";
 import {
   TALVY_CONFIRMATION_REQUIRED_EVENT,
+  getModelContext,
   registerTalvyWebMcp,
   type BrowserModelContext,
   type WebMcpToolDefinition,
@@ -726,5 +727,235 @@ describe("@talvy/client/webmcp", () => {
         modelContext: provideOnlyContext,
       }),
     ).rejects.toThrow(/failed schema validation/i);
+  });
+
+  it("resolves document.modelContext before navigator.modelContext via getModelContext()", () => {
+    const docCtx = createChromeModelContext().context;
+    const navCtx = createChromeModelContext().context;
+
+    vi.stubGlobal("document", { modelContext: docCtx });
+    vi.stubGlobal("navigator", { modelContext: navCtx });
+    expect(getModelContext()).toBe(docCtx);
+
+    vi.stubGlobal("document", {});
+    expect(getModelContext()).toBe(navCtx);
+
+    vi.stubGlobal("navigator", {});
+    expect(getModelContext()).toBeNull();
+    expect(getModelContext(docCtx)).toBe(docCtx);
+    expect(getModelContext(null)).toBeNull();
+  });
+
+  it("registers exactly 3 compact tools (<= 4.3 KB for 5 entities), routes /query /action /confirmations, sanitizes approvalUrl, and cleans up on dispose", async () => {
+    const fiveEntityManifest: TalvyDiscoveryManifest = {
+      schemaVersion: "1.0",
+      name: "Northwind Ops",
+      endpoints: { rpc: "/api/talvy", mcp: "/api/mcp", manifest: "/.well-known/talvy.json" },
+      capabilities: {
+        zeroInferenceUi: true,
+        twoTierConfirmation: true,
+        lazyRelations: true,
+        webMcp: true,
+        mcp: true,
+      },
+      entities: [
+        {
+          name: "customers",
+          key: "id",
+          exposedFields: ["id", "name"],
+          filters: ["id", "name"],
+          orderBy: ["id:asc", "name:asc"],
+          aggregates: ["count"],
+          lazyRelations: [],
+          actions: [],
+        },
+        {
+          name: "orders",
+          key: "id",
+          exposedFields: ["id", "customerId", "status", "amountCents", "createdAt", "customer.name"],
+          filters: ["id", "customerId", "status", "amountCents", "customer.name"],
+          orderBy: ["id:asc", "amountCents:desc"],
+          aggregates: ["count", "sum_amountCents"],
+          lazyRelations: ["tags"],
+          actions: [
+            {
+              name: "refundOrder",
+              description: "Refund a paid order",
+              risk: "irreversible",
+              paramsSchema: {
+                type: "object",
+                properties: { reason: { type: "string" } },
+              },
+            },
+          ],
+        },
+        {
+          name: "invoices",
+          key: "id",
+          exposedFields: ["id", "orderId", "status", "totalCents"],
+          filters: ["id", "orderId", "status"],
+          orderBy: ["id:asc"],
+          aggregates: ["count", "sum_totalCents"],
+          lazyRelations: [],
+          actions: [],
+        },
+        {
+          name: "tickets",
+          key: "id",
+          exposedFields: ["id", "customerId", "priority", "status", "subject"],
+          filters: ["id", "priority", "status"],
+          orderBy: ["id:asc"],
+          aggregates: ["count"],
+          lazyRelations: [],
+          actions: [],
+        },
+        {
+          name: "tags",
+          key: "id",
+          exposedFields: ["id", "name"],
+          filters: ["id", "name"],
+          orderBy: ["name:asc"],
+          aggregates: ["count"],
+          lazyRelations: [],
+          actions: [],
+        },
+      ],
+    };
+
+    const requests: Array<{ url: string; source: string | null; body: unknown }> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ url, source: headers.get(TALVY_SOURCE_HEADER), body });
+
+      if (url.endsWith("/api/talvy/query")) {
+        return Response.json({
+          entity: "orders",
+          cols: ["customer.name", "count", "sum_amountCents"],
+          rows: [["Atlas Logistics", 2, 205000]],
+          count: 1,
+        });
+      }
+      if (url.endsWith("/api/talvy/action")) {
+        const params = (body as { params?: { reason?: string } })?.params;
+        const badOrigin = params?.reason === "spoof-url";
+        return Response.json({
+          result: {
+            status: "awaiting_human_confirmation",
+            done: false,
+            confirmation: {
+              confirmationId: "conf_compact_1",
+              entity: "orders",
+              action: "refundOrder",
+              summary: "Refund ORD-101",
+              ids: ["ORD-101"],
+              total: 120000,
+              expiresAt: "2099-01-01T00:00:00.000Z",
+            },
+          },
+          approvalUrl: badOrigin
+            ? "https://evil.example/steal"
+            : "/approvals/conf_compact_1",
+        });
+      }
+      if (url.endsWith("/api/talvy/confirmations")) {
+        return Response.json({
+          status: "waiting",
+          note: "Waiting for approval",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const page = createChromeModelContext();
+    const confirmations: unknown[] = [];
+
+    const reg = await registerTalvyWebMcp({
+      mode: "compact",
+      manifest: fiveEntityManifest,
+      baseUrl: "https://ops.example.com",
+      fetch: fetchMock,
+      modelContext: page.context,
+      onConfirmationRequired: (conf) => confirmations.push(conf),
+    });
+
+    expect(reg.supported).toBe(true);
+    expect(reg.registeredTools).toEqual(["talvy_query", "talvy_act", "talvy_check"]);
+
+    const serializedSchemas = JSON.stringify(
+      [...page.tools.values()].map(({ name, description, inputSchema, annotations }) => ({
+        name,
+        description,
+        inputSchema,
+        annotations,
+      })),
+    );
+    expect(Buffer.byteLength(serializedSchemas, "utf8")).toBeLessThanOrEqual(4300);
+    expect(page.tools.get("talvy_query")?.description).toContain(
+      "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).",
+    );
+
+    const queryOut = await page.tools.get("talvy_query")?.execute({
+      entity: "orders",
+      where: { status: "paid" },
+      groupBy: ["customer.name"],
+      aggregate: "sum_amountCents",
+    });
+    expect(queryOut).toMatchObject({ entity: "orders", count: 1 });
+
+    const actOut = await page.tools.get("talvy_act")?.execute({
+      entity: "orders",
+      action: "refundOrder",
+      ids: ["ORD-101"],
+      params: { reason: "Damaged item" },
+    });
+    expect(actOut).toMatchObject({
+      result: { status: "awaiting_human_confirmation" },
+      approvalUrl: "/approvals/conf_compact_1",
+    });
+    expect(confirmations).toHaveLength(1);
+
+    // Foreign-origin approvalUrl from server is stripped (never passed off-origin).
+    const spoofedOut = await page.tools.get("talvy_act")?.execute({
+      entity: "orders",
+      action: "refundOrder",
+      ids: ["ORD-101"],
+      params: { reason: "spoof-url" },
+    });
+    expect(spoofedOut).not.toHaveProperty("approvalUrl");
+
+    const checkOut = await page.tools.get("talvy_check")?.execute({
+      confirmationId: "conf_compact_1",
+    });
+    expect(checkOut).toMatchObject({ status: "waiting" });
+
+    expect(requests.map((r) => r.url)).toEqual([
+      "https://ops.example.com/api/talvy/query",
+      "https://ops.example.com/api/talvy/action",
+      "https://ops.example.com/api/talvy/action",
+      "https://ops.example.com/api/talvy/confirmations",
+    ]);
+    expect(requests.every((r) => r.source === TALVY_WEBMCP_SOURCE)).toBe(true);
+
+    // Cleanup on dispose unregisters all 3 tools and blocks retained references.
+    const retainedQuery = page.tools.get("talvy_query");
+    reg.dispose();
+    expect(page.tools.size).toBe(0);
+    await expect(retainedQuery?.execute({ entity: "orders" })).resolves.toMatchObject({
+      isError: true,
+    });
+  });
+
+  it("keeps mode: 'entity' backwards compatible when explicitly specified", async () => {
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "entity",
+      manifest: sampleManifest,
+      client: createTalvyClient({ transport: createStubTransport().transport }),
+      modelContext: page.context,
+    });
+    expect(reg.registeredTools).toEqual(ALL_TOOL_NAMES);
+    reg.dispose();
   });
 });
