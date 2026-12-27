@@ -66,6 +66,7 @@ See the [freight comparison](docs/freight-v0.7.md) for the measured cost, latenc
 | [Permissions and writes in another service](docs/other-services.md) | A permission service that decides who sees what, and orders that go to a supplier |
 | [Many-to-many relations](docs/many-to-many.md) | Scoped join tables and implicit relations across Drizzle, Prisma and API sources |
 | [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a public manifest, and tools for agents in the browser |
+| [Zero-context agent discovery](docs/zero-context-discovery.md) | Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728, SEP-2127, compact 3-tool WebMCP, and accessible `<talvy-card>` action forms |
 | [Multi-tenant security](docs/multi-tenant-security.md) | Fail-closed `expose` allowlists, `scope`, row-locked approvals, and receipt verification |
 | [Migrating from custom MCP](docs/migrating-from-custom-mcp.md) | Moving from per-endpoint MCP tools to Talvy, with v0.6 and v0.7 benchmark tradeoffs |
 | [Audit in CI](docs/audit-in-ci.md) | Running `talvy audit`, `--format markdown`, and the reusable GitHub Action on pull requests |

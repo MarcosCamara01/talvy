@@ -17,7 +17,7 @@ Build only what the user asked for, then read the matching reference before writ
 | --- | --- | --- |
 | An AI SDK chat that reads data and shows cards | Entities, RPC route, chat route, provider | [references/nextjs.md](references/nextjs.md) |
 | Claude, Cursor or another MCP client on their data | Entities, MCP route or stdio, approval page for irreversible actions | [references/mcp-webmcp.md](references/mcp-webmcp.md) |
-| Browser agents (WebMCP, `/.well-known/talvy.json`) | Entities, RPC route, manifest, browser adapter, registration | [references/mcp-webmcp.md](references/mcp-webmcp.md) |
+| Browser agents (WebMCP, `/.well-known/talvy.json`, `/llms.txt`, RFC 8288/9728, SEP-2127) | Entities, RPC route, discovery handler, compact WebMCP registration | [references/mcp-webmcp.md](references/mcp-webmcp.md) |
 | Cards in HTML, Vue, Astro or Angular, or a server that isn't Next.js | Entities, `createTalvyFetchHandler`, `<talvy-card>` | [references/web-components.md](references/web-components.md) |
 | Data from an API instead of a database, or permissions and writes in another service | `createSourceEntity`, async `scope`, `execution: "external"`, standalone actions | [references/services.md](references/services.md) |
 | The assistant to know what a person checked or picked on the page | `useAgentState` | [references/nextjs.md](references/nextjs.md#selections-the-agent-can-see) |

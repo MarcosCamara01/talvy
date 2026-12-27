@@ -347,9 +347,35 @@ export const GET = createTalvyWellKnownHandler({
 
 The manifest is public. It lists entity names, exposed fields, filters and actions, never rows. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
+### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and SEP-2127
+
+Use `createDiscoveryHandler` from `@talvy/core` (or `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next`) to serve `/llms.txt`, `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`, and optional `Accept: text/markdown` negotiation on HTML paths. Unauthenticated callers never receive entity names, action names, column names, or tenant data.
+
+```ts
+// src/talvy/discovery.ts
+import {
+  buildDiscoveryLinkHeader,
+  createDiscoveryHandler,
+  renderTalvyHeadLinks,
+} from "@talvy/core";
+import { getTalvyContext } from "@/talvy/context";
+import { talvyRuntime } from "@/talvy/runtime";
+
+export const handleDiscovery = createDiscoveryHandler(talvyRuntime, {
+  name: "Acme Catalog",
+  description: "Product catalog API",
+  origin: process.env["APP_URL"] ?? "http://localhost:3000",
+  getContext: getTalvyContext,
+  negotiatePaths: ["/"],
+});
+
+export const linkHeader = buildDiscoveryLinkHeader();
+export const headLinks = renderTalvyHeadLinks();
+```
+
 ## WebMCP
 
-This registers the same tools with the visitor's browser, so agents built into it can use the page. It needs the RPC route and the manifest.
+This registers the same tools with the visitor's browser, so agents built into it can use the page. It needs the RPC route and the manifest. For paginated or multi-entity apps, pass `mode: "compact"` to register 3 tools (`talvy_query`, `talvy_act`, `talvy_check`) wired to `/api/talvy/query`, `/api/talvy/action`, and read-only `/api/talvy/confirmations` instead of per-entity tools. Use `getModelContext` from `@talvy/client/webmcp` to inspect `document.modelContext ?? navigator.modelContext`.
 
 ```tsx
 // src/components/webmcp-tools.tsx
