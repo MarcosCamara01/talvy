@@ -1,16 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const webGpuArgs =
-  process.platform === "linux"
-    ? [
-        "--enable-unsafe-webgpu",
-        "--enable-features=Vulkan",
-        "--use-vulkan=swiftshader",
-        "--enable-unsafe-swiftshader",
-        "--ignore-gpu-blocklist",
-        "--disable-gpu-sandbox",
-      ]
-    : ["--enable-unsafe-webgpu"];
+const noWebGpu = process.env.TALVY_NO_WEBGPU === "1";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -24,7 +14,7 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     channel: "chrome",
     viewport: { width: 1440, height: 900 },
-    launchOptions: { args: webGpuArgs },
+    launchOptions: { args: noWebGpu ? ["--disable-gpu"] : ["--enable-unsafe-webgpu"] },
   },
   webServer: {
     command: "pnpm exec next start -p 3201",

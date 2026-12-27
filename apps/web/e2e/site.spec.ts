@@ -9,10 +9,15 @@ const [task] = race.tasks;
 const longestTask = race.tasks.at(-1);
 if (!task || !longestTask) throw new Error("race.json has no tasks.");
 
+const NO_WEBGPU = process.env.TALVY_NO_WEBGPU === "1";
+
 let problems: string[] = [];
 
-test.beforeEach(({ page }) => {
+test.beforeEach(async ({ page }) => {
   problems = [];
+  if (NO_WEBGPU) {
+    await page.addInitScript(() => Reflect.deleteProperty(Navigator.prototype, "gpu"));
+  }
   page.on("pageerror", (error) => problems.push(String(error)));
   page.on("console", (message) => {
     if (message.type() === "error" || message.type() === "warning") problems.push(message.text());
@@ -40,6 +45,7 @@ test("the hero features npx talvy audit and copies cleanly", async ({ page, cont
 });
 
 test("the race ends on the measured totals", async ({ page }) => {
+  test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
   await page.goto("/");
   await boardIs(page, "live");
   await page.getByRole("button", { name: task.label }).click();
@@ -109,6 +115,7 @@ test("the held-out benchmark switcher shows verified v0.7 rerun, v0.6 baseline, 
 });
 
 test("the line still follows the ball down the page once the race is over", async ({ page }) => {
+  test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
   await page.goto("/");
   await boardIs(page, "live");
   await page.getByRole("button", { name: task.label }).click();
@@ -134,6 +141,7 @@ test("the line still follows the ball down the page once the race is over", asyn
 });
 
 test("the board stops drawing once the race is over", async ({ page }) => {
+  test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
   await page.addInitScript(() => {
     const submit = GPUQueue.prototype.submit;
     Object.assign(globalThis, { frames: 0 });
@@ -158,6 +166,7 @@ test("the board stops drawing once the race is over", async ({ page }) => {
 
 for (const [name, viewport] of [["desktop", { width: 1440, height: 900 }], ["phone", { width: 390, height: 844 }]] as const) {
   test(`scrolling turns the maze into one line and keeps zero horizontal overflow on ${name}`, async ({ page }) => {
+    test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
     await page.setViewportSize(viewport);
     await page.goto("/");
     await boardIs(page, "live");
@@ -186,6 +195,7 @@ async function boardGrey(page: Page): Promise<number> {
 }
 
 test("a slow start shows the still, and the live maze takes over without building itself again", async ({ page }) => {
+  test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
   await page.addInitScript(() => {
     const request = GPU.prototype.requestAdapter;
     GPU.prototype.requestAdapter = async function (options) {
@@ -207,6 +217,7 @@ test("a slow start shows the still, and the live maze takes over without buildin
 });
 
 test("an open page follows the device from light to dark and back", async ({ page }) => {
+  test.skip(NO_WEBGPU, "Headless CI runner has no WebGPU GPU.");
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
   await boardIs(page, "live");
@@ -368,7 +379,7 @@ for (const width of [1440, 390]) {
   test(`nothing you press moves the page below it at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto("/");
-    await boardIs(page, "live");
+    await boardIs(page, NO_WEBGPU ? "off" : "live");
     const height = () => page.evaluate(() => document.documentElement.scrollHeight);
     const before = await height();
 

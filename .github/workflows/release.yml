@@ -98,6 +98,8 @@ jobs:
           fi
 
       - name: Run full verification including e2e
+        env:
+          TALVY_NO_WEBGPU: "1"
         run: pnpm verify --e2e
 
       - name: Verify packed tarballs in isolated consumers

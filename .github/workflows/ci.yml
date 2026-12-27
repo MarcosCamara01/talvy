@@ -149,6 +149,8 @@ jobs:
           pnpm --filter @talvy/web build
 
       - name: Run Playwright e2e suite
+        env:
+          TALVY_NO_WEBGPU: "1"
         run: pnpm test:e2e
 
       - name: Upload Playwright reports on failure
