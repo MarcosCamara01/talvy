@@ -1,34 +1,32 @@
 import {
   DEFAULT_HTTP_STATUS_BY_CODE,
   STANDALONE_ENTITY,
+  TALVY_ROUTES,
   TalvyError,
   TalvyPostCommitError,
-  type EntityId,
-  type TalvyErrorCode,
-  type TalvyTelemetry,
-  type UiState,
-} from "@talvy/core/client";
-import type { z } from "zod";
-import {
-  TALVY_ROUTES,
   talvyActionResponseSchema,
   talvyErrorEnvelopeSchema,
   talvyExpandResponseSchema,
   talvyQueryResponseSchema,
   talvyStateResponseSchema,
   talvyUiStateResponseSchema,
+  type EntityId,
   type TalvyActionRequest,
   type TalvyActionResponse,
   type TalvyConfirmRequest,
+  type TalvyErrorCode,
   type TalvyExpandRequest,
   type TalvyExpandResponse,
   type TalvyQueryRequest,
   type TalvyQueryResponse,
   type TalvyRoutePath,
   type TalvyStateResponse,
+  type TalvyTelemetry,
   type TalvyUiStateRequest,
   type TalvyUiStateResponse,
-} from "./protocol.js";
+  type UiState,
+} from "@talvy/core/client";
+import type { z } from "zod";
 import { checkedUrl } from "./input.js";
 import { createUiStateSync } from "./ui-state.js";
 

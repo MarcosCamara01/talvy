@@ -1,27 +1,25 @@
 import {
   MAX_QUERY_OFFSET,
   STANDALONE_ENTITY,
+  TALVY_ROUTES,
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
   TalvyError,
   describeIssues,
   entityIdSchema,
   isTalvyError,
   pendingConfirmationViewSchema,
   strictArguments,
+  talvyDiscoveryManifestSchema,
   type EntityId,
   type PendingConfirmationView,
-} from "@talvy/core/client";
-import { z } from "zod";
-import { checkedUrl, isReservedKey } from "./input.js";
-import {
-  TALVY_ROUTES,
-  TALVY_SOURCE_HEADER,
-  TALVY_WEBMCP_SOURCE,
-  talvyDiscoveryManifestSchema,
   type TalvyActionResponse,
   type TalvyDiscoveryAction,
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
-} from "./protocol.js";
+} from "@talvy/core/client";
+import { z } from "zod";
+import { checkedUrl, isReservedKey } from "./input.js";
 import {
   createTalvyClient,
   type TalvyActionInput,

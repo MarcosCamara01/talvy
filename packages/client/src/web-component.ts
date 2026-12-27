@@ -35,6 +35,7 @@ export interface TalvyCardElementInstance extends HTMLElement {
   actions: readonly TalvyDiscoveryAction[] | null;
   webMcpDeclarative: boolean;
   approvalBaseUrl: string | null;
+  inlineConfirm: boolean;
 }
 
 type TalvyTransportMode = "http" | "mcp-app";
@@ -186,6 +187,10 @@ const DEFAULT_STYLES = `
   opacity: 0.55;
   cursor: not-allowed;
 }
+.talvy-action-note {
+  font-size: 11px;
+  color: #92400e;
+}
 .talvy-empty {
   margin: 0;
   padding: 16px;
@@ -198,6 +203,7 @@ interface DefaultCardRenderOptions {
   readonly actions: readonly TalvyDiscoveryAction[];
   readonly webMcpDeclarative: boolean;
   readonly approvalBaseUrl: string | null;
+  readonly inlineConfirm: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -495,6 +501,15 @@ function buildActionFormElement(
     rowId !== undefined ? `${actionLabel} ${stripBidiControls(String(rowId))}` : actionLabel;
   form.appendChild(submitBtn);
 
+  if (action.risk === "irreversible") {
+    const noteEl = doc.createElement("span");
+    noteEl.className = "talvy-action-note";
+    noteEl.setAttribute("data-talvy-irreversible-note", "true");
+    noteEl.textContent =
+      "Irreversible action: requires human approval. Submitting stages a request for separate human sign-off.";
+    form.appendChild(noteEl);
+  }
+
   const handleSubmit = (event: Event): void => {
     event.preventDefault();
     const params: Record<string, unknown> = {};
@@ -583,7 +598,13 @@ function renderDefaultCardView(
   if (pending !== undefined) {
     const confirmBar = doc.createElement("div");
     confirmBar.className = "talvy-confirmation";
+    confirmBar.setAttribute("role", "status");
     confirmBar.setAttribute("data-talvy-confirmation", pending.confirmationId);
+
+    const labelEl = doc.createElement("strong");
+    labelEl.className = "talvy-confirmation-label";
+    labelEl.textContent = "Pending human approval (irreversible action): ";
+    confirmBar.appendChild(labelEl);
 
     const summaryEl = doc.createElement("span");
     summaryEl.textContent = stripBidiControls(pending.summary);
@@ -600,29 +621,32 @@ function renderDefaultCardView(
       approvalLink.className = "talvy-approval-link";
       approvalLink.setAttribute("data-talvy-approval-link", pending.confirmationId);
       approvalLink.href = approvalHref;
-      approvalLink.textContent = approvalHref;
+      approvalLink.textContent = `Human approval required — review at ${approvalHref}`;
       confirmBar.appendChild(approvalLink);
     }
 
-    const confirmBtn = doc.createElement("button");
-    confirmBtn.type = "button";
-    confirmBtn.className = "talvy-confirm-btn";
-    confirmBtn.setAttribute("data-talvy-confirm", pending.confirmationId);
-    confirmBtn.disabled = props.busy;
-    confirmBtn.textContent = "Confirm";
+    if (approvalHref === null || options.inlineConfirm) {
+      const confirmBtn = doc.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "talvy-confirm-btn";
+      confirmBtn.setAttribute("data-talvy-confirm", pending.confirmationId);
+      confirmBtn.disabled = props.busy;
+      confirmBtn.textContent = "Confirm";
 
-    const handleConfirmClick = (): void => {
-      void props.confirmAction(pending.confirmationId).catch(() => {
-        // Controller snapshot surfaces the error state in the card view.
+      const handleConfirmClick = (): void => {
+        void props.confirmAction(pending.confirmationId).catch(() => {
+          // Controller snapshot surfaces the error state in the card view.
+        });
+      };
+
+      confirmBtn.addEventListener("click", handleConfirmClick);
+      cleanups.push(() => {
+        confirmBtn.removeEventListener("click", handleConfirmClick);
       });
-    };
 
-    confirmBtn.addEventListener("click", handleConfirmClick);
-    cleanups.push(() => {
-      confirmBtn.removeEventListener("click", handleConfirmClick);
-    });
+      confirmBar.appendChild(confirmBtn);
+    }
 
-    confirmBar.appendChild(confirmBtn);
     cardEl.appendChild(confirmBar);
   }
 
@@ -754,6 +778,7 @@ function createTalvyCardElementClass():
       "actions",
       "webmcp-declarative",
       "approval-base-url",
+      "inline-confirm",
     ] as const;
 
     readonly #root: ShadowRoot;
@@ -842,6 +867,19 @@ function createTalvyCardElementClass():
         this.removeAttribute("approval-base-url");
       } else {
         this.setAttribute("approval-base-url", value);
+      }
+    }
+
+    get inlineConfirm(): boolean {
+      const attr = this.getAttribute("inline-confirm");
+      return attr !== null && attr.trim().toLowerCase() !== "false";
+    }
+
+    set inlineConfirm(enabled: boolean) {
+      if (enabled) {
+        this.setAttribute("inline-confirm", "");
+      } else {
+        this.removeAttribute("inline-confirm");
       }
     }
 
@@ -963,7 +1001,11 @@ function createTalvyCardElementClass():
         return;
       }
 
-      if (name === "webmcp-declarative" || name === "approval-base-url") {
+      if (
+        name === "webmcp-declarative" ||
+        name === "approval-base-url" ||
+        name === "inline-confirm"
+      ) {
         if (this.#connected) {
           this.#render();
         }
@@ -1218,6 +1260,7 @@ function createTalvyCardElementClass():
         actions,
         webMcpDeclarative: this.webMcpDeclarative,
         approvalBaseUrl: this.approvalBaseUrl,
+        inlineConfirm: this.inlineConfirm,
       });
     }
   }

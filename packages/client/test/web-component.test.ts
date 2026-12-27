@@ -377,6 +377,10 @@ describe("<talvy-card> Web Component", () => {
     expect(form.hasAttribute("toolname")).toBe(false);
     expect(form.hasAttribute("tooldescription")).toBe(false);
 
+    // Irreversible action form shows a clear factual human-approval notice.
+    const irreversibleNote = form.querySelector("[data-talvy-irreversible-note]");
+    expect(irreversibleNote?.textContent).toContain("requires human approval");
+
     const input = form.querySelector<HTMLInputElement>('input[name="reason"]');
     const label = form.querySelector<HTMLLabelElement>("label");
     expect(input).not.toBeNull();
@@ -404,11 +408,28 @@ describe("<talvy-card> Web Component", () => {
       }),
     );
 
+    const confirmationBanner = el.shadowRoot?.querySelector("[data-talvy-confirmation]");
+    expect(confirmationBanner?.textContent).toContain("Pending human approval (irreversible action):");
+    // Inline Confirm button is hidden by default when an approval link is present.
+    expect(el.shadowRoot?.querySelector("button[data-talvy-confirm]")).toBeNull();
+
     const approvalLink = el.shadowRoot?.querySelector<HTMLAnchorElement>(
       'a[data-talvy-approval-link="conf_ord_101"]',
     );
     expect(approvalLink?.getAttribute("href")).toBe("/approvals/conf_ord_101");
-    expect(approvalLink?.textContent).toBe("/approvals/conf_ord_101");
+    expect(approvalLink?.textContent).toBe(
+      "Human approval required — review at /approvals/conf_ord_101",
+    );
+
+    // Explicit opt-in inline-confirm restores the inline Confirm button alongside the link.
+    el.setAttribute("inline-confirm", "");
+    expect(el.inlineConfirm).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector<HTMLButtonElement>('button[data-talvy-confirm="conf_ord_101"]'),
+    ).not.toBeNull();
+    el.removeAttribute("inline-confirm");
+    expect(el.inlineConfirm).toBe(false);
+    expect(el.shadowRoot?.querySelector("button[data-talvy-confirm]")).toBeNull();
 
     // XSS safety: hostile strings in action labels and javascript: approval URLs are neutralized.
     el.actions = [
@@ -483,6 +504,34 @@ describe("<talvy-card> Web Component", () => {
     el.setAttribute("webmcp-declarative", "false");
     expect(el.webMcpDeclarative).toBe(false);
     expect(el.shadowRoot?.querySelector("form[toolname]")).toBeNull();
+  });
+
+  it("hides inline Confirm when approval-base-url or approvalUrl is present unless inline-confirm is opted in", () => {
+    const el = createCardElement();
+    el.setAttribute("approval-base-url", "/approvals");
+    el.card = makeCard({
+      pendingConfirmation: {
+        confirmationId: "conf_gate_1",
+        entity: "invoices",
+        action: "approve",
+        summary: "Approve invoice inv-1",
+        ids: ["inv-1"],
+        total: 250,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    });
+    document.body.appendChild(el);
+
+    expect(el.shadowRoot?.querySelector("button[data-talvy-confirm]")).toBeNull();
+    expect(el.shadowRoot?.querySelector("[data-talvy-confirmation]")?.textContent).toContain(
+      "Pending human approval (irreversible action):",
+    );
+    expect(el.shadowRoot?.querySelector("a[data-talvy-approval-link]")?.textContent).toBe(
+      "Human approval required — review at /approvals/conf_gate_1",
+    );
+
+    el.inlineConfirm = true;
+    expect(el.shadowRoot?.querySelector('button[data-talvy-confirm="conf_gate_1"]')).not.toBeNull();
   });
 });
 
