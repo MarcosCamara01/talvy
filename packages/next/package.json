@@ -11,6 +11,15 @@
     "agent-discovery"
   ],
   "license": "MIT",
+  "homepage": "https://github.com/MarcosCamara01/talvy#readme",
+  "bugs": {
+    "url": "https://github.com/MarcosCamara01/talvy/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MarcosCamara01/talvy.git",
+    "directory": "packages/next"
+  },
   "type": "module",
   "sideEffects": false,
   "engines": {
