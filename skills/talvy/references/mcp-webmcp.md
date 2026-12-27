@@ -345,11 +345,11 @@ export const GET = createTalvyWellKnownHandler({
 });
 ```
 
-The manifest is public. It lists entity names, exposed fields, filters and actions, never rows. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
+The manifest lists entity names, exposed fields, filters and actions, never rows. Pass `getContext` and `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
 ### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and SEP-2127
 
-Use `createDiscoveryHandler` from `@talvy/core` (or `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next`) to serve `/llms.txt`, `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`, and optional `Accept: text/markdown` negotiation on HTML paths. Unauthenticated callers never receive entity names, action names, column names, or tenant data.
+Use `createDiscoveryHandler` from `@talvy/core` (or `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next`) to serve `/.well-known/talvy.json` (fail-closed by default), `/llms.txt`, `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`, and optional `Accept: text/markdown` negotiation on HTML paths. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` or `createTalvyHandler` so `401` RPC responses emit the same RFC 9728 challenge. Unauthenticated callers never receive entity names, action names, column names, or tenant data.
 
 ```ts
 // src/talvy/discovery.ts

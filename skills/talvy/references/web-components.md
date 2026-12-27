@@ -72,13 +72,15 @@ The import needs a bundler such as Vite. It is safe to import during server rend
 | Attribute | `entity` | Load this entity when the element connects |
 | Attribute | `endpoint` | RPC base URL, default `/api/talvy` |
 | Attribute | `webmcp-declarative` | Opt in to W3C WebMCP `toolname`, `tooldescription`, and `toolparamdescription` attributes on default action forms (off by default) |
+| Attribute | `approval-base-url` | Base URL for `/approvals/<id>` review links in pending confirmation banners |
+| Attribute | `inline-confirm` | Opt in to showing an inline `Confirm` button even when an approval link is present (off by default to prevent accidental auto-approval) |
 | Property | `actions` | Action descriptors (`TalvyDiscoveryAction[]`) rendered as accessible `<form>` controls in the default view |
 | Property | `card` | Read the current card, or show one you already have |
 | Property | `client` | Share a `createTalvyClient({ headers })` between cards |
 | Event | `talvy-card-change` | `event.detail.card` is the new card |
 | Event | `talvy-telemetry` | `event.detail.telemetry` counts SQL queries and clicks that needed no model |
 
-- Without a custom view it renders a table, plus a Confirm button when an action waits for approval. When `actions` metadata is provided, it also renders accessible `<label>` and `<input>`/`<select>` action forms per row and shows the `/approvals/<id>` link when an irreversible action stages.
+- Without a custom view it renders a table, plus a pending confirmation banner when an action waits for approval. When `actions` metadata is provided, it renders accessible `<label>` and `<input>`/`<select>` action forms per row, marks irreversible forms as requiring separate human approval, hides the inline `Confirm` button by default when an approval link is shown, and links to `/approvals/<id>`.
 - `registerTalvyView` is reactive: calling it after `defineTalvyCardElement()` and element mount immediately re-renders matching connected `<talvy-card>` elements.
 - There is no attribute for filters. Run the query yourself and assign the result: `el.card = (await client.query("products", { status: "active" })).card`.
 - `entity` is read once. To show another entity in the same element, set `el.card = null` first.

@@ -8,6 +8,7 @@ Talvy implements auth-safe web discovery standards across `@talvy/core`, `@talvy
 
 `createDiscoveryHandler` from `@talvy/core` serves standard discovery routes as one Fetch API handler `(request: Request) => Promise<Response | null>`. It returns `null` for requests it does not handle, so existing routes fall through unchanged.
 
+- `GET /.well-known/talvy.json`: Serves the discovery manifest fail-closed by default (`requireAuthForCatalog: true`). Unauthenticated callers receive `401` with RFC 9728 `WWW-Authenticate`, RFC 8288 `Link`, and zero entity, action, or column names. Authenticated callers receive the full JSON manifest with `Cache-Control: private, no-store`. Pass `requireAuthForCatalog: false` only for intentionally public catalogs.
 - `GET /llms.txt`: Serves a compact Markdown v2 capability card when `getContext(request)` returns a caller. When `getContext(request)` returns `null`, it serves only the public service name, description, authentication methods, and metadata URLs, with zero entity names, action names, column names, or tenant data. Always sends `Vary: Accept, Cookie, Authorization` and an RFC 8288 `Link` header.
 - `GET /.well-known/mcp/server-card.json`: Serves a SEP-2127 MCP server card with public transport and authentication metadata only.
 - `GET /.well-known/oauth-protected-resource`: Serves RFC 9728 OAuth Protected Resource Metadata when `oauth` is configured.
@@ -110,9 +111,15 @@ await registerTalvyWebMcp({
 });
 ```
 
+## Consistent `401` challenges on RPC and standalone well-known routes
+
+Pass `getContext` and `resourceMetadataUrl` to `createTalvyWellKnownFetchHandler` from `@talvy/core/http` (or `createTalvyWellKnownHandler` from `@talvy/next`) to fail closed with `401`, RFC 9728 `WWW-Authenticate`, and RFC 8288 `Link` on standalone `/.well-known/talvy.json` routes. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` from `@talvy/core/http` or `createTalvyHandler` from `@talvy/next` so unauthenticated RPC calls emit the same RFC 9728 challenge header as MCP and discovery routes.
+
 ## Accessible `<talvy-card>` action forms and opt-in declarative WebMCP
 
-When `<talvy-card>` receives entity action metadata (via `el.actions`, the `actions` JSON attribute, or `card.actions`), its default table renders accessible `<form>`, `<label>`, and typed `<input>` or `<select>` controls per row. Submitting a form posts structured `params` to `POST /api/talvy/action`, displays the staged confirmation banner with its `/approvals/<id>` link, and never auto-approves.
+When `<talvy-card>` receives entity action metadata (via `el.actions`, the `actions` JSON attribute, or `card.actions`), its default table renders accessible `<form>`, `<label>`, and typed `<input>` or `<select>` controls per row. Irreversible action forms include a factual notice stating that submitting stages a request for separate human approval.
+
+Submitting an irreversible action posts structured `params` to `POST /api/talvy/action` and displays the pending confirmation banner (`Pending human approval (irreversible action): <summary>`) together with the `/approvals/<id>` review link. When an approval link is present, the inline `Confirm` button is hidden by default so browser agents do not auto-approve staged writes; opt in to an inline button explicitly with the `inline-confirm` attribute (`el.inlineConfirm = true`).
 
 - `registerTalvyView` from `@talvy/client` notifies connected `<talvy-card>` elements reactively, so registering a custom view after `defineTalvyCardElement()` and element mount updates existing cards immediately.
 - W3C WebMCP declarative form attributes (`toolname`, `tooldescription`, `toolparamdescription`) are disabled by default because per-row form attributes inflate browser snapshots on multi-row pages. Opt in per element with the `webmcp-declarative` attribute or `el.webMcpDeclarative = true`.
