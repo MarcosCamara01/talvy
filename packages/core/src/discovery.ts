@@ -8,6 +8,7 @@ import {
   type TalvyDiscoveryManifest,
 } from "./discovery-schema.js";
 import { TalvyError } from "./errors.js";
+import { hasSession } from "./http-security.js";
 import type { AnyCompiledEntity, RuntimeAction, TalvyRuntime } from "./runtime.js";
 import { STANDALONE_ENTITY, type TalvyContext } from "./types.js";
 
@@ -740,7 +741,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       ? options.authSchemes
       : ["bearer", "cookie"];
 
-  if (ctx === null) {
+  if (!hasSession(ctx)) {
     const lines = [
       `# ${name}`,
       "",
@@ -878,7 +879,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
   const serverCardRoutePath =
     paths.serverCard !== null ? extractRoutePathname(paths.serverCard) : null;
   const oauthRoutePath = extractRoutePathname(paths.oauthProtectedResource);
-  const requireAuthForCatalog = options.requireAuthForCatalog ?? true;
+  const requireAuthForCatalog = options.requireAuthForCatalog !== false;
   const negotiatePathSet = new Set(
     (options.negotiatePaths ?? []).map((pathname) => {
       const checked = assertSafeDiscoveryTarget("negotiatePaths", pathname);
@@ -945,7 +946,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     if (pathname === manifestRoutePath) {
       if (requireAuthForCatalog) {
         const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-        if (ctx === null) {
+        if (!hasSession(ctx)) {
           return new Response(isHead ? null : unauthorizedCatalogBody, {
             status: 401,
             headers: {
@@ -1021,7 +1022,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
 
     if (negotiatePathSet.has(pathname) && prefersMarkdown(request)) {
       const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-      if (ctx === null) {
+      if (!hasSession(ctx)) {
         const body = renderLlmsMarkdown(runtime, null, options);
         return new Response(isHead ? null : body, {
           status: 401,

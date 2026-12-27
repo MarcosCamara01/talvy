@@ -433,14 +433,14 @@ export const { GET, POST } = createTalvyHandler({
 `;
 }
 
-function renderWellKnownRoute({ runtime }: RouteImports, appName: string): string {
+function renderWellKnownRoute({ context, runtime }: RouteImports, appName: string): string {
   return `import { createTalvyWellKnownHandler } from "@talvy/next";
+import { getTalvyContext } from ${quote(context)};
 import { talvyRuntime } from ${quote(runtime)};
 
-// Agents look here to find out what the app offers. Anyone can read it. It has the names of entities, fields and
-// actions, and never a row.
 export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: ${quote(appName)},
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
@@ -489,11 +489,11 @@ import { Router } from "express";`;
   const routes = hono ? `export const talvyRoutes = new Hono();
 talvyRoutes.all("/api/talvy/*", (c) => pages(c.req.raw));
 talvyRoutes.all("/api/mcp", (c) => mcp(c.req.raw));
-talvyRoutes.get("/.well-known/talvy.json", () => manifest());
+talvyRoutes.get("/.well-known/talvy.json", (c) => manifest(c.req.raw));
 talvyRoutes.route("/approvals", approvals);` : `export const talvyRoutes = Router();
 talvyRoutes.use("/api/talvy", getRequestListener(pages));
 talvyRoutes.all("/api/mcp", getRequestListener(mcp));
-talvyRoutes.get("/.well-known/talvy.json", getRequestListener(() => manifest()));
+talvyRoutes.get("/.well-known/talvy.json", getRequestListener(manifest));
 talvyRoutes.use("/approvals", getRequestListener(approvals.fetch));`;
   return `${imports}
 import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
@@ -524,6 +524,7 @@ function mcp(req: Request) {
 
 const manifest = createTalvyWellKnownFetchHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: ${quote(appName)},
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });

@@ -4,6 +4,7 @@ import { getStoreRuntime } from "../../../talvy/runtime";
 export async function GET() {
   const { runtime } = await getStoreRuntime();
   const handler = createTalvyWellKnownHandler({
+    requireAuthForCatalog: false,
     runtime,
     name: "Talvy Store",
     description:

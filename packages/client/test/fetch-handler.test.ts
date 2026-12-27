@@ -200,6 +200,7 @@ describe("createTalvyWellKnownFetchHandler", () => {
   it("serves the public manifest without a session", async () => {
     const { runtime } = createServiceApp();
     const handler = createTalvyWellKnownFetchHandler({
+      requireAuthForCatalog: false,
       runtime,
       name: "Helpdesk",
       endpoints: { rpc: "/api/talvy" },

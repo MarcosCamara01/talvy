@@ -8,7 +8,7 @@ import {
 } from "./discovery.js";
 import { TalvyError } from "./errors.js";
 import { readBodyText } from "./http-body.js";
-import { toErrorResponse, validateOrigin } from "./http-security.js";
+import { hasSession, toErrorResponse, validateOrigin } from "./http-security.js";
 import { toSerializableResult } from "./json-result.js";
 import {
   TALVY_ROUTES,
@@ -140,7 +140,7 @@ async function requireContext<TCtx extends TalvyContext, TRequest extends Reques
   req: TRequest,
 ): Promise<TCtx> {
   const ctx = await config.getContext(req);
-  if (ctx === null) {
+  if (!hasSession(ctx)) {
     throw new TalvyError("UNAUTHORIZED", "Authentication required", {
       hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
     });

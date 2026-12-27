@@ -589,7 +589,7 @@ describe("the files of talvy init", () => {
 });
 
 interface WellKnownRouteModule {
-  readonly GET: () => Promise<Response>;
+  readonly GET: (req: Request) => Promise<Response>;
 }
 
 describe("talvy init without a migration", () => {
@@ -624,12 +624,20 @@ describe("talvy init without a migration", () => {
       "app/page.tsx": "export default function Page() { return null; }",
     });
     const { stack, files } = await runInitCommand({ dir, source: true });
+    await writeFiles(dir, {
+      "talvy/context.ts": `export async function getTalvyContext(req: { headers: Headers }) {
+        return req.headers.has("authorization") ? ${JSON.stringify(ana)} : null;
+      }`,
+    });
     const { talvyRuntime }: GeneratedRuntime = await import(join(dir, "talvy/runtime.ts"));
     const { GET }: WellKnownRouteModule = await import(join(dir, "app/.well-known/talvy.json/route.ts"));
 
     const { card } = await talvyRuntime.query(ana, "tasks", { status: "open", title_contains: "sample" });
     expect(card).toMatchObject({ totalCount: 1, rows: [{ title: `Replace these sample rows of ${ana.tenantId}` }] });
-    expect(await (await GET()).json()).toMatchObject({
+    const url = "https://shop.example/.well-known/talvy.json";
+    expect((await GET(new Request(url))).status).toBe(401);
+    const signedIn = new Request(url, { headers: { authorization: "Bearer example" } });
+    expect(await (await GET(signedIn)).json()).toMatchObject({
       name: "corner-shop",
       endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
       entities: [{ name: "tasks" }],

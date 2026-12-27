@@ -113,7 +113,7 @@ await registerTalvyWebMcp({
 
 ## Consistent `401` challenges on RPC and standalone well-known routes
 
-Pass `getContext` and `resourceMetadataUrl` to `createTalvyWellKnownFetchHandler` from `@talvy/core/http` (or `createTalvyWellKnownHandler` from `@talvy/next`) to fail closed with `401`, RFC 9728 `WWW-Authenticate`, and RFC 8288 `Link` on standalone `/.well-known/talvy.json` routes. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` from `@talvy/core/http` or `createTalvyHandler` from `@talvy/next` so unauthenticated RPC calls emit the same RFC 9728 challenge header as MCP and discovery routes.
+Standalone manifests also require a session by default. Pass the incoming request to the handler. Use `requireAuthForCatalog: false` only for a public catalog. Supply `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownFetchHandler` from `@talvy/core/http` (or `createTalvyWellKnownHandler` from `@talvy/next`) to fail closed with `401`, RFC 9728 `WWW-Authenticate`, and RFC 8288 `Link` on standalone `/.well-known/talvy.json` routes. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` from `@talvy/core/http` or `createTalvyHandler` from `@talvy/next` so unauthenticated RPC calls emit the same RFC 9728 challenge header as MCP and discovery routes.
 
 ## Accessible `<talvy-card>` action forms and opt-in declarative WebMCP
 

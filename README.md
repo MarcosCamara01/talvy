@@ -4,7 +4,7 @@ Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, M
 
 1. Interactive chat and storefront cards that filter, sort, and mutate at zero extra LLM inferences.
 2. Compact static tool contracts for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`). Compact mode exposes `talvy_query` and `talvy_act` (plus `talvy_describe` above 12 entities), with columnar row output, short session refs, SQL-pushed column projection, `computed` read fields, inline lazy `include`, `batch` reads, and safe compound `where` + `expect: "unique"` writes.
-3. Public capability discovery at `/.well-known/talvy.json` (`createDiscoveryManifest`, `createTalvyWellKnownHandler`) without exposing private columns, table names, or session data.
+3. Session-protected capability discovery at `/.well-known/talvy.json` (`createDiscoveryManifest`, `createTalvyWellKnownHandler`) without exposing private columns, table names, or session data.
 4. Two-tier write safety with real tool receipt verification (`confirmedAction`) for reversible actions and server-bound single-use human confirmation bound to approved row state (and original unique filter predicates) for irreversible actions.
 5. KV-cacheable session memory stored in SQLite, PostgreSQL, MySQL, or Prisma (`SessionStore`) with zero per-process RAM state, or in memory while you try it out.
 
@@ -65,7 +65,7 @@ See the [freight comparison](docs/freight-v0.7.md) for the measured cost, latenc
 | [Outside Next.js](docs/other-servers.md) | The same routes on Hono, Express or any server with standard requests, also behind a proxy |
 | [Permissions and writes in another service](docs/other-services.md) | A permission service that decides who sees what, and orders that go to a supplier |
 | [Many-to-many relations](docs/many-to-many.md) | Scoped join tables and implicit relations across Drizzle, Prisma and API sources |
-| [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a public manifest, and tools for agents in the browser |
+| [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Agents that sign in from anywhere, a discovery manifest, and tools for agents in the browser |
 | [Zero-context agent discovery](docs/zero-context-discovery.md) | Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728, SEP-2127, compact 3-tool WebMCP, and accessible `<talvy-card>` action forms |
 | [Multi-tenant security](docs/multi-tenant-security.md) | Fail-closed `expose` allowlists, `scope`, row-locked approvals, and receipt verification |
 | [Migrating from custom MCP](docs/migrating-from-custom-mcp.md) | Moving from per-endpoint MCP tools to Talvy, with v0.6 and v0.7 benchmark tradeoffs |

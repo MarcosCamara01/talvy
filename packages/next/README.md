@@ -1,6 +1,6 @@
 # @talvy/next
 
-Next.js App Router handlers for [Talvy](https://www.npmjs.com/package/@talvy/core). One serves the API that cards and browser agents call, the other the public `/.well-known/talvy.json`. `npx @talvy/cli init` writes both routes. Outside Next.js, use `@talvy/core/http`.
+Next.js App Router handlers for [Talvy](https://www.npmjs.com/package/@talvy/core). One serves the API that cards and browser agents call, the other the discovery manifest at `/.well-known/talvy.json`. `npx @talvy/cli init` writes both routes. Outside Next.js, use `@talvy/core/http`.
 
 ```bash
 npm install @talvy/core @talvy/next
@@ -55,10 +55,12 @@ The manifest tells agents which entities, filters and actions the site has. It n
 ```ts
 // src/app/.well-known/talvy.json/route.ts
 import { createTalvyWellKnownHandler } from "@talvy/next";
+import { getTalvyContext } from "@/talvy/context";
 import { talvyRuntime } from "@/talvy/runtime";
 
 export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: "Acme Catalog",
   endpoints: { rpc: "/api/talvy" },
 });

@@ -439,6 +439,7 @@ describe("@talvy/next well-known handler hardening", () => {
   it("adds X-Content-Type-Options: nosniff and ignores hostile Host / X-Forwarded-* headers", async () => {
     const { runtime } = createFixture();
     const handler = createTalvyWellKnownHandler({
+      requireAuthForCatalog: false,
       runtime,
       name: "Hardened App",
       endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },

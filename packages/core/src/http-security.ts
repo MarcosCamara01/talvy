@@ -1,4 +1,11 @@
 import { toPublicError } from "./errors.js";
+import type { TalvyContext } from "./types.js";
+
+export function hasSession(ctx: TalvyContext | null): ctx is TalvyContext {
+  return ctx != null &&
+    [ctx.tenantId, ctx.userId, ctx.sessionId].every((id) => typeof id === "string" && id.trim() !== "") &&
+    Array.isArray(ctx.roles) && ctx.roles.every((role) => typeof role === "string");
+}
 
 export interface ValidateOriginOptions {
   readonly requireOrigin?: boolean;

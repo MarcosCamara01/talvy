@@ -556,7 +556,7 @@ function checkRowSize({ entities, tables }: ProjectScan): CheckResult {
 }
 
 const MANIFEST_EXAMPLE = `// app/.well-known/talvy.json/route.ts
-export const GET = createTalvyWellKnownHandler({ runtime, name: "My app" });`;
+export const GET = createTalvyWellKnownHandler({ runtime, getContext, name: "My app" });`;
 
 const MCP_EXAMPLE = `// app/api/mcp/route.ts
 const handler = createTalvyMcpHttpHandler({ name: "my-app", version: "1.0.0", runtime, getContext });

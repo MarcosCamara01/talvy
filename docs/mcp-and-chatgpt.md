@@ -182,7 +182,7 @@ An irreversible action changes nothing by itself. The agent gets a link to `app/
 
 If your files are from an older version, run `npx @talvy/cli init` again. It only writes the ones that are missing.
 
-Everyone can read it. It lists entities, fields, filters and actions, never rows. An action with `discoverable: false` stays out.
+The handler requires a session by default. Set `requireAuthForCatalog: false` only for an intentionally public catalog. It lists entities, fields, filters and actions, never rows. An action with `discoverable: false` stays out.
 
 ## WebMCP
 

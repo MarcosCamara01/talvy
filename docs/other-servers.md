@@ -65,6 +65,7 @@ const agents = createTalvyMcpHttpHandler({
 
 const manifest = createTalvyWellKnownFetchHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: "Tasks",
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
@@ -73,7 +74,7 @@ const app = new Hono();
 app.all("/api/talvy/*", (c) => pages(c.req.raw));
 // A GET would hold a stream open on which nothing ever arrives.
 app.all("/api/mcp", (c) => (c.req.method === "POST" ? agents(c.req.raw) : c.body(null, 405)));
-app.get("/.well-known/talvy.json", () => manifest());
+app.get("/.well-known/talvy.json", (c) => manifest(c.req.raw));
 
 serve({ fetch: app.fetch, port: 3000 });
 ```
@@ -86,7 +87,7 @@ npx tsx server.ts
 | --- | --- |
 | `/api/talvy/*` | The cards on your pages, through `@talvy/client` or `@talvy/react`. The last part of the path is the call, such as `query` |
 | `/api/mcp` | Claude, Cursor and other MCP clients |
-| `/.well-known/talvy.json` | Anyone who wants to know what the app offers. It has the names of entities, fields and actions, and never a row |
+| `/.well-known/talvy.json` | Signed-in agents that need to know what the app offers. It has the names of entities, fields and actions, and never a row |
 
 Try each one from a second terminal.
 

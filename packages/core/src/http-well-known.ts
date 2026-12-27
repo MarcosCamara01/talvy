@@ -10,6 +10,7 @@ import {
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
 import { TalvyError } from "./errors.js";
+import { hasSession } from "./http-security.js";
 import type { TalvyRuntime } from "./runtime.js";
 import type { TalvyContext } from "./types.js";
 
@@ -18,10 +19,9 @@ const DEFAULT_RESOURCE_METADATA_URL = "/.well-known/oauth-protected-resource";
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 
 export interface TalvyWellKnownAuthOptions<TCtx extends TalvyContext = TalvyContext> {
-  /**
-   * Optional session resolver. When provided, `GET /.well-known/talvy.json` fails closed with `401`
-   * (RFC 9728 `WWW-Authenticate` + RFC 8288 `Link` and zero catalog leakage) whenever no valid context is resolved.
-   */
+  /** Set to false only for an intentionally public catalog. */
+  readonly requireAuthForCatalog?: boolean;
+  /** Missing or invalid sessions receive 401 by default. */
   readonly getContext?: (req: Request) => Promise<TCtx | null> | TCtx | null;
   /** RFC 9728 OAuth protected resource metadata URL used in `WWW-Authenticate` on `401` responses. */
   readonly resourceMetadataUrl?: string;
@@ -57,7 +57,7 @@ function resolveOptionalLinkHeader(
 
 /**
  * Serves the discovery manifest for `GET /.well-known/talvy.json`.
- * Pass `getContext` (and optional `resourceMetadataUrl`) to fail closed with `401` when unauthenticated.
+ * Requires a session unless `requireAuthForCatalog` is explicitly false.
  */
 export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = TalvyContext>(
   options: TalvyWellKnownOptions<TCtx>,
@@ -68,14 +68,15 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       : createDiscoveryManifest(options.runtime, options);
   const body = JSON.stringify(manifest);
   const linkHeader = resolveOptionalLinkHeader(options.discoveryLinkHeader);
-  const wwwAuthenticateHeader =
-    options.getContext !== undefined || options.resourceMetadataUrl !== undefined
-      ? buildWwwAuthenticateHeader({
-          resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
-        })
-      : undefined;
+  if (options.cacheControl !== undefined &&
+      (options.cacheControl.trim() === "" || CONTROL_CHAR_PATTERN.test(options.cacheControl))) {
+    throw new TalvyError("INVALID_INPUT", "Invalid Cache-Control header value");
+  }
+  const wwwAuthenticateHeader = buildWwwAuthenticateHeader({
+    resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
+  });
 
-  if (options.getContext === undefined) {
+  if (options.requireAuthForCatalog === false) {
     const headers: Record<string, string> = {
       "content-type": "application/json; charset=utf-8",
       "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
@@ -95,17 +96,16 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       message: "Authentication required",
     },
   });
-  const authCacheControl = options.cacheControl ?? "private, no-store";
 
   return async (req) => {
     const isHead = req?.method.toUpperCase() === "HEAD";
-    const ctx = req !== undefined ? await getContext(req) : null;
-    if (ctx === null) {
+    const ctx = req && getContext ? await getContext(req) : null;
+    if (!hasSession(ctx)) {
       return new Response(isHead ? null : unauthorizedBody, {
         status: 401,
         headers: {
           "content-type": "application/json; charset=utf-8",
-          "www-authenticate": wwwAuthenticateHeader!,
+          "www-authenticate": wwwAuthenticateHeader,
           link: authLinkHeader,
           vary: "Cookie, Authorization",
           "cache-control": "no-store",
@@ -120,7 +120,7 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
         "content-type": "application/json; charset=utf-8",
         link: authLinkHeader,
         vary: "Cookie, Authorization",
-        "cache-control": authCacheControl,
+        "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
       },
     });

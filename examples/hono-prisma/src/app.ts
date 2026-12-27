@@ -48,6 +48,7 @@ export function createBillingApp(config: BillingAppConfig): Hono {
   });
 
   const wellKnown = createTalvyWellKnownFetchHandler({
+    getContext,
     runtime,
     name: "Billing API",
     endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
@@ -56,7 +57,7 @@ export function createBillingApp(config: BillingAppConfig): Hono {
   const app = new Hono();
 
   app.get("/health", (c) => c.json({ ok: true }));
-  app.get("/.well-known/talvy.json", () => wellKnown());
+  app.get("/.well-known/talvy.json", (c) => wellKnown(c.req.raw));
 
   app.get("/assets/talvy-client.js", async (c) => {
     const js = await getTalvyClientBundle();

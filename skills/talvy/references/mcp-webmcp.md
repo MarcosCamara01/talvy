@@ -335,17 +335,19 @@ In Next.js, `npx @talvy/cli init` writes this route too. Elsewhere, use `createT
 ```ts
 // src/app/.well-known/talvy.json/route.ts
 import { createTalvyWellKnownHandler } from "@talvy/next";
+import { getTalvyContext } from "@/talvy/context";
 import { talvyRuntime } from "@/talvy/runtime";
 
 export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: "Acme Catalog",
   description: "Product catalog with supplier details",
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
 ```
 
-The manifest lists entity names, exposed fields, filters and actions, never rows. Pass `getContext` and `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
+The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default. Only set `requireAuthForCatalog: false` for a public catalog. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
 ### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and SEP-2127
 

@@ -65,6 +65,13 @@ function createFixtureRuntime() {
 }
 
 describe("@talvy/next discovery helpers", () => {
+  it("requires a session by default even when the standalone route has no resolver", async () => {
+    const handle = createTalvyWellKnownHandler({ runtime: createFixtureRuntime(), name: "Ops" });
+    const response = await handle(new NextRequest("https://ops.example/.well-known/talvy.json"));
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toMatch(/orders|amountCents|refundOrder|org_acme/);
+  });
+
   it("serves auth-safe /llms.txt, server-card, oauth-protected-resource, and negotiated markdown with zero unauth leakage", async () => {
     const runtime = createFixtureRuntime();
     const handle = createNextDiscoveryHandler(runtime, {

@@ -31,13 +31,14 @@ export const handleTalvyRequest = createTalvyFetchHandler({
 
 const manifest = createTalvyWellKnownFetchHandler({
   runtime: talvyRuntime,
+  getContext: getTalvyContext,
   name: "Acme Catalog",
   endpoints: { rpc: "/api/talvy" },
 });
 
 export const app = new Hono();
 app.all("/api/talvy/*", (c) => handleTalvyRequest(c.req.raw));
-app.get("/.well-known/talvy.json", () => manifest());
+app.get("/.well-known/talvy.json", (c) => manifest(c.req.raw));
 ```
 
 The last part of the path is the call, such as `query` or `confirm`, so mount it on everything below `/api/talvy`. The bodies are in [nextjs.md](nextjs.md#rpc-route).

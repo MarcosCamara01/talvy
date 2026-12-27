@@ -49,6 +49,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
   });
 
   const wellKnown = createTalvyWellKnownFetchHandler({
+    getContext: createSessionResolver("browser", authConfig),
     runtime,
     name: "Operations API",
     endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
@@ -64,7 +65,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
       req.method === "POST" ? talvyMcp(req) : new Response(null, { status: 405 }),
     ),
   );
-  app.get("/.well-known/talvy.json", getRequestListener(() => wellKnown()));
+  app.get("/.well-known/talvy.json", getRequestListener(wellKnown));
 
   app.get("/health", (_req, res) => {
     res.json({ ok: true });

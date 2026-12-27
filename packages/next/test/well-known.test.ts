@@ -94,6 +94,7 @@ describe("@talvy/next well-known handler and expand route", () => {
   it("serves /.well-known/talvy.json with JSON content-type, cache-control, and zero private leakage", async () => {
     const runtime = await createFixtureRuntime();
     const handler = createTalvyWellKnownHandler({
+      requireAuthForCatalog: false,
       runtime,
       name: "Next Store",
       endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },

@@ -801,6 +801,39 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(await checkRes.json()).toMatchObject({ status: "waiting" });
   });
 
+  it("protects standalone runtime and prebuilt manifests without a resolver", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const manifest = createDiscoveryManifest(runtime, { name: "Ops" });
+    for (const options of [{ runtime, name: "Ops" }, { manifest }]) {
+      const handler = createTalvyWellKnownFetchHandler(options);
+      for (const method of ["GET", "HEAD"]) {
+        const response = await handler(new Request("https://ops.example/.well-known/talvy.json", { method }));
+        expect(response.status).toBe(401);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        expect(response.headers.get("www-authenticate")).toContain("resource_metadata");
+        expect(await response.text()).not.toMatch(/orders|refundOrder|amountCents|tenantId/);
+      }
+    }
+  });
+
+  it("keeps all discovery routes private when a session has no identity", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const getContext = () => ({ tenantId: "", userId: "", sessionId: "", roles: [] });
+    const handle = createDiscoveryHandler(runtime, {
+      getContext,
+      negotiatePaths: ["/"],
+      notes: "private details",
+      oauth: { resource: "https://ops.example", authorizationServers: ["https://auth.example"] },
+    });
+    for (const path of ["/", "/llms.txt", "/.well-known/talvy.json", "/.well-known/mcp/server-card.json", "/.well-known/oauth-protected-resource"]) {
+      const response = await handle(new Request("https://ops.example" + path, { headers: { accept: "text/markdown" } }));
+      expect(response?.status).toBe(path === "/" || path.endsWith("talvy.json") ? 401 : 200);
+      expect(await response?.text()).not.toMatch(/private details|orders|refundOrder|amountCents|tenantId/);
+    }
+    const standalone = createTalvyWellKnownFetchHandler({ runtime, name: "Ops", getContext });
+    expect((await standalone(new Request("https://ops.example"))).status).toBe(401);
+  });
+
   it("serves /.well-known/talvy.json fail-closed in createDiscoveryHandler and createTalvyWellKnownFetchHandler", async () => {
     const runtime = createFiveEntityOpsRuntime();
     const aliceCtx: TalvyContext = {
@@ -847,7 +880,11 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(parsedCatalog.entities.map((e) => e.name)).toContain("orders");
 
     // createTalvyWellKnownFetchHandler with getContext fails closed with 401 + RFC 9728 WWW-Authenticate + Link
+    expect(() => createTalvyWellKnownFetchHandler({
+      runtime, name: "Ops", cacheControl: "public\r\nX-Forged: true",
+    })).toThrow();
     const gatedWellKnown = createTalvyWellKnownFetchHandler({
+      cacheControl: "public",
       runtime,
       name: "Northwind Ops",
       endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
@@ -874,6 +911,7 @@ describe("auth-safe zero-context discovery helpers", () => {
       }),
     );
     expect(authRes.status).toBe(200);
+    expect(authRes.headers.get("cache-control")).toBe("private, no-store");
     expect(talvyDiscoveryManifestSchema.parse(await authRes.json()).name).toBe("Northwind Ops");
   });
 
