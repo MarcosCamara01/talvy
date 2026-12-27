@@ -1,8 +1,6 @@
 # Zero-context agent discovery
 
-When an agent opens a web app with no prior documentation, it relies on standard HTTP headers, well-known URLs, HTML links, and browser tool registrations to find structured read and write channels without scraping paginated HTML.
-
-Talvy implements auth-safe web discovery standards across `@talvy/core`, `@talvy/next`, and `@talvy/client` without exposing private schemas or tenant rows to unauthenticated callers.
+Talvy advertises its endpoints through HTTP headers, HTML links, and public metadata. The catalog and authenticated Markdown describe the registered runtime. They do not filter the schema by role. Keep service names, descriptions, URLs, and OAuth metadata public. Use a separate runtime or handler when callers need different catalogs.
 
 ## Auth-safe discovery endpoints
 
@@ -10,7 +8,7 @@ Talvy implements auth-safe web discovery standards across `@talvy/core`, `@talvy
 
 - `GET /.well-known/talvy.json`: Serves the discovery manifest fail-closed by default (`requireAuthForCatalog: true`). Unauthenticated callers receive `401` with RFC 9728 `WWW-Authenticate`, RFC 8288 `Link`, and zero entity, action, or column names. Authenticated callers receive the full JSON manifest with `Cache-Control: private, no-store`. Pass `requireAuthForCatalog: false` only for intentionally public catalogs.
 - `GET /llms.txt`: Serves a compact Markdown v2 capability card when `getContext(request)` returns a caller. When `getContext(request)` returns `null`, it serves only the public service name, description, authentication methods, and metadata URLs, with zero entity names, action names, column names, or tenant data. Always sends `Vary: Accept, Cookie, Authorization` and an RFC 8288 `Link` header.
-- `GET /.well-known/mcp/server-card.json`: Serves a SEP-2127 MCP server card with public transport and authentication metadata only.
+- `GET /.well-known/mcp/server-card.json`: Serves Talvy's public server card with `serverInfo`, `transport`, and `authentication`. The [MCP server card proposal](https://github.com/modelcontextprotocol/ext-server-card) is experimental and uses a different schema. Set `mcpPath: null` to omit the MCP endpoint and card, or `serverCardPath: null` to omit only the card.
 - `GET /.well-known/oauth-protected-resource`: Serves RFC 9728 OAuth Protected Resource Metadata when `oauth` is configured.
 - Optional `Accept: text/markdown` negotiation on configured HTML paths (`negotiatePaths: ["/"]`): Returns `200 text/markdown` with `Vary` and `Link` for authenticated callers, or `401` with RFC 9728 `WWW-Authenticate`, `Link`, and `Vary` for unauthenticated callers. Browser requests sending `Accept: text/html` return `null` and continue to the HTML app.
 
@@ -53,15 +51,15 @@ Use the individual helpers directly when wiring custom frameworks or middleware:
 | --- | --- | --- |
 | `buildDiscoveryLinkHeader` from `@talvy/core` | RFC 8288 `Link` | Advertises `/.well-known/talvy.json`, `/llms.txt`, `/api/mcp`, and `/.well-known/mcp/server-card.json` with optional `basePath` or `origin`. |
 | `renderTalvyHeadLinks` from `@talvy/core` | HTML `<head>` | Renders HTML-escaped `<link rel="...">` tags matching `buildDiscoveryLinkHeader`. |
-| `prefersMarkdown` from `@talvy/core` | RFC 9110 `Accept` | Parses quality values and returns `true` only when `text/markdown` is explicitly requested with `q > 0` and `q >= text/html`. Wildcards never match. |
+| `prefersMarkdown` from `@talvy/core` | RFC 9110 `Accept` | Parses quality values and returns `true` only when `text/markdown` is explicitly requested with `q > 0` and `q >= text/html`. Wildcards can set the HTML preference but cannot request Markdown by themselves. |
 | `renderLlmsMarkdown` from `@talvy/core` | Markdown v2 | Renders an auth-safe capability card with 1-line JSON examples (`aggregate` as a single string, `groupBy`, `batch`, lazy `include`, `where` operators, and `POST /api/talvy/action` staging) when authenticated, or a zero-schema auth notice when `ctx` is `null`. |
-| `buildMcpServerCard` from `@talvy/core` | SEP-2127 | Builds public transport and auth metadata for `/.well-known/mcp/server-card.json`. |
+| `buildMcpServerCard` from `@talvy/core` | Talvy server card | Builds public transport and auth metadata for `/.well-known/mcp/server-card.json`. |
 | `buildOAuthProtectedResource` from `@talvy/core` | RFC 9728 | Builds `/.well-known/oauth-protected-resource` JSON metadata. |
 | `buildWwwAuthenticateHeader` from `@talvy/core` | RFC 9728 | Builds `WWW-Authenticate: Bearer resource_metadata="..."` for `401` responses. |
 
 ## Next.js helpers in `@talvy/next`
 
-`@talvy/next` wraps `createDiscoveryHandler` and RFC 8288 headers for App Router routes and middleware:
+Use this example in `proxy.ts` on Next.js 16. The proxy can pass unmatched requests on to the app. In an App Router route handler, [return a final response](https://nextjs.org/docs/messages/next-response-next-in-app-route-handler) for unmatched requests.
 
 ```ts
 import {
@@ -79,12 +77,15 @@ const handleDiscovery = createNextDiscoveryHandler(talvyRuntime, {
   negotiatePaths: ["/"],
 });
 
-export async function GET(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const discovery = await handleDiscovery(request);
   if (discovery !== null) {
     return discovery;
   }
-  return withTalvyDiscoveryHeaders(NextResponse.next(), { varyAccept: true });
+  return withTalvyDiscoveryHeaders(NextResponse.next(), {
+    origin: "https://ops.example.com",
+    varyAccept: true,
+  });
 }
 ```
 
@@ -93,8 +94,9 @@ export async function GET(request: NextRequest) {
 For paginated and multi-entity apps, register browser WebMCP tools with `mode: "compact"` from `@talvy/client/webmcp`.
 
 - `getModelContext` from `@talvy/client/webmcp` resolves the W3C draft `document.modelContext` with automatic fallback to `navigator.modelContext`.
-- `mode: "compact"` registers three tools (`talvy_query`, `talvy_act`, `talvy_check`) instead of per-entity tools, keeping tool schemas compact and bounded (under 4.3 KB for a 5-entity app) while exposing `groupBy`, `aggregate`, `batch`, and `where` operator guidance (`eq`/`in` only for IDs and enums).
-- Calls route directly to `POST /api/talvy/query`, `POST /api/talvy/action`, and read-only `POST /api/talvy/confirmations`, with `x-talvy-source: webmcp`, origin-safe `approvalUrl` checks, and `AbortController` cleanup on disposal.
+- `mode: "compact"` registers `talvy_query`, `talvy_act`, and `talvy_check`. Use the default compact runtime for these queries. The five-entity test fixture fits in 4,300 bytes. Longer names, descriptions, and catalogs increase the size. Operators depend on each field's filter configuration.
+- Compact mode uses `fetch` directly. Pass custom `headers` and `fetch` to registration. A supplied `client` contributes only its endpoint. The tools call `POST /api/talvy/query`, `POST /api/talvy/action`, and read-only `POST /api/talvy/confirmations` with `x-talvy-source: webmcp`.
+- `registerTalvyWebMcp` returns a promise for a registration with `supported`, `registeredTools`, and `dispose()`. Abort the signal or call `dispose()` on teardown.
 - `mode: "entity"` remains the default for backwards compatibility.
 
 ```ts
@@ -113,13 +115,17 @@ await registerTalvyWebMcp({
 
 ## Consistent `401` challenges on RPC and standalone well-known routes
 
-Standalone manifests also require a session by default. Pass the incoming request to the handler. Use `requireAuthForCatalog: false` only for a public catalog. Supply `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownFetchHandler` from `@talvy/core/http` (or `createTalvyWellKnownHandler` from `@talvy/next`) to fail closed with `401`, RFC 9728 `WWW-Authenticate`, and RFC 8288 `Link` on standalone `/.well-known/talvy.json` routes. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` from `@talvy/core/http` or `createTalvyHandler` from `@talvy/next` so unauthenticated RPC calls emit the same RFC 9728 challenge header as MCP and discovery routes.
+Both `createTalvyWellKnownFetchHandler` from `@talvy/core/http` and `createTalvyWellKnownHandler` from `@talvy/next` require a session by default. Pass `getContext` and forward the incoming request. Only set `requireAuthForCatalog: false` for a public catalog.
+
+Use an absolute HTTPS `resourceMetadataUrl` for the deployed OAuth metadata endpoint. The discovery handler can build it from `origin`. Without an origin or explicit URL, discovery uses a root-relative path. The RPC handlers `createTalvyFetchHandler` and `createTalvyHandler` add the challenge when you supply `resourceMetadataUrl`. Set `discoveryLinkHeader` to include discovery links as well.
 
 ## Accessible `<talvy-card>` action forms and opt-in declarative WebMCP
 
 When `<talvy-card>` receives entity action metadata (via `el.actions`, the `actions` JSON attribute, or `card.actions`), its default table renders accessible `<form>`, `<label>`, and typed `<input>` or `<select>` controls per row. Irreversible action forms include a factual notice stating that submitting stages a request for separate human approval.
 
-Submitting an irreversible action posts structured `params` to `POST /api/talvy/action` and displays the pending confirmation banner (`Pending human approval (irreversible action): <summary>`) together with the `/approvals/<id>` review link. When an approval link is present, the inline `Confirm` button is hidden by default so browser agents do not auto-approve staged writes; opt in to an inline button explicitly with the `inline-confirm` attribute (`el.inlineConfirm = true`).
+When an irreversible action stages successfully, the banner shows the confirmation summary. The card uses the returned `approvalUrl`, then `approval-base-url` plus the confirmation ID, then `/approvals/<id>` when action metadata is present. Mount a review page that uses the same tenant, user, and session as the RPC request. The generated MCP review page uses a separate MCP session by default.
+
+The default view hides `Confirm` whenever a separate review target exists, even if the URL fails validation. Opt in with `inline-confirm` or `el.inlineConfirm = true`. Without a review target, existing cards keep their inline button. WebMCP-marked requests cannot call `/confirm`. A request header cannot prove a person clicked a button. Enforce any additional approval requirements on the server.
 
 - `registerTalvyView` from `@talvy/client` notifies connected `<talvy-card>` elements reactively, so registering a custom view after `defineTalvyCardElement()` and element mount updates existing cards immediately.
 - W3C WebMCP declarative form attributes (`toolname`, `tooldescription`, `toolparamdescription`) are disabled by default because per-row form attributes inflate browser snapshots on multi-row pages. Opt in per element with the `webmcp-declarative` attribute or `el.webMcpDeclarative = true`.

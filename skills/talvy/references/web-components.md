@@ -81,7 +81,7 @@ The import needs a bundler such as Vite. It is safe to import during server rend
 | Event | `talvy-card-change` | `event.detail.card` is the new card |
 | Event | `talvy-telemetry` | `event.detail.telemetry` counts SQL queries and clicks that needed no model |
 
-- Without a custom view it renders a table, plus a pending confirmation banner when an action waits for approval. When `actions` metadata is provided, it renders accessible `<label>` and `<input>`/`<select>` action forms per row, marks irreversible forms as requiring separate human approval, hides the inline `Confirm` button by default when an approval link is shown, and links to `/approvals/<id>`.
+- Without a custom view it renders a table, plus a pending confirmation banner when an action waits for approval. When `actions` metadata is provided, it renders accessible `<label>` and `<input>`/`<select>` action forms per row, marks irreversible forms as requiring separate human approval, hides the inline `Confirm` button by default when an approval link is shown, and uses the server approval URL or the configured approval base, defaulting to `/approvals/<id>`. Use the session that staged the request on the review page. An invalid target leaves the button hidden.
 - `registerTalvyView` is reactive: calling it after `defineTalvyCardElement()` and element mount immediately re-renders matching connected `<talvy-card>` elements.
 - There is no attribute for filters. Run the query yourself and assign the result: `el.card = (await client.query("products", { status: "active" })).card`.
 - `entity` is read once. To show another entity in the same element, set `el.card = null` first.

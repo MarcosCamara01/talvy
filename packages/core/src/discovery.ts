@@ -465,7 +465,7 @@ export function prefersMarkdown(
   return markdownQ > 0 && markdownQ >= htmlPreference;
 }
 
-/** Builds a SEP-2127 MCP server card with public transport and auth metadata only. */
+/** Builds a Talvy MCP server card with public transport and auth metadata only. */
 export function buildMcpServerCard(options: BuildMcpServerCardOptions): McpServerCard {
   const name = options.name.trim();
   if (name === "") {

@@ -36,7 +36,8 @@ Talvy's clients call it for you. To test it with `curl`, send the session cookie
 | `/api/talvy/query` | `{ "entity": "products", "params": { "status": "active", "orderBy": "priceCents:asc", "limit": 50 } }` |
 | `/api/talvy/expand` | `{ "entity": "products", "ids": [1], "relations": ["reviews"] }` |
 | `/api/talvy/action` | `{ "entity": "products", "action": "archive", "ids": [1], "params": { "reason": "Test" } }` |
-| `/api/talvy/confirm` | `{ "confirmationId": "conf_..." }` |
+| `/api/talvy/confirm` | `{ "confirmationId": "conf_..." }` for human approval |
+| `/api/talvy/confirmations` | `{ "confirmationId": "conf_..." }` for a read-only status check |
 | `/api/talvy/ui-state` | `{ "key": "products.selected", "value": [1, 2] }`. `GET` returns the stored state |
 
 - Same-origin requests are accepted by default. Add other front ends to `allowedOrigins`, and set `requireOrigin: true` to also refuse requests without an `Origin` header.

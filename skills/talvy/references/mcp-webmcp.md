@@ -173,6 +173,7 @@ export async function getOAuthContext(req: Request): Promise<TalvyContext | null
       audience: `${APP_URL}/api/mcp`,
       requiredClaims: ["sub", "exp"],
     });
+    if (typeof payload.sub !== "string" || !payload.sub) return null;
     const member = await findMember(payload.sub);
     if (!member?.orgId) return null;
     return { tenantId: member.orgId, userId: member.userId, sessionId: MCP_SESSION_ID, roles: [member.role] };
@@ -349,9 +350,9 @@ export const GET = createTalvyWellKnownHandler({
 
 The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default. Only set `requireAuthForCatalog: false` for a public catalog. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
-### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and SEP-2127
+### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and Talvy server cards
 
-Use `createDiscoveryHandler` from `@talvy/core` (or `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next`) to serve `/.well-known/talvy.json` (fail-closed by default), `/llms.txt`, `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`, and optional `Accept: text/markdown` negotiation on HTML paths. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` or `createTalvyHandler` so `401` RPC responses emit the same RFC 9728 challenge. Unauthenticated callers never receive entity names, action names, column names, or tenant data.
+Use `createDiscoveryHandler` from `@talvy/core` (or `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next`) to serve `/.well-known/talvy.json` (fail-closed by default), `/llms.txt`, `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`, and optional `Accept: text/markdown` negotiation on HTML paths. Pass `resourceMetadataUrl` (and optional `discoveryLinkHeader`) to `createTalvyFetchHandler` or `createTalvyHandler` so `401` RPC responses emit the same RFC 9728 challenge. Keep names, descriptions, paths and OAuth metadata safe to publish. The default handlers withhold the runtime catalog until the caller signs in.
 
 ```ts
 // src/talvy/discovery.ts
@@ -377,7 +378,7 @@ export const headLinks = renderTalvyHeadLinks();
 
 ## WebMCP
 
-This registers the same tools with the visitor's browser, so agents built into it can use the page. It needs the RPC route and the manifest. For paginated or multi-entity apps, pass `mode: "compact"` to register 3 tools (`talvy_query`, `talvy_act`, `talvy_check`) wired to `/api/talvy/query`, `/api/talvy/action`, and read-only `/api/talvy/confirmations` instead of per-entity tools. Use `getModelContext` from `@talvy/client/webmcp` to inspect `document.modelContext ?? navigator.modelContext`.
+The default `mode: "entity"` registers per-entity tools in the browser. It needs the RPC route and the manifest. For paginated or multi-entity apps, pass `mode: "compact"` to register 3 tools (`talvy_query`, `talvy_act`, `talvy_check`) wired to `/api/talvy/query`, `/api/talvy/action`, and read-only `/api/talvy/confirmations` instead of per-entity tools. Compact queries need the default compact runtime. Pass `fetch` and `headers` directly to registration because compact mode uses only the endpoint of a supplied client. Use `getModelContext` from `@talvy/client/webmcp` to inspect `document.modelContext ?? navigator.modelContext`.
 
 ```tsx
 // src/components/webmcp-tools.tsx

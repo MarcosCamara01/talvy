@@ -590,7 +590,7 @@ describe("auth-safe zero-context discovery helpers", () => {
     }
   });
 
-  it("builds SEP-2127 server card and RFC 9728 OAuth protected resource metadata & WWW-Authenticate header", () => {
+  it("builds Talvy server card and RFC 9728 OAuth protected resource metadata & WWW-Authenticate header", () => {
     const card = buildMcpServerCard({
       name: "northwind-ops",
       version: "1.2.0",
@@ -693,7 +693,7 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(authLlmsText).toContain("refundOrder");
     expect(authLlmsText).not.toContain("billingApiKey");
 
-    // SEP-2127 server card leaks zero schema info
+    // Talvy server card leaks zero schema info
     const cardRes = await handler(
       new Request("https://ops.example.com/.well-known/mcp/server-card.json"),
     );

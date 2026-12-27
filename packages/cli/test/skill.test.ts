@@ -327,6 +327,28 @@ export const members = pgTable("members", { orgId: text("org_id").notNull(), use
     );
   });
 
+  it("type-checks the discovery examples against the built packages", async () => {
+    const dir = await makeTempDir();
+    await symlink(resolve(testDir, "../node_modules"), join(dir, "node_modules"), "dir");
+    await mkdir(join(dir, "talvy"));
+    await writeFile(join(dir, "talvy/runtime.ts"),
+      'import type { TalvyContext, TalvyRuntime } from "@talvy/core"; export declare const talvyRuntime: TalvyRuntime<TalvyContext>;');
+    await writeFile(join(dir, "talvy/context.ts"),
+      'import type { TalvyContext } from "@talvy/core"; export declare function getTalvyContext(req: Request): Promise<TalvyContext | null>;');
+    const guide = await readFile(join(repoRoot, "docs/zero-context-discovery.md"), "utf8");
+    const snippets = [...guide.matchAll(/```ts\n([\s\S]*?)```/g)];
+    expect(snippets).toHaveLength(3);
+    for (const [index, match] of snippets.entries()) {
+      await writeFile(join(dir, `example-${index}.ts`), match[1] ?? "");
+    }
+    await writeFile(join(dir, "tsconfig.json"), JSON.stringify({
+      extends: join(repoRoot, "tsconfig.base.json"),
+      compilerOptions: { paths: { "@/*": ["./*"] } },
+    }));
+    const tsc = resolve(testDir, "../node_modules/typescript/bin/tsc");
+    await execFileAsync(process.execPath, [tsc, "--noEmit"], { cwd: dir });
+  }, 30_000);
+
   it("names only packages, entry points and exports that exist", async () => {
     const text = Object.values(await readTree(canonicalSkillDir)).join("\n");
     // An unscoped "npx talvy" would download somebody else's package.
