@@ -142,11 +142,11 @@ describe.each(MODELS)("the published results of Claude $model", ({ model, file, 
     }
   });
 
-  it("are the numbers in the README", () => {
-    const readme = read("README.md");
-    expect(readme).toContain(renderTable(report.summaries));
-    expect(readme).toContain(renderTaskRows(model, report));
-    expect(readme).toContain(renderRequestRows(model, report));
+  it("are the numbers in docs/benchmarks.md", () => {
+    const benchmarks = read("docs/benchmarks.md");
+    expect(benchmarks).toContain(renderTable(report.summaries));
+    expect(benchmarks).toContain(renderTaskRows(model, report));
+    expect(benchmarks).toContain(renderRequestRows(model, report));
   });
 
   it("give away nothing about the machine or the sessions they ran on", () => {

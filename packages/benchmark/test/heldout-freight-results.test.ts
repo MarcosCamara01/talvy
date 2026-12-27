@@ -181,10 +181,10 @@ describe.each(MODELS)("the freight desk results of Claude $model", (expected) =>
     }
   });
 
-  it("are the numbers in the README", () => {
-    const readme = read("README.md");
-    expect(readme).toContain(renderTable(report, prices));
-    expect(readme).toContain(renderTaskRows(model, report));
+  it("are the numbers in docs/benchmarks.md", () => {
+    const benchmarks = read("docs/benchmarks.md");
+    expect(benchmarks).toContain(renderTable(report, prices));
+    expect(benchmarks).toContain(renderTaskRows(model, report));
   });
 
   it("give away nothing about the machine or the sessions they ran on", () => {

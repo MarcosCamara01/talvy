@@ -168,9 +168,9 @@ describe("the held-out support desk benchmark", () => {
       })
       .join("\n");
 
-    const readme = read("README.md");
-    expect(readme).toContain(renderRows(report, prices));
-    expect(readme).toContain(tasks);
+    const benchmarks = read("docs/benchmarks.md");
+    expect(benchmarks).toContain(renderRows(report, prices));
+    expect(benchmarks).toContain(tasks);
   });
 });
 
@@ -195,9 +195,9 @@ describe("the run after the fixes", () => {
   it("is in the README with its own numbers", () => {
     const change = (key: "medianTotalTokens" | "medianLatencyMs" | "totalCostUsd"): string =>
       `${Math.abs((talvy[key] / handWritten[key] - 1) * 100).toFixed(1)}%`;
-    const readme = read("README.md");
-    expect(readme).toContain(renderRows(report, { input: 0.1, output: 0.5 }));
-    expect(readme).toContain(`It took ${change("medianLatencyMs")} longer and cost ${change("totalCostUsd")} more. It used ${change("medianTotalTokens")} fewer tokens`);
+    const benchmarks = read("docs/benchmarks.md");
+    expect(benchmarks).toContain(renderRows(report, { input: 0.1, output: 0.5 }));
+    expect(benchmarks).toContain(`It took ${change("medianLatencyMs")} longer and cost ${change("totalCostUsd")} more. It used ${change("medianTotalTokens")} fewer tokens`);
   });
 });
 

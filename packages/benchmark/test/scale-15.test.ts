@@ -468,7 +468,7 @@ describe("published 15-entity scale benchmark results", () => {
       ),
     );
 
-    const readme = readRepoFile("README.md");
+    const benchmarks = readRepoFile("docs/benchmarks.md");
     for (const runner of ["baseline-mcp", "talvy"] as const) {
       const summary = report.summaries.find((s) => s.runner === runner)!;
       const runs = report.runs.filter((r) => r.runner === runner);
@@ -479,7 +479,7 @@ describe("published 15-entity scale benchmark results", () => {
       const defs = report.toolDefinitions[runner]!;
       const runnerLabel = runner === "baseline-mcp" ? "hand-written" : "Talvy v0.5";
       const expectedRow = `| ${label}, ${runnerLabel} | ${defs.toolCount} (${defs.totalChars.toLocaleString("en-US")}) | ${Math.round(summary.successRate * 100)}% (${summary.passedRuns} of ${summary.totalRuns}) | ${summary.wrongWrites} | ${whole(summary.medianTotalTokens)} | ${summary.medianToolCalls} | ${seconds(summary.medianLatencyMs)} | $${summary.totalCostUsd.toFixed(4)} | $${noCacheUsd.toFixed(4)} |`;
-      expect(readme).toContain(expectedRow);
+      expect(benchmarks).toContain(expectedRow);
     }
   });
 });
