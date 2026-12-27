@@ -138,8 +138,7 @@ function createCardControllerInternal<TRow>(
   }
 
   function applyActionResponse(
-    result: ActionExecutionResult,
-    responseCard: CardDescriptor<Record<string, unknown>> | undefined,
+    { result, card: responseCard, approvalUrl }: TalvyActionResponse,
     confirmedId?: string,
   ): void {
     if (responseCard !== undefined) {
@@ -166,7 +165,9 @@ function createCardControllerInternal<TRow>(
             : snapshot.card;
         const nextCard: CardDescriptor<TRow> = {
           ...baseCard,
-          pendingConfirmation: result.confirmation,
+          pendingConfirmation: approvalUrl === undefined
+            ? result.confirmation
+            : { ...result.confirmation, approvalUrl },
         };
         finishRequest(nextCard, null);
         return;
@@ -269,7 +270,7 @@ function createCardControllerInternal<TRow>(
         finishRequest(snapshot.card, snapshot.error);
         return response.result;
       }
-      applyActionResponse(response.result, response.card, confirmationId);
+      applyActionResponse(response, confirmationId);
       return response.result;
     } catch (error) {
       if (id <= replacedThrough) {

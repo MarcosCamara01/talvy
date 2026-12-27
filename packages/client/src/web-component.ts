@@ -219,54 +219,17 @@ function sanitizeToolToken(raw: string): string {
   return token === "" ? "item" : token;
 }
 
-function toSafeApprovalHref(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed === "" || CONTROL_CHAR_PATTERN.test(trimmed) || trimmed.includes("\\")) {
+function toSafeApprovalHref(raw: string, doc: Document): string | null {
+  const value = raw.trim();
+  if (CONTROL_CHAR_PATTERN.test(value) || value.includes("\\") || value.startsWith("//")) {
     return null;
   }
-  if (trimmed.startsWith("/")) {
-    if (trimmed.startsWith("//")) {
-      return null;
-    }
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return null;
-    }
-    if (
-      typeof globalThis.location === "object" &&
-      globalThis.location !== null &&
-      typeof globalThis.location.origin === "string" &&
-      globalThis.location.origin !== "null" &&
-      parsed.origin !== globalThis.location.origin
-    ) {
-      return null;
-    }
-    return parsed.href;
-  } catch {
+  const parsed = value.startsWith("/") ? URL.parse(value, doc.baseURI) : URL.parse(value);
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol) ||
+      parsed.username || parsed.password || parsed.origin !== doc.location?.origin) {
     return null;
   }
-}
-
-function resolveApprovalHref(
-  confirmationId: string,
-  explicitUrl: string | undefined,
-  approvalBaseUrl: string | null,
-  hasDeclaredActions: boolean,
-): string | null {
-  if (explicitUrl !== undefined) {
-    return toSafeApprovalHref(explicitUrl);
-  }
-  if (approvalBaseUrl !== null) {
-    const cleanBase = approvalBaseUrl.replace(/\/+$/, "");
-    return toSafeApprovalHref(`${cleanBase}/${encodeURIComponent(confirmationId)}`);
-  }
-  if (hasDeclaredActions) {
-    return toSafeApprovalHref(`${DEFAULT_APPROVAL_BASE_URL}/${encodeURIComponent(confirmationId)}`);
-  }
-  return null;
+  return value.startsWith("/") ? value : parsed.href;
 }
 
 function formatCellValue(value: unknown): string {
@@ -462,9 +425,7 @@ function buildActionFormElement(
         input.type = "checkbox";
       } else if (schemaType === "integer" || schemaType === "number") {
         input.type = "number";
-        if (schemaType === "integer") {
-          input.step = "1";
-        }
+        input.step = schemaType === "integer" ? "1" : "any";
         if (typeof field.schema["minimum"] === "number") {
           input.min = String(field.schema["minimum"]);
         }
@@ -480,7 +441,8 @@ function buildActionFormElement(
 
     control.id = inputId;
     control.name = field.name;
-    control.required = field.required;
+    // HTML requires a required checkbox to be checked, but false is a valid boolean.
+    control.required = field.required && control.type !== "checkbox";
     control.disabled = props.busy;
     control.setAttribute("aria-label", `${field.label}${rowSuffix}`);
     if (webMcpDeclarative) {
@@ -610,12 +572,11 @@ function renderDefaultCardView(
     summaryEl.textContent = stripBidiControls(pending.summary);
     confirmBar.appendChild(summaryEl);
 
-    const approvalHref = resolveApprovalHref(
-      pending.confirmationId,
-      pending.approvalUrl,
-      options.approvalBaseUrl,
-      options.actions.length > 0,
-    );
+    const approvalBase = options.approvalBaseUrl ??
+      (options.actions.length > 0 ? DEFAULT_APPROVAL_BASE_URL : null);
+    const target = pending.approvalUrl ?? (approvalBase === null ? null :
+      `${approvalBase.replace(/\/+$/, "")}/${encodeURIComponent(pending.confirmationId)}`);
+    const approvalHref = target === null ? null : toSafeApprovalHref(target, doc);
     if (approvalHref !== null) {
       const approvalLink = doc.createElement("a");
       approvalLink.className = "talvy-approval-link";
@@ -625,7 +586,7 @@ function renderDefaultCardView(
       confirmBar.appendChild(approvalLink);
     }
 
-    if (approvalHref === null || options.inlineConfirm) {
+    if (target === null || options.inlineConfirm) {
       const confirmBtn = doc.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "talvy-confirm-btn";
@@ -960,7 +921,6 @@ function createTalvyCardElementClass():
     disconnectedCallback(): void {
       this.#connected = false;
       this.#loadVersion++;
-      this.#cleanupRenderer();
       if (this.#bridge) {
         this.#bridge.abort();
         this.#bridge = null;
@@ -973,6 +933,7 @@ function createTalvyCardElementClass():
       this.#unsubscribeClient = null;
       this.#unsubscribeViews?.();
       this.#unsubscribeViews = null;
+      this.#cleanupRenderer();
     }
 
     attributeChangedCallback(

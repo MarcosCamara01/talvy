@@ -322,6 +322,57 @@ describe("<talvy-card> Web Component", () => {
     expect(el.shadowRoot?.querySelector("table.talvy-table")).not.toBeNull();
   });
 
+  it("reconnects once and cleans each renderer up when views change", () => {
+    const el = createCardElement();
+    el.card = makeCard();
+    const cleanup = vi.fn();
+    const render = vi.fn(() => cleanup);
+    document.body.append(el);
+    const remove = registerTalvyView("invoices", render);
+    el.remove();
+    remove();
+    const unregister = registerTalvyView("invoices", render);
+    expect(render).toHaveBeenCalledTimes(1);
+    document.body.append(el);
+    expect(render).toHaveBeenCalledTimes(2);
+    unregister();
+    unregister();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    expect(el.shadowRoot?.querySelector("table")).not.toBeNull();
+  });
+
+  it("submits false and decimal parameters and honors the server review URL", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(jsonResponse({
+      approvalUrl: "/human/review/c1",
+      result: {
+        status: "awaiting_human_confirmation", done: false,
+        confirmation: {
+          confirmationId: "c1", action: "adjust", entity: "invoices", ids: ["inv-1"],
+          total: null, expiresAt: "2099-01-01", summary: "Adjust invoice",
+        },
+      },
+    }));
+    const el = createCardElement();
+    el.client = createTalvyClient({ fetch });
+    el.card = makeCard({
+      actions: [{
+        name: "adjust", risk: "irreversible",
+        paramsSchema: {
+          type: "object", required: ["notify", "amount"],
+          properties: { notify: { type: "boolean" }, amount: { type: "number" } },
+        },
+      }],
+    });
+    document.body.append(el);
+    const form = el.shadowRoot!.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('[name="amount"]')!.value = "1.25";
+    expect(form.checkValidity()).toBe(true);
+    form.requestSubmit();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector("a")?.getAttribute("href")).toBe("/human/review/c1"));
+    expect(fetch.mock.calls[0]?.[1]?.body).toContain('"params":{"notify":false,"amount":1.25}');
+    expect(el.shadowRoot?.querySelector("[data-talvy-confirm]")).toBeNull();
+  });
+
   it("renders accessible action param forms in default view, submits params to /api/talvy/action, shows /approvals link without auto-approving, and prevents XSS", async () => {
     const fetchMock = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(
       jsonResponse({
@@ -463,6 +514,26 @@ describe("<talvy-card> Web Component", () => {
     });
     expect(el.shadowRoot?.querySelector("img, script, b")).toBeNull();
     expect(el.shadowRoot?.querySelector("a[data-talvy-approval-link]")).toBeNull();
+    expect(el.shadowRoot?.querySelector("[data-talvy-confirm]")).toBeNull();
+  });
+
+  it("rejects approval credentials and a cross-origin document base without enabling Confirm", () => {
+    const el = createCardElement();
+    const base = document.createElement("base");
+    base.href = "https://other.example/";
+    document.head.append(base);
+    try {
+      document.body.append(el);
+      for (const approvalUrl of ["/review/c1", location.origin.replace("://", "://user@") + "/review/c1"]) {
+        el.card = makeCard({ pendingConfirmation: {
+          confirmationId: "c1", action: "approve", entity: "invoices", ids: ["inv-1"],
+          total: null, expiresAt: "2099-01-01", summary: "Review", approvalUrl,
+        } });
+        expect(el.shadowRoot?.querySelector("a, [data-talvy-confirm]")).toBeNull();
+      }
+    } finally {
+      base.remove();
+    }
   });
 
   it("emits W3C WebMCP declarative attributes only when webmcp-declarative is opted in", () => {
