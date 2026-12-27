@@ -15,7 +15,7 @@
     "verify:pack": "node scripts/verify-pack.mjs"
   },
   "devDependencies": {
-    "@types/node": "^22.15.3",
+    "@types/node": "^26.6.12",
     "jsdom": "^26.1.0",
     "tsup": "^9.0.0",
     "typescript": "^5.8.3",
