@@ -42,6 +42,11 @@ jobs:
       - name: Run full verification and hygiene
         run: node scripts/verify-all.mjs
 
+      - name: Verify shared package versions and freight benchmark table
+        run: |
+          pnpm version:bump --check
+          node scripts/compare-freight.mjs --check
+
       - name: Run talvy-audit action tests
         run: node --test .github/actions/talvy-audit/*.test.mjs
 

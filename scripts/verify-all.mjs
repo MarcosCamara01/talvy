@@ -10,6 +10,7 @@ const IGNORE_DIRS = new Set([
   "dist",
   ".next",
   ".git",
+  "generated",
   "playwright-report",
   "test-results",
 ]);
@@ -19,6 +20,8 @@ const SPANISH_PATTERNS = [
   /\b(carrito|favoritos|proveedores|pedidos|confirmar pedido|añadir al carrito|búsqueda|usuario)\b/i,
 ];
 const NARRATING_COMMENT = /^\s*\/\/\s*(?:Phase|Step)\s+\d+\s*:/;
+const LOCAL_HOME_PATH = /(?:\/Users\/|\/home\/)[A-Za-z0-9._-]+/;
+const TRACKED_ENV_FILE = /(?:^|\/)\.env(?:\.(?!example$|sample$)[^/]+)?$/;
 
 function walk(dir, out = []) {
   if (!existsSync(dir)) return out;
@@ -36,6 +39,18 @@ function checkHygiene() {
   const folders = ["apps", "docs", "examples", "packages", "skills"];
   const files = [join(ROOT, "README.md"), ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
   const violations = [];
+  try {
+    const tracked = execSync("git ls-files", { cwd: ROOT, encoding: "utf8" })
+      .split("\n")
+      .filter(Boolean);
+    for (const rel of tracked) {
+      if (TRACKED_ENV_FILE.test(rel)) {
+        violations.push(`${rel}: tracked .env file detected`);
+      }
+    }
+  } catch {
+    // Skip git-only check outside a git checkout.
+  }
   for (const file of files) {
     const rel = relative(ROOT, file);
     const lines = readFileSync(file, "utf8").split("\n");
@@ -47,6 +62,9 @@ function checkHygiene() {
       }
       if (NARRATING_COMMENT.test(line)) {
         violations.push(`${rel}:${idx + 1}: narrating phase/step comment detected`);
+      }
+      if (LOCAL_HOME_PATH.test(line)) {
+        violations.push(`${rel}:${idx + 1}: local machine home path detected`);
       }
     });
   }
