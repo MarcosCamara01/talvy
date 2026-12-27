@@ -370,6 +370,23 @@ describe("createMcpAppTransport", () => {
     expect(client.getSnapshot().telemetry.llmInferences).toBe(0);
   });
 
+  it("preserves committed writes in JSON-RPC error data", async () => {
+    const host = document.body.appendChild(document.createElement("iframe")).contentWindow;
+    if (!host) throw new Error("Missing host window");
+    vi.spyOn(host, "postMessage").mockImplementation((message: unknown) => {
+      const { id } = rpcRequestSchema.parse(message);
+      const data = { code: "INTERNAL_ERROR", message: "Committed", committed: true, receiptId: "rcpt_1" };
+      const error = { code: -32603, message: "Internal error", data };
+      window.dispatchEvent(new MessageEvent("message", {
+        source: host, origin: location.origin, data: { jsonrpc: "2.0", id, error },
+      }));
+    });
+    const transport = createMcpAppTransport({ targetWindow: host });
+    await expect(transport.confirm({ confirmationId: "c1" })).rejects.toMatchObject({
+      committed: true, receiptId: "rcpt_1",
+    });
+  });
+
   it("ignores an answer when the browser doesn't say who sent it", async () => {
     let id = "";
     const host = { postMessage: (message: unknown) => void (id = rpcRequestSchema.parse(message).id) };

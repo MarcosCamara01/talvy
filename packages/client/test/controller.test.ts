@@ -1,4 +1,4 @@
-import { TalvyError, type CardDescriptor } from "@talvy/core/client";
+import { TalvyError, TalvyPostCommitError, type CardDescriptor } from "@talvy/core/client";
 import { describe, expect, it } from "vitest";
 import { createCardController, createTalvyClient, type TalvyClientTransport } from "../src/index.js";
 
@@ -55,6 +55,15 @@ describe("requests of one card that overlap", () => {
     const result = await controller.patchQuery(JSON.parse('{"__proto__":{"bad":1},"constructor":1,"prototype":2,"vendor":"Acme"}'));
     expect(result.query).toEqual({ vendor: "Acme" });
     expect(result.query["bad"]).toBeUndefined();
+  });
+
+  it("removes the confirmation and keeps the receipt when bookkeeping fails after commit", async () => {
+    const controller = openController({
+      confirm: async () => { throw new TalvyPostCommitError("rcpt_conf_1"); },
+    });
+    await expect(controller.confirmAction("conf_1")).rejects.toMatchObject({ committed: true });
+    expect(controller.getSnapshot().card.pendingConfirmation).toBeUndefined();
+    expect(controller.getSnapshot().error).toContain("rcpt_conf_1");
   });
 
   it("ignores an old confirmation after the host replaces the card", async () => {

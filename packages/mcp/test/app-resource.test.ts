@@ -11,6 +11,7 @@ function openApp(): void {
 function sendCard(rows: readonly Record<string, unknown>[], extra: Readonly<Record<string, unknown>> = {}): void {
   window.dispatchEvent(
     new MessageEvent("message", {
+      source: window.parent, origin: location.origin,
       data: {
         jsonrpc: "2.0",
         method: "talvy/card-update",
@@ -31,6 +32,15 @@ afterEach(() => {
 });
 
 describe("MCP App page", () => {
+  it("ignores card updates from a different origin or window", () => {
+    openApp();
+    const card = { kind: "talvy_card", entity: "invoices", rows: [{ id: 8 }] };
+    const data = { jsonrpc: "2.0", method: "talvy/card-update", params: { card } };
+    window.dispatchEvent(new MessageEvent("message", { data, source: window.parent, origin: "https://other.invalid" }));
+    window.dispatchEvent(new MessageEvent("message", { data, source: null, origin: location.origin }));
+    expect(texts("td")).toEqual([]);
+  });
+
   it("draws the rows of a card and leaves their action names out of the table", () => {
     openApp();
     expect(texts(".talvy-empty")).toEqual(["Waiting for tool result..."]);
@@ -48,6 +58,7 @@ describe("MCP App page", () => {
     openApp();
     window.dispatchEvent(
       new MessageEvent("message", {
+        source: window.parent, origin: location.origin,
         data: {
           jsonrpc: "2.0",
           method: "ui/notifications/tool-result",
@@ -83,7 +94,7 @@ describe("MCP App page", () => {
       if (method === "talvy/confirm") {
         event.stopImmediatePropagation();
         const result = { result: { status: "outcome_unknown", reason: "Nobody knows" } };
-        window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", id, result } }));
+        window.dispatchEvent(new MessageEvent("message", { source: window.parent, origin: location.origin, data: { jsonrpc: "2.0", id, result } }));
       }
     };
     window.addEventListener("message", answer, { capture: true });

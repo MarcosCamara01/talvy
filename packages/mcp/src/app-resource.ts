@@ -200,6 +200,12 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       var RPC_TIMEOUT_MS = 15000;
       var pendingRequests = new Map();
       var requestSeq = 0;
+      var host = document.defaultView.parent;
+      var hostOrigin = host === document.defaultView ? location.origin : null;
+      if (!hostOrigin && document.referrer) {
+        var referrerOrigin = new URL(document.referrer).origin;
+        if (referrerOrigin !== "null") hostOrigin = referrerOrigin;
+      }
 
       function isRecord(value) {
         return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -318,6 +324,16 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         throw new Error("Unsupported Talvy method: " + String(method));
       }
 
+      function rpcError(message, data) {
+        if (isRecord(data) && data.code === "INTERNAL_ERROR" && data.committed === true &&
+            typeof data.receiptId === "string" && data.receiptId.length > 0) {
+          var error = new Error("The write committed. Do not retry. Check receipt " + data.receiptId + ".");
+          error.committed = true;
+          return error;
+        }
+        return new Error(message);
+      }
+
       function callViaHttp(endpoint, method, params) {
         var route = routeForMethod(method);
         var url = endpoint + "/" + route;
@@ -336,7 +352,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
                 isRecord(body) && isRecord(body.error) && typeof body.error.message === "string"
                   ? body.error.message
                   : "Request failed with status " + String(response.status);
-              throw new Error(message);
+              throw rpcError(message, isRecord(body) ? body.error : null);
             }
             return body;
           });
@@ -345,6 +361,10 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
 
       function callViaPostMessage(method, params) {
         return new Promise(function (resolve, reject) {
+          if (!hostOrigin || hostOrigin === "null") {
+            reject(new Error("Missing MCP host origin"));
+            return;
+          }
           requestSeq += 1;
           var id = "talvy-app-" + String(requestSeq) + "-" + String(Date.now());
           var timer = setTimeout(function () {
@@ -359,14 +379,14 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           });
 
           try {
-            window.parent.postMessage(
+            host.postMessage(
               {
                 jsonrpc: "2.0",
                 id: id,
                 method: method,
                 params: params
               },
-              "*"
+              hostOrigin
             );
           } catch (error) {
             pendingRequests.delete(id);
@@ -386,11 +406,12 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       class TalvyMcpCardElement extends HTMLElement {
         constructor() {
           super();
+          this._version = 0;
           this._card = null;
           this._busy = false;
           this._error = null;
           this._status = null;
-          this._outcomeUnknown = false;
+          this._writeWarning = false;
         }
 
         connectedCallback() {
@@ -402,10 +423,12 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         }
 
         set card(nextCard) {
+          this._version += 1;
+          this._busy = false;
           this._card = isCardDescriptor(nextCard) ? nextCard : null;
           this._status = null;
           // Only the person can dismiss this warning, by starting something else.
-          if (!this._outcomeUnknown) {
+          if (!this._writeWarning) {
             this._error = null;
           }
           this.render();
@@ -454,7 +477,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
               this._status = "Action executed (" + String(response.result.action || "done") + ").";
             } else if (status === "outcome_unknown") {
               this._error = String(response.result.reason);
-              this._outcomeUnknown = true;
+              this._writeWarning = true;
             } else if (status === "guard_rejected") {
               this._error = String(response.result.reason || "Action was rejected by guard.");
             }
@@ -466,21 +489,32 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
 
         _runRpc(method, params, onSuccess) {
           var self = this;
+          var version = ++this._version;
           this._busy = true;
           this._error = null;
           this._status = null;
-          this._outcomeUnknown = false;
+          this._writeWarning = false;
           this.render();
           return invokeTalvy(method, params)
             .then(function (response) {
-              onSuccess(response);
+              if (version === self._version) onSuccess(response);
               return response;
             })
             .catch(function (error) {
-              self._error = error instanceof Error ? error.message : String(error);
+              if (version === self._version) {
+                self._error = error instanceof Error ? error.message : String(error);
+                if (error instanceof Error && error.committed === true) {
+                  self._writeWarning = true;
+                  if (self._card && self._card.pendingConfirmation &&
+                      self._card.pendingConfirmation.confirmationId === params.confirmationId) {
+                    self._card = Object.assign({}, self._card, { pendingConfirmation: undefined });
+                  }
+                }
+              }
               throw error;
             })
             .finally(function () {
+              if (version !== self._version) return;
               self._busy = false;
               self.render();
             });
@@ -642,9 +676,8 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       }
 
       window.addEventListener("message", function (event) {
-        if (window.parent && window.parent !== window && event.source !== window.parent) {
-          return;
-        }
+        if (event.source !== host || !event.origin || event.origin === "null") return;
+        if (hostOrigin && event.origin !== hostOrigin) return;
         var msg = event.data;
         if (!isRecord(msg) || msg.jsonrpc !== "2.0") {
           return;
@@ -655,7 +688,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           pendingRequests.delete(msg.id);
           clearTimeout(pending.timer);
           if (isRecord(msg.error)) {
-            pending.reject(new Error(String(msg.error.message || "RPC error")));
+            pending.reject(rpcError(String(msg.error.message || "RPC error"), msg.error.data));
           } else {
             pending.resolve(msg.result);
           }
@@ -668,6 +701,8 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         ) {
           var nextCard = extractCardFromPayload(msg.params);
           if (nextCard !== null) {
+            // A sandboxed frame may have no referrer. Pin its parent on the first card.
+            if (!hostOrigin) hostOrigin = event.origin;
             cardEl.card = nextCard;
           }
         }

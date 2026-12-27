@@ -1,7 +1,8 @@
-import type {
-  ActionExecutionResult,
-  CardDescriptor,
-  EntityId,
+import {
+  TalvyPostCommitError,
+  type ActionExecutionResult,
+  type CardDescriptor,
+  type EntityId,
 } from "@talvy/core/client";
 import { isReservedKey } from "./input.js";
 import type { TalvyActionResponse } from "./protocol.js";
@@ -96,8 +97,8 @@ function createCardControllerInternal<TRow>(
   let replacedThrough = 0;
   /** Queries up to this request answer with rows from before the card on screen. */
   let supersededUntil = 0;
-  /** Nobody knows what an action did. It stays until the person starts something new, whatever answers in between. */
-  let unknownOutcome: string | null = null;
+  /** A write outcome warning stays until the person starts something new, whatever answers in between. */
+  let writeWarning: string | null = null;
 
   let snapshot: CardControllerSnapshot<TRow> = Object.freeze({
     card: initialCard,
@@ -115,7 +116,7 @@ function createCardControllerInternal<TRow>(
   function startRequest(): number {
     const request = ++lastStarted;
     pendingCount += 1;
-    unknownOutcome = null;
+    writeWarning = null;
     update({
       card: snapshot.card,
       busy: true,
@@ -132,7 +133,7 @@ function createCardControllerInternal<TRow>(
     update({
       card: nextCard,
       busy: pendingCount > 0,
-      error: unknownOutcome ?? error,
+      error: writeWarning ?? error,
     });
   }
 
@@ -145,7 +146,7 @@ function createCardControllerInternal<TRow>(
       supersededUntil = lastStarted;
     }
     if (result.status === "outcome_unknown") {
-      unknownOutcome = result.reason;
+      writeWarning = result.reason;
     }
     switch (result.status) {
       case "executed": {
@@ -207,7 +208,7 @@ function createCardControllerInternal<TRow>(
 
   function setCard(next: CardDescriptor<TRow>): void {
     replacedThrough = supersededUntil = lastStarted;
-    unknownOutcome = null;
+    writeWarning = null;
     update({
       card: next,
       busy: snapshot.busy,
@@ -271,7 +272,18 @@ function createCardControllerInternal<TRow>(
       applyActionResponse(response.result, response.card, confirmationId);
       return response.result;
     } catch (error) {
-      finishRequest(snapshot.card, id <= replacedThrough ? snapshot.error : formatErrorMessage(error));
+      if (id <= replacedThrough) {
+        finishRequest(snapshot.card, snapshot.error);
+      } else if (error instanceof TalvyPostCommitError) {
+        supersededUntil = lastStarted;
+        writeWarning = error.message;
+        const card = confirmationId !== undefined && snapshot.card.pendingConfirmation?.confirmationId === confirmationId
+          ? withoutPendingConfirmation(snapshot.card)
+          : snapshot.card;
+        finishRequest(card, error.message);
+      } else {
+        finishRequest(snapshot.card, formatErrorMessage(error));
+      }
       throw error;
     }
   }

@@ -1,6 +1,8 @@
 import {
   DEFAULT_HTTP_STATUS_BY_CODE,
   TalvyError,
+  TalvyPostCommitError,
+  talvyErrorEnvelopeSchema,
   type TalvyErrorCode,
 } from "@talvy/core/client";
 import { z } from "zod";
@@ -134,6 +136,11 @@ export function createMcpAppTransport(
     detachListenerIfIdle();
 
     if (parsed.data.error !== undefined) {
+      const failure = talvyErrorEnvelopeSchema.safeParse({ error: parsed.data.error.data });
+      if (failure.success && "committed" in failure.data.error) {
+        entry.reject(new TalvyPostCommitError(failure.data.error.receiptId));
+        return;
+      }
       const errorCode = extractTalvyErrorCode(
         parsed.data.error.code,
         parsed.data.error.data,

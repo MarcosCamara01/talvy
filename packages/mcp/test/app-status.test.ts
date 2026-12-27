@@ -11,6 +11,7 @@ afterEach(() => {
 function sendCard(summary: string, confirmationId: string): void {
   window.dispatchEvent(
     new MessageEvent("message", {
+      source: window.parent, origin: location.origin,
       data: {
         jsonrpc: "2.0",
         method: "talvy/card-update",
@@ -29,7 +30,7 @@ function sendCard(summary: string, confirmationId: string): void {
   );
 }
 
-function openApp(result: Readonly<Record<string, unknown>>): void {
+function openApp(result: Readonly<Record<string, unknown>>, answered?: () => void): void {
   document.open();
   document.write(renderMcpAppHtml({ entityName: "invoices" }));
   document.close();
@@ -39,7 +40,10 @@ function openApp(result: Readonly<Record<string, unknown>>): void {
       const { id, method } = event.data;
       if (method !== "talvy/confirm") return;
       event.stopImmediatePropagation();
-      window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", id, result: { result } } }));
+      window.dispatchEvent(new MessageEvent("message", {
+        source: window.parent, origin: location.origin, data: { jsonrpc: "2.0", id, result: { result } },
+      }));
+      answered?.();
     },
     { capture: true, signal: answers.signal },
   );
@@ -68,4 +72,15 @@ it("keeps the warning about an unknown outcome when the chat sends another card"
   sendCard("Refund 900 EUR to Globex", "conf_2");
 
   expect(readText(".talvy-error")).toContain("Nobody knows");
+});
+
+it("keeps a replacement confirmation when the old answer arrives", async () => {
+  const answered = vi.fn();
+  openApp({ status: "executed", action: "refund" }, answered);
+  sendCard("First refund", "conf_1");
+  document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+  sendCard("Second refund", "conf_2");
+  await vi.waitFor(() => expect(answered).toHaveBeenCalledOnce());
+  expect(readText(".talvy-confirmation")).toContain("Second refund");
+  expect(document.querySelector(".talvy-status")).toBeNull();
 });
