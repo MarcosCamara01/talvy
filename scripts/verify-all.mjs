@@ -74,6 +74,7 @@ if (hasPackages) {
   run("pnpm build");
   run("pnpm typecheck");
   run("pnpm test");
+  run("pnpm --filter @talvy/example-hono-prisma --filter @talvy/example-express-drizzle test");
   if (existsSync(join(ROOT, "packages", "cli", "dist", "cli.js"))) {
     run("node packages/cli/dist/cli.js --version");
     run("node packages/cli/dist/cli.js init --dir examples/next-store --dry-run");
