@@ -2,23 +2,63 @@ import {
   talvyDiscoveryManifestSchema,
   type TalvyDiscoveryManifest,
 } from "./discovery-schema.js";
-import { createDiscoveryManifest, type CreateDiscoveryManifestOptions } from "./discovery.js";
+import {
+  buildDiscoveryLinkHeader,
+  buildWwwAuthenticateHeader,
+  createDiscoveryManifest,
+  type CreateDiscoveryManifestOptions,
+  type DiscoveryLinkHeaderOptions,
+} from "./discovery.js";
+import { TalvyError } from "./errors.js";
 import type { TalvyRuntime } from "./runtime.js";
 import type { TalvyContext } from "./types.js";
 
 const DEFAULT_CACHE_CONTROL = "public, max-age=60, stale-while-revalidate=300";
+const DEFAULT_RESOURCE_METADATA_URL = "/.well-known/oauth-protected-resource";
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+export interface TalvyWellKnownAuthOptions<TCtx extends TalvyContext = TalvyContext> {
+  /**
+   * Optional session resolver. When provided, `GET /.well-known/talvy.json` fails closed with `401`
+   * (RFC 9728 `WWW-Authenticate` + RFC 8288 `Link` and zero catalog leakage) whenever no valid context is resolved.
+   */
+  readonly getContext?: (req: Request) => Promise<TCtx | null> | TCtx | null;
+  /** RFC 9728 OAuth protected resource metadata URL used in `WWW-Authenticate` on `401` responses. */
+  readonly resourceMetadataUrl?: string;
+  /** Optional RFC 8288 `Link` header (string or discovery path options) attached to responses. */
+  readonly discoveryLinkHeader?: string | DiscoveryLinkHeaderOptions;
+}
 
 export type TalvyWellKnownOptions<TCtx extends TalvyContext = TalvyContext> =
   | ({
       readonly runtime: TalvyRuntime<TCtx>;
       readonly cacheControl?: string;
-    } & CreateDiscoveryManifestOptions<TCtx>)
-  | {
+    } & CreateDiscoveryManifestOptions<TCtx> &
+      TalvyWellKnownAuthOptions<TCtx>)
+  | ({
       readonly manifest: TalvyDiscoveryManifest;
       readonly cacheControl?: string;
-    };
+    } & TalvyWellKnownAuthOptions<TCtx>);
 
-/** Serves the discovery manifest. Mount it on `GET /.well-known/talvy.json`. It is public, so it never sees a session. */
+function resolveOptionalLinkHeader(
+  option: string | DiscoveryLinkHeaderOptions | undefined,
+): string | undefined {
+  if (option === undefined) {
+    return undefined;
+  }
+  if (typeof option === "string") {
+    if (CONTROL_CHAR_PATTERN.test(option)) {
+      throw new TalvyError("INVALID_INPUT", "Invalid discoveryLinkHeader value");
+    }
+    return option;
+  }
+  return buildDiscoveryLinkHeader(option);
+}
+
+/**
+ * Serves the discovery manifest for `GET /.well-known/talvy.json`.
+ * Pass `getContext` (and optional `resourceMetadataUrl`) to fail closed with `401` when unauthenticated.
+ */
 export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = TalvyContext>(
   options: TalvyWellKnownOptions<TCtx>,
 ): (req?: Request) => Promise<Response> {
@@ -27,9 +67,62 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       ? talvyDiscoveryManifestSchema.parse(options.manifest)
       : createDiscoveryManifest(options.runtime, options);
   const body = JSON.stringify(manifest);
-  const headers = {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
+  const linkHeader = resolveOptionalLinkHeader(options.discoveryLinkHeader);
+  const wwwAuthenticateHeader =
+    options.getContext !== undefined || options.resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({
+          resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
+        })
+      : undefined;
+
+  if (options.getContext === undefined) {
+    const headers: Record<string, string> = {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
+      ...(linkHeader !== undefined ? { link: linkHeader } : {}),
+    };
+    return async (req) => {
+      const isHead = req?.method.toUpperCase() === "HEAD";
+      return new Response(isHead ? null : body, { headers });
+    };
+  }
+
+  const getContext = options.getContext;
+  const authLinkHeader = linkHeader ?? buildDiscoveryLinkHeader();
+  const unauthorizedBody = JSON.stringify({
+    error: {
+      code: "UNAUTHORIZED",
+      message: "Authentication required",
+    },
+  });
+  const authCacheControl = options.cacheControl ?? "private, no-store";
+
+  return async (req) => {
+    const isHead = req?.method.toUpperCase() === "HEAD";
+    const ctx = req !== undefined ? await getContext(req) : null;
+    if (ctx === null) {
+      return new Response(isHead ? null : unauthorizedBody, {
+        status: 401,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "www-authenticate": wwwAuthenticateHeader!,
+          link: authLinkHeader,
+          vary: "Cookie, Authorization",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
+    return new Response(isHead ? null : body, {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        link: authLinkHeader,
+        vary: "Cookie, Authorization",
+        "cache-control": authCacheControl,
+        "x-content-type-options": "nosniff",
+      },
+    });
   };
-  return async () => new Response(body, { headers });
 }

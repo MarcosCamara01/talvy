@@ -1,6 +1,11 @@
 import type { z } from "zod";
 import type { TruncationInfo } from "./budget.js";
 import { omitCard } from "./card.js";
+import {
+  buildDiscoveryLinkHeader,
+  buildWwwAuthenticateHeader,
+  type DiscoveryLinkHeaderOptions,
+} from "./discovery.js";
 import { TalvyError } from "./errors.js";
 import { readBodyText } from "./http-body.js";
 import { toErrorResponse, validateOrigin } from "./http-security.js";
@@ -58,6 +63,10 @@ export interface TalvyFetchHandlerConfig<
   ) => Promise<CardDescriptor | undefined> | CardDescriptor | undefined;
   /** Optional approval page URL builder attached to awaiting_human_confirmation action responses. */
   readonly approvalUrl?: (confirmationId: string) => string;
+  /** Optional RFC 9728 OAuth protected resource metadata URL emitted in `WWW-Authenticate` on `401` responses. */
+  readonly resourceMetadataUrl?: string;
+  /** Optional RFC 8288 `Link` header (string or discovery path options) attached to `401` responses. */
+  readonly discoveryLinkHeader?: string | DiscoveryLinkHeaderOptions;
 }
 
 export type TalvyFetchHandler<TRequest extends Request = Request> = (
@@ -387,6 +396,29 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
   }
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+function resolveAuthChallengeHeaders(
+  resourceMetadataUrl: string | undefined,
+  discoveryLinkHeader: string | DiscoveryLinkHeaderOptions | undefined,
+): Readonly<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  if (resourceMetadataUrl !== undefined) {
+    headers["www-authenticate"] = buildWwwAuthenticateHeader({ resourceMetadataUrl });
+  }
+  if (discoveryLinkHeader !== undefined) {
+    if (typeof discoveryLinkHeader === "string") {
+      if (CONTROL_CHAR_PATTERN.test(discoveryLinkHeader)) {
+        throw new TalvyError("INVALID_INPUT", "Invalid discoveryLinkHeader value");
+      }
+      headers["link"] = discoveryLinkHeader;
+    } else {
+      headers["link"] = buildDiscoveryLinkHeader(discoveryLinkHeader);
+    }
+  }
+  return headers;
+}
+
 /**
  * Answers a request whose route the framework already matched. `segment` is what follows the path the handler is mounted
  * on, such as `query`. `createTalvyFetchHandler` reads it from the URL.
@@ -396,6 +428,10 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
   req: TRequest,
   segment: string | undefined,
 ): Promise<Response> {
+  const challengeHeaders = resolveAuthChallengeHeaders(
+    config.resourceMetadataUrl,
+    config.discoveryLinkHeader,
+  );
   try {
     const ctx = await requireContext(config, req);
     if (req.method === "GET" || req.method === "HEAD") {
@@ -413,7 +449,20 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
     }
     return await answerPost(config, ctx, route, req);
   } catch (error) {
-    return toErrorResponse(error);
+    const response = toErrorResponse(error);
+    if (response.status === 401 && Object.keys(challengeHeaders).length > 0) {
+      const headers = new Headers(response.headers);
+      for (const [key, value] of Object.entries(challengeHeaders)) {
+        headers.set(key, value);
+      }
+      headers.set("cache-control", "no-store");
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
+    return response;
   }
 }
 
@@ -425,6 +474,7 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
 export function createTalvyFetchHandler<TCtx extends TalvyContext, TRequest extends Request = Request>(
   config: TalvyFetchHandlerConfig<TCtx, TRequest>,
 ): TalvyFetchHandler<TRequest> {
+  resolveAuthChallengeHeaders(config.resourceMetadataUrl, config.discoveryLinkHeader);
   return (req) =>
     answerTalvyRequest(
       config,

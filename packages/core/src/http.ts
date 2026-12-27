@@ -14,6 +14,7 @@ export {
   type CreateDiscoveryHandlerOptions,
   type DiscoveryAuthScheme,
   type DiscoveryFetchHandler,
+  type DiscoveryLinkHeaderOptions,
   type DiscoveryPathsOptions,
   type McpServerCard,
   type OAuthProtectedResourceMetadata,
@@ -30,4 +31,8 @@ export {
   validateOrigin,
   type ValidateOriginOptions,
 } from "./http-security.js";
-export { createTalvyWellKnownFetchHandler, type TalvyWellKnownOptions } from "./http-well-known.js";
+export {
+  createTalvyWellKnownFetchHandler,
+  type TalvyWellKnownAuthOptions,
+  type TalvyWellKnownOptions,
+} from "./http-well-known.js";

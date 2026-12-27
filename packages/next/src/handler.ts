@@ -1,4 +1,9 @@
-import { TalvyError, type TalvyContext } from "@talvy/core";
+import {
+  TalvyError,
+  buildDiscoveryLinkHeader,
+  buildWwwAuthenticateHeader,
+  type TalvyContext,
+} from "@talvy/core";
 import { answerTalvyRequest, type TalvyFetchHandlerConfig } from "@talvy/core/http";
 import type { NextRequest, NextResponse } from "next/server.js";
 import { toNextResponse } from "./response.js";
@@ -173,10 +178,28 @@ function buildForwardedPostRequest(req: Request, bodyText: string): Request {
   });
 }
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
 /** The client API for `app/api/talvy/[...talvy]/route.ts`. Outside Next.js, use `createTalvyFetchHandler`. */
 export function createTalvyHandler<TCtx extends TalvyContext>(
   config: TalvyNextHandlerConfig<TCtx>,
 ): TalvyNextHandler {
+  const wwwAuthenticate =
+    config.resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl })
+      : undefined;
+  let discoveryLink: string | undefined;
+  if (config.discoveryLinkHeader !== undefined) {
+    if (typeof config.discoveryLinkHeader === "string") {
+      if (CONTROL_CHAR_PATTERN.test(config.discoveryLinkHeader)) {
+        throw new TalvyError("INVALID_INPUT", "Invalid discoveryLinkHeader value");
+      }
+      discoveryLink = config.discoveryLinkHeader;
+    } else {
+      discoveryLink = buildDiscoveryLinkHeader(config.discoveryLinkHeader);
+    }
+  }
+
   const answer = async (
     req: NextRequest,
     routeCtx: TalvyNextRouteContext,
@@ -224,7 +247,16 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const response = await answerTalvyRequest(resolvedConfig, forwardedReq, segment);
       return toNextResponse(response, { noStore: true });
     } catch (error) {
-      return toErrorResponse(error);
+      const response = toErrorResponse(error);
+      if (response.status === 401) {
+        if (wwwAuthenticate !== undefined) {
+          response.headers.set("www-authenticate", wwwAuthenticate);
+        }
+        if (discoveryLink !== undefined) {
+          response.headers.set("link", discoveryLink);
+        }
+      }
+      return response;
     }
   };
   return { GET: answer, POST: answer };

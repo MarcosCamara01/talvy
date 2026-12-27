@@ -11,6 +11,7 @@ import { z } from "zod";
 import {
   createNextDiscoveryHandler,
   createTalvyHandler,
+  createTalvyWellKnownHandler,
   withTalvyDiscoveryHeaders,
 } from "../src/index.js";
 
@@ -213,5 +214,57 @@ describe("@talvy/next discovery helpers", () => {
     );
     expect(statusRes.status).toBe(200);
     expect(await statusRes.json()).toMatchObject({ status: "waiting" });
+  });
+
+  it("fails closed on /.well-known/talvy.json and emits WWW-Authenticate on 401 in Next handlers", async () => {
+    const runtime = createFixtureRuntime();
+
+    const wellKnown = createTalvyWellKnownHandler({
+      runtime,
+      name: "Northwind Ops",
+      endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
+      getContext: (req) => (req.headers.get("authorization") === "Bearer ok" ? aliceCtx : null),
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+    });
+
+    const unauthWellKnown = await wellKnown(
+      new NextRequest("https://ops.example.com/.well-known/talvy.json"),
+    );
+    expect(unauthWellKnown.status).toBe(401);
+    expect(unauthWellKnown.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(await unauthWellKnown.text()).not.toContain("orders");
+
+    const authWellKnown = await wellKnown(
+      new NextRequest("https://ops.example.com/.well-known/talvy.json", {
+        headers: { authorization: "Bearer ok" },
+      }),
+    );
+    expect(authWellKnown.status).toBe(200);
+    expect(await authWellKnown.text()).toContain("orders");
+
+    const rpc = createTalvyHandler({
+      runtime,
+      getContext: () => null,
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+      discoveryLinkHeader: { origin: "https://ops.example.com" },
+    });
+    const unauthRpc = await rpc.POST(
+      new NextRequest("https://ops.example.com/api/talvy/query", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://ops.example.com",
+        },
+        body: JSON.stringify({ entity: "orders" }),
+      }),
+      { params: Promise.resolve({ talvy: ["query"] }) },
+    );
+    expect(unauthRpc.status).toBe(401);
+    expect(unauthRpc.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(unauthRpc.headers.get("link")).toContain('rel="describedby"');
   });
 });

@@ -117,6 +117,6 @@ export function createTalvyWellKnownHandler<TCtx extends TalvyContext = TalvyCon
       }
     }
 
-    return toNextResponse(await answer());
+    return toNextResponse(await answer(req));
   };
 }

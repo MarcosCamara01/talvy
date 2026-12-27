@@ -106,11 +106,23 @@ export interface BuildWwwAuthenticateOptions {
   readonly errorDescription?: string;
 }
 
+export type DiscoveryLinkHeaderOptions = DiscoveryPathsOptions;
+
 export interface CreateDiscoveryHandlerOptions<TCtx extends TalvyContext = TalvyContext>
   extends RenderLlmsMarkdownOptions<TCtx> {
   readonly version?: string;
   /** Resolves the authenticated caller from the request. Returning `null` serves unauthenticated stubs only. */
   readonly getContext?: (request: Request) => Promise<TCtx | null> | TCtx | null;
+  /**
+   * Whether `GET /.well-known/talvy.json` requires an authenticated context (default `true`, fail-closed).
+   * When `true` and `getContext` returns `null` (or is omitted), returns `401` with RFC 9728 `WWW-Authenticate`
+   * and zero catalog leakage. Set `false` only for intentionally public catalogs.
+   */
+  readonly requireAuthForCatalog?: boolean;
+  /** Optional discovery manifest capabilities overrides for `GET /.well-known/talvy.json`. */
+  readonly capabilities?: Partial<TalvyDiscoveryCapabilities>;
+  /** Optional view names by entity for `GET /.well-known/talvy.json`. */
+  readonly viewsByEntity?: Readonly<Record<string, readonly string[]>>;
   /** When configured, serves `GET /.well-known/oauth-protected-resource` (RFC 9728). */
   readonly oauth?: BuildOAuthProtectedResourceOptions;
   /** Optional HTML page paths (for example `["/"]`) that negotiate `Accept: text/markdown`. */
@@ -862,9 +874,11 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
   );
 
   const llmsRoutePath = extractRoutePathname(paths.llms);
+  const manifestRoutePath = extractRoutePathname(paths.manifest);
   const serverCardRoutePath =
     paths.serverCard !== null ? extractRoutePathname(paths.serverCard) : null;
   const oauthRoutePath = extractRoutePathname(paths.oauthProtectedResource);
+  const requireAuthForCatalog = options.requireAuthForCatalog ?? true;
   const negotiatePathSet = new Set(
     (options.negotiatePaths ?? []).map((pathname) => {
       const checked = assertSafeDiscoveryTarget("negotiatePaths", pathname);
@@ -876,6 +890,21 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     options.resourceMetadataUrl !== undefined
       ? assertSafeDiscoveryTarget("resourceMetadataUrl", options.resourceMetadataUrl)
       : paths.oauthProtectedResource;
+
+  const manifestBody = JSON.stringify(
+    createDiscoveryManifest(runtime, {
+      name: options.name ?? "Talvy API",
+      ...(options.description !== undefined ? { description: options.description } : {}),
+      endpoints: {
+        rpc: paths.rpc,
+        ...(paths.mcp !== null ? { mcp: paths.mcp } : {}),
+        manifest: paths.manifest,
+      },
+      ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
+      ...(options.viewsByEntity !== undefined ? { viewsByEntity: options.viewsByEntity } : {}),
+      ...(options.includeAction !== undefined ? { includeAction: options.includeAction } : {}),
+    }),
+  );
 
   const serverCardBody =
     serverCardRoutePath !== null
@@ -897,6 +926,12 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       : null;
 
   const wwwAuthenticateHeader = buildWwwAuthenticateHeader({ resourceMetadataUrl });
+  const unauthorizedCatalogBody = JSON.stringify({
+    error: {
+      code: "UNAUTHORIZED",
+      message: "Authentication required",
+    },
+  });
 
   return async function handleDiscoveryRequest(request: Request): Promise<Response | null> {
     const method = request.method.toUpperCase();
@@ -906,6 +941,45 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
 
     const pathname = normalizePathname(new URL(request.url).pathname);
     const isHead = method === "HEAD";
+
+    if (pathname === manifestRoutePath) {
+      if (requireAuthForCatalog) {
+        const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
+        if (ctx === null) {
+          return new Response(isHead ? null : unauthorizedCatalogBody, {
+            status: 401,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "www-authenticate": wwwAuthenticateHeader,
+              link: linkHeader,
+              vary: "Accept, Cookie, Authorization",
+              "cache-control": "no-store",
+              "x-content-type-options": "nosniff",
+            },
+          });
+        }
+        return new Response(isHead ? null : manifestBody, {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            link: linkHeader,
+            vary: "Accept, Cookie, Authorization",
+            "cache-control": "private, no-store",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+
+      return new Response(isHead ? null : manifestBody, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          link: linkHeader,
+          "cache-control": publicCacheControl,
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
 
     if (pathname === llmsRoutePath) {
       const ctx = options.getContext !== undefined ? await options.getContext(request) : null;

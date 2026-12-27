@@ -18,7 +18,10 @@ import {
   type EntityAdapter,
   type TalvyContext,
 } from "../src/index.js";
-import { createTalvyFetchHandler } from "../src/http.js";
+import {
+  createTalvyFetchHandler,
+  createTalvyWellKnownFetchHandler,
+} from "../src/http.js";
 import { createInMemoryTestStore } from "./helpers/in-memory-store.js";
 
 function createStubAdapter(): EntityAdapter<Record<string, unknown>> {
@@ -796,5 +799,110 @@ describe("auth-safe zero-context discovery helpers", () => {
     );
     expect(checkRes.status).toBe(200);
     expect(await checkRes.json()).toMatchObject({ status: "waiting" });
+  });
+
+  it("serves /.well-known/talvy.json fail-closed in createDiscoveryHandler and createTalvyWellKnownFetchHandler", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const aliceCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "alice",
+      sessionId: "sess_1",
+      roles: ["operator"],
+    };
+
+    const discovery = createDiscoveryHandler(runtime, {
+      name: "Northwind Ops",
+      description: "Operations portal",
+      origin: "https://ops.example.com",
+      getContext: (req) =>
+        req.headers.get("authorization") === "Bearer valid-token" ? aliceCtx : null,
+      oauth: {
+        resource: "https://ops.example.com",
+        authorizationServers: ["https://auth.example.com"],
+      },
+    });
+
+    const unauthCatalog = await discovery(
+      new Request("https://ops.example.com/.well-known/talvy.json"),
+    );
+    expect(unauthCatalog?.status).toBe(401);
+    expect(unauthCatalog?.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(unauthCatalog?.headers.get("link")).toContain('rel="describedby"');
+    const unauthCatalogText = await unauthCatalog!.text();
+    for (const leaked of ["orders", "customers", "refundOrder", "amountCents", "billingApiKey"]) {
+      expect(unauthCatalogText).not.toContain(leaked);
+    }
+
+    const authCatalog = await discovery(
+      new Request("https://ops.example.com/.well-known/talvy.json", {
+        headers: { authorization: "Bearer valid-token" },
+      }),
+    );
+    expect(authCatalog?.status).toBe(200);
+    expect(authCatalog?.headers.get("cache-control")).toBe("private, no-store");
+    const parsedCatalog = talvyDiscoveryManifestSchema.parse(await authCatalog!.json());
+    expect(parsedCatalog.name).toBe("Northwind Ops");
+    expect(parsedCatalog.entities.map((e) => e.name)).toContain("orders");
+
+    // createTalvyWellKnownFetchHandler with getContext fails closed with 401 + RFC 9728 WWW-Authenticate + Link
+    const gatedWellKnown = createTalvyWellKnownFetchHandler({
+      runtime,
+      name: "Northwind Ops",
+      endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
+      getContext: (req) =>
+        req.headers.get("authorization") === "Bearer valid-token" ? aliceCtx : null,
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+    });
+
+    const unauthRes = await gatedWellKnown(
+      new Request("https://ops.example.com/.well-known/talvy.json"),
+    );
+    expect(unauthRes.status).toBe(401);
+    expect(unauthRes.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(unauthRes.headers.get("link")).toContain('rel="describedby"');
+    const unauthBody = await unauthRes.text();
+    expect(unauthBody).not.toContain("orders");
+    expect(unauthBody).not.toContain("refundOrder");
+
+    const authRes = await gatedWellKnown(
+      new Request("https://ops.example.com/.well-known/talvy.json", {
+        headers: { authorization: "Bearer valid-token" },
+      }),
+    );
+    expect(authRes.status).toBe(200);
+    expect(talvyDiscoveryManifestSchema.parse(await authRes.json()).name).toBe("Northwind Ops");
+  });
+
+  it("emits RFC 9728 WWW-Authenticate and optional Link headers on 401 from createTalvyFetchHandler", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const handler = createTalvyFetchHandler({
+      runtime,
+      getContext: () => null,
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+      discoveryLinkHeader: { origin: "https://ops.example.com" },
+    });
+
+    const res = await handler(
+      new Request("https://ops.example.com/api/talvy/query", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://ops.example.com",
+        },
+        body: JSON.stringify({ entity: "orders" }),
+      }),
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(res.headers.get("link")).toContain(
+      '<https://ops.example.com/.well-known/talvy.json>; rel="describedby"',
+    );
+    expect(res.headers.get("cache-control")).toBe("no-store");
   });
 });
