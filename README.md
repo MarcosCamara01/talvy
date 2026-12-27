@@ -201,7 +201,7 @@ These results replace the v0.4 run from 2026-12-23 and the 8-product demo run fr
 
 Small stores hide tool-definition bloat because a hand-written server only needs 5 tools. To measure how both approaches scale on a real backend, [`packages/benchmark/scale-15`](packages/benchmark/scale-15/run.mjs) runs four multi-entity tasks (2 repetitions per task, 16 runs per model) on a 15-table SQLite SaaS/ops schema (`customers`, `subscriptions`, `invoices`, `products`, `orders`, `orderItems`, `shipments`, `warehouses`, `suppliers`, `tickets`, `incidents`, `deployments`, `featureFlags`, `apiKeys`, `auditLogs`). Both servers enforce identical tenant scoping (`org_acme`), exclude the same four private columns, and verify all 15 tables for unintended writes after every run.
 
-The hand-written server exposes **40 tools totaling 15,040 characters** (~7,040 input tokens on request 1). Because 15 entities exceed `describeThreshold: 8`, Talvy v0.5 compact mode exposes **3 tools (`talvy_query`, `talvy_act`, `talvy_describe`) totaling 4,449 characters** (**-70.4% definition chars**, ~2,922 input tokens on cold request 1, saving **4,118 tokens on every request**).
+The hand-written server exposes **40 tools totaling 15,040 characters** (~7,040 input tokens on request 1). Because 15 entities exceed `describeThreshold: 8`, Talvy v0.5 compact mode exposes **3 tools (`talvy_query`, `talvy_act`, `talvy_describe`) totaling 4,449 characters** (**-70.4% definition chars**, ~2,922 input tokens on cold request 1, a difference of about **4,118 tokens on the first request**).
 
 All runs in [Sonnet JSON](benchmarks/scale-15-sonnet.json) / [HTML](benchmarks/scale-15-sonnet.html) and [Haiku JSON](benchmarks/scale-15-haiku.json) / [HTML](benchmarks/scale-15-haiku.html).
 
@@ -213,7 +213,7 @@ All runs in [Sonnet JSON](benchmarks/scale-15-sonnet.json) / [HTML](benchmarks/s
 | Haiku, Talvy v0.5 | 3 (4,449) | 100% (8 of 8) | 0 | 12,826 | 3 | 4.1 s | $0.0054 | $0.0120 |
 
 - **Token savings grow with schema size.** Talvy cut median total tokens by **31.5% on Sonnet** and **32.1% on Haiku**. At hypothetical uncached list prices without prompt caching, Talvy's smaller prompts would cost **30.5% less on Sonnet** ($0.2100 vs $0.3023) and **27.3% less on Haiku** ($0.0120 vs $0.0165).
-- **Honest tradeoff on `talvy_describe` and caching.** Splitting detailed schemas behind `talvy_describe` keeps prompt prefixes bounded above 8 entities, at the cost of one discovery call per cold session (+1.2 s median latency on Sonnet, +0.6 s on Haiku). With Anthropic's prompt cache enabled, the cold-start Sonnet run saved 1.7% ($0.0942 vs $0.0958), while the warm Haiku rerun cost more on Talvy ($0.0054 vs $0.0048) because cached prefix reads on Haiku cost $0.01 per million tokens. Apps with 9 to 12 entities can tune `describeThreshold` to trade prefix size against discovery latency.
+- **Honest tradeoff on `talvy_describe` and caching.** Splitting detailed schemas behind `talvy_describe` kept prompt prefixes bounded above 8 entities in v0.5 (the v0.7 default is 12), at the cost of one discovery call per cold session (+1.2 s median latency on Sonnet, +0.6 s on Haiku). With Anthropic's prompt cache enabled, the cold-start Sonnet run saved 1.7% ($0.0942 vs $0.0958), while the warm Haiku rerun cost more on Talvy ($0.0054 vs $0.0048) because cached prefix reads on Haiku cost $0.01 per million tokens. Apps with 9 to 12 entities can tune `describeThreshold` to trade prefix size against discovery latency.
 - **Tool errors and regrading.** On Sonnet, neither side had any errored tool calls. On Haiku, Talvy made 3 errored tool calls (all recovered within the same run) and the hand-written baseline made 0. Two earlier Haiku `scale-15` runs were replaced after inspecting traces showed Haiku answered accurately on the hand-written server while mentioning excluded rows in a footnote; the exclusion check was loosened twice so explanatory footnotes did not penalize the baseline.
 
 ```bash
@@ -526,7 +526,7 @@ Every report starts with the tables, entities, row filters, routes and other han
 A case that the audit finds and can't judge counts as one that did not pass, so knowing less never raises a score. The report has no total at all, and says "not judged" with the reason, when:
 
 - The app has tables or entities that the audit can't read, such as a schema in a package that isn't installed, another ORM, or a runtime whose list of entities comes from other code.
-- It could judge fewer than 80% of the tables, of the lists of exposed fields, or of the places with rows that belong to someone.
+- It could judge fewer than 80% of the tables, of the API routes, of the lists of exposed fields, or of the places with rows that belong to someone.
 - People sign in to the app, and no table says whose its rows are.
 - `--dir` points at a part of an app, or there is only a `--url`. A page doesn't show whose rows an agent can read.
 

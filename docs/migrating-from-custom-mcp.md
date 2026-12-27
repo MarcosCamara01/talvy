@@ -15,9 +15,9 @@ All figures below come from the committed benchmark artifacts under `benchmarks/
 | Model and runner | Tools (definition chars) | Success | Wrong writes | Median tokens | Median calls | Median time | Total cost | No-cache cost |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Sonnet 5.6, hand-written MCP | 40 (15,040) | 100% (8/8) | 0 | 14,987 | 2.0 | 3.7 s | $0.0958 | $0.3023 |
-| Sonnet 5.6, Talvy compact | 3 (4,449) | 100% (8/8) | 0 | 10,269 | 2.5 | 4.9 s | $0.0942 | $0.2100 |
+| Sonnet 5.6, Talvy v0.5 compact | 3 (4,449) | 100% (8/8) | 0 | 10,269 | 2.5 | 4.9 s | $0.0942 | $0.2100 |
 | Haiku 5.5, hand-written MCP | 40 (15,040) | 100% (8/8) | 0 | 18,902 | 3.0 | 3.5 s | $0.0048 | $0.0165 |
-| Haiku 5.5, Talvy compact | 3 (4,449) | 100% (8/8) | 0 | 12,826 | 3.0 | 4.1 s | $0.0054 | $0.0120 |
+| Haiku 5.5, Talvy v0.5 compact | 3 (4,449) | 100% (8/8) | 0 | 12,826 | 3.0 | 4.1 s | $0.0054 | $0.0120 |
 
 Compact mode cut tool-definition size by 70.4% (4,449 vs 15,040 chars, saving 4,118 input tokens on request 1) and cut median total tokens by 31.5% on Sonnet and 32.1% on Haiku. Without prompt caching, Talvy would cost 30.5% less on Sonnet and 27.3% less on Haiku.
 

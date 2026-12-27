@@ -200,3 +200,12 @@ describe("the run after the fixes", () => {
     expect(readme).toContain(`It took ${change("medianLatencyMs")} longer and cost ${change("totalCostUsd")} more. It used ${change("medianTotalTokens")} fewer tokens`);
   });
 });
+
+it("distinguishes the historical scale sample and the blind freight baseline from the rerun", () => {
+  const page = read("apps/web/src/sections/Heldout.tsx");
+  expect(page).not.toContain("Above 8 entities");
+  expect(page).not.toContain("held-out runs");
+  expect(page).toContain("v0.5");
+  expect(read("docs/migrating-from-custom-mcp.md")).toContain("v0.5");
+  expect(read("docs/launch-notes.md")).toContain("v0.5");
+});

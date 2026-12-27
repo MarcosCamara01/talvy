@@ -27,10 +27,10 @@ npx -p @talvy/cli -p playwright talvy audit --dir apps/web --url https://app.exa
 | --- | --- |
 | `--dir <path>` | App directory containing `package.json`. Defaults to `.` when `--url` is omitted. |
 | `--url <http(s)://...>` | Live page URL to inspect in headless Chromium (45-second timeout, requires Playwright). |
-| `--format <text\|markdown\|json>` | Output format printed to stdout (`text` by default). Use `markdown` for CI job summaries and PR comments. |
+| `--format <text\|markdown>` | Output format printed to stdout (`text` by default). Use `markdown` for CI job summaries and PR comments. |
 | `--json <path>` | Write the structured `schemaVersion: 2` JSON report to this path. |
 | `--html <path>` | Write a self-contained HTML report to this path. |
-| `--fail-under <score>` | Integer or number from `0` to `100`. Exits with status `1` when `score === null` or `score < score`. |
+| `--fail-under <score>` | A threshold from `0` to `100`. Exits with status `1` if the score is null or below the threshold. |
 
 ### Caveats for `--url`
 
@@ -69,7 +69,7 @@ Findings use three severities: `critical`, `warning`, and `info`. There is no se
 
 If the audit cannot see enough of the app to give an honest total, it sets `score: null`, `uncappedScore: null`, and explains every blocking gap in `notJudged`. That happens when any of these conditions hold:
 
-1. **Less than 80% coverage.** The scanner could judge fewer than 80% of discovered `tables` (all columns readable), exposed field allowlists (`exposure-allowlists`), or owned-row scopes (`isolation-scope`).
+1. **Less than 80% coverage.** The scanner could judge fewer than 80% of discovered `tables` (all columns readable), API routes, exposed field allowlists (`exposure-allowlists`), or owned-row scopes (`isolation-scope`).
 2. **Unsupported ORM or unreadable schema.** The app defines tables with TypeORM, Sequelize, MikroORM, Mongoose, Objection, Convex, ElectroDB, or Payload, queries through Kysely, Knex, Supabase, or raw SQL drivers with no Drizzle or Prisma schema, uses `@prisma/client` without a readable `schema.prisma`, or builds tables dynamically at runtime.
 3. **Missing schema packages.** Dependencies are not installed, and an uninstalled workspace or internal package looks like a schema package (`db`, `database`, `schema`, `prisma`, `drizzle`, `models`, `entities`), or queries import tables from an unreadable module.
 4. **Sign-in without recognizable owners.** `package.json` includes a sign-in library (`next-auth`, `better-auth`, `lucia`, `passport`, `@clerk/*`, `@auth/*`, and similar packages), yet no table has a recognizable owner column.
@@ -205,7 +205,7 @@ If you only need a single command without uploading artifacts first, replace the
 npx @talvy/cli audit --dir . --fail-under 80
 ```
 
-Because any `critical` finding caps the score at 49 and `not judged` exits with status `1`, `--fail-under 80` blocks all three failure modes in one line. If your team is migrating an existing app and wants to block only `critical` findings and `not judged` reports while raising the score over time, lower `minScore` in the JSON gate script above (or pass `--fail-under 50`).
+Because any `critical` finding caps the score at 49 and `not judged` exits with status `1`, `--fail-under 80` blocks all three failure modes in one line. If your team is migrating an existing app and wants to block only `critical` findings and `not judged` reports while raising the score over time, check the critical findings and null score directly in the JSON gate. A threshold of 50 also blocks lower scores without critical findings.
 
 ## Common CI pitfalls
 

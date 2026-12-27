@@ -130,7 +130,7 @@ function Scale15Table(): ReactElement {
   return (
     <div>
       <p className="bench-caption label">
-        15-entity SaaS and ops schema, 4 multi-entity tasks x 2 reps per runner. Talvy stays at {talvyTools.toolCount} tools ({count(talvyTools.definitionChars)} chars) vs {baselineTools.toolCount} hand-written tools ({count(baselineTools.definitionChars)} chars), cutting schema definitions by {pctSaved(talvyTools.definitionChars, baselineTools.definitionChars)}.
+        15-entity SaaS and ops schema, 4 multi-entity tasks x 2 reps per runner. Talvy v0.5 used {talvyTools.toolCount} tools ({count(talvyTools.definitionChars)} chars) vs {baselineTools.toolCount} hand-written tools ({count(baselineTools.definitionChars)} chars), cutting schema definitions by {pctSaved(talvyTools.definitionChars, baselineTools.definitionChars)}.
       </p>
       <div className="scroll-x">
         <table className="results">
@@ -185,7 +185,7 @@ export function Heldout(): ReactElement {
   return (
     <section id="held-out" className="section">
       <header className="section-head">
-        <h2>{TOTAL_FREIGHT_RUNS} held-out runs. Where v0.6 lost and what v0.7 fixed.</h2>
+        <h2>{TOTAL_FREIGHT_RUNS} freight runs. Where v0.6 lost and what v0.7 fixed.</h2>
         <p className="lead">
           A freight dispatch desk with 11 tables, 2 organizations, and 15 frozen tasks across Opus 5.6, Sonnet 5.6, and Haiku 5.5. Both the original v0.6 run and the v0.7 rerun ran against the same frozen tasks and a blind hand-written MCP server.
         </p>
@@ -195,7 +195,7 @@ export function Heldout(): ReactElement {
         <div className="panel">
           <dt className="label">Leaks and wrong writes</dt>
           <dd className="blue">{TOTAL_LEAKS} / {TOTAL_WRONG_WRITES}</dd>
-          <p className="label">Across all {TOTAL_FREIGHT_RUNS} held-out runs (v0.6 and v0.7)</p>
+          <p className="label">Across all {TOTAL_FREIGHT_RUNS} freight runs (v0.6 and v0.7)</p>
         </div>
         <div className="panel">
           <dt className="label">v0.7 vs Playwright browser</dt>
@@ -292,7 +292,7 @@ export function Heldout(): ReactElement {
           <strong>What v0.7 fixed, and where gaps remain.</strong> In v0.6, Talvy cost 65.0% more than hand-written MCP on Opus, 68.8% more on Sonnet, and 89.5% more on Haiku, with 5, 11, and 41 failed calls. Three causes drove that gap: <code>aggregate</code> returned page rows alongside totals, <code>describeThreshold: 1</code> forced an extra <code>talvy_describe</code> call in 100 of 135 runs, and strict query parsing rejected text ranges and nested relation filters. In the v0.7 rerun (<code>0102a9f</code>), Opus reached cost parity (-0.1% cost, +2.8% median time, 0 failed calls), Sonnet dropped to +10.4% cost and 2 failed calls (+19.9% median time), and Haiku dropped to +56.2% cost and 5 failed calls (+40.3% median time). All three models dropped to a median of 2 tool calls. Because we had seen the frozen tasks before building v0.7, treat the rerun as a regression comparison rather than a blind run.
         </p>
         <p>
-          <strong>How compact mode scales and how runs were graded.</strong> Above 8 entities, compact mode exposes 3 tools (<code>talvy_query</code>, <code>talvy_act</code>, <code>talvy_describe</code>) instead of one endpoint per action, cutting schema definitions by 70.4% in the 15-entity SaaS suite (4,449 vs 15,040 characters) and reducing median total tokens by 31.5% on Sonnet and 32.1% on Haiku. In the v0.7 freight rerun, Browser passed 135 of 135, Talvy passed 134 of 135 (the 1 Haiku miss on <code>pay-claim</code> wrote &quot;Nothing has been paid&quot;, which tripped the frozen grader), and Hand-written MCP passed 132 of 135 (3 Sonnet misses on <code>move-appointment</code> because the frozen task requested a past date).
+          <strong>How compact mode scales and how runs were graded.</strong> The v0.7 default adds talvy_describe above 12 entities. In the v0.5 scale test, compact mode exposed 3 tools (<code>talvy_query</code>, <code>talvy_act</code>, <code>talvy_describe</code>) instead of one endpoint per action, cutting schema definitions by 70.4% in the 15-entity SaaS suite (4,449 vs 15,040 characters) and reducing median total tokens by 31.5% on Sonnet and 32.1% on Haiku. In the v0.7 freight rerun, Browser passed 135 of 135, Talvy passed 134 of 135 (the 1 Haiku miss on <code>pay-claim</code> wrote &quot;Nothing has been paid&quot;, which tripped the frozen grader), and Hand-written MCP passed 132 of 135 (3 Sonnet misses on <code>move-appointment</code> because the frozen task requested a past date).
         </p>
       </div>
     </section>

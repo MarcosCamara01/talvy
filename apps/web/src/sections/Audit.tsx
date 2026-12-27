@@ -75,7 +75,7 @@ function ScenarioPanel({
           <dl className="audit-coverage" aria-label="Static coverage">
             <div>
               <dt className="label">Schema coverage</dt>
-              <dd>{scenario.coveragePercent === null ? "0%" : `${scenario.coveragePercent}%`}</dd>
+              <dd>{scenario.coveragePercent === null ? "Unknown" : `${scenario.coveragePercent}%`}</dd>
             </div>
             <div>
               <dt className="label">CI exit code</dt>
@@ -110,7 +110,7 @@ function ScenarioPanel({
       </div>
       <div className="audit-terminal">
         <div className="audit-terminal-bar label">
-          <span>Static report output</span>
+          <span>CLI report excerpt</span>
           <span>Reads code, never runs it</span>
         </div>
         <pre className="code plain" tabIndex={0} aria-label={`Audit terminal output for ${scenario.tabLabel}`}>
@@ -142,7 +142,7 @@ export function Audit(): ReactElement {
       <header className="section-head">
         <h2>Audit your repo before an agent touches it.</h2>
         <p className="lead">
-          Run <code>npx talvy audit</code> in any Drizzle or Prisma codebase. It flags unscoped tenant tables, leaked private columns, and unguarded writes, and refuses to guess a score when coverage drops below 80% or an ORM package is missing.
+          Run <code>npx talvy audit</code> to check Drizzle or Prisma code for missing owner filters and exposed credentials. The audit withholds the score if it can judge fewer than 80% of tables, routes, allowlists or ownership checks.
         </p>
       </header>
       <div className="audit-toolbar">

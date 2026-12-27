@@ -271,3 +271,17 @@ it("does not count an unsigned Express cookie as a trusted tenant scope", async 
   const { report } = await runAuditCommand({ dir });
   expect(report.steps.find((step) => step.check === "isolation-scope")?.findings[0]?.message).toContain("/tasks");
 });
+
+it("documents the audit formats and route coverage requirement", async () => {
+  const guide = await readFile(new URL("../../../docs/audit-in-ci.md", import.meta.url), "utf8");
+  const formats = guide.match(/--format <([^>]+)>/)?.[1]?.split("\\|");
+  expect(formats).toBeDefined();
+  for (const format of formats ?? []) {
+    expect(parseCliArgs(["audit", "--format", format], process.cwd()).kind).toBe("audit");
+  }
+  expect(guide).not.toContain("score < score");
+  for (const file of ["README.md", "docs/audit-in-ci.md", "docs/launch-notes.md"]) {
+    const text = await readFile(new URL("../../../" + file, import.meta.url), "utf8");
+    expect(text).toMatch(/80%[^.\n]*routes/);
+  }
+});

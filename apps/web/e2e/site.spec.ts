@@ -55,18 +55,18 @@ test("the audit simulator demonstrates real findings and honest not-judged behav
   const audit = page.locator("#audit");
   const activePanel = audit.locator('.audit-panel[data-active="true"]');
 
-  await expect(activePanel).toContainText("38 / 100");
+  await expect(activePanel).toContainText("40 / 100");
   await expect(activePanel).toContainText("2 tenant tables lack row-level scope");
-  await expect(activePanel).toContainText("3 private columns exposed in route queries");
-  await expect(activePanel).toContainText("Irreversible writes run without human confirmation");
+  await expect(activePanel).toContainText("The invoice allowlist exposes apiKey");
+  await expect(activePanel).toContainText("No MCP endpoint found");
 
   const firstTab = audit.getByRole("tab", { name: "Unscoped SaaS app" });
   await firstTab.focus();
   await page.keyboard.press("ArrowRight");
   await expect(audit.getByRole("tab", { name: "Coverage below 80%" })).toBeFocused();
   await expect(activePanel).toContainText("not judged");
-  await expect(activePanel).toContainText("56%");
-  await expect(activePanel).toContainText("@acme/db");
+  await expect(activePanel).toContainText("50% of routes judged");
+  await expect(activePanel).toContainText("The handler for /tasks is unavailable");
 
   await audit.getByRole("tab", { name: "Unread ORM" }).click();
   await expect(activePanel).toContainText("not judged");
@@ -80,7 +80,7 @@ test("the audit simulator demonstrates real findings and honest not-judged behav
 test("the held-out benchmark switcher shows verified v0.7 rerun, v0.6 baseline, and 15-entity scale results honestly", async ({ page }) => {
   await page.goto("/");
   const section = page.locator("#held-out");
-  await expect(section).toContainText("810 held-out runs. Where v0.6 lost and what v0.7 fixed.");
+  await expect(section).toContainText("810 freight runs. Where v0.6 lost and what v0.7 fixed.");
   await expect(section).toContainText("81.5% to 88.0%");
   await expect(section).toContainText("3 vs 40 tools");
   await expect(section).toContainText("Opus -0.1%, Sonnet +10.4%, Haiku +56.2%");

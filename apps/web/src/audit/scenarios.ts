@@ -45,18 +45,18 @@ export const AUDIT_SCENARIOS: readonly AuditScenario[] = [
     id: "unscoped-saas",
     tabLabel: "Unscoped SaaS app",
     command: "npx talvy audit --dir apps/billing --fail-under 80",
-    projectSummary: "Next.js app with 6 Drizzle tables, 0 Talvy entities, and 5 API routes",
+    projectSummary: "Express app with 2 Prisma models and 2 Talvy entities",
     coveragePercent: 100,
     coverageRows: [
-      { label: "Tables", found: 6, judged: 6 },
-      { label: "Row filters", found: 4, judged: 4 },
-      { label: "API routes", found: 5, judged: 5 },
+      { label: "Tables", found: 2, judged: 2 },
+      { label: "Talvy entities", found: 2, judged: 2 },
+      { label: "API routes", found: 0, judged: 0 },
     ],
     verdict: {
       kind: "scored",
-      score: 38,
-      uncappedScore: 68,
-      capReason: "A critical finding caps the score at 49. Without it the score would be 68.",
+      score: 40,
+      uncappedScore: 40,
+      capReason: "Critical findings cap the score at 49. This app earned 40 before the cap.",
     },
     exitCode: 1,
     findings: [
@@ -64,192 +64,175 @@ export const AUDIT_SCENARIOS: readonly AuditScenario[] = [
         severity: "critical",
         category: "Row-level isolation",
         title: "2 tenant tables lack row-level scope",
-        detail: "invoices and tickets carry organizationId with no tenant filter in scope(ctx, table).",
-        location: "src/db/schema.ts:42",
+        detail: "Neither invoices nor tickets filters rows by tenantId.",
+        location: "entities.ts:2",
       },
       {
         severity: "critical",
         category: "Exposure hygiene",
-        title: "3 private columns exposed in route queries",
-        detail: "db.select() reads users.passwordHash, apiKeys.secretHash, and products.wholesaleCostCents.",
-        location: "src/app/api/orders/route.ts:19",
+        title: "The invoice allowlist exposes apiKey",
+        detail: "Remove apiKey from the fields agents can read.",
+        location: "entities.ts:2",
       },
       {
         severity: "warn",
         category: "Discovery and actions",
-        title: "Irreversible writes run without human confirmation",
-        detail: "refundInvoice and deleteWorkspace mutate production rows without a single-use approval gate.",
-        location: "src/app/api/billing/refund/route.ts:27",
+        title: "No MCP endpoint found",
+        detail: "MCP clients cannot connect to this app.",
+        location: "billing",
       },
     ],
-    terminalOutput: `Talvy audit: acme-billing
-=========================
-Next.js app with 6 tables, 0 Talvy entities and 5 API routes
+    terminalOutput: `Talvy audit: billing
+====================
+Express app with 2 tables, 2 Talvy entities and 0 API routes
 
 What the audit saw
                 Found  Judged
-Tables              6       6
-Talvy entities      0       -
-Row filters         4       4
-API routes          5       5
+Tables              2       2
+Talvy entities      2       2
+Row filters         0       -
+API routes          0       -
+Other handlers      0       -
 
-Agent Readiness Score: 38 of 100
-A critical finding keeps the score at 49 or less. Without it the score would be 68.
+Agent Readiness Score: 40 of 100
 
 Category               Score  Weight
-Exposure hygiene          10      30
-Row-level isolation       12      30
-Context efficiency        14      20
-Discovery and actions      2      20
+Exposure hygiene          50      30
+Row-level isolation        0      30
+Context efficiency       100      20
+Discovery and actions     25      20
+[  ] Allowlists keep sensitive columns out: 1 of 2
+[  ] Rows with an owner are filtered by that owner: 0 of 2
+[ok] Rows stay under 150 tokens: 2 of 2
 
-What to do next
-1. CRITICAL: Scope tenant tables by organizationId (+18 points)
-   - invoices has no tenant filter (src/db/schema.ts:42)
-   - tickets has no tenant filter (src/db/schema.ts:71)
-2. CRITICAL: Exclude private columns with an expose allowlist (+20 points)
-   - users.passwordHash, apiKeys.secretHash, products.wholesaleCostCents
-3. Gate irreversible mutations behind confirmation (+10 points)
-   - refundInvoice, deleteWorkspace (src/app/api/billing/refund/route.ts:27)
-
-Exit code 1 (score 38 is below --fail-under 80)`,
+Exit code 1`,
   },
   {
     id: "partial-coverage",
     tabLabel: "Coverage below 80%",
     command: "npx talvy audit --dir apps/portal --fail-under 80",
-    projectSummary: "Next.js app with 9 tables found, 5 judged (56% coverage)",
-    coveragePercent: 56,
+    projectSummary: "Express app with 1 Prisma model and 2 API routes",
+    coveragePercent: 100,
     coverageRows: [
-      { label: "Tables", found: 9, judged: 5 },
-      { label: "Row filters", found: 4, judged: 2 },
-      { label: "API routes", found: 7, judged: 5 },
+      { label: "Tables", found: 1, judged: 1 },
+      { label: "Talvy entities", found: 0, judged: 0 },
+      { label: "API routes", found: 2, judged: 1 },
     ],
     verdict: {
       kind: "not_judged",
-      reasons: [
-        "@acme/db can hold tables and is not installed. Install dependencies and run the audit again.",
-        "Judged 5 of 9 tables (56%), below the 80% coverage floor.",
-      ],
-      note: "This is not a low score. The audit did not see enough of the app to give one.",
+      reasons: ["The audit could judge only 1 of 2 routes."],
+      note: "The audit could judge only 1 of 2 routes.",
     },
     exitCode: 1,
     findings: [
       {
         severity: "warn",
         category: "Coverage gap",
-        title: "Missing workspace schema package @acme/db",
-        detail: "API routes import tables from @acme/db, but that package is missing from node_modules.",
-        location: "src/app/api/customers/route.ts:4",
+        title: "The handler for /tasks is unavailable",
+        detail: "The audit cannot follow the imported list function.",
+        location: "routes.ts:5",
       },
       {
         severity: "warn",
-        category: "Coverage floor",
-        title: "Only 56% of tables could be judged",
-        detail: "Knowing less never raises a score. Below 80% coverage, Talvy outputs not judged instead of guessing.",
-        location: "package.json",
+        category: "Route coverage",
+        title: "50% of routes judged",
+        detail: "The 80% minimum applies to routes even when every table is readable.",
+        location: "routes.ts",
       },
       {
         severity: "ok",
-        category: "CI guardrail",
-        title: "--fail-under 80 exits 1 on blind spots",
-        detail: "CI blocks merges when schema coverage drops below 80%, even with --fail-under 0.",
-        location: ".github/workflows/ci.yml",
+        category: "CI policy",
+        title: "--fail-under 80 exits with code 1",
+        detail: "Any numeric threshold fails when the audit cannot give a score.",
+        location: "CLI",
       },
     ],
-    terminalOutput: `Talvy audit: acme-portal
-========================
-Next.js app with 9 tables, 2 Talvy entities and 7 API routes
+    terminalOutput: `Talvy audit: portal
+===================
+Express app with 1 table, 0 Talvy entities and 2 API routes
 
 What the audit saw
                 Found  Judged
-Tables              9       5
-Talvy entities      2       2
-Row filters         4       2
-API routes          7       5
-Not seen:
-- @acme/db can hold tables and is not installed.
-- 4 of 9 tables live outside readable source paths.
+Tables              1       1
+Talvy entities      0       -
+Row filters         0       -
+API routes          2       1
+Other handlers      0       -
 
 Agent Readiness Score: not judged
-- @acme/db can hold tables and is not installed. Install dependencies and run the audit again.
-- Judged 5 of 9 tables (56%), below the 80% threshold.
-This is not a low score. The audit did not see enough of the app to give one.
+- The audit could judge only 1 of 2 routes.
 
-Exit code 1 (--fail-under exits 1 whenever score is not judged)`,
+Exit code 1`,
   },
   {
     id: "missing-orm",
     tabLabel: "Unread ORM",
     command: "npx talvy audit --dir apps/legacy-api --fail-under 80",
-    projectSummary: "Express app with 14 TypeORM entities and 0 readable Drizzle or Prisma tables",
-    coveragePercent: 0,
+    projectSummary: "Express app with a TypeORM model and no readable tables",
+    coveragePercent: null,
     coverageRows: [
-      { label: "Tables", found: 14, judged: 0 },
-      { label: "Row filters", found: 0, judged: 0 },
-      { label: "API routes", found: 11, judged: 11 },
+      { label: "Tables", found: 0, judged: 0 },
+      { label: "Talvy entities", found: 0, judged: 0 },
+      { label: "API routes", found: 0, judged: 0 },
     ],
     verdict: {
       kind: "not_judged",
-      reasons: [
-        "The app defines about 14 tables with TypeORM, which this audit cannot read.",
-        "Queries reference @legacy/models (accounts, ledgers, payouts), whose code was not readable.",
-      ],
-      note: "This is not a low score. The audit did not see enough of the app to give one.",
+      reasons: ["The audit cannot read TypeORM models."],
+      note: "This audit supports Drizzle and Prisma. It cannot read TypeORM models.",
     },
     exitCode: 1,
     findings: [
       {
         severity: "warn",
         category: "Unsupported ORM",
-        title: "14 TypeORM @Entity classes detected",
-        detail: "Talvy audits Drizzle, Prisma, and Talvy entities statically. It refuses to fabricate a score for TypeORM.",
-        location: "src/entities/account.entity.ts:8",
+        title: "TypeORM entity detected",
+        detail: "Review the Account fields and ownership checks manually.",
+        location: "models.ts",
       },
       {
         severity: "warn",
-        category: "Unread package",
-        title: "Compiled package @legacy/models could not be read",
-        detail: "Routes query accounts, ledgers, and payouts from an external package with no readable schema.",
-        location: "src/routes/payouts.ts:14",
+        category: "Schema coverage",
+        title: "No readable schema",
+        detail: "The scanner found a model declaration but could not inspect its columns.",
+        location: "models.ts",
       },
       {
         severity: "ok",
-        category: "Honest contract",
-        title: "JSON report sets score: null with explicit notJudged reasons",
-        detail: "Automated gates inspect coverage before trusting score. No false green builds.",
-        location: "audit.json (schemaVersion: 2)",
+        category: "CI policy",
+        title: "The JSON report returns a null score",
+        detail: "The notJudged array explains why the audit could not score the app.",
+        location: "CLI",
       },
     ],
     terminalOutput: `Talvy audit: legacy-api
 =======================
-Express app with 0 readable tables, 0 Talvy entities and 11 API routes
+Express app with 0 tables, 0 Talvy entities and 0 API routes
 
 What the audit saw
                 Found  Judged
-Tables             14       0
+Tables              0       -
 Talvy entities      0       -
 Row filters         0       -
-API routes         11      11
+API routes          0       -
+Other handlers      0       -
 Not seen:
-- The app defines about 14 tables with TypeORM, which this audit can't read.
-- Queries use 3 tables from @legacy/models (accounts, ledgers, payouts).
+- The app defines about 1 table with TypeORM, which this audit can't read. (models.ts)
 
 Agent Readiness Score: not judged
-- The app defines about 14 tables with TypeORM, which this audit can't read.
-This is not a low score. The audit did not see enough of the app to give one.
+- The app defines about 1 table with TypeORM, which this audit can't read.
 
-Exit code 1 (score is null in --json report)`,
+Exit code 1`,
   },
   {
     id: "hardened-talvy",
     tabLabel: "After Talvy",
     command: "npx talvy audit --dir examples/next-store --fail-under 80",
-    projectSummary: "Next.js app with 6 Drizzle tables, 6 Talvy entities, and 3 API routes",
+    projectSummary: "Next.js app with 8 tables, 3 Talvy entities, and 6 API routes",
     coveragePercent: 100,
     coverageRows: [
-      { label: "Tables", found: 6, judged: 6 },
-      { label: "Row filters", found: 4, judged: 4 },
-      { label: "API routes", found: 3, judged: 3 },
+      { label: "Tables", found: 8, judged: 8 },
+      { label: "Row filters", found: 2, judged: 2 },
+      { label: "API routes", found: 6, judged: 6 },
     ],
     verdict: {
       kind: "scored",
@@ -262,47 +245,51 @@ Exit code 1 (score is null in --json report)`,
       {
         severity: "ok",
         category: "Exposure hygiene",
-        title: "30 of 30: explicit expose allowlists on every entity",
-        detail: "wholesaleCostCents and internal credentials stay out of SQL projections and discovery manifests.",
-        location: "src/talvy/entities.ts:12",
+        title: "All 5 allowlist checks passed",
+        detail: "The scanned allowlists exclude sensitive columns.",
+        location: "Allowlist checks",
       },
       {
         severity: "ok",
         category: "Row-level isolation",
-        title: "30 of 30: fail-closed tenant and user scopes verified",
-        detail: "Every user-owned and tenant-owned table enforces scope(ctx, table) on reads and writes.",
-        location: "src/talvy/entities.ts:48",
+        title: "Both ownership checks passed",
+        detail: "The scanner found owner filters in both cases.",
+        location: "Scope checks",
       },
       {
         severity: "ok",
         category: "Discovery and actions",
-        title: "40 of 40: compact MCP, discovery manifest, and confirmation gates",
-        detail: "/.well-known/talvy.json, /api/mcp, lazy 1:N relations, and single-use checkout approvals pass.",
-        location: "src/app/api/mcp/route.ts:1",
+        title: "Manifest, MCP endpoint and actions found",
+        detail: "Run separate integration tests for permission checks and approval replay.",
+        location: "Discovery checks",
       },
     ],
-    terminalOutput: `Talvy audit: next-store
-=======================
-Next.js app with 6 tables, 6 Talvy entities and 3 API routes
+    terminalOutput: `Talvy audit: @talvy/next-store
+==============================
+Next.js app with 8 tables, 3 Talvy entities and 6 API routes
 
 What the audit saw
                 Found  Judged
-Tables              6       6
-Talvy entities      6       6
-Row filters         4       4
-API routes          3       3
+Tables              8       8
+Talvy entities      3       3
+Row filters         2       2
+API routes          6       6
+Other handlers      2       2
 
 Agent Readiness Score: 100 of 100
 
 Category               Score  Weight
-Exposure hygiene          30      30
-Row-level isolation       30      30
-Context efficiency        20      20
-Discovery and actions     20      20
-[ok] Expose lists leave private columns out: 6 of 6
-[ok] Owned tables enforce row-level scope: 4 of 4
-[ok] One-to-many relations stay lazy and bounded: 2 of 2
-[ok] Discovery manifest and MCP endpoint found: 2 of 2
+Exposure hygiene         100      30
+Row-level isolation      100      30
+Context efficiency       100      20
+Discovery and actions    100      20
+[ok] Allowlists keep sensitive columns out: 5 of 5
+[ok] Routes name the columns they read: 7 of 7
+[ok] Rows with an owner are filtered by that owner: 2 of 2
+[ok] One-to-many relations are lazy and limited: 1 of 1
+[ok] Rows stay under 150 tokens: 3 of 3
+[ok] Talvy entities are defined: 1 of 1
+[ok] The app serves /.well-known/talvy.json: 1 of 1
 
 Exit code 0`,
   },
