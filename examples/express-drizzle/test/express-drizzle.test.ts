@@ -245,7 +245,7 @@ describe("Express + Drizzle Talvy example", () => {
     expect(rawTicketsBody).not.toContain("POS sync delay");
   });
 
-  it("stages closeAccount, rejects cross-tenant approval, executes once, and rejects replay", async () => {
+  async function stageAction(): Promise<string> {
     const stageRes = await callMcp(
       baseUrl,
       {
@@ -269,7 +269,51 @@ describe("Express + Drizzle Talvy example", () => {
       jsonRpcSuccessSchema.parse(await stageRes.json()).result,
     );
     const staged = awaitingConfirmationSchema.parse(stageEnvelope.structuredContent);
-    const { confirmationId } = staged.confirmation;
+    return staged.confirmation.confirmationId;
+  }
+
+  it("withholds the approval card when the target leaves the tenant", async () => {
+    const confirmationId = await stageAction();
+    const move = async (tenantId: string) => await dbHandle.db.update(accounts)
+      .set({ orgId: tenantId }).where(eq(accounts.id, seeded.atlasActiveAccountId));
+    await move(beaconAdminCtx.tenantId);
+    try {
+      const page = await fetch(`${baseUrl}/approvals/${confirmationId}`, {
+        headers: { cookie: cookieHeaderFor(atlasAdminCtx) },
+      });
+      expect(page.status).toBe(409);
+      expect(await page.text()).not.toContain("<talvy-card");
+    } finally {
+      await move(atlasAdminCtx.tenantId);
+    }
+  });
+
+  it("refuses once from the same origin and reports the decision over MCP", async () => {
+    const confirmationId = await stageAction();
+    const url = `${baseUrl}/approvals/${confirmationId}`;
+    const cookie = cookieHeaderFor(atlasAdminCtx);
+    const refuse = (session: string, origin: string) => fetch(`${url}/refuse`, {
+      method: "POST",
+      headers: { cookie: session, origin },
+    });
+    expect((await refuse(cookie, "https://other.invalid")).status).toBe(403);
+    expect((await refuse(cookieHeaderFor(beaconAdminCtx), baseUrl)).status).toBe(404);
+    expect(await (await fetch(url, { headers: { cookie } })).text()).toContain(">Refuse</button>");
+    expect((await refuse(cookie, baseUrl)).status).toBe(200);
+    const check = await callMcp(baseUrl, {
+      jsonrpc: "2.0", id: 6, method: "tools/call",
+      params: { name: "talvy_check", arguments: { confirmationId } },
+    }, { authorization: authHeaderFor(atlasAdminCtx) });
+    expect(await check.json()).toMatchObject({ result: { structuredContent: { status: "refused" } } });
+    const replay = await fetch(`${baseUrl}/api/talvy/confirm`, {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirmationId }),
+    });
+    expect(replay.ok).toBe(false);
+  });
+
+  it("stages closeAccount, rejects cross-tenant approval, executes once, and rejects replay", async () => {
+    const confirmationId = await stageAction();
 
     const [beforeConfirm] = await dbHandle.db
       .select({ status: accounts.status })

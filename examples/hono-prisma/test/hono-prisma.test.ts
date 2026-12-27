@@ -262,7 +262,7 @@ describe("Hono + Prisma Talvy example", () => {
     expect(rawCustomersBody).not.toContain("Solstice Studio");
   });
 
-  it("stages voidInvoice, rejects cross-tenant approval, executes once, and rejects replay", async () => {
+  async function stageAction(): Promise<string> {
     const stageRes = await callMcp(
       baseUrl,
       {
@@ -286,7 +286,52 @@ describe("Hono + Prisma Talvy example", () => {
       jsonRpcSuccessSchema.parse(await stageRes.json()).result,
     );
     const staged = awaitingConfirmationSchema.parse(stageEnvelope.structuredContent);
-    const { confirmationId } = staged.confirmation;
+    return staged.confirmation.confirmationId;
+  }
+
+  it("withholds the approval card when the target leaves the tenant", async () => {
+    const confirmationId = await stageAction();
+    const move = async (tenantId: string) => await prisma.invoice.update({
+      where: { id: seeded.northwindOpenInvoiceId }, data: { workspaceId: tenantId },
+    });
+    await move(solsticeAdminCtx.tenantId);
+    try {
+      const page = await fetch(`${baseUrl}/approvals/${confirmationId}`, {
+        headers: { cookie: cookieHeaderFor(northwindAdminCtx) },
+      });
+      expect(page.status).toBe(409);
+      expect(await page.text()).not.toContain("<talvy-card");
+    } finally {
+      await move(northwindAdminCtx.tenantId);
+    }
+  });
+
+  it("refuses once from the same origin and reports the decision over MCP", async () => {
+    const confirmationId = await stageAction();
+    const url = `${baseUrl}/approvals/${confirmationId}`;
+    const cookie = cookieHeaderFor(northwindAdminCtx);
+    const refuse = (session: string, origin: string) => fetch(`${url}/refuse`, {
+      method: "POST",
+      headers: { cookie: session, origin },
+    });
+    expect((await refuse(cookie, "https://other.invalid")).status).toBe(403);
+    expect((await refuse(cookieHeaderFor(solsticeAdminCtx), baseUrl)).status).toBe(404);
+    expect(await (await fetch(url, { headers: { cookie } })).text()).toContain(">Refuse</button>");
+    expect((await refuse(cookie, baseUrl)).status).toBe(200);
+    const check = await callMcp(baseUrl, {
+      jsonrpc: "2.0", id: 6, method: "tools/call",
+      params: { name: "talvy_check", arguments: { confirmationId } },
+    }, { authorization: authHeaderFor(northwindAdminCtx) });
+    expect(await check.json()).toMatchObject({ result: { structuredContent: { status: "refused" } } });
+    const replay = await fetch(`${baseUrl}/api/talvy/confirm`, {
+      method: "POST", headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ confirmationId }),
+    });
+    expect(replay.ok).toBe(false);
+  });
+
+  it("stages voidInvoice, rejects cross-tenant approval, executes once, and rejects replay", async () => {
+    const confirmationId = await stageAction();
 
     const beforeConfirm = await prisma.invoice.findUnique({
       where: { id: seeded.northwindOpenInvoiceId },

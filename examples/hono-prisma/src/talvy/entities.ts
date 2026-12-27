@@ -70,6 +70,7 @@ export function createBillingEntities(
     authorizeRead: canReadBilling,
     defaultOrderBy: { field: "id", direction: "asc" },
     filters: {
+      id: ["in"],
       status: ["eq", "in"],
       number: ["eq", "contains"],
       amountCents: ["gte", "lte"],

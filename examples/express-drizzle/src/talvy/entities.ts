@@ -64,6 +64,7 @@ export function createOpsEntities(
     authorizeRead: canReadOps,
     defaultOrderBy: { field: "id", direction: "asc" },
     filters: {
+      id: ["in"],
       status: ["eq", "in"],
       plan: ["eq", "in"],
       name: ["eq", "contains"],
@@ -119,6 +120,7 @@ export function createOpsEntities(
     authorizeRead: canReadOps,
     defaultOrderBy: { field: "id", direction: "asc" },
     filters: {
+      id: ["in"],
       status: ["eq", "in"],
       priority: ["eq", "in"],
       subject: ["eq", "contains"],

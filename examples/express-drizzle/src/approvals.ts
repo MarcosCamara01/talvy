@@ -1,3 +1,4 @@
+import { toPublicError } from "@talvy/core";
 import type {
   CardDescriptor,
   PendingConfirmationRecord,
@@ -26,6 +27,12 @@ function renderApprovalHtml(options: {
     options.card !== undefined
       ? ` card="${escapeHtml(JSON.stringify(options.card))}"`
       : "";
+  const pending = options.card?.pendingConfirmation;
+  const refusal = pending
+    ? `<form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/refuse">
+        <button type="submit">Refuse</button>
+      </form>`
+    : "";
   const statusBanner =
     options.statusMessage !== undefined
       ? `<p class="status">${escapeHtml(options.statusMessage)}</p>`
@@ -71,6 +78,7 @@ function renderApprovalHtml(options: {
       <h1>${escapeHtml(options.heading)}</h1>
       ${statusBanner}
       <talvy-card endpoint="/api/talvy" entity="${escapeHtml(options.entity)}"${cardAttr}></talvy-card>
+      ${refusal}
     </main>
   </body>
 </html>`;
@@ -80,27 +88,18 @@ async function buildConfirmationCard(
   runtime: TalvyRuntime<TalvyContext>,
   ctx: TalvyContext,
   record: PendingConfirmationRecord,
-): Promise<CardDescriptor> {
-  const queried = await runtime.query(
+): Promise<CardDescriptor | null> {
+  const { card } = await runtime.query(
     ctx,
     record.entity,
-    {},
+    { where: { id: { in: record.ids } }, limit: record.ids.length },
     { actor: "human", recordUiEvent: false },
   );
-  const idSet = new Set(record.ids.map((id) => String(id)));
-  const matchedRows = queried.card.rows.filter((row) => idSet.has(String(row["id"])));
-  const rows = matchedRows.length > 0 ? matchedRows : queried.card.rows;
+  if (card.rows.length !== record.ids.length) return null;
 
   return {
-    kind: "talvy_card",
-    entity: record.entity,
-    query: queried.card.query,
-    rows,
-    ids: record.ids,
-    total: rows.length,
-    aggregate: { kind: "count" },
-    count: rows.length,
-    ...(record.status === "pending"
+    ...card,
+    ...(record.status === "pending" && record.expiresAt > Date.now()
       ? {
           pendingConfirmation: {
             confirmationId: record.confirmationId,
@@ -108,7 +107,7 @@ async function buildConfirmationCard(
             action: record.action,
             summary: record.summary,
             ids: record.ids,
-            total: rows.length,
+            total: card.rows.length,
             expiresAt: new Date(record.expiresAt).toISOString(),
           },
         }
@@ -156,6 +155,10 @@ export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
       }
 
       const card = await buildConfirmationCard(config.runtime, ctx, record);
+      if (!card) {
+        res.status(409).send("The requested rows are no longer available.");
+        return;
+      }
       res.type("text/html; charset=utf-8").send(
         renderApprovalHtml({
           title: `Approve ${record.action}`,
@@ -193,6 +196,10 @@ export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
       }
 
       const card = await buildConfirmationCard(config.runtime, ctx, record);
+      if (!card) {
+        res.status(409).send("The requested rows are no longer available.");
+        return;
+      }
       res.type("text/html; charset=utf-8").send(
         renderApprovalHtml({
           title: `Approve ${record.action}`,
@@ -206,6 +213,25 @@ export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
       );
     } catch (error) {
       next(error);
+    }
+  });
+
+  router.post("/:id/refuse", async (req, res) => {
+    const ctx = config.getContext(req);
+    if (!ctx) {
+      res.status(401).send("Authentication required");
+      return;
+    }
+    if (req.get("origin") !== `${req.protocol}://${req.get("host")}`) {
+      res.status(403).send("A matching origin is required.");
+      return;
+    }
+    try {
+      const report = await config.runtime.cancelConfirmation(ctx, req.params.id);
+      res.type("text/plain").send(report.note);
+    } catch (error) {
+      const failure = toPublicError(error);
+      res.status(failure.httpStatus).json(failure.toPublicJson());
     }
   });
 
