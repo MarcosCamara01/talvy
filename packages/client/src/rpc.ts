@@ -447,13 +447,19 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     });
   }
 
+  let requestSequence = 0;
+  let appliedStateSequence = 0;
+
   function recordZeroInferenceInteraction(
+    sequence: number,
     sqlQueries: number,
     nextState?: Readonly<Record<string, unknown>>,
   ): void {
+    const updateState = nextState !== undefined && sequence > appliedStateSequence;
+    if (updateState) appliedStateSequence = sequence;
     commit({
       telemetry: countZeroInferenceAction(sqlQueries),
-      ...(nextState !== undefined ? { liveState: nextState } : {}),
+      ...(updateState ? { liveState: nextState } : {}),
     });
   }
 
@@ -499,12 +505,13 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     const reqOptions = isStringCall
       ? maybeOptions
       : (paramsOrOptions as TalvyRequestOptions | undefined);
+    const sequence = ++requestSequence;
     const raw =
       reqOptions !== undefined
         ? await transport.query(request, reqOptions)
         : await transport.query(request);
     const validated = parseBoundary(talvyQueryResponseSchema, raw, TALVY_ROUTES.query);
-    recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
+    recordZeroInferenceInteraction(sequence, validated.sqlQueries, validated.state);
     return validated;
   }
 
@@ -519,12 +526,13 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
       );
     }
     const request = normalizeExpandRequest(input);
+    const sequence = ++requestSequence;
     const raw =
       requestOptions !== undefined
         ? await transport.expand(request, requestOptions)
         : await transport.expand(request);
     const validated = parseBoundary(talvyExpandResponseSchema, raw, TALVY_ROUTES.expand);
-    recordZeroInferenceInteraction(validated.sqlQueries, validated.state);
+    recordZeroInferenceInteraction(sequence, validated.sqlQueries, validated.state);
     return validated;
   }
 
@@ -533,12 +541,13 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
     const request = normalizeActionRequest(input);
+    const sequence = ++requestSequence;
     const raw =
       requestOptions !== undefined
         ? await transport.act(request, requestOptions)
         : await transport.act(request);
     const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.action);
-    recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
+    recordZeroInferenceInteraction(sequence, validated.sqlQueries ?? 0, validated.state);
     return validated;
   }
 
@@ -547,24 +556,29 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
     const request = normalizeConfirmRequest(idOrRequest);
+    const sequence = ++requestSequence;
     const raw =
       requestOptions !== undefined
         ? await transport.confirm(request, requestOptions)
         : await transport.confirm(request);
     const validated = parseBoundary(talvyActionResponseSchema, raw, TALVY_ROUTES.confirm);
-    recordZeroInferenceInteraction(validated.sqlQueries ?? 0, validated.state);
+    recordZeroInferenceInteraction(sequence, validated.sqlQueries ?? 0, validated.state);
     return validated;
   }
 
   async function getState(
     requestOptions?: TalvyRequestOptions,
   ): Promise<TalvyStateResponse> {
+    const sequence = ++requestSequence;
     const raw =
       requestOptions !== undefined
         ? await transport.getState(requestOptions)
         : await transport.getState();
     const validated = parseBoundary(talvyStateResponseSchema, raw, TALVY_ROUTES.state);
-    commit({ liveState: validated.state });
+    if (sequence > appliedStateSequence) {
+      appliedStateSequence = sequence;
+      commit({ liveState: validated.state });
+    }
     return validated;
   }
 
@@ -582,6 +596,7 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
   }
 
   function setLiveState(nextState: Readonly<Record<string, unknown>> | null): void {
+    appliedStateSequence = ++requestSequence;
     commit({ liveState: nextState });
   }
 

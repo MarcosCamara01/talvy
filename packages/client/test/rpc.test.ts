@@ -49,6 +49,26 @@ describe("SSR safety in Node environment", () => {
 });
 
 describe("createTalvyClient", () => {
+  it("counts late requests without overwriting newer live state", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const client = createTalvyClient({ fetch });
+    let finish = (_response: Response) => {};
+    fetch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const first = client.query("invoices");
+    fetch.mockResolvedValueOnce(jsonResponse({ state: { count: 2 }, ledger: {} }));
+    await client.getState();
+    finish(jsonResponse({ card: makeInvoiceCard(), sqlQueries: 3, state: { count: 1 } }));
+    expect((await first).state).toEqual({ count: 1 });
+    expect(client.getSnapshot().telemetry.sqlQueries).toBe(3);
+    expect(client.getSnapshot().liveState).toEqual({ count: 2 });
+
+    fetch.mockResolvedValueOnce(jsonResponse({ state: { count: 2 }, ledger: {} }));
+    const pending = client.getState();
+    client.setLiveState(null);
+    await pending;
+    expect(client.getSnapshot().liveState).toBeNull();
+  });
+
   it("executes query, act, confirm, and getState while updating telemetry and liveState", async () => {
     const fetchMock = vi.fn<typeof globalThis.fetch>();
     const onTelemetry = vi.fn<(telemetry: TalvyTelemetry) => void>();
