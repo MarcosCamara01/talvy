@@ -1,5 +1,25 @@
 export { DEFAULT_MAX_BODY_BYTES, readBodyText } from "./http-body.js";
 export {
+  buildDiscoveryLinkHeader,
+  buildMcpServerCard,
+  buildOAuthProtectedResource,
+  buildWwwAuthenticateHeader,
+  createDiscoveryHandler,
+  prefersMarkdown,
+  renderLlmsMarkdown,
+  renderTalvyHeadLinks,
+  type BuildMcpServerCardOptions,
+  type BuildOAuthProtectedResourceOptions,
+  type BuildWwwAuthenticateOptions,
+  type CreateDiscoveryHandlerOptions,
+  type DiscoveryAuthScheme,
+  type DiscoveryFetchHandler,
+  type DiscoveryPathsOptions,
+  type McpServerCard,
+  type OAuthProtectedResourceMetadata,
+  type RenderLlmsMarkdownOptions,
+} from "./discovery.js";
+export {
   answerTalvyRequest,
   createTalvyFetchHandler,
   type TalvyFetchHandler,

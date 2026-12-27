@@ -109,6 +109,7 @@ export interface PendingConfirmationView {
   readonly ids: readonly EntityId[];
   readonly total: number | null;
   readonly expiresAt: string;
+  readonly approvalUrl?: string;
 }
 
 export const pendingConfirmationViewSchema = z.strictObject({
@@ -119,7 +120,17 @@ export const pendingConfirmationViewSchema = z.strictObject({
   ids: z.array(entityIdSchema),
   total: z.number().nullable(),
   expiresAt: z.string().min(1),
+  approvalUrl: z.string().min(1).exactOptional(),
 });
+
+export const talvyDiscoveryActionSchema = z.strictObject({
+  name: z.string().min(1),
+  description: z.string().exactOptional(),
+  risk: actionRiskSchema,
+  paramsSchema: z.record(z.string(), z.unknown()),
+});
+
+export type TalvyDiscoveryAction = z.infer<typeof talvyDiscoveryActionSchema>;
 
 export interface CardDescriptor<TRow = Record<string, unknown>> {
   readonly kind: "talvy_card";
@@ -137,6 +148,7 @@ export interface CardDescriptor<TRow = Record<string, unknown>> {
   readonly hasMore?: boolean;
   readonly ref?: string;
   readonly pendingConfirmation?: PendingConfirmationView;
+  readonly actions?: readonly TalvyDiscoveryAction[];
 }
 
 export const cardDescriptorSchema = z.strictObject({
@@ -153,6 +165,7 @@ export const cardDescriptorSchema = z.strictObject({
   hasMore: z.boolean().exactOptional(),
   ref: z.string().min(1).exactOptional(),
   pendingConfirmation: pendingConfirmationViewSchema.exactOptional(),
+  actions: z.array(talvyDiscoveryActionSchema).exactOptional(),
 });
 
 export interface ColumnarTable {

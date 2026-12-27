@@ -17,6 +17,7 @@ export const TALVY_ROUTES = {
   expand: "expand",
   action: "action",
   confirm: "confirm",
+  confirmations: "confirmations",
   state: "state",
   uiState: "ui-state",
 } as const;
@@ -44,6 +45,8 @@ export const talvyActionRequestSchema = z.strictObject({
   action: z.string().min(1),
   ids: requestIdsSchema.exactOptional(),
   ref: z.string().min(1).exactOptional(),
+  where: z.record(z.string(), z.unknown()).exactOptional(),
+  expect: z.literal("unique").exactOptional(),
   params: z.record(z.string(), z.unknown()).exactOptional(),
 });
 
@@ -90,6 +93,7 @@ export const talvyExpandResponseSchema = z.strictObject({
 
 export const talvyActionResponseSchema = z.strictObject({
   result: actionExecutionResultSchema,
+  approvalUrl: z.string().min(1).exactOptional(),
   card: cardDescriptorSchema.exactOptional(),
   sqlQueries: z.number().int().nonnegative().exactOptional(),
   state: z.record(z.string(), z.unknown()).exactOptional(),

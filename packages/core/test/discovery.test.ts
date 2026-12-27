@@ -1,14 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  buildDiscoveryLinkHeader,
+  buildMcpServerCard,
+  buildOAuthProtectedResource,
+  buildWwwAuthenticateHeader,
+  createDiscoveryHandler,
   createDiscoveryManifest,
+  createSourceEntity,
   createTalvyRuntime,
   defineAction,
   defineEntity,
+  prefersMarkdown,
+  renderLlmsMarkdown,
+  renderTalvyHeadLinks,
   talvyDiscoveryManifestSchema,
   type EntityAdapter,
   type TalvyContext,
 } from "../src/index.js";
+import { createTalvyFetchHandler } from "../src/http.js";
 import { createInMemoryTestStore } from "./helpers/in-memory-store.js";
 
 function createStubAdapter(): EntityAdapter<Record<string, unknown>> {
@@ -183,5 +193,608 @@ describe("createDiscoveryManifest", () => {
     expect(filteredManifest.entities[0]?.actions.map((a) => a.name)).toEqual([
       "addToCart",
     ]);
+  });
+});
+
+function createFiveEntityOpsRuntime() {
+  const customers = createSourceEntity({
+    name: "customers",
+    description: "Tenant customer accounts",
+    schema: z.object({
+      id: z.string(),
+      tenantId: z.string(),
+      name: z.string(),
+      billingApiKey: z.string(),
+      internalRiskNote: z.string(),
+    }),
+    expose: ["id", "name"],
+    scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    source: {
+      list: async ({ scope }) =>
+        [
+          {
+            id: "CUST-1",
+            tenantId: "org_acme",
+            name: "Atlas Logistics",
+            billingApiKey: "sk_live_secret_acme",
+            internalRiskNote: "vip-credit-override",
+          },
+          {
+            id: "CUST-2",
+            tenantId: "org_globex",
+            name: "Globex Freight",
+            billingApiKey: "sk_live_secret_globex",
+            internalRiskNote: "globex-private-note",
+          },
+        ].filter((row) => row.tenantId === scope.tenantId),
+    },
+  });
+
+  const orders = defineEntity({
+    name: "orders",
+    description: "Customer orders in USD cents",
+    schema: z.object({
+      id: z.string(),
+      customerId: z.string(),
+      status: z.enum(["paid", "pending", "refunded"]),
+      amountCents: z.number().int(),
+      createdAt: z.string(),
+      internalCostCents: z.number().int(),
+      customer: z.object({
+        id: z.string(),
+        name: z.string(),
+        billingApiKey: z.string(),
+      }),
+      tags: z.array(z.object({ id: z.string(), name: z.string() })),
+    }),
+    expose: ["id", "customerId", "status", "amountCents", "createdAt"],
+    filters: {
+      id: ["eq", "in"],
+      customerId: ["eq", "in"],
+      status: ["eq", "in"],
+      amountCents: ["eq", "gt", "gte", "lt", "lte"],
+      "customer.name": ["eq", "contains"],
+    },
+    relations: {
+      customer: {
+        expose: ["id", "name"],
+        cardinality: "one",
+      },
+      tags: {
+        expose: ["id", "name"],
+        cardinality: "many",
+        lazy: true,
+      },
+    },
+    adapter: {
+      async select() {
+        return {
+          rows: [
+            {
+              id: "ORD-101",
+              customerId: "CUST-1",
+              status: "paid",
+              amountCents: 120000,
+              createdAt: "2026-12-01",
+              customer: { id: "CUST-1", name: "Atlas Logistics" },
+            },
+          ],
+          ids: ["ORD-101"],
+          total: 120000,
+          sqlQueries: 1,
+        };
+      },
+      async loadByIds() {
+        return [
+          {
+            id: "ORD-101",
+            customerId: "CUST-1",
+            status: "paid",
+            amountCents: 120000,
+            createdAt: "2026-12-01",
+            customer: { id: "CUST-1", name: "Atlas Logistics" },
+          },
+        ];
+      },
+      async expand() {
+        return {
+          expandedByParentId: {
+            "ORD-101": { tags: [{ id: "TAG-1", name: "vip" }] },
+          },
+          sqlQueries: 1,
+        };
+      },
+      async transaction(fn) {
+        return fn({});
+      },
+    },
+    actions: {
+      refundOrder: defineAction({
+        risk: "irreversible",
+        description: "Issue a refund for a paid order",
+        params: { reason: z.string().min(1).optional() },
+        authorize: () => true,
+        summarize: ({ rows, params }) =>
+          `Refund ${rows.map((row) => String(row["id"])).join(", ")}${params.reason ? ` (${params.reason})` : ""}`,
+        execute: async () => ({ refunded: true }),
+      }),
+      internalPurge: defineAction({
+        risk: "irreversible",
+        discoverable: false,
+        params: {},
+        authorize: () => false,
+        execute: async () => ({ purged: true }),
+      }),
+    },
+  });
+
+  const invoices = createSourceEntity({
+    name: "invoices",
+    description: "Order invoices",
+    schema: z.object({
+      id: z.string(),
+      tenantId: z.string(),
+      orderId: z.string(),
+      status: z.enum(["paid", "open", "refunded"]),
+      totalCents: z.number().int(),
+      internalAuditHash: z.string(),
+    }),
+    expose: ["id", "orderId", "status", "totalCents"],
+    scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    source: { list: async () => [] },
+  });
+
+  const tickets = createSourceEntity({
+    name: "tickets",
+    description: "Support tickets",
+    schema: z.object({
+      id: z.string(),
+      tenantId: z.string(),
+      customerId: z.string(),
+      priority: z.enum(["normal", "urgent"]),
+      status: z.enum(["open", "closed"]),
+      subject: z.string(),
+      internalEscalationEmail: z.string(),
+    }),
+    expose: ["id", "customerId", "priority", "status", "subject"],
+    scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    source: { list: async () => [] },
+  });
+
+  const tags = createSourceEntity({
+    name: "tags",
+    description: "Order classification tags",
+    schema: z.object({
+      id: z.string(),
+      tenantId: z.string(),
+      name: z.string(),
+    }),
+    expose: ["id", "name"],
+    scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    source: { list: async () => [] },
+  });
+
+  return createTalvyRuntime<TalvyContext>({
+    entities: [customers, orders, invoices, tickets, tags],
+    store: createInMemoryTestStore(),
+  });
+}
+
+describe("talvy_query zero-error operator polish", () => {
+  it("clarifies eq/in operator and ID type rules while keeping 5-entity tools/list <= 4400 bytes", () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const descriptors = runtime.getToolDescriptors();
+    const queryTool = descriptors.find((d) => d.name === "talvy_query");
+    expect(queryTool).toBeDefined();
+    expect(queryTool?.description).toContain(
+      "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).",
+    );
+
+    const mcpToolsPayload = descriptors.map((d) => ({
+      name: d.name,
+      description: d.description,
+      inputSchema: d.jsonSchema,
+    }));
+    const bytes = Buffer.byteLength(JSON.stringify({ tools: mcpToolsPayload }), "utf8");
+    expect(bytes).toBeLessThanOrEqual(4400);
+  });
+});
+
+describe("auth-safe zero-context discovery helpers", () => {
+  it("builds RFC 8288 Link headers and respects basePath, origin, and custom paths", () => {
+    expect(buildDiscoveryLinkHeader()).toBe(
+      '</.well-known/talvy.json>; rel="describedby"; type="application/json", </llms.txt>; rel="alternate"; type="text/markdown", </api/mcp>; rel="mcp", </.well-known/mcp/server-card.json>; rel="describedby"; type="application/json"',
+    );
+
+    expect(
+      buildDiscoveryLinkHeader({
+        origin: "https://ops.example.com/",
+        basePath: "/portal/",
+      }),
+    ).toBe(
+      '<https://ops.example.com/portal/.well-known/talvy.json>; rel="describedby"; type="application/json", <https://ops.example.com/portal/llms.txt>; rel="alternate"; type="text/markdown", <https://ops.example.com/portal/api/mcp>; rel="mcp", <https://ops.example.com/portal/.well-known/mcp/server-card.json>; rel="describedby"; type="application/json"',
+    );
+
+    expect(buildDiscoveryLinkHeader({ mcpPath: null, serverCardPath: null })).toBe(
+      '</.well-known/talvy.json>; rel="describedby"; type="application/json", </llms.txt>; rel="alternate"; type="text/markdown"',
+    );
+
+    expect(() =>
+      buildDiscoveryLinkHeader({ llmsPath: "/llms.txt\r\nX-Evil: 1" }),
+    ).toThrow(/Unsafe discovery target/i);
+    expect(() =>
+      buildDiscoveryLinkHeader({ manifestPath: "javascript:alert(1)" }),
+    ).toThrow(/Unsafe discovery target/i);
+  });
+
+  it("renders HTML-escaped <link> tags for HTML <head>", () => {
+    const html = renderTalvyHeadLinks({
+      origin: "https://ops.example.com",
+      basePath: "/app",
+    });
+    expect(html).toContain(
+      '<link rel="describedby" href="https://ops.example.com/app/.well-known/talvy.json" type="application/json">',
+    );
+    expect(html).toContain(
+      '<link rel="alternate" href="https://ops.example.com/app/llms.txt" type="text/markdown">',
+    );
+    expect(html).toContain(
+      '<link rel="mcp" href="https://ops.example.com/app/api/mcp">',
+    );
+    expect(html).toContain(
+      '<link rel="describedby" href="https://ops.example.com/app/.well-known/mcp/server-card.json" type="application/json">',
+    );
+
+    // Paths containing characters that need HTML escaping are escaped safely.
+    const escaped = renderTalvyHeadLinks({ llmsPath: "/a&b/llms's.txt" });
+    expect(escaped).toContain('href="/a&amp;b/llms&#39;s.txt"');
+    expect(escaped).not.toContain("href=\"/a&b");
+  });
+
+  it("parses HTTP Accept quality values cleanly in prefersMarkdown", () => {
+    expect(prefersMarkdown("text/markdown")).toBe(true);
+    expect(prefersMarkdown("text/markdown;q=0.9, text/html;q=0.8")).toBe(true);
+    expect(prefersMarkdown("text/html;q=0.8, text/markdown;q=0.8")).toBe(true);
+    expect(prefersMarkdown("text/markdown; charset=utf-8; q=0.9, text/html;q=0.5")).toBe(true);
+    expect(prefersMarkdown("text/html, text/markdown;q=0.5")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=0")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=0, */*;q=0.8")).toBe(false);
+    expect(prefersMarkdown("*/*")).toBe(false);
+    expect(prefersMarkdown("text/*")).toBe(false);
+    expect(prefersMarkdown("text/html,application/xhtml+xml,*/*;q=0.8")).toBe(false);
+    expect(prefersMarkdown(null)).toBe(false);
+    expect(prefersMarkdown("")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=invalid")).toBe(false);
+
+    const req = new Request("https://ops.example.com/", {
+      headers: { accept: "text/markdown, text/html;q=0.5" },
+    });
+    expect(prefersMarkdown(req)).toBe(true);
+    expect(prefersMarkdown(new Headers({ accept: "text/html" }))).toBe(false);
+  });
+
+  it("renders zero entity, action, column, or tenant leakage when ctx is null and rich Markdown v2 when authenticated", () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const unauthMd = renderLlmsMarkdown(runtime, null, {
+      name: "Northwind Ops",
+      description: "Multi-tenant operations portal.",
+      origin: "https://ops.example.com",
+    });
+
+    expect(unauthMd).toContain("# Northwind Ops");
+    expect(unauthMd).toContain("Authorization: Bearer");
+    expect(unauthMd).toContain("session cookie");
+    expect(unauthMd).toContain("https://ops.example.com/.well-known/oauth-protected-resource");
+    expect(unauthMd).toContain("https://ops.example.com/.well-known/mcp/server-card.json");
+
+    const forbiddenWhenUnauth = [
+      "customers",
+      "orders",
+      "invoices",
+      "tickets",
+      "tags",
+      "refundOrder",
+      "internalPurge",
+      "amountCents",
+      "billingApiKey",
+      "internalCostCents",
+      "internalRiskNote",
+      "internalAuditHash",
+      "internalEscalationEmail",
+      "org_acme",
+      "org_globex",
+      "Atlas Logistics",
+    ];
+    for (const secret of forbiddenWhenUnauth) {
+      expect(unauthMd, `unauthenticated /llms.txt leaked "${secret}"`).not.toContain(secret);
+    }
+
+    const aliceCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "alice",
+      sessionId: "sess_1",
+      roles: ["operator"],
+    };
+    const authMd = renderLlmsMarkdown(runtime, aliceCtx, {
+      name: "Northwind Ops",
+      description: "Multi-tenant operations portal.",
+      notes: "All amounts are integer USD cents.",
+    });
+
+    const lineCount = authMd.trim().split("\n").length;
+    expect(lineCount).toBeGreaterThanOrEqual(18);
+    expect(lineCount).toBeLessThanOrEqual(40);
+
+    expect(authMd).toContain("POST /api/talvy/query");
+    expect(authMd).toContain("POST /api/talvy/action");
+    expect(authMd).toContain("POST /api/talvy/confirmations");
+    expect(authMd).toContain("POST /api/mcp");
+    expect(authMd).toContain("GET /.well-known/talvy.json");
+    expect(authMd).toContain("aggregate");
+    expect(authMd).toContain("NEVER an array");
+    expect(authMd).toContain("groupBy");
+    expect(authMd).toContain("batch");
+    expect(authMd).toContain("include");
+    expect(authMd).toContain("awaiting_human_confirmation");
+    expect(authMd).toContain("orders");
+    expect(authMd).toContain("refundOrder");
+
+    const privateSecrets = [
+      "billingApiKey",
+      "internalCostCents",
+      "internalRiskNote",
+      "internalAuditHash",
+      "internalEscalationEmail",
+      "internalPurge",
+      "sk_live_secret",
+      "org_globex",
+      "Globex Freight",
+    ];
+    for (const secret of privateSecrets) {
+      expect(authMd, `authenticated /llms.txt leaked "${secret}"`).not.toContain(secret);
+    }
+  });
+
+  it("builds SEP-2127 server card and RFC 9728 OAuth protected resource metadata & WWW-Authenticate header", () => {
+    const card = buildMcpServerCard({
+      name: "northwind-ops",
+      version: "1.2.0",
+      endpoint: "/api/mcp",
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+    });
+    expect(card).toEqual({
+      serverInfo: { name: "northwind-ops", version: "1.2.0" },
+      transport: { type: "streamable-http", endpoint: "/api/mcp" },
+      authentication: {
+        required: true,
+        schemes: ["bearer", "cookie"],
+        resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+      },
+    });
+
+    const oauth = buildOAuthProtectedResource({
+      resource: "https://ops.example.com",
+      authorizationServers: ["https://auth.example.com"],
+      scopesSupported: ["ops:read", "ops:write"],
+      resourceName: "Northwind Ops",
+      resourceDocumentation: "https://ops.example.com/llms.txt",
+    });
+    expect(oauth).toEqual({
+      resource: "https://ops.example.com",
+      authorization_servers: ["https://auth.example.com"],
+      bearer_methods_supported: ["header"],
+      scopes_supported: ["ops:read", "ops:write"],
+      resource_name: "Northwind Ops",
+      resource_documentation: "https://ops.example.com/llms.txt",
+    });
+
+    const wwwAuth = buildWwwAuthenticateHeader({
+      resourceMetadataUrl: "https://ops.example.com/.well-known/oauth-protected-resource",
+      realm: "northwind",
+      scope: ["ops:read", "ops:write"],
+    });
+    expect(wwwAuth).toBe(
+      'Bearer realm="northwind", resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource", scope="ops:read ops:write"',
+    );
+
+    expect(() =>
+      buildWwwAuthenticateHeader({
+        resourceMetadataUrl: "https://ops.example.com/meta\r\nX-Injected: 1",
+      }),
+    ).toThrow(/Unsafe discovery target/i);
+  });
+
+  it("serves auth-safe discovery endpoints and Markdown negotiation in createDiscoveryHandler", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const aliceCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "alice",
+      sessionId: "sess_1",
+      roles: ["operator"],
+    };
+
+    const handler = createDiscoveryHandler(runtime, {
+      name: "Northwind Ops",
+      description: "Operations portal",
+      origin: "https://ops.example.com",
+      getContext: (req) =>
+        req.headers.get("authorization") === "Bearer valid-token" ? aliceCtx : null,
+      oauth: {
+        resource: "https://ops.example.com",
+        authorizationServers: ["https://auth.example.com"],
+        scopesSupported: ["ops:read"],
+      },
+      negotiatePaths: ["/"],
+    });
+
+    // Normal browser HTML request falls through (returns null)
+    const htmlRes = await handler(
+      new Request("https://ops.example.com/", {
+        headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+      }),
+    );
+    expect(htmlRes).toBeNull();
+
+    // Unauthenticated GET /llms.txt leaks zero catalog info
+    const unauthLlms = await handler(new Request("https://ops.example.com/llms.txt"));
+    expect(unauthLlms?.status).toBe(200);
+    expect(unauthLlms?.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(unauthLlms?.headers.get("vary")).toBe("Accept, Cookie, Authorization");
+    expect(unauthLlms?.headers.get("link")).toContain('rel="describedby"');
+    const unauthLlmsText = await unauthLlms!.text();
+    expect(unauthLlmsText).not.toContain("orders");
+    expect(unauthLlmsText).not.toContain("refundOrder");
+    expect(unauthLlmsText).not.toContain("billingApiKey");
+
+    // Authenticated GET /llms.txt returns Markdown v2 capability card
+    const authLlms = await handler(
+      new Request("https://ops.example.com/llms.txt", {
+        headers: { authorization: "Bearer valid-token" },
+      }),
+    );
+    expect(authLlms?.status).toBe(200);
+    const authLlmsText = await authLlms!.text();
+    expect(authLlmsText).toContain("orders");
+    expect(authLlmsText).toContain("refundOrder");
+    expect(authLlmsText).not.toContain("billingApiKey");
+
+    // SEP-2127 server card leaks zero schema info
+    const cardRes = await handler(
+      new Request("https://ops.example.com/.well-known/mcp/server-card.json"),
+    );
+    expect(cardRes?.status).toBe(200);
+    const cardText = await cardRes!.text();
+    expect(cardText).not.toContain("orders");
+    expect(cardText).not.toContain("refundOrder");
+    expect(cardText).not.toContain("billingApiKey");
+    expect(JSON.parse(cardText)).toMatchObject({
+      serverInfo: { name: "Northwind Ops" },
+      transport: { type: "streamable-http" },
+      authentication: { required: true },
+    });
+
+    // RFC 9728 OAuth protected resource endpoint
+    const oauthRes = await handler(
+      new Request("https://ops.example.com/.well-known/oauth-protected-resource"),
+    );
+    expect(oauthRes?.status).toBe(200);
+    expect(await oauthRes!.json()).toMatchObject({
+      resource: "https://ops.example.com",
+      authorization_servers: ["https://auth.example.com"],
+    });
+
+    // Unauthenticated Accept: text/markdown on negotiated path returns 401 with WWW-Authenticate + Link + Vary and ZERO catalog leakage
+    const unauthNeg = await handler(
+      new Request("https://ops.example.com/", {
+        headers: { accept: "text/markdown, text/html;q=0.5" },
+      }),
+    );
+    expect(unauthNeg?.status).toBe(401);
+    expect(unauthNeg?.headers.get("www-authenticate")).toBe(
+      'Bearer resource_metadata="https://ops.example.com/.well-known/oauth-protected-resource"',
+    );
+    expect(unauthNeg?.headers.get("link")).toContain('rel="mcp"');
+    expect(unauthNeg?.headers.get("vary")).toContain("Accept");
+    const unauthNegText = await unauthNeg!.text();
+    expect(unauthNegText).not.toContain("orders");
+    expect(unauthNegText).not.toContain("refundOrder");
+    expect(unauthNegText).not.toContain("billingApiKey");
+
+    // Authenticated Accept: text/markdown returns 200 Markdown v2
+    const authNeg = await handler(
+      new Request("https://ops.example.com/", {
+        headers: {
+          accept: "text/markdown",
+          authorization: "Bearer valid-token",
+        },
+      }),
+    );
+    expect(authNeg?.status).toBe(200);
+    expect(authNeg?.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(authNeg?.headers.get("vary")).toContain("Accept");
+    expect(authNeg?.headers.get("link")).toContain('rel="describedby"');
+    expect(await authNeg!.text()).toContain("## Query Rules & 1-Line JSON Examples");
+
+    // Without oauth option, /.well-known/oauth-protected-resource returns null
+    const noOauthHandler = createDiscoveryHandler(runtime, { name: "No OAuth" });
+    expect(
+      await noOauthHandler(
+        new Request("https://ops.example.com/.well-known/oauth-protected-resource"),
+      ),
+    ).toBeNull();
+  });
+
+  it("supports compact query, action with approvalUrl, and read-only confirmations in createTalvyFetchHandler", async () => {
+    const runtime = createFiveEntityOpsRuntime();
+    const aliceCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "alice",
+      sessionId: "sess_1",
+      roles: ["operator"],
+    };
+    const handler = createTalvyFetchHandler({
+      runtime,
+      getContext: () => aliceCtx,
+      approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}`,
+    });
+
+    const compactQueryRes = await handler(
+      new Request("https://ops.example.com/api/talvy/query", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://ops.example.com",
+        },
+        body: JSON.stringify({
+          batch: [{ entity: "customers", fields: ["id", "name"] }],
+        }),
+      }),
+    );
+    expect(compactQueryRes.status).toBe(200);
+    const batchJson = (await compactQueryRes.json()) as {
+      results: Array<{ entity: string; cols: string[]; rows: unknown[][] }>;
+    };
+    expect(batchJson.results[0]?.entity).toBe("customers");
+    expect(batchJson.results[0]?.rows).toEqual([["CUST-1", "Atlas Logistics"]]);
+
+    const actionRes = await handler(
+      new Request("https://ops.example.com/api/talvy/action", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://ops.example.com",
+          "x-talvy-source": "webmcp",
+        },
+        body: JSON.stringify({
+          entity: "orders",
+          action: "refundOrder",
+          ids: ["ORD-101"],
+          params: { reason: "Damaged item" },
+        }),
+      }),
+    );
+    expect(actionRes.status).toBe(200);
+    const actionJson = (await actionRes.json()) as {
+      result: { status: string; confirmation?: { confirmationId: string } };
+      approvalUrl?: string;
+    };
+    expect(actionJson.result.status).toBe("awaiting_human_confirmation");
+    const confirmationId = actionJson.result.confirmation?.confirmationId ?? "";
+    expect(confirmationId).not.toBe("");
+    expect(actionJson.approvalUrl).toBe(`/approvals/${encodeURIComponent(confirmationId)}`);
+
+    // Read-only POST /api/talvy/confirmations checks status without approving
+    const checkRes = await handler(
+      new Request("https://ops.example.com/api/talvy/confirmations", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "https://ops.example.com",
+        },
+        body: JSON.stringify({ confirmationId }),
+      }),
+    );
+    expect(checkRes.status).toBe(200);
+    expect(await checkRes.json()).toMatchObject({ status: "waiting" });
   });
 });

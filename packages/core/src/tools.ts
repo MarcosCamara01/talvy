@@ -34,6 +34,8 @@ export const DEFAULT_DESCRIBE_THRESHOLD = 12;
 export const MAX_BATCH_QUERIES = 10;
 export const MAX_GROUP_BY_FIELDS = 5;
 const MAX_INLINE_ENUM_VALUES = 12;
+const QUERY_OPERATOR_CLARIFICATION =
+  "IDs/enums support eq/in only (never contains); in:[...] values must match field type (string for string IDs).";
 
 export interface TalvyToolDescriptor {
   readonly name: string;
@@ -388,6 +390,7 @@ export function buildCompactToolDescriptors<
   const queryDescription = [
     `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
     `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (page totals by default. Use groupBy:[f,...] for all matches and orderBy count:desc or sum_f:desc). Returns {cols,rows}.`,
+    QUERY_OPERATOR_CLARIFICATION,
     ...(needsDescribe ? [] : ["Use only listed paths in where, e.g. supplier.name. Skip fields marked output only. No implicit IDs or deeper joins."]),
     catalogLines,
   ].join("\n");

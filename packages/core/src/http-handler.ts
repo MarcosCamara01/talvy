@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { TruncationInfo } from "./budget.js";
+import { omitCard } from "./card.js";
 import { TalvyError } from "./errors.js";
 import { readBodyText } from "./http-body.js";
 import { toErrorResponse, validateOrigin } from "./http-security.js";
@@ -55,6 +56,8 @@ export interface TalvyFetchHandlerConfig<
     ctx: TCtx,
     entity: string,
   ) => Promise<CardDescriptor | undefined> | CardDescriptor | undefined;
+  /** Optional approval page URL builder attached to awaiting_human_confirmation action responses. */
+  readonly approvalUrl?: (confirmationId: string) => string;
 }
 
 export type TalvyFetchHandler<TRequest extends Request = Request> = (
@@ -85,8 +88,33 @@ function resolveRequestActor(req: Request): ExecutionActor {
 
 interface ActionResponsePayload {
   readonly result: ActionExecutionResult;
+  readonly approvalUrl?: string;
   readonly card?: CardDescriptor;
   readonly state?: Readonly<Record<string, unknown>>;
+}
+
+const COMPACT_QUERY_KEYS = new Set([
+  "batch",
+  "where",
+  "fields",
+  "include",
+  "limitPerParent",
+  "ref",
+  "orderBy",
+  "limit",
+  "offset",
+  "aggregate",
+  "groupBy",
+]);
+
+function isCompactQueryPayload(raw: unknown): raw is Readonly<Record<string, unknown>> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return false;
+  }
+  if ("params" in raw) {
+    return false;
+  }
+  return Object.keys(raw).some((key) => COMPACT_QUERY_KEYS.has(key));
 }
 
 interface StateResponsePayload {
@@ -154,7 +182,7 @@ async function readAfterAction<T>(what: string, read: () => Promise<T> | T): Pro
 }
 
 async function buildActionResponse<TCtx extends TalvyContext, TRequest extends Request>(
-  { afterActionCard, getLiveState }: TalvyFetchHandlerConfig<TCtx, TRequest>,
+  { afterActionCard, approvalUrl, getLiveState }: TalvyFetchHandlerConfig<TCtx, TRequest>,
   ctx: TCtx,
   result: ActionExecutionResult,
 ): Promise<ActionResponsePayload> {
@@ -169,8 +197,14 @@ async function buildActionResponse<TCtx extends TalvyContext, TRequest extends R
   const liveState =
     getLiveState !== undefined ? await readAfterAction("getLiveState", () => getLiveState(ctx)) : undefined;
 
+  const resolvedApprovalUrl =
+    result.status === "awaiting_human_confirmation" && approvalUrl !== undefined
+      ? approvalUrl(result.confirmation.confirmationId)
+      : undefined;
+
   return {
     result: toSerializableResult(result),
+    ...(resolvedApprovalUrl !== undefined ? { approvalUrl: resolvedApprovalUrl } : {}),
     ...(card !== undefined ? { card } : {}),
     ...(liveState !== undefined ? { state: { ...liveState } } : {}),
   };
@@ -213,6 +247,10 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
   switch (route) {
     case TALVY_ROUTES.query: {
       const rawBody = await readJsonBody(req, config.maxBodyBytes);
+      if (isCompactQueryPayload(rawBody)) {
+        const output = await config.runtime.callTool(ctx, "talvy_query", rawBody);
+        return Response.json(omitCard(output));
+      }
       const body = parseBody(talvyQueryRequestSchema, rawBody, "query");
       const queryResult = await config.runtime.query(
         ctx,
@@ -292,6 +330,8 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
       const actionInput: ExecuteActionInput = {
         ...(body.ids !== undefined ? { ids: body.ids } : {}),
         ...(body.ref !== undefined ? { ref: body.ref } : {}),
+        ...(body.where !== undefined ? { where: body.where } : {}),
+        ...(body.expect !== undefined ? { expect: body.expect } : {}),
         ...(body.params !== undefined ? { params: body.params } : {}),
       };
       const actionOptions: ExecuteActionOptions = {
@@ -315,6 +355,13 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
       const result = await config.runtime.confirmAction(ctx, body.confirmationId);
       const payload = await buildActionResponse(config, ctx, result);
       return Response.json(payload);
+    }
+
+    case TALVY_ROUTES.confirmations: {
+      const rawBody = await readJsonBody(req, config.maxBodyBytes);
+      const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirmations");
+      const report = await config.runtime.checkApproval(ctx, body.confirmationId);
+      return Response.json(report);
     }
 
     case TALVY_ROUTES.uiState: {

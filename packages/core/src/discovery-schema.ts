@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { actionRiskSchema } from "./types.js";
+import { talvyDiscoveryActionSchema, type TalvyDiscoveryAction } from "./types.js";
+
+export { talvyDiscoveryActionSchema, type TalvyDiscoveryAction };
 
 export const talvyDiscoveryEndpointsSchema = z.strictObject({
   rpc: z.string().min(1),
@@ -13,13 +15,6 @@ export const talvyDiscoveryCapabilitiesSchema = z.strictObject({
   lazyRelations: z.boolean(),
   webMcp: z.boolean(),
   mcp: z.boolean(),
-});
-
-export const talvyDiscoveryActionSchema = z.strictObject({
-  name: z.string().min(1),
-  description: z.string().exactOptional(),
-  risk: actionRiskSchema,
-  paramsSchema: z.record(z.string(), z.unknown()),
 });
 
 export const talvyDiscoveryEntitySchema = z.strictObject({
@@ -48,6 +43,5 @@ export const talvyDiscoveryManifestSchema = z.strictObject({
 
 export type TalvyDiscoveryEndpoints = z.infer<typeof talvyDiscoveryEndpointsSchema>;
 export type TalvyDiscoveryCapabilities = z.infer<typeof talvyDiscoveryCapabilitiesSchema>;
-export type TalvyDiscoveryAction = z.infer<typeof talvyDiscoveryActionSchema>;
 export type TalvyDiscoveryEntity = z.infer<typeof talvyDiscoveryEntitySchema>;
 export type TalvyDiscoveryManifest = z.infer<typeof talvyDiscoveryManifestSchema>;
