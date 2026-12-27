@@ -430,6 +430,19 @@ describe("auth-safe zero-context discovery helpers", () => {
     ).toThrow(/Unsafe discovery target/i);
   });
 
+  it("validates paths before URL normalization and omits disabled MCP routes", async () => {
+    for (const bad of ["https://ops.example/app/%2e%2e/internal", "https:example.com", "/app/%0d%0a", "/app\r\nX-Forged:1"]) {
+      expect(() => buildDiscoveryLinkHeader({ manifestPath: bad })).toThrow();
+      expect(() => buildWwwAuthenticateHeader({ resourceMetadataUrl: bad })).toThrow();
+    }
+    expect(() => renderTalvyHeadLinks({ basePath: "/app\n/evil" })).toThrow();
+    const options = { basePath: "/ops", mcpPath: null };
+    expect(buildDiscoveryLinkHeader(options)).not.toContain("server-card");
+    expect(renderTalvyHeadLinks(options)).not.toContain("server-card");
+    const handle = createDiscoveryHandler(createFiveEntityOpsRuntime(), options);
+    expect(await handle(new Request("https://ops.example/ops/.well-known/mcp/server-card.json"))).toBeNull();
+  });
+
   it("renders HTML-escaped <link> tags for HTML <head>", () => {
     const html = renderTalvyHeadLinks({
       origin: "https://ops.example.com",
@@ -455,6 +468,14 @@ describe("auth-safe zero-context discovery helpers", () => {
   });
 
   it("parses HTTP Accept quality values cleanly in prefersMarkdown", () => {
+    expect(prefersMarkdown("text/markdown;Q=1.")).toBe(true);
+    expect(prefersMarkdown("text/markdown;q=0.")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=1;q=0")).toBe(false);
+    expect(prefersMarkdown('text/html;note="a, text/markdown, b"')).toBe(false);
+    expect(prefersMarkdown('text/markdown;note="a;q=0;b"')).toBe(true);
+    expect(prefersMarkdown("text/markdown;q=0.1, text/*;q=1")).toBe(false);
+    expect(prefersMarkdown("text/markdown;q=0.1, */*;q=1, text/html;q=0")).toBe(true);
     expect(prefersMarkdown("text/markdown")).toBe(true);
     expect(prefersMarkdown("text/markdown;q=0.9, text/html;q=0.8")).toBe(true);
     expect(prefersMarkdown("text/html;q=0.8, text/markdown;q=0.8")).toBe(true);

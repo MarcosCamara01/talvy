@@ -34,6 +34,7 @@ function mergeVaryHeader(existing: string | null, token: string): string {
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
   const lower = new Set(parts.map((part) => part.toLowerCase()));
+  if (lower.has("*")) return "*";
   if (!lower.has(token.toLowerCase())) {
     parts.push(token);
   }

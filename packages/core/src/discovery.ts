@@ -164,7 +164,7 @@ function hasTraversalSegment(pathname: string): boolean {
     } catch {
       return true;
     }
-    if (decoded === ".." || decoded === "." || decoded.includes("/") || decoded.includes("\\")) {
+    if (CONTROL_CHAR_PATTERN.test(decoded) || decoded === ".." || decoded === "." || decoded.includes("/") || decoded.includes("\\")) {
       return true;
     }
   }
@@ -208,12 +208,12 @@ function assertSafeDiscoveryTarget(label: string, value: string): string {
   }
 
   if (
-    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !/^https?:\/\/[^/]/i.test(value) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     parsed.search !== "" ||
     parsed.hash !== "" ||
-    hasTraversalSegment(parsed.pathname)
+    hasTraversalSegment(value)
   ) {
     throw new TalvyError("INVALID_INPUT", `Unsafe discovery target "${label}"`);
   }
@@ -291,7 +291,7 @@ function resolveDiscoveryPaths(options: DiscoveryPathsOptions = {}): ResolvedDis
       ? null
       : resolvePath("mcpPath", options.mcpPath ?? DEFAULT_MCP_PATH, origin, basePath);
   const serverCard =
-    options.serverCardPath === null
+    mcp === null || options.serverCardPath === null
       ? null
       : resolvePath(
           "serverCardPath",
@@ -382,7 +382,9 @@ interface ParsedMediaRange {
 
 function parseAcceptMediaRanges(acceptHeader: string): readonly ParsedMediaRange[] {
   const ranges: ParsedMediaRange[] = [];
-  for (const part of acceptHeader.split(",")) {
+  // Quoted parameter values can contain commas, semicolons and escaped quotes.
+  const unquoted = acceptHeader.replace(/"(?:[^"\\]|\\.)*(?:"|$)/g, '""');
+  for (const part of unquoted.split(",")) {
     const segments = part
       .split(";")
       .map((segment) => segment.trim())
@@ -392,28 +394,24 @@ function parseAcceptMediaRanges(acceptHeader: string): readonly ParsedMediaRange
       continue;
     }
 
-    let q = 1;
+    let q: number | undefined;
     let validQ = true;
     for (const param of segments.slice(1)) {
       const eqIdx = param.indexOf("=");
-      if (eqIdx === -1) {
-        continue;
-      }
-      const key = param.slice(0, eqIdx).trim().toLowerCase();
+      const key = (eqIdx === -1 ? param : param.slice(0, eqIdx)).trim().toLowerCase();
       if (key !== "q") {
         continue;
       }
       const rawValue = param.slice(eqIdx + 1).trim();
-      if (!/^(?:0(?:\.\d{1,3})?|1(?:\.0{1,3})?)$/.test(rawValue)) {
+      if (q !== undefined || !/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(rawValue)) {
         validQ = false;
         break;
       }
       q = Number(rawValue);
-      break;
     }
 
     if (validQ) {
-      ranges.push({ type: mediaType, q });
+      ranges.push({ type: mediaType, q: q ?? 1 });
     }
   }
   return ranges;
@@ -447,17 +445,24 @@ export function prefersMarkdown(
   }
   const ranges = parseAcceptMediaRanges(raw);
   let markdownQ = -1;
-  let htmlQ = 0;
+  let htmlQ = -1;
+  let textQ = -1;
+  let anyQ = 0;
 
   for (const range of ranges) {
     if (range.type === "text/markdown") {
       markdownQ = Math.max(markdownQ, range.q);
     } else if (range.type === "text/html") {
       htmlQ = Math.max(htmlQ, range.q);
+    } else if (range.type === "text/*") {
+      textQ = Math.max(textQ, range.q);
+    } else if (range.type === "*/*") {
+      anyQ = Math.max(anyQ, range.q);
     }
   }
 
-  return markdownQ > 0 && markdownQ >= htmlQ;
+  const htmlPreference = htmlQ >= 0 ? htmlQ : textQ >= 0 ? textQ : anyQ;
+  return markdownQ > 0 && markdownQ >= htmlPreference;
 }
 
 /** Builds a SEP-2127 MCP server card with public transport and auth metadata only. */

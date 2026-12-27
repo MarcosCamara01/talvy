@@ -66,6 +66,11 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
     "manifest" in options
       ? talvyDiscoveryManifestSchema.parse(options.manifest)
       : createDiscoveryManifest(options.runtime, options);
+  const defaultLink = buildDiscoveryLinkHeader({
+    rpcPath: manifest.endpoints.rpc,
+    mcpPath: manifest.endpoints.mcp ?? null,
+    ...(manifest.endpoints.manifest !== undefined ? { manifestPath: manifest.endpoints.manifest } : {}),
+  });
   const body = JSON.stringify(manifest);
   const linkHeader = resolveOptionalLinkHeader(options.discoveryLinkHeader);
   if (options.cacheControl !== undefined &&
@@ -89,7 +94,7 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
   }
 
   const getContext = options.getContext;
-  const authLinkHeader = linkHeader ?? buildDiscoveryLinkHeader();
+  const authLinkHeader = linkHeader ?? defaultLink;
   const unauthorizedBody = JSON.stringify({
     error: {
       code: "UNAUTHORIZED",

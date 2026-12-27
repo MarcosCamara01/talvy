@@ -129,6 +129,11 @@ describe("@talvy/next discovery helpers", () => {
     expect(browserRoot).toBeNull();
   });
 
+  it("preserves wildcard Vary on negotiated routes", () => {
+    const response = new Response(null, { headers: { vary: "*" } });
+    expect(withTalvyDiscoveryHeaders(response, { varyAccept: true }).headers.get("vary")).toBe("*");
+  });
+
   it("attaches RFC 8288 Link and optional Vary: Accept headers without clobbering existing headers", async () => {
     const base = new NextResponse("<html>ok</html>", {
       status: 200,

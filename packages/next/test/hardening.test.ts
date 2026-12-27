@@ -475,6 +475,7 @@ describe("@talvy/next well-known handler hardening", () => {
       "/api/talvy?token=secret",
       "/api/talvy#fragment",
       "/api/../internal/talvy",
+      "https://api.example.com/root/%2e%2e/internal",
     ];
 
     for (const rpc of badEndpoints) {
