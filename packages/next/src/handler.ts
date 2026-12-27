@@ -5,7 +5,14 @@ import { toNextResponse } from "./response.js";
 import { toErrorResponse, validateOrigin } from "./security.js";
 
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
-const POST_ROUTES = new Set(["query", "expand", "action", "confirm", "ui-state"]);
+const POST_ROUTES = new Set([
+  "query",
+  "expand",
+  "action",
+  "confirm",
+  "confirmations",
+  "ui-state",
+]);
 const NON_NEGATIVE_INT_PATTERN = /^\d+$/;
 
 export interface TalvyNextRouteContext {

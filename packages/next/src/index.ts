@@ -1,4 +1,11 @@
 export {
+  createNextDiscoveryHandler,
+  withTalvyDiscoveryHeaders,
+  type CreateNextDiscoveryHandlerOptions,
+  type TalvyNextDiscoveryHandler,
+  type WithTalvyDiscoveryHeadersOptions,
+} from "./discovery.js";
+export {
   createTalvyHandler,
   type TalvyNextHandler,
   type TalvyNextHandlerConfig,
