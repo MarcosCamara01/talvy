@@ -85,6 +85,7 @@ Set `fail-on: none` to post the audit summary on pull requests without blocking 
 | `fail-on` | `critical` | Minimum finding severity that fails the job: `none`, `critical`, `high`, or `medium`. |
 | `url` | `""` | Optional live page URL passed to `talvy audit --url`. |
 | `comment` | `true` | Post or update a sticky pull request comment when running on a pull request. |
+| `comment-author` | `github-actions[bot]` | Set this to the login that posts comments when using a custom token. |
 | `github-token` | `${{ github.token }}` | Token used for GitHub API comment requests. |
 
 ### How `fail-on` maps severities

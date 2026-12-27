@@ -504,12 +504,12 @@ export function renderMarkdownReport({
   };
 }
 
-export function findStickyComment(comments, marker) {
+export function findStickyComment(comments, marker, author = "github-actions[bot]") {
   if (!Array.isArray(comments)) {
     return null;
   }
   for (const comment of comments) {
-    if (isRecord(comment) && typeof comment.body === "string" && comment.body.includes(marker)) {
+    if (isRecord(comment) && comment.user?.login === author && typeof comment.body === "string" && comment.body.startsWith(marker)) {
       return comment;
     }
   }
@@ -547,6 +547,7 @@ export async function upsertStickyComment({
   apiUrl = "https://api.github.com",
   repository,
   prNumber,
+  author,
   token,
   marker,
   body,
@@ -578,7 +579,7 @@ export async function upsertStickyComment({
       throw new Error(`GitHub API list comments failed (${response.status}): ${await response.text()}`);
     }
     const comments = await response.json();
-    existing = findStickyComment(comments, marker);
+    existing = findStickyComment(comments, marker, author);
     if (existing !== null) {
       break;
     }
@@ -736,6 +737,7 @@ export async function runCli(argv = process.argv.slice(2), env = process.env, fe
         apiUrl: env.GITHUB_API_URL || "https://api.github.com",
         repository: env.GITHUB_REPOSITORY,
         prNumber,
+        author: env.COMMENT_AUTHOR,
         token: env.GITHUB_TOKEN || "",
         marker,
         body: markdown,

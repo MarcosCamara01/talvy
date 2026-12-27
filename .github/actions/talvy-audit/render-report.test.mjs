@@ -292,7 +292,7 @@ test("sticky comment upsert creates once, updates on change, and stays unchanged
     }
     if (init.method === "POST") {
       const payload = JSON.parse(init.body);
-      const comment = { id: 101, body: payload.body, html_url: "https://example.test/c/101" };
+      const comment = { id: 101, user: { login: "github-actions[bot]" }, body: payload.body, html_url: "https://example.test/c/101" };
       store.push(comment);
       return { ok: true, status: 201, headers: new Map(), json: async () => comment };
     }
@@ -424,6 +424,29 @@ test("runCli writes GITHUB_OUTPUT, GITHUB_STEP_SUMMARY, and returns fail-on exit
     assert.match(outputs, /gate-passed=false/);
     assert.match(outputs, /comment-action=created/);
     assert.equal(posted.length, 2);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("ignores a sticky marker copied into a contributor's comment", () => {
+  const marker = buildCommentMarker(".");
+  const other = { id: 1, user: { login: "contributor" }, body: marker };
+  const bot = { id: 2, user: { login: "github-actions[bot]" }, body: marker };
+  assert.equal(findStickyComment([other, bot], marker), bot);
+});
+
+test("fails if a successful CLI invocation leaves no report", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "talvy-no-report-"));
+  try {
+    const cli = join(tmp, "empty.mjs");
+    writeFileSync(cli, "");
+    const script = readFileSync(join(HERE, "action.yml"), "utf8").split("      run: |\n")[1];
+    assert.throws(() => execFileSync("bash", ["-c", script], {
+      env: { ...process.env, RUNNER_TEMP: tmp, INPUT_FAIL_ON: "critical", INPUT_WORKING_DIRECTORY: ".",
+        INPUT_URL: "", TALVY_AUDIT_CLI_BIN: cli },
+      stdio: "pipe",
+    }), (error) => error.status === 1 && error.stderr.toString().includes("did not produce a JSON report"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

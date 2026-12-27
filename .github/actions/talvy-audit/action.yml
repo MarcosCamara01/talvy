@@ -22,6 +22,10 @@ inputs:
     description: "Post or update a single sticky pull request comment when running on a pull request."
     required: false
     default: "true"
+  comment-author:
+    description: "Login of the account that owns sticky comments. Set this when using a custom token."
+    required: false
+    default: "github-actions[bot]"
   github-token:
     description: "GitHub token used to post or update the sticky pull request comment."
     required: false
@@ -66,9 +70,12 @@ runs:
         INPUT_FAIL_ON: ${{ inputs.fail-on }}
         INPUT_URL: ${{ inputs.url }}
         INPUT_COMMENT: ${{ inputs.comment }}
+        COMMENT_AUTHOR: ${{ inputs.comment-author }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         set -euo pipefail
+        comment_token="${GITHUB_TOKEN:-}"
+        unset GITHUB_TOKEN
 
         case "$INPUT_FAIL_ON" in
           none|critical|high|medium) ;;
@@ -114,7 +121,7 @@ runs:
 
         if [ ! -s "$JSON_PATH" ]; then
           echo "::error::talvy audit failed (exit ${AUDIT_EXIT}) and did not produce a JSON report." >&2
-          exit "${AUDIT_EXIT:-1}"
+          exit 1
         fi
 
         HELP_TEXT="$("${TALVY_CMD[@]}" audit --help 2>&1 || true)"
@@ -146,4 +153,4 @@ runs:
           RENDER_ARGS+=(--comment)
         fi
 
-        node "${RENDER_ARGS[@]}"
+        GITHUB_TOKEN="$comment_token" node "${RENDER_ARGS[@]}"
