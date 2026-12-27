@@ -449,9 +449,9 @@ export function WebMcpTools() {
 
 ### Automated browsers without WebMCP
 
-For automated browsers that lack `document.modelContext`, call `registerTalvyAgentSurface` from `@talvy/client`. It stays inactive on human browsers (`navigator.webdriver !== true`), respects `?talvy_ui=human`, skips by default when WebMCP is present, and fails closed if `/.well-known/talvy.json` returns `401`.
+Call `registerTalvyAgentSurface` from `@talvy/client` for automated browsers without WebMCP. By default it requires `navigator.webdriver === true`, respects `?talvy_ui=human`, and skips browsers with a supported WebMCP host on `document` or `navigator`. A `401` from `/.well-known/talvy.json` leaves the page unchanged. Supplying `manifest` skips that request.
 
-When active, it attaches a frozen `window.talvy` API (`describe`, `query`, `act`, and read-only `check`, never `confirm`) that sends `x-talvy-source: webmcp`. In default `mode: "surface"`, it reversibly hides sibling DOM elements without detaching them and shows a 3-line guide from `formatAgentSurfaceGuide` from `@talvy/client` plus a **Switch to standard UI** button. Pass `mode: "api-only"` to expose `window.talvy` without touching the DOM.
+When active, it attaches a frozen `window.talvy` API with `describe`, `query`, `act`, and read-only `check`. It never exposes `confirm`. Each RPC sends `x-talvy-source: webmcp`. Use direct URLs without redirects. By default it hides existing HTML children of the current document's target (usually `document.body`) in place, except scripts, styles, templates and noscript elements. It adds a three-line guide from `formatAgentSurfaceGuide` and a **Switch to standard UI** button. Switching restores the page and keeps the API active. Use `mode: "api-only"` to leave the DOM untouched. Abort the signal or call `dispose()` on teardown before reusing the global name or mounted target.
 
 ```ts
 import { registerTalvyAgentSurface } from "@talvy/client";
@@ -465,4 +465,4 @@ await registerTalvyAgentSurface({
 });
 ```
 
-Playwright and Selenium set `navigator.webdriver = true`. Disable `registerTalvyAgentSurface` in E2E test builds, append `?talvy_ui=human`, or pass `mode: "api-only"` so UI tests still see the standard DOM.
+Playwright and Selenium can set `navigator.webdriver` to `true`. Disable `registerTalvyAgentSurface` in E2E test builds, append `?talvy_ui=human`, or pass `mode: "api-only"` so UI tests still see the standard DOM.

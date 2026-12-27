@@ -165,7 +165,7 @@ describe("formatAgentSurfaceGuide", () => {
 
     expect(lines[0]).toContain("window.talvy | Entities: orders,customers,products,invoices,shipments");
     expect(lines[0]).toContain("orders:");
-    expect(lines[0]).toContain("aggregates: count,sum_amountCents (sum_* returns total+count; groupBy optional)");
+    expect(lines[0]).toContain("aggregates: count,sum_amountCents (page totals; groupBy for all matches)");
 
     const queryMatch = /^await window\.talvy\.query\((\{.*\})\)$/.exec(lines[1] ?? "");
     expect(queryMatch).not.toBeNull();
@@ -327,7 +327,7 @@ describe("registerTalvyAgentSurface", () => {
     document.body.append(appRoot, alreadyHidden, scriptNode);
 
     const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("/.well-known/talvy.json");
+      expect(String(input)).toBe(location.origin + "/.well-known/talvy.json");
       expect(init?.credentials).toBe("same-origin");
       return jsonResponse(fiveEntityManifest);
     });
@@ -469,7 +469,7 @@ describe("registerTalvyAgentSurface", () => {
         groupBy: "customer.name",
       });
       expect(queryResult["rows"]).toEqual([["Acme", 2, 5000]]);
-      expect(calls[0]?.url).toBe("/api/talvy/query");
+      expect(calls[0]?.url).toBe(location.origin + "/api/talvy/query");
       expect(calls[0]?.headers.get(TALVY_SOURCE_HEADER)).toBe(TALVY_WEBMCP_SOURCE);
       expect(calls[0]?.body).toEqual({
         entity: "orders",
@@ -489,7 +489,7 @@ describe("registerTalvyAgentSurface", () => {
         params: { reason: "damaged" },
       });
 
-      expect(calls[1]?.url).toBe("/api/talvy/action");
+      expect(calls[1]?.url).toBe(location.origin + "/api/talvy/action");
       expect(calls[1]?.headers.get(TALVY_SOURCE_HEADER)).toBe(TALVY_WEBMCP_SOURCE);
       expect(calls[1]?.body).toEqual({
         entity: "orders",
@@ -516,9 +516,9 @@ describe("registerTalvyAgentSurface", () => {
       const checkObj = await api.check({ confirmationId: "conf_157" });
       expect(checkStr).toEqual({ status: "waiting", confirmationId: "conf_157" });
       expect(checkObj).toEqual({ status: "waiting", confirmationId: "conf_157" });
-      expect(calls[3]?.url).toBe("/api/talvy/confirmations");
+      expect(calls[3]?.url).toBe(location.origin + "/api/talvy/confirmations");
       expect(calls[3]?.headers.get(TALVY_SOURCE_HEADER)).toBe(TALVY_WEBMCP_SOURCE);
-      expect(calls[4]?.url).toBe("/api/talvy/confirmations");
+      expect(calls[4]?.url).toBe(location.origin + "/api/talvy/confirmations");
     } finally {
       window.removeEventListener(TALVY_CONFIRMATION_REQUIRED_EVENT, onEvent);
     }
@@ -692,5 +692,269 @@ describe("registerTalvyAgentSurface", () => {
     expect(pre?.textContent).not.toContain("\u202e");
     expect(surface?.querySelector("h1")?.textContent).toBe('<img src=x onerror="window.__pwn=1">Ops Portal');
     expect(reg.state.kind).toBe("surface-active");
+  });
+});
+
+describe("agent surface boundaries", () => {
+  beforeEach(() => setWebdriver(true));
+
+  it("checks supplied RPC origins, including when a base URL is configured", async () => {
+    const fetch = vi.fn();
+    for (const rpc of ["https://other.example/rpc", "/api/talvy?route=other", "/rpc#fragment"]) {
+      const manifest = { ...fiveEntityManifest, endpoints: { rpc } };
+      const reg = track(await registerTalvyAgentSurface({ manifest, fetch }));
+      expect(reg.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+    }
+    const reg = track(await registerTalvyAgentSurface({
+      baseUrl: "https://api.example",
+      manifest: { ...fiveEntityManifest, endpoints: { rpc: "https://other.example/rpc" } },
+      fetch,
+    }));
+    expect(reg.api).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it("pins discovery and RPC requests to the page origin despite a foreign document base", async () => {
+    const base = document.createElement("base");
+    base.href = "https://assets.example/";
+    document.head.append(base);
+    const calls: string[] = [];
+    try {
+      const reg = track(await registerTalvyAgentSurface({
+        headers: { "X-TALVY-SOURCE": "human" },
+        fetch: async (url, init) => {
+          calls.push(new URL(String(url), document.baseURI).href);
+          if (init?.method === "GET") return jsonResponse(fiveEntityManifest);
+          expect(new Headers(init?.headers).get(TALVY_SOURCE_HEADER)).toBe("webmcp");
+          expect(init?.redirect).toBe("error");
+          return jsonResponse({});
+        },
+      }));
+      await reg.api!.check("conf");
+      expect(calls).toEqual([
+        location.origin + "/.well-known/talvy.json",
+        location.origin + "/api/talvy/confirmations",
+      ]);
+    } finally {
+      base.remove();
+    }
+  });
+
+  it("resolves root-relative approval links against the explicit RPC origin", async () => {
+    const onConfirmationRequired = vi.fn();
+    const reg = track(await registerTalvyAgentSurface({
+      manifest: fiveEntityManifest,
+      endpoint: "https://rpc.example/api",
+      onConfirmationRequired,
+      fetch: async () => jsonResponse({
+        result: {
+          status: "awaiting_human_confirmation", done: false,
+          confirmation: {
+            confirmationId: "conf", approvalUrl: "/review/conf", entity: "orders",
+            action: "refundOrder", summary: "Refund", ids: [1], total: null,
+            expiresAt: "2026-12-31T00:00:00.000Z",
+          },
+        },
+      }),
+    }));
+    const result = await reg.api!.act({ action: "orders.refundOrder", id: 1 });
+    expect(result["approvalUrl"]).toBe("https://rpc.example/review/conf");
+    expect(onConfirmationRequired).toHaveBeenCalledWith(
+      expect.objectContaining({ approvalUrl: "https://rpc.example/review/conf" }),
+    );
+  });
+
+  it("rejects malformed or ambiguous actions without sending a partial write", async () => {
+    const fetch = vi.fn(async () => jsonResponse({ result: { status: "guard_rejected", done: false, reason: "no" } }));
+    const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest, fetch }));
+    for (const overrides of [
+      { ids: [1, null] }, { ids: [""] }, { ids: [], where: {} }, { where: {} }, { ref: "r" },
+      { input: { id: 2 } }, { expect: "many" }, { params: [] }, { input: "bad" },
+      { entity: "customers" }, { action: "unknown" }, { ids: null }, { where: false },
+      { params: JSON.parse('{"nested":{"__proto__":{}}}') }, { reason: "lost parameter" },
+    ]) {
+      await expect(reg.api!.act({ action: "orders.refundOrder", ids: [1], ...overrides }))
+        .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("forwards a single ref or unique filter without dropping selector constraints", async () => {
+    const bodies: unknown[] = [];
+    const reg = track(await registerTalvyAgentSurface({
+      manifest: fiveEntityManifest,
+      fetch: async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return jsonResponse({ result: { status: "guard_rejected", done: false, reason: "no" } });
+      },
+    }));
+    const action = "refundOrder";
+    const where = { status: "pending" };
+    await expect(reg.api!.act({ action, where })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(reg.api!.act({ action, where: {}, expect: "unique" })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await reg.api!.act({ action, input: { where, expect: "unique" } });
+    await reg.api!.act({ action, ref: "selection" });
+    expect(bodies).toEqual([
+      { entity: "orders", action, where, expect: "unique" },
+      { entity: "orders", action, ref: "selection" },
+    ]);
+  });
+
+  it("keeps standalone input fields in params and rejects top-level targets or malformed responses", async () => {
+    const manifest = { ...fiveEntityManifest, entities: [], actions: fiveEntityManifest.entities[0]!.actions };
+    const fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual({ action: "refundOrder", params: input });
+      return jsonResponse({ result: { status: "executed" } });
+    });
+    const input = { id: 2, ids: [1], where: {}, ref: "a", expect: "unique" };
+    const reg = track(await registerTalvyAgentSurface({ manifest, fetch }));
+    await expect(reg.api!.act({ action: "refundOrder", ids: [1] })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(reg.api!.act({ action: "refundOrder", input })).rejects.toMatchObject({ code: "INTERNAL_ERROR" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases abort listeners and rolls back a failed mount", async () => {
+    const sibling = document.createElement("main");
+    document.body.append(sibling);
+    const controller = new AbortController();
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    const options = { manifest: fiveEntityManifest, signal: controller.signal };
+    await expect(registerTalvyAgentSurface({ ...options, endpoint: "javascript:bad" }))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    vi.spyOn(Node.prototype, "appendChild").mockImplementationOnce(() => { throw new Error("failed mount"); });
+    await expect(registerTalvyAgentSurface(options)).rejects.toThrow("failed mount");
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(sibling.hidden).toBe(false);
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it("does not layer registrations on the same global or target", async () => {
+    const app = document.createElement("main");
+    document.body.append(app);
+    const options = { manifest: fiveEntityManifest };
+    const first = registerTalvyAgentSurface(options);
+    const second = registerTalvyAgentSurface(options);
+    const owner = track(await first);
+    await expect(second).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(registerTalvyAgentSurface({ ...options, globalName: "customTalvy" }))
+      .rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(Reflect.get(window, "talvy")).toBe(owner.api);
+    expect(document.querySelectorAll("[data-talvy-agent-surface]")).toHaveLength(1);
+    owner.dispose();
+    expect(app.hidden).toBe(false);
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+    const next = track(await registerTalvyAgentSurface(options));
+    expect(next.state.kind).toBe("surface-active");
+  });
+
+  it("rejects a foreign document before fetching or mounting", async () => {
+    const target = document.implementation.createHTMLDocument().body;
+    const fetch = vi.fn(async () => jsonResponse(fiveEntityManifest));
+    await expect(registerTalvyAgentSurface({ target, fetch })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(target.children).toHaveLength(0);
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it.each([true, false])("restores only owned changes and removes the button listener (switch first %s)", async (switchFirst) => {
+    window.history.replaceState({ page: 1 }, "", "/orders?keep=1#row");
+    const app = document.createElement("main");
+    const changed = document.createElement("aside");
+    app.setAttribute("hidden", "until-found");
+    app.style.setProperty("display", "none", "important");
+    document.body.append(app, changed);
+    const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest }));
+    const button = document.querySelector("button")!;
+    const remove = vi.spyOn(button, "removeEventListener");
+    expect(app.style.getPropertyPriority("display")).toBe("important");
+    changed.style.display = "grid";
+    changed.setAttribute("hidden", "until-found");
+    if (switchFirst) reg.switchToStandardUi();
+    reg.dispose();
+    reg.switchToStandardUi();
+    button.click();
+    expect(remove).toHaveBeenCalledWith("click", reg.switchToStandardUi);
+    expect(app.getAttribute("hidden")).toBe("until-found");
+    expect(app.style.getPropertyPriority("display")).toBe("important");
+    expect(changed.style.display).toBe("grid");
+    expect(changed.getAttribute("hidden")).toBe("until-found");
+    expect(window.history.state).toEqual({ page: 1 });
+    expect(location.search).toBe(switchFirst ? "?keep=1&talvy_ui=human" : "?keep=1");
+    expect(location.hash).toBe("#row");
+    expect(reg.api).toBeNull();
+  });
+
+  it("rolls back a synchronous abort triggered by a custom element while mounting", async () => {
+    const controller = new AbortController();
+    customElements.define("abort-on-hide", class extends HTMLElement {
+      static observedAttributes = ["hidden"];
+      attributeChangedCallback(): void {
+        if (this.hidden) controller.abort();
+      }
+    });
+    const app = document.createElement("abort-on-hide");
+    document.body.append(app);
+    const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest, signal: controller.signal }));
+    expect(reg.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(app.hidden).toBe(false);
+    expect(app.style.display).toBe("");
+    expect(document.querySelector("[data-talvy-agent-surface]")).toBeNull();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it("respects a human override added during discovery and tolerates blocked history writes", async () => {
+    const pending = registerTalvyAgentSurface({ fetch: async () => jsonResponse(fiveEntityManifest) });
+    history.replaceState(null, "", "/?talvy_ui=agent&talvy_ui=human");
+    const skipped = track(await pending);
+    expect(skipped.state).toEqual({ kind: "inactive", reason: "human-override" });
+    history.replaceState(null, "", "/");
+    const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest }));
+    vi.spyOn(history, "replaceState").mockImplementationOnce(() => { throw new DOMException("blocked"); });
+    reg.switchToStandardUi();
+    expect(reg.state.kind).toBe("switched-to-human");
+    expect(document.querySelector("[data-talvy-agent-surface]")).toBeNull();
+    expect(Reflect.get(window, "talvy")).toBe(reg.api);
+  });
+
+  it("restores forms even when named controls shadow native methods and properties", async () => {
+    const form = document.createElement("form");
+    const style = form.style;
+    style.setProperty("display", "grid", "important");
+    for (const name of ["style", "getAttribute", "setAttribute", "removeAttribute", "tagName"]) {
+      const field = document.createElement("input");
+      field.name = name;
+      form.append(field);
+      Object.defineProperty(form, name, { value: field, configurable: true });
+    }
+    document.body.append(form);
+    const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest }));
+    expect(form.hidden).toBe(true);
+    expect(style.display).toBe("none");
+    reg.dispose();
+    expect(form.hidden).toBe(false);
+    expect(style.display).toBe("grid");
+    expect(style.getPropertyPriority("display")).toBe("important");
+  });
+
+  it("does not invent query capabilities and preserves pipe characters in literal JSON", () => {
+    const entity = fiveEntityManifest.entities[0]!;
+    const standalone = formatAgentSurfaceGuide({ ...fiveEntityManifest, entities: [], actions: entity.actions });
+    expect(standalone).not.toContain(".query(");
+    expect(standalone).toContain('.act({"action":"refundOrder"');
+    const guide = formatAgentSurfaceGuide({
+      ...fiveEntityManifest,
+      entities: [{ ...entity, name: "a|b", filters: [], aggregates: [], actions: [] }],
+    });
+    const query = guide.split("\n")[1]!.slice("await window.talvy.query(".length, -1);
+    expect(query).not.toContain("|");
+    expect(JSON.parse(query)).toEqual({ entity: "a|b", limit: 10 });
+    const operatorsOnly = formatAgentSurfaceGuide({
+      ...fiveEntityManifest,
+      entities: [{ ...entity, filters: ["amountCents_gte"], actions: [], aggregates: ["count"] }],
+    });
+    expect(operatorsOnly).not.toContain("amountCents_gte");
+    expect(operatorsOnly).not.toContain("sum_*");
   });
 });

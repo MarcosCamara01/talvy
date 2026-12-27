@@ -4,9 +4,9 @@ import {
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
   TalvyError,
+  talvyActionRequestSchema,
   talvyActionResponseSchema,
   talvyDiscoveryManifestSchema,
-  type EntityId,
   type PendingConfirmationView,
   type TalvyActionResponse,
   type TalvyDiscoveryAction,
@@ -69,7 +69,7 @@ export interface TalvyAgentSurfaceRegistration {
 }
 
 interface SavedElementState {
-  readonly hadHiddenAttr: boolean;
+  readonly style: CSSStyleDeclaration;
   readonly hiddenAttrValue: string | null;
   readonly inlineDisplay: string;
   readonly inlineDisplayPriority: string;
@@ -119,7 +119,7 @@ function isJsonSafe(value: unknown, ancestors = new Set<object>()): boolean {
 function sanitizeInlineText(value: string): string {
   return value
     .replace(/\p{Bidi_Control}/gu, "")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -146,32 +146,31 @@ function joinUrl(baseUrl: string | undefined, path: string): string {
   return `${trimmedBase}${normalizedPath}`;
 }
 
+function resolveUrl(value: string): URL {
+  const path = checkedUrl(value);
+  const url = new URL(path, globalThis.location?.href ?? "https://talvy.invalid/");
+  if (!path || url.username || url.password || !["http:", "https:"].includes(url.protocol)) {
+    throw new TalvyError("INVALID_INPUT", "Invalid Talvy endpoint");
+  }
+  return url;
+}
+
 function sanitizeOriginSafeApprovalUrl(
   candidate: unknown,
   rpcEndpoint: string,
 ): string | undefined {
-  if (typeof candidate !== "string") {
+  if (typeof candidate !== "string" || /[\u0000-\u001f\u007f]/.test(candidate)) {
     return undefined;
-  }
-  const trimmed = candidate.trim();
-  if (trimmed === "" || /\u007f/.test(trimmed)) {
-    return undefined;
-  }
-  let safePath: string;
-  try {
-    safePath = checkedUrl(trimmed);
-  } catch {
-    return undefined;
-  }
-  if (safePath.startsWith("/")) {
-    return safePath;
   }
   try {
-    const base = globalThis.location?.href ?? "https://talvy.invalid/";
-    const rpcOrigin = new URL(rpcEndpoint, base).origin;
-    const parsed = new URL(safePath);
-    if (parsed.username !== "" || parsed.password !== "" || parsed.origin !== rpcOrigin) {
+    const path = checkedUrl(candidate);
+    const origin = new URL(rpcEndpoint).origin;
+    const parsed = path.startsWith("/") ? new URL(path, origin) : new URL(path);
+    if (parsed.username || parsed.password || parsed.origin !== origin) {
       return undefined;
+    }
+    if (path.startsWith("/") && new URL(path, globalThis.document?.baseURI ?? origin).origin === origin) {
+      return path;
     }
     return parsed.href;
   } catch {
@@ -204,14 +203,13 @@ function defaultDetectAutomatedBrowser(): boolean {
   );
 }
 
-function hasHumanOverride(paramName: string, target?: HTMLElement | null): boolean {
-  const search =
-    target?.ownerDocument.defaultView?.location?.search ?? globalThis.location?.search;
+function hasHumanOverride(paramName: string): boolean {
+  const search = globalThis.location?.search;
   if (typeof search !== "string" || search === "") {
     return false;
   }
   try {
-    return new URLSearchParams(search).get(paramName) === "human";
+    return new URLSearchParams(search).getAll(paramName).includes("human");
   } catch {
     return false;
   }
@@ -244,8 +242,8 @@ function pickSampleFilterValue(entity: TalvyDiscoveryEntity, filterField: string
   return "...";
 }
 
-function sanitizeJsonExampleToken(value: string): string {
-  return sanitizeInlineText(value).replace(/\|/g, "");
+function exampleJson(payload: Record<string, unknown>): string {
+  return JSON.stringify(payload).replaceAll("|", "\\u007c");
 }
 
 export function formatAgentSurfaceGuide(
@@ -264,23 +262,17 @@ export function formatAgentSurfaceGuide(
 
   if (primary === undefined) {
     line1 = `${apiName} | Entities: none`;
-    line2 = `await ${apiName}.query(${JSON.stringify({
-      entity: "...",
-      where: {},
-      aggregate: "count",
-    })})`;
+    line2 = "No entities available to query.";
   } else {
     const entityNames = entities.map((entity) => sanitizeInlineText(entity.name)).join(",");
-    const primaryName = sanitizeJsonExampleToken(primary.name) || "entity";
+    const primaryName = sanitizeInlineText(primary.name) || "entity";
     const sampleFilterRaw =
       primary.filters.find((field) => !field.includes("_") && field !== "id" && !field.endsWith("Id")) ??
-      primary.filters[0] ??
-      primary.key;
-    const sampleFilterField = sanitizeJsonExampleToken(sampleFilterRaw) || "id";
-    const sampleFilterValue = pickSampleFilterValue(primary, sampleFilterField);
+      primary.filters.find((field) => primary.exposedFields.includes(field));
+    const sampleFilterField = sampleFilterRaw && sanitizeInlineText(sampleFilterRaw);
 
     const aggregates = primary.aggregates
-      .map((agg) => sanitizeJsonExampleToken(agg))
+      .map((agg) => sanitizeInlineText(agg))
       .filter((agg) => agg.length > 0);
     const primarySumAgg =
       aggregates.find((agg) => agg.startsWith("sum_")) ??
@@ -290,8 +282,8 @@ export function formatAgentSurfaceGuide(
     const sampleGroupRaw =
       primary.exposedFields.find((field) => field.includes(".") && !field.endsWith(".id")) ??
       primary.exposedFields.find((field) => field !== primary.key) ??
-      primary.key;
-    const sampleGroupField = sanitizeJsonExampleToken(sampleGroupRaw) || "id";
+      primary.exposedFields[0];
+    const sampleGroupField = sampleGroupRaw && sanitizeInlineText(sampleGroupRaw);
 
     const primaryNumericField =
       primarySumAgg !== undefined && primarySumAgg.startsWith("sum_")
@@ -326,25 +318,24 @@ export function formatAgentSurfaceGuide(
               primarySumAgg !== undefined && aggregates.includes("count")
                 ? ["count", primarySumAgg]
                 : aggregates.slice(0, 3);
-            return ` | aggregates: ${shown.join(",")} (sum_* returns total+count; groupBy optional)`;
+            return ` | aggregates: ${shown.join(",")} (page totals; groupBy for all matches)`;
           })();
 
     line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${aggDisplay}`;
 
-    const queryPayload: Record<string, unknown> =
-      sampleAgg !== undefined
-        ? {
-            entity: primaryName,
-            where: { [sampleFilterField]: sampleFilterValue },
-            aggregate: sampleAgg,
-            groupBy: [sampleGroupField],
-          }
-        : {
-            entity: primaryName,
-            where: { [sampleFilterField]: sampleFilterValue },
-            limit: 10,
-          };
-    line2 = `await ${apiName}.query(${JSON.stringify(queryPayload)})`;
+    const queryPayload: Record<string, unknown> = { entity: primaryName };
+    if (sampleFilterField && !isReservedKey(sampleFilterField)) {
+      queryPayload["where"] = { [sampleFilterField]: pickSampleFilterValue(primary, sampleFilterField) };
+    }
+    if (sampleAgg !== undefined) {
+      queryPayload["aggregate"] = sampleAgg;
+      if (sampleGroupField && sampleGroupField !== "count" && sampleGroupField !== sampleAgg) {
+        queryPayload["groupBy"] = [sampleGroupField];
+      }
+    } else {
+      queryPayload["limit"] = 10;
+    }
+    line2 = `await ${apiName}.query(${exampleJson(queryPayload)})`;
   }
 
   const line3Parts: string[] = [];
@@ -356,13 +347,13 @@ export function formatAgentSurfaceGuide(
     const sampleParams: Record<string, string> = {};
     for (const key of Object.keys(props).slice(0, 3)) {
       if (!isReservedKey(key)) {
-        const cleanKey = sanitizeJsonExampleToken(key);
-        if (cleanKey.length > 0) {
+        const cleanKey = sanitizeInlineText(key);
+        if (cleanKey.length > 0 && !isReservedKey(cleanKey)) {
           sampleParams[cleanKey] = "...";
         }
       }
     }
-    const actionName = sanitizeJsonExampleToken(firstAction.action.name) || "action";
+    const actionName = sanitizeInlineText(firstAction.action.name) || "action";
     const actionPayload: Record<string, unknown> =
       firstAction.entity === null
         ? {
@@ -370,12 +361,12 @@ export function formatAgentSurfaceGuide(
             ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
           }
         : {
-            entity: sanitizeJsonExampleToken(firstAction.entity) || "entity",
+            entity: sanitizeInlineText(firstAction.entity) || "entity",
             action: actionName,
             ids: ["..."],
             ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
           };
-    line3Parts.push(`await ${apiName}.act(${JSON.stringify(actionPayload)})`);
+    line3Parts.push(`await ${apiName}.act(${exampleJson(actionPayload)})`);
   }
   line3Parts.push(`await ${apiName}.check(id)`);
   line3Parts.push(`await ${apiName}.describe()`);
@@ -418,124 +409,98 @@ function normalizeQueryPayload(request: Readonly<Record<string, unknown>>): Reco
   return body;
 }
 
-function appendEntityIds(target: EntityId[], raw: unknown): void {
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (trimmed.length > 0) {
-      target.push(trimmed);
-    }
-  } else if (typeof raw === "number" && Number.isFinite(raw)) {
-    target.push(raw);
-  } else if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === "string") {
-        const trimmed = item.trim();
-        if (trimmed.length > 0) {
-          target.push(trimmed);
-        }
-      } else if (typeof item === "number" && Number.isFinite(item)) {
-        target.push(item);
-      }
-    }
-  }
-}
+const TARGET_KEYS = new Set(["id", "ids", "ref", "where", "expect"]);
+const ACTION_KEYS = new Set(["action", "entity", "input", "params", ...TARGET_KEYS]);
 
 function resolveActionWirePayload(
   request: Readonly<Record<string, unknown>>,
   manifest: TalvyDiscoveryManifest,
 ): Record<string, unknown> {
-  const rawAction = typeof request["action"] === "string" ? request["action"].trim() : "";
-  let entityName = typeof request["entity"] === "string" ? request["entity"].trim() : "";
-  let actionName = rawAction;
+  const input = request["input"] ?? {};
+  const params = request["params"] ?? {};
+  if (
+    Object.keys(request).some((key) => !ACTION_KEYS.has(key)) ||
+    typeof request["action"] !== "string" ||
+    ("entity" in request && (typeof request["entity"] !== "string" || !request["entity"].trim())) ||
+    request["input"] === null || request["params"] === null ||
+    !isPlainRecord(input) || !isPlainRecord(params)
+  ) {
+    throw new TalvyError("INVALID_INPUT", "Invalid action request");
+  }
 
-  if (rawAction.includes(".")) {
-    const dotIndex = rawAction.indexOf(".");
-    if (entityName.length === 0) {
-      entityName = rawAction.slice(0, dotIndex).trim();
+  let action = request["action"].trim();
+  let entity = typeof request["entity"] === "string" ? request["entity"].trim() : "";
+  const standalone = manifest.actions ?? [];
+  const hasStandalone = (name: string) => standalone.some((entry) => entry.name === name);
+  const dot = action.indexOf(".");
+  const literalName = entity === STANDALONE_ENTITY || !entity
+    ? hasStandalone(action)
+    : manifest.entities.some((entry) => entry.name === entity && entry.actions.some((item) => item.name === action));
+  if (dot >= 0 && !literalName) {
+    const prefix = action.slice(0, dot).trim();
+    if (!prefix || (entity && entity !== prefix)) {
+      throw new TalvyError("INVALID_INPUT", "Conflicting action entity");
     }
-    actionName = rawAction.slice(dotIndex + 1).trim();
+    entity = prefix;
+    action = action.slice(dot + 1).trim();
   }
 
-  if (actionName.length === 0) {
-    throw new TalvyError("INVALID_INPUT", 'Action request must include a non-empty "action"');
+  const matches = manifest.entities.filter((entry) =>
+    entry.actions.some((candidate) => candidate.name === action),
+  );
+  if (!entity) {
+    if (hasStandalone(action)) entity = STANDALONE_ENTITY;
+    else if (matches.length === 1) entity = matches[0]!.name;
+  }
+  const isStandalone = entity === STANDALONE_ENTITY;
+  if (isStandalone ? !hasStandalone(action) : !matches.some((entry) => entry.name === entity)) {
+    throw new TalvyError("INVALID_INPUT", "Unknown or ambiguous action");
   }
 
-  const standaloneActions = manifest.actions ?? [];
-  if (entityName.length === 0) {
-    if (standaloneActions.some((action) => action.name === actionName)) {
-      entityName = STANDALONE_ENTITY;
+  const target: Record<string, unknown> = {};
+  const mergedParams: Record<string, unknown> = { ...params };
+  for (const [key, value] of Object.entries(input)) {
+    if (!isStandalone && TARGET_KEYS.has(key)) {
+      if (key in request) throw new TalvyError("INVALID_INPUT", "Duplicate action target");
+      target[key] = value;
     } else {
-      const entityMatches = manifest.entities.filter((entity) =>
-        entity.actions.some((action) => action.name === actionName),
-      );
-      if (entityMatches.length === 1 && entityMatches[0] !== undefined) {
-        entityName = entityMatches[0].name;
-      } else {
-        throw new TalvyError(
-          "INVALID_INPUT",
-          'Action request must specify "entity" and "action" (or "entity.action")',
-        );
-      }
+      if (Object.hasOwn(params, key)) throw new TalvyError("INVALID_INPUT", "Duplicate action parameter");
+      mergedParams[key] = value;
     }
   }
-
-  const isStandalone = entityName === STANDALONE_ENTITY;
-  const inputObj = isPlainRecord(request["input"]) ? request["input"] : null;
-  const paramsObj = isPlainRecord(request["params"]) ? request["params"] : null;
-
-  const ids: EntityId[] = [];
-  if (!isStandalone) {
-    appendEntityIds(ids, request["ids"]);
-    appendEntityIds(ids, request["id"]);
-    if (inputObj !== null) {
-      appendEntityIds(ids, inputObj["ids"]);
-      appendEntityIds(ids, inputObj["id"]);
-    }
+  for (const key of TARGET_KEYS) {
+    if (key in request) target[key] = request[key];
   }
-  const uniqueIds = Array.from(new Set(ids));
-
-  const ref =
-    typeof request["ref"] === "string"
-      ? request["ref"]
-      : inputObj !== null && typeof inputObj["ref"] === "string"
-        ? inputObj["ref"]
-        : undefined;
-
-  const where = isPlainRecord(request["where"])
-    ? request["where"]
-    : inputObj !== null && isPlainRecord(inputObj["where"])
-      ? inputObj["where"]
-      : undefined;
-
-  const expect =
-    request["expect"] === "unique" || inputObj?.["expect"] === "unique" ? "unique" : undefined;
-
-  const mergedParams: Record<string, unknown> = {};
-  const inputMetaKeys = isStandalone ? new Set<string>() : new Set(["id", "ids", "ref", "where", "expect"]);
-  if (inputObj !== null) {
-    for (const [key, value] of Object.entries(inputObj)) {
-      if (!inputMetaKeys.has(key) && !isReservedKey(key) && value !== undefined) {
-        mergedParams[key] = value;
-      }
-    }
+  const selectors = Object.keys(target).filter((key) => key !== "expect");
+  if (isStandalone ? Object.keys(target).length !== 0 : selectors.length !== 1) {
+    throw new TalvyError(
+      "INVALID_INPUT",
+      isStandalone ? "Standalone actions take only parameters" : "Specify exactly one of id, ids, ref, or where",
+    );
   }
-  if (paramsObj !== null) {
-    for (const [key, value] of Object.entries(paramsObj)) {
-      if (!isReservedKey(key) && value !== undefined) {
-        mergedParams[key] = value;
-      }
-    }
+  if ("id" in target) {
+    target["ids"] = [target["id"]];
+    delete target["id"];
+  } else if ("ids" in target && !Array.isArray(target["ids"])) {
+    target["ids"] = [target["ids"]];
   }
 
-  return {
-    ...(isStandalone ? {} : { entity: entityName }),
-    action: actionName,
-    ...(uniqueIds.length > 0 ? { ids: uniqueIds } : {}),
-    ...(ref !== undefined ? { ref } : {}),
-    ...(where !== undefined ? { where } : {}),
-    ...(expect !== undefined ? { expect } : {}),
+  const parsed = talvyActionRequestSchema.safeParse({
+    entity,
+    action,
+    ...target,
     ...(Object.keys(mergedParams).length > 0 ? { params: mergedParams } : {}),
-  };
+  });
+  if (
+    !parsed.success ||
+    parsed.data.ids?.some((id) => typeof id === "string" && !id.trim()) ||
+    parsed.data.ref?.trim() === "" ||
+    (parsed.data.where && (parsed.data.expect !== "unique" || !Object.keys(parsed.data.where).length))
+  ) {
+    throw new TalvyError("INVALID_INPUT", "Invalid action target");
+  }
+  const { entity: resolvedEntity, ...body } = parsed.data;
+  return isStandalone ? body : { entity: resolvedEntity, ...body };
 }
 
 function reportActionResponse(
@@ -563,87 +528,49 @@ async function resolveManifestFailClosed(
   options: RegisterTalvyAgentSurfaceOptions,
   signal: AbortSignal,
 ): Promise<
-  | { readonly ok: true; readonly manifest: TalvyDiscoveryManifest }
+  | { readonly ok: true; readonly manifest: TalvyDiscoveryManifest; readonly rpcEndpoint: string }
   | { readonly ok: false; readonly reason: "unauthenticated" | "disposed" }
 > {
-  if (signal.aborted) {
-    return { ok: false, reason: "disposed" };
-  }
+  const failed = { ok: false, reason: "unauthenticated" } as const;
+  const disposed = { ok: false, reason: "disposed" } as const;
+  if (signal.aborted) return disposed;
 
-  if (options.manifest !== undefined) {
-    const parsed = talvyDiscoveryManifestSchema.safeParse(options.manifest);
-    if (!parsed.success) {
-      return { ok: false, reason: "unauthenticated" };
+  let payload: unknown = options.manifest;
+  let source: URL;
+  try {
+    const manifestPath = payload === undefined ? options.manifestUrl : undefined;
+    source = resolveUrl(joinUrl(options.baseUrl, manifestPath ?? DEFAULT_MANIFEST_URL));
+    if (payload === undefined) {
+      const fetchFn = options.fetch ?? globalThis.fetch;
+      const response = await fetchFn(source.href, {
+        method: "GET",
+        credentials: "same-origin",
+        redirect: "error",
+        signal,
+        headers: { Accept: "application/json", ...options.headers },
+      });
+      if (signal.aborted) return disposed;
+      if (!response.ok) return failed;
+      payload = await response.json();
     }
-    return { ok: true, manifest: parsed.data };
-  }
-
-  const fetchFn = options.fetch ?? globalThis.fetch;
-  if (typeof fetchFn !== "function") {
-    return { ok: false, reason: "unauthenticated" };
-  }
-
-  let manifestUrl: string;
-  try {
-    manifestUrl = checkedUrl(
-      joinUrl(options.baseUrl, options.manifestUrl ?? DEFAULT_MANIFEST_URL),
-    );
   } catch {
-    return { ok: false, reason: "unauthenticated" };
+    return signal.aborted ? disposed : failed;
   }
-
-  let response: Response;
-  try {
-    response = await fetchFn(manifestUrl, {
-      method: "GET",
-      credentials: "same-origin",
-      signal,
-      headers: {
-        Accept: "application/json",
-        ...options.headers,
-      },
-    });
-  } catch {
-    return { ok: false, reason: signal.aborted ? "disposed" : "unauthenticated" };
-  }
-
-  if (signal.aborted) {
-    return { ok: false, reason: "disposed" };
-  }
-  if (!response.ok) {
-    return { ok: false, reason: "unauthenticated" };
-  }
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    return { ok: false, reason: signal.aborted ? "disposed" : "unauthenticated" };
-  }
-
-  if (signal.aborted) {
-    return { ok: false, reason: "disposed" };
-  }
-
+  if (signal.aborted) return disposed;
   const parsed = talvyDiscoveryManifestSchema.safeParse(payload);
-  if (!parsed.success) {
-    return { ok: false, reason: "unauthenticated" };
-  }
+  if (!parsed.success) return failed;
 
-  if (options.endpoint === undefined) {
-    try {
-      const base = globalThis.location?.href ?? "https://talvy.invalid/";
-      const sourceOrigin = new URL(manifestUrl, base).origin;
-      const rpcUrl = checkedUrl(joinUrl(options.baseUrl, parsed.data.endpoints.rpc));
-      if (new URL(rpcUrl, base).origin !== sourceOrigin) {
-        return { ok: false, reason: "unauthenticated" };
-      }
-    } catch {
-      return { ok: false, reason: "unauthenticated" };
+  try {
+    const rpc = resolveUrl(joinUrl(options.baseUrl, options.endpoint ?? parsed.data.endpoints.rpc));
+    if (/[?#]/.test(rpc.href)) {
+      throw new TalvyError("INVALID_INPUT", "RPC endpoint cannot contain a query or fragment");
     }
+    if (options.endpoint === undefined && rpc.origin !== source.origin) return failed;
+    return { ok: true, manifest: parsed.data, rpcEndpoint: rpc.href.replace(/\/+$/, "") };
+  } catch (error) {
+    if (options.endpoint !== undefined) throw error;
+    return failed;
   }
-
-  return { ok: true, manifest: parsed.data };
 }
 
 function createInactiveRegistration(
@@ -662,13 +589,8 @@ function createInactiveRegistration(
   };
 }
 
-function isHideableHtmlElement(node: Element): node is HTMLElement {
-  return (
-    !SKIP_HIDE_TAGS.has(node.tagName.toUpperCase()) &&
-    "style" in node &&
-    "hidden" in node
-  );
-}
+const activeApis = new WeakSet<TalvyWindowApi>();
+const activeTargets = new WeakSet<HTMLElement>();
 
 function createWindowApi(
   manifest: TalvyDiscoveryManifest,
@@ -694,6 +616,7 @@ function createWindowApi(
     const response = await fetchFn(`${rpcEndpoint}/${route}`, {
       method: "POST",
       credentials: "same-origin",
+      redirect: "error",
       signal,
       headers: requestHeaders,
       body: JSON.stringify(body),
@@ -793,7 +716,7 @@ export async function registerTalvyAgentSurface(
     return createInactiveRegistration("not-webdriver");
   }
 
-  if (hasHumanOverride(humanQueryParam, options.target)) {
+  if (hasHumanOverride(humanQueryParam)) {
     return createInactiveRegistration("human-override");
   }
 
@@ -801,156 +724,114 @@ export async function registerTalvyAgentSurface(
     return createInactiveRegistration("webmcp-present");
   }
 
+  const getTarget = (): HTMLElement | null => {
+    if (mode !== "surface") return null;
+    const target = options.target === undefined ? globalThis.document?.body ?? null : options.target;
+    if (target && Reflect.get(Node.prototype, "ownerDocument", target) !== globalThis.document) {
+      throw new TalvyError("INVALID_INPUT", "Surface target must belong to the current document");
+    }
+    return target;
+  };
+  let target = getTarget();
+
   const controller = new AbortController();
+  const host = globalThis.window ?? globalThis;
   let state: TalvyAgentSurfaceState = { kind: "inactive", reason: "unauthenticated" };
   let surfaceElement: HTMLElement | null = null;
+  let switchButton: HTMLButtonElement | null = null;
   const hiddenSiblings = new Map<HTMLElement, SavedElementState>();
-  let attachedHost: object | null = null;
   let previousGlobalDescriptor: PropertyDescriptor | undefined;
   let apiInstance: TalvyWindowApi | null = null;
 
   const restoreDom = (): void => {
+    switchButton?.removeEventListener("click", switchToStandardUi);
+    switchButton = null;
     if (surfaceElement !== null) {
       surfaceElement.remove();
       surfaceElement = null;
+      if (target) activeTargets.delete(target);
     }
     for (const [element, saved] of hiddenSiblings) {
-      if (saved.hadHiddenAttr) {
-        element.setAttribute("hidden", saved.hiddenAttrValue ?? "");
-      } else {
-        element.removeAttribute("hidden");
+      if (Element.prototype.getAttribute.call(element, "hidden") === "") {
+        if (saved.hiddenAttrValue === null) {
+          Element.prototype.removeAttribute.call(element, "hidden");
+        } else {
+          Element.prototype.setAttribute.call(element, "hidden", saved.hiddenAttrValue);
+        }
       }
-      if (saved.inlineDisplay !== "") {
-        element.style.setProperty("display", saved.inlineDisplay, saved.inlineDisplayPriority);
-      } else {
-        element.style.removeProperty("display");
+      const { style } = saved;
+      if (style.getPropertyValue("display") === "none" && style.getPropertyPriority("display") === "important") {
+        style.setProperty("display", saved.inlineDisplay, saved.inlineDisplayPriority);
       }
     }
     hiddenSiblings.clear();
   };
 
-  const detachGlobal = (): void => {
-    if (attachedHost === null || apiInstance === null) {
-      return;
-    }
-    if (Reflect.get(attachedHost, globalName) === apiInstance) {
-      if (previousGlobalDescriptor !== undefined) {
-        Object.defineProperty(attachedHost, globalName, previousGlobalDescriptor);
-      } else {
-        Reflect.deleteProperty(attachedHost, globalName);
-      }
-    }
-    attachedHost = null;
-    previousGlobalDescriptor = undefined;
+  const onAbort = (): void => {
+    // A custom element can abort synchronously while its attributes change during mount.
+    if (state.kind === "inactive") controller.abort();
+    else dispose();
   };
 
   const dispose = (): void => {
-    if (state.kind === "inactive" && state.reason === "disposed") {
-      return;
-    }
-    options.signal?.removeEventListener("abort", dispose);
+    if (state.kind === "inactive" && state.reason === "disposed") return;
+    state = Object.freeze({ kind: "inactive", reason: "disposed" });
+    options.signal?.removeEventListener("abort", onAbort);
     controller.abort();
     restoreDom();
-    detachGlobal();
-    apiInstance = null;
-    state = Object.freeze({ kind: "inactive", reason: "disposed" });
+    if (apiInstance !== null) {
+      activeApis.delete(apiInstance);
+      if (Object.getOwnPropertyDescriptor(host, globalName)?.value === apiInstance) {
+        if (previousGlobalDescriptor !== undefined) {
+          Object.defineProperty(host, globalName, previousGlobalDescriptor);
+        } else {
+          Reflect.deleteProperty(host, globalName);
+        }
+      }
+      apiInstance = null;
+    }
   };
 
-  options.signal?.addEventListener("abort", dispose, { once: true });
-
-  const manifestResult = await resolveManifestFailClosed(options, controller.signal);
-  if (!manifestResult.ok) {
-    options.signal?.removeEventListener("abort", dispose);
-    return createInactiveRegistration(manifestResult.reason);
-  }
-  if (controller.signal.aborted) {
-    options.signal?.removeEventListener("abort", dispose);
-    return createInactiveRegistration("disposed");
-  }
-
-  const { manifest } = manifestResult;
-  const rpcEndpoint = checkedUrl(
-    joinUrl(options.baseUrl, options.endpoint ?? manifest.endpoints.rpc),
-  ).replace(/\/+$/, "");
-
-  const fetchFn = options.fetch ?? globalThis.fetch;
-  if (typeof fetchFn !== "function") {
-    options.signal?.removeEventListener("abort", dispose);
-    return createInactiveRegistration("unauthenticated");
-  }
-
-  const api = createWindowApi(
-    manifest,
-    rpcEndpoint,
-    fetchFn,
-    options.headers,
-    controller.signal,
-    options.onConfirmationRequired,
-    options.approvalUrl,
-  );
-  apiInstance = api;
-
-  const host: object =
-    typeof globalThis.window === "object" && globalThis.window !== null
-      ? globalThis.window
-      : globalThis;
-  attachedHost = host;
-  previousGlobalDescriptor = Object.getOwnPropertyDescriptor(host, globalName);
-  Object.defineProperty(host, globalName, {
-    value: api,
-    configurable: true,
-    enumerable: true,
-    writable: false,
-  });
-
-  let mountedDocument: Document | null = null;
-
   const switchToStandardUi = (): void => {
-    if (state.kind !== "surface-active") {
-      return;
-    }
+    if (state.kind !== "surface-active") return;
+    state = Object.freeze({ kind: "switched-to-human", manifest: state.manifest });
     restoreDom();
-    state = Object.freeze({ kind: "switched-to-human", manifest });
     try {
-      const win = mountedDocument?.defaultView ?? globalThis.window;
+      const win = globalThis.window;
       if (win?.location?.href && typeof win.history?.replaceState === "function") {
         const nextUrl = new URL(win.location.href);
         nextUrl.searchParams.set(humanQueryParam, "human");
-        win.history.replaceState(null, "", nextUrl.toString());
+        win.history.replaceState(win.history.state, "", nextUrl.toString());
       }
     } catch {
       // Ignore restricted history environments.
     }
   };
 
-  const target =
-    mode === "surface"
-      ? options.target !== undefined
-        ? options.target
-        : typeof globalThis.document === "object" && globalThis.document !== null
-          ? globalThis.document.body
-          : null
-      : null;
-
-  if (mode === "surface" && target !== null) {
-    const doc = target.ownerDocument;
-    mountedDocument = doc;
-
-    for (const child of Array.from(target.children)) {
-      if (!isHideableHtmlElement(child)) {
+  function mount(manifest: TalvyDiscoveryManifest, target: HTMLElement): void {
+    const doc = globalThis.document;
+    const surface = doc.createElement("section");
+    surfaceElement = surface;
+    activeTargets.add(target);
+    const children: HTMLCollection = Reflect.get(Element.prototype, "children", target);
+    for (const child of Array.from(children)) {
+      if (!(child instanceof HTMLElement) || SKIP_HIDE_TAGS.has(Reflect.get(Element.prototype, "tagName", child))) {
         continue;
       }
+      // Named form controls can shadow native DOM properties and methods.
+      const style: CSSStyleDeclaration = Reflect.get(HTMLElement.prototype, "style", child);
       hiddenSiblings.set(child, {
-        hadHiddenAttr: child.hasAttribute("hidden"),
-        hiddenAttrValue: child.getAttribute("hidden"),
-        inlineDisplay: child.style.getPropertyValue("display"),
-        inlineDisplayPriority: child.style.getPropertyPriority("display"),
+        style,
+        hiddenAttrValue: Element.prototype.getAttribute.call(child, "hidden"),
+        inlineDisplay: style.getPropertyValue("display"),
+        inlineDisplayPriority: style.getPropertyPriority("display"),
       });
-      child.hidden = true;
-      child.style.setProperty("display", "none");
+      Element.prototype.setAttribute.call(child, "hidden", "");
+      if (controller.signal.aborted) return;
+      style.setProperty("display", "none", "important");
+      if (controller.signal.aborted) return;
     }
 
-    const surface = doc.createElement("section");
     surface.setAttribute("data-talvy-agent-surface", "js-pure");
     surface.setAttribute("aria-label", "Talvy agent interface");
     surface.style.cssText =
@@ -978,7 +859,7 @@ export async function registerTalvyAgentSurface(
       }
     }
 
-    const switchButton = doc.createElement("button");
+    switchButton = doc.createElement("button");
     switchButton.type = "button";
     switchButton.textContent = "Switch to standard UI";
     switchButton.addEventListener("click", switchToStandardUi);
@@ -992,12 +873,45 @@ export async function registerTalvyAgentSurface(
 
     surface.appendChild(header);
     surface.appendChild(guide);
-    target.appendChild(surface);
+    Node.prototype.appendChild.call(target, surface);
+  }
 
-    surfaceElement = surface;
-    state = Object.freeze({ kind: "surface-active", manifest });
-  } else {
-    state = Object.freeze({ kind: "api-only", manifest });
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const result = await resolveManifestFailClosed(options, controller.signal);
+    if (!result.ok) return createInactiveRegistration(result.reason);
+    if (controller.signal.aborted) return createInactiveRegistration("disposed");
+    if (hasHumanOverride(humanQueryParam)) return createInactiveRegistration("human-override");
+
+    const fetchFn = options.fetch ?? globalThis.fetch;
+    if (typeof fetchFn !== "function") return createInactiveRegistration("unauthenticated");
+    target = getTarget();
+    previousGlobalDescriptor = Object.getOwnPropertyDescriptor(host, globalName);
+    if (activeApis.has(previousGlobalDescriptor?.value) || (target && activeTargets.has(target))) {
+      throw new TalvyError("INVALID_INPUT", "Talvy global or surface target is already registered");
+    }
+    const { manifest, rpcEndpoint } = result;
+    apiInstance = createWindowApi(
+      manifest,
+      rpcEndpoint,
+      fetchFn,
+      options.headers,
+      controller.signal,
+      options.onConfirmationRequired,
+      options.approvalUrl,
+    );
+    Object.defineProperty(host, globalName, {
+      value: apiInstance,
+      configurable: true,
+      enumerable: true,
+      writable: false,
+    });
+    activeApis.add(apiInstance);
+    if (target) mount(manifest, target);
+    if (controller.signal.aborted) return createInactiveRegistration("disposed");
+    state = Object.freeze({ kind: target ? "surface-active" : "api-only", manifest });
+  } finally {
+    if (state.kind === "inactive") dispose();
   }
 
   return {

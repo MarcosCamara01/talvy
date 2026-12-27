@@ -117,13 +117,21 @@ await registerTalvyWebMcp({
 
 For automated browsers that do not expose WebMCP, `registerTalvyAgentSurface` from `@talvy/client` attaches a frozen `window.talvy` API (`describe`, `query`, `act`, and read-only `check`, never `confirm`) and can mount a zero-input text surface.
 
-- **Zero impact on human browsers:** When `navigator.webdriver !== true` (unless overridden via `detectAutomatedBrowser`), `registerTalvyAgentSurface` returns `{ state: { kind: "inactive", reason: "not-webdriver" }, api: null }` with zero network requests and zero DOM changes.
-- **Escape hatch (`?talvy_ui=human`):** Any page URL with `?talvy_ui=human` (configurable via `humanQueryParam`) returns `{ kind: "inactive", reason: "human-override" }` with zero fetches and zero DOM changes.
-- **WebMCP precedence:** When `document.modelContext` or `navigator.modelContext` is already present, `registerTalvyAgentSurface` skips by default (`skipWhenWebMcpSupported: true`).
-- **Fail-closed auth:** Fetching `/.well-known/talvy.json` uses `credentials: "same-origin"`. A `401`, network failure, or invalid manifest leaves `window.talvy` unset and the DOM untouched (`reason: "unauthenticated"`).
-- **Reversible pure surface vs. `api-only`:** Default `mode: "surface"` hides sibling elements of `target` (default `document.body`) in place without detaching them, then renders `[data-talvy-agent-surface="js-pure"]` via `createElement` and `textContent` with a compact 3-line guide from `formatAgentSurfaceGuide` and one **Switch to standard UI** button. Clicking that button or calling `switchToStandardUi()` restores every hidden sibling, keeps `window.talvy` active, and sets `?talvy_ui=human`. Pass `mode: "api-only"` to attach `window.talvy` with zero DOM changes.
-- **No self-approval:** Every RPC call sends `x-talvy-source: webmcp`, and `window.talvy` never exposes `confirm`. Irreversible actions stage confirmations, sanitize origin-safe `approvalUrl` values, and emit `talvy:confirmation-required`.
-- **Playwright and Selenium CI caveat:** Browser test runners set `navigator.webdriver = true`. Disable `registerTalvyAgentSurface` in E2E test builds, pass `?talvy_ui=human` on test routes, or use `mode: "api-only"` when tests assert against the human DOM.
+With valid options and a live signal, registration checks these conditions in order.
+
+- Unless you supply `detectAutomatedBrowser`, a browser with `navigator.webdriver !== true` returns `registration.state` of `{ kind: "inactive", reason: "not-webdriver" }`.
+- A page with `?talvy_ui=human` returns an inactive registration with reason `"human-override"`. Change the parameter name with `humanQueryParam`.
+- By default a supported WebMCP host on `document.modelContext` or `navigator.modelContext` takes precedence (`"webmcp-present"`). Set `skipWhenWebMcpSupported: false` to enable both.
+
+These early exits make no requests or DOM changes and return `api: null`. Otherwise the client fetches `/.well-known/talvy.json` with `credentials: "same-origin"`. A `401`, network failure, invalid manifest or disallowed RPC origin leaves the page unchanged (`"unauthenticated"`). A supplied `manifest` skips the discovery request and its authentication check. The RPC URL must share the discovery origin (the page or configured `baseUrl` for supplied manifests) unless you explicitly set `endpoint`. Use direct URLs because the client rejects redirects.
+
+In the default `mode: "surface"`, the client hides existing HTML children of `target` (default `document.body`), except scripts, styles, templates and noscript elements. It leaves them attached and adds a `[data-talvy-agent-surface="js-pure"]` section with a three-line guide from `formatAgentSurfaceGuide` and one **Switch to standard UI** button. Use `mode: "api-only"` or `target: null` for the API alone. The target must belong to the current document. Dispose the previous registration before reusing its global name or mounted target.
+
+The button and `registration.switchToStandardUi()` restore the standard UI, preserve subsequent changes to hidden and display values, and keep the API active. They also try to set `?talvy_ui=human` using the History API. Call `registration.dispose()` or abort its signal on teardown to remove the API and restore any remaining hidden content.
+
+Every RPC sends `x-talvy-source: webmcp`. When an action stages a confirmation, the client emits `talvy:confirmation-required` with an optional RPC-origin approval link. Enforce approval on the server. Browser automation can make its own requests.
+
+Playwright and Selenium can set `navigator.webdriver` to `true`. For tests that need the standard UI, skip registration, use `?talvy_ui=human`, or choose `mode: "api-only"`.
 
 ```ts
 import { registerTalvyAgentSurface } from "@talvy/client";
@@ -139,8 +147,8 @@ const registration = await registerTalvyAgentSurface({
   },
 });
 
-if (registration.state.kind === "surface-active") {
-  registration.switchToStandardUi();
+export function teardown() {
+  registration.dispose();
 }
 ```
 
