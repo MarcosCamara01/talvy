@@ -242,3 +242,32 @@ it("blocks the total score when a split Prisma schema file is skipped", async ()
     expect.objectContaining({ area: "tables", blocksTotal: true, message: expect.stringContaining("prisma/schema/huge.prisma") }),
   );
 });
+
+it.each([
+  ["express", 'app.route("/tasks").get(list).post(list)', 2],
+  ["hono", 'app.on("GET", "/tasks", list)', 1],
+] as const)("follows %s route handlers when the path is outside the first argument", async (framework, route, count) => {
+  const dir = await project({
+    "package.json": JSON.stringify({ dependencies: { [framework]: "*" } }),
+    ...schemas.prisma,
+    "src/app.ts": `${framework === "hono"
+      ? 'import { Hono } from "hono"; const app = new Hono();'
+      : 'import express from "express"; const app = express();'}
+      const list = () => prisma.task.findMany();
+      ${route};`,
+  });
+  const { report } = await runAuditCommand({ dir });
+  expect(report.coverage.routes).toEqual({ found: count, judged: count });
+  expect(report.steps.find((step) => step.check === "isolation-scope")?.findings[0]?.message).toContain("/tasks");
+});
+
+it("does not count an unsigned Express cookie as a trusted tenant scope", async () => {
+  const dir = await project({
+    ...schemas.prisma,
+    "src/app.ts": `import express from "express";
+      const app = express();
+      app.get("/tasks", (req) => prisma.task.findMany({ where: { tenantId: req.cookies.tenantId } }));`,
+  });
+  const { report } = await runAuditCommand({ dir });
+  expect(report.steps.find((step) => step.check === "isolation-scope")?.findings[0]?.message).toContain("/tasks");
+});

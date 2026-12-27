@@ -71,7 +71,7 @@ const TALVY_IMPORT_PATTERN = /["'](?:talvy|@talvy)(?:\/[^"']*)?["']/;
 /** Better Auth and Auth.js answer with the person and the session, whatever functions stand around them. */
 const SIGN_IN_HANDLER_PATTERN = /\b(?:toNextJsHandler|toNodeHandler|NextAuth)\s*\(|\bauth\w*\.handler\b/;
 const ROUTE_METHODS = new Set(["all", "delete", "get", "head", "options", "patch", "post", "put", "use"]);
-const ROUTE_CALL = /\.\s*(?:all|delete|get|head|options|patch|post|put|use)\s*\(/;
+const ROUTE_CALL = /\.\s*(?:all|delete|get|head|on|options|patch|post|put|use)\s*\(/;
 const PRISMA_READS = new Set([
   "findFirst",
   "findFirstOrThrow",
@@ -123,24 +123,37 @@ function isRouterFactory(index: CodeIndex, value: ts.CallExpression | ts.NewExpr
     /^(?:express|Router|Hono|OpenAPIHono)$/.test(factory?.name ?? "");
 }
 
-/** Route modules often receive a router as a parameter or import it from the server. */
-function routerPath(index: CodeIndex, call: ts.CallExpression, otherRouter: boolean): string | null {
+interface RouteRegistration {
+  readonly path: string;
+  readonly call: ts.CallExpression;
+  readonly handlers: readonly ts.Expression[];
+}
+
+function readRegistration(index: CodeIndex, call: ts.CallExpression, otherRouter: boolean): RouteRegistration | null {
   const callee = unwrapExpression(call.expression);
-  if (!ts.isPropertyAccessExpression(callee) || !ROUTE_METHODS.has(callee.name.text) || call.arguments.length < 2) {
-    return null;
-  }
-  const path = getStringLiteralValue(call.arguments[0]);
-  if (path === null || !path.startsWith("/")) return null;
-  if (otherRouter) return path;
+  if (!ts.isPropertyAccessExpression(callee)) return null;
+  const method = callee.name.text;
+  if (method !== "on" && !ROUTE_METHODS.has(method)) return null;
+
   let receiver = unwrapExpression(callee.expression);
   while (ts.isCallExpression(receiver) && ts.isPropertyAccessExpression(receiver.expression) &&
     ROUTE_METHODS.has(receiver.expression.name.text)) {
     receiver = unwrapExpression(receiver.expression.expression);
   }
-  if (ts.isIdentifier(receiver) && /^(?:app|router|api|server)$/i.test(receiver.text)) return path;
+  const route = ts.isCallExpression(receiver) && ts.isPropertyAccessExpression(receiver.expression) &&
+    receiver.expression.name.text === "route" && receiver.arguments.length === 1 ? receiver : null;
+  if (route && ts.isPropertyAccessExpression(route.expression)) receiver = unwrapExpression(route.expression.expression);
+
+  const pathIndex = method === "on" ? 1 : 0;
+  const path = getStringLiteralValue(route ? route.arguments[0] : call.arguments[pathIndex]);
+  const handlers = call.arguments.slice(route ? 0 : pathIndex + 1);
+  if (!path?.startsWith("/") || handlers.length === 0) return null;
+
+  const registration = { path, call, handlers };
+  if (otherRouter || (ts.isIdentifier(receiver) && /^(?:app|router|api|server)$/i.test(receiver.text))) return registration;
   const target = index.resolve(receiver);
   return target !== null && (ts.isNewExpression(target) || ts.isCallExpression(target)) &&
-    isRouterFactory(index, target) ? path : null;
+    isRouterFactory(index, target) ? registration : null;
 }
 
 /** Whether a Prisma or Drizzle `find` call reads every column, or null when this scan cannot read its options. */
@@ -228,7 +241,7 @@ function classifyFilterValue(index: CodeIndex, value: ts.Expression): FilterValu
   }
   if (ts.isPropertyAccessExpression(expr)) {
     const text = expr.getText();
-    if (/\.(?:params|body|query|headers|req)\b/.test(text)) return "untrusted";
+    if (/\.(?:params|body|query|headers|cookies|req)\b/.test(text)) return "untrusted";
     if (/^(?:ctx|context|c|req|request|session|auth|user|res\.locals)\./.test(text) && !text.includes("?.")) {
       return "trusted";
     }
@@ -660,12 +673,12 @@ export function scanRoutes(
   let mcpFile: string | null = null;
 
   const followed = new Map<string, boolean>();
-  const follow = (file: ProjectFile, registration?: { path: string; call: ts.CallExpression }): boolean => {
+  const follow = (file: ProjectFile, registration?: RouteRegistration): boolean => {
     const known = followed.get(file.path);
     if (registration === undefined && known !== undefined) return known;
     const roots = registration === undefined
       ? [index.parse(file)]
-      : registration.call.arguments.slice(1).map((arg) => index.resolve(arg) ?? arg);
+      : registration.handlers.map((arg) => index.resolve(arg) ?? arg);
     const found = finder.follow(roots);
     for (const read of found.reads) {
       reads.push({
@@ -707,9 +720,9 @@ export function scanRoutes(
       } else if (MCP_FUNCTIONS.has(name)) {
         mcpFile ??= file.path;
       }
-      const path = hasRouter ? routerPath(index, call, otherRouter) : null;
-      if (path !== null) {
-        routes.push({ path, file: file.path, judged: follow(file, { path, call }) });
+      const registration = hasRouter ? readRegistration(index, call, otherRouter) : null;
+      if (registration !== null) {
+        routes.push({ path: registration.path, file: file.path, judged: follow(file, registration) });
       }
     }
   }
