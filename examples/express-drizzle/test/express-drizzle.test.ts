@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -5,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TalvyContext } from "@talvy/core";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createOpsApp } from "../src/app.js";
-import { SESSION_COOKIE_NAME, signSessionToken } from "../src/auth.js";
+import { SESSION_COOKIE_NAME, signSessionToken, verifySessionToken } from "../src/auth.js";
 import { openOpsDatabase, type OpsDatabaseHandle } from "../src/db/client.js";
 import { accounts } from "../src/db/schema.js";
 import { seedOpsDatabase, type SeededOpsIds } from "../src/db/seed.js";
@@ -147,6 +148,21 @@ afterAll(async () => {
 });
 
 describe("Express + Drizzle Talvy example", () => {
+  it("requires a configured key for both signing and accepting sessions", () => {
+    vi.stubEnv("SESSION_SIGNING_KEY", " ");
+    try {
+      expect(() => signSessionToken(atlasAdminCtx)).toThrow("SESSION_SIGNING_KEY");
+      expect(verifySessionToken(signSessionToken(atlasAdminCtx, { signingKey: SIGNING_KEY }))).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("loads the server modules with the same Node loader as the dev command", () => {
+    execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e",
+      'import "./src/app.ts"; import "./src/db/seed.ts";']);
+  });
+
   it("fails closed with 401 on unauthenticated MCP and confirmation requests", async () => {
     const mcpRes = await callMcp(baseUrl, {
       jsonrpc: "2.0",

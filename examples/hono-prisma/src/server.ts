@@ -1,6 +1,6 @@
 import { serve } from "@hono/node-server";
-import { createBillingApp } from "./app.js";
-import { createBillingPrismaClient } from "./db/client.js";
+import { createBillingApp } from "./app.ts";
+import { createBillingPrismaClient } from "./db/client.ts";
 
 const port = Number(process.env["PORT"] ?? 3200);
 const baseUrl = process.env["APP_URL"] ?? `http://127.0.0.1:${port}`;

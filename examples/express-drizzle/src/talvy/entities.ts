@@ -11,7 +11,7 @@ import {
 } from "@talvy/drizzle";
 import { and, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { accounts, tickets } from "../db/schema.js";
+import { accounts, tickets } from "../db/schema.ts";
 
 const OPS_READ_ROLES = new Set(["ops_reader", "ops_admin"]);
 

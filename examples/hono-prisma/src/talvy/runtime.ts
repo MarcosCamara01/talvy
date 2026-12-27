@@ -4,8 +4,8 @@ import {
   type TalvyRuntime,
 } from "@talvy/core";
 import { createPrismaSessionStore } from "@talvy/prisma";
-import type { BillingPrismaClient } from "../db/client.js";
-import { createBillingEntities } from "./entities.js";
+import type { BillingPrismaClient } from "../db/client.ts";
+import { createBillingEntities } from "./entities.ts";
 
 export function createBillingRuntime(
   prisma: BillingPrismaClient,

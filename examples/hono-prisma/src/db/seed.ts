@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBillingPrismaClient, type BillingPrismaClient } from "./client.js";
+import { createBillingPrismaClient, type BillingPrismaClient } from "./client.ts";
 
 export interface SeededBillingIds {
   readonly northwindWorkspaceId: string;

@@ -4,11 +4,11 @@ import {
 } from "@talvy/core/http";
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { Hono } from "hono";
-import { createApprovalsRouter } from "./approvals.js";
-import { createSessionResolver } from "./auth.js";
-import { getTalvyClientBundle } from "./client-bundle.js";
-import type { BillingPrismaClient } from "./db/client.js";
-import { createBillingRuntime } from "./talvy/runtime.js";
+import { createApprovalsRouter } from "./approvals.ts";
+import { createSessionResolver } from "./auth.ts";
+import { getTalvyClientBundle } from "./client-bundle.ts";
+import type { BillingPrismaClient } from "./db/client.ts";
+import { createBillingRuntime } from "./talvy/runtime.ts";
 
 export interface BillingAppConfig {
   readonly prisma: BillingPrismaClient;

@@ -1,5 +1,5 @@
-import { createOpsApp } from "./app.js";
-import { openOpsDatabase } from "./db/client.js";
+import { createOpsApp } from "./app.ts";
+import { openOpsDatabase } from "./db/client.ts";
 
 const port = Number(process.env["PORT"] ?? 3300);
 const baseUrl = process.env["APP_URL"] ?? `http://127.0.0.1:${port}`;

@@ -6,10 +6,10 @@ import {
 import type { DrizzleSqliteDb } from "@talvy/drizzle";
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import express, { type Express } from "express";
-import { createApprovalsRouter } from "./approvals.js";
-import { createFetchSessionResolver, resolveExpressSession } from "./auth.js";
-import { getTalvyClientBundle } from "./client-bundle.js";
-import { createOpsRuntime } from "./talvy/runtime.js";
+import { createApprovalsRouter } from "./approvals.ts";
+import { createFetchSessionResolver, resolveExpressSession } from "./auth.ts";
+import { getTalvyClientBundle } from "./client-bundle.ts";
+import { createOpsRuntime } from "./talvy/runtime.ts";
 
 export interface OpsAppConfig {
   readonly db: DrizzleSqliteDb;

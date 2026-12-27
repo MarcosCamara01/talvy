@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -8,10 +8,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { serve, type ServerType } from "@hono/node-server";
 import type { TalvyContext } from "@talvy/core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { createBillingApp } from "../src/app.js";
-import { SESSION_COOKIE_NAME, signSessionToken } from "../src/auth.js";
+import { SESSION_COOKIE_NAME, signSessionToken, verifySessionToken } from "../src/auth.js";
 import { createBillingPrismaClient, type BillingPrismaClient } from "../src/db/client.js";
 import { seedBillingDatabase, type SeededBillingIds } from "../src/db/seed.js";
 
@@ -164,6 +164,21 @@ afterAll(async () => {
 });
 
 describe("Hono + Prisma Talvy example", () => {
+  it("requires a configured key for both signing and accepting sessions", () => {
+    vi.stubEnv("SESSION_SIGNING_KEY", " ");
+    try {
+      expect(() => signSessionToken(northwindAdminCtx)).toThrow("SESSION_SIGNING_KEY");
+      expect(verifySessionToken(signSessionToken(northwindAdminCtx, { signingKey: SIGNING_KEY }))).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("loads the server modules with the same Node loader as the dev command", () => {
+    execFileSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e",
+      'import "./src/app.ts"; import "./src/db/seed.ts";']);
+  });
+
   it("fails closed with 401 on unauthenticated MCP and confirmation requests", async () => {
     const mcpRes = await callMcp(baseUrl, {
       jsonrpc: "2.0",

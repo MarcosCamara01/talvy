@@ -19,9 +19,10 @@ pnpm --filter @talvy/example-hono-prisma typecheck
 pnpm --filter @talvy/example-hono-prisma test
 ```
 
-Run the server locally with a SQLite database:
+Run the server locally with a SQLite database. Set the same private key in the server and session issuer. Without a key, authenticated routes reject every session.
 
 ```bash
+export SESSION_SIGNING_KEY="$(openssl rand -hex 32)"
 DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma db:generate
 DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma db:push
 DATABASE_URL="file:./billing.db" pnpm --filter @talvy/example-hono-prisma seed

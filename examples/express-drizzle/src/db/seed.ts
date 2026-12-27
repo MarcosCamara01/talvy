@@ -2,8 +2,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { DrizzleSqliteDb } from "@talvy/drizzle";
 import { and, eq } from "drizzle-orm";
-import { openOpsDatabase } from "./client.js";
-import { accounts, organizations, tickets } from "./schema.js";
+import { openOpsDatabase } from "./client.ts";
+import { accounts, organizations, tickets } from "./schema.ts";
 
 export interface SeededOpsIds {
   readonly atlasOrgId: string;

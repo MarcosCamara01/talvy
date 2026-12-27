@@ -5,8 +5,6 @@ import { z } from "zod";
 
 export const SESSION_COOKIE_NAME = "talvy_ops_session";
 
-const DEFAULT_DEV_SIGNING_KEY = "local-dev-express-drizzle-signing-key";
-
 const sessionPayloadSchema = z.strictObject({
   tenantId: z.string().min(1),
   userId: z.string().min(1),
@@ -18,16 +16,8 @@ export interface SessionAuthConfig {
   readonly signingKey?: string;
 }
 
-function resolveSigningKey(config?: SessionAuthConfig): string {
-  const fromConfig = config?.signingKey?.trim();
-  if (fromConfig !== undefined && fromConfig.length > 0) {
-    return fromConfig;
-  }
-  const fromEnv = process.env["SESSION_SIGNING_KEY"]?.trim();
-  if (fromEnv !== undefined && fromEnv.length > 0) {
-    return fromEnv;
-  }
-  return DEFAULT_DEV_SIGNING_KEY;
+function resolveSigningKey(config?: SessionAuthConfig): string | undefined {
+  return (config?.signingKey ?? process.env["SESSION_SIGNING_KEY"])?.trim();
 }
 
 function computeSignature(payloadB64: string, signingKey: string): Buffer {
@@ -45,7 +35,9 @@ export function signSessionToken(
     roles: [...ctx.roles],
   });
   const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signatureB64 = computeSignature(payloadB64, resolveSigningKey(config)).toString("base64url");
+  const key = resolveSigningKey(config);
+  if (!key) throw new Error("Set SESSION_SIGNING_KEY before signing sessions.");
+  const signatureB64 = computeSignature(payloadB64, key).toString("base64url");
   return `${payloadB64}.${signatureB64}`;
 }
 
@@ -71,7 +63,9 @@ export function verifySessionToken(
     return null;
   }
 
-  const expectedSig = computeSignature(payloadB64, resolveSigningKey(config));
+  const key = resolveSigningKey(config);
+  if (!key) return null;
+  const expectedSig = computeSignature(payloadB64, key);
   if (
     providedSig.length !== expectedSig.length ||
     !timingSafeEqual(providedSig, expectedSig)

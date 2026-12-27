@@ -4,7 +4,7 @@ import {
   type TalvyRuntime,
 } from "@talvy/core";
 import { createDrizzleSessionStore, type DrizzleSqliteDb } from "@talvy/drizzle";
-import { createOpsEntities } from "./entities.js";
+import { createOpsEntities } from "./entities.ts";
 
 export function createOpsRuntime(
   db: DrizzleSqliteDb,

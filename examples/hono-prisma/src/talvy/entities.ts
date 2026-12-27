@@ -1,7 +1,7 @@
 import type { AnyCompiledEntity, EntityId, TalvyContext } from "@talvy/core";
 import { createPrismaEntity, definePrismaAction } from "@talvy/prisma";
 import { z } from "zod";
-import type { BillingPrismaClient } from "../db/client.js";
+import type { BillingPrismaClient } from "../db/client.ts";
 
 const BILLING_READ_ROLES = new Set(["billing_reader", "billing_admin"]);
 
