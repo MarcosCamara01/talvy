@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a reproducible bug in Talvy packages or CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        For security vulnerabilities, please report privately via GitHub Security Advisories instead of opening a public issue.
+  - type: input
+    id: package
+    attributes:
+      label: Affected package(s) and version
+      placeholder: "@talvy/core 0.7.0, @talvy/drizzle 0.7.0"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. actual behavior
+      description: State what you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Steps, code snippet, or repository link that reproduces the issue.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "Node 22.12, pnpm 10.33, PostgreSQL 16, Next.js 16"
+    validations:
+      required: false
