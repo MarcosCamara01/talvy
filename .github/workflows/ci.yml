@@ -39,6 +39,27 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          PW_VERSION="$(node -e 'console.log(require("./packages/benchmark/node_modules/playwright/package.json").version)')"
+          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-verify-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium for inspector and audit tests
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+            pnpm --filter @talvy/benchmark exec playwright install-deps chromium
+          else
+            pnpm --filter @talvy/benchmark exec playwright install --with-deps chromium
+          fi
+
       - name: Run full verification and hygiene
         run: node scripts/verify-all.mjs
 
