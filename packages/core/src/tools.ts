@@ -384,12 +384,12 @@ export function buildCompactToolDescriptors<
     ? entities.map((e) => formatEntitySummaryLine(e)).join("\n")
     : entities.map((e) => formatEntityCatalogLine(e)).join("\n");
   const describeNote = needsDescribe
-    ? " Call talvy_describe first to inspect exact fields, enums, and action params."
+    ? " Call talvy_describe first for exact fields, enums, and action params."
     : "";
 
   const queryDescription = [
     `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${describeNote}${rowActionsNote}`,
-    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (page totals by default. Use groupBy:[f,...] for all matches and orderBy count:desc or sum_f:desc). Returns {cols,rows}.`,
+    `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (page totals; use groupBy:[f,...] for all matches, orderBy count:desc or sum_f:desc). Returns {cols,rows}.`,
     QUERY_OPERATOR_CLARIFICATION,
     ...(needsDescribe ? [] : ["Use only listed paths in where, e.g. supplier.name. Skip fields marked output only. No implicit IDs or deeper joins."]),
     catalogLines,
