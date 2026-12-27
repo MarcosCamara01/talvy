@@ -108,6 +108,7 @@ function createStubTransport() {
             done: false,
             confirmation: {
               confirmationId: "conf_webmcp_1",
+              approvalUrl: "javascript:bad",
               entity: req.entity,
               action: req.action,
               summary: "Delete 1 product",
@@ -451,6 +452,7 @@ describe("@talvy/client/webmcp", () => {
       });
       expect(confirmCalls).toEqual([]);
       expect(confirmationCallbacks).toHaveLength(1);
+      expect(JSON.stringify([confirmationCallbacks, confirmationEvents])).not.toContain("javascript:");
       expect(confirmationCallbacks[0]).toMatchObject({
         confirmationId: "conf_webmcp_1",
       });
@@ -746,6 +748,36 @@ describe("@talvy/client/webmcp", () => {
     expect(getModelContext(null)).toBeNull();
   });
 
+  it("keeps compact reads columnar, suppresses malformed responses and aborts in-flight calls", async () => {
+    const page = createChromeModelContext();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ cols: ["id"], rows: [[1]] }))
+      .mockResolvedValueOnce(Response.json({ isError: false, debug: "private" }, { status: 500 }))
+      .mockResolvedValueOnce(new Response("not JSON"))
+      .mockResolvedValueOnce(Response.json({ result: { status: "awaiting_human_confirmation" }, approvalUrl: "javascript:bad" }))
+      .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }));
+    const registration = await registerTalvyWebMcp({
+      mode: "compact", modelContext: page.context, manifest: sampleManifest, fetch,
+      headers: { "X-Talvy-Source": "human" },
+    });
+    const query = page.tools.get("talvy_query")!;
+    const read = () => query.execute({ entity: "products" });
+    await read();
+    expect(fetch.mock.calls[0]?.[1]?.body).toContain('"where":{}');
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get(TALVY_SOURCE_HEADER)).toBe("webmcp");
+    for (const result of [await read(), await read(), await page.tools.get("talvy_act")!.execute({
+      entity: "products", action: "deleteProduct", ids: [1], params: { reason: "invalid" },
+    })]) {
+      expect(result).toEqual({ isError: true, error: { code: "INTERNAL_ERROR", message: "Internal server error" } });
+    }
+    const pending = read();
+    registration.dispose();
+    expect(fetch.mock.calls[4]?.[1]?.signal?.aborted).toBe(true);
+    await expect(pending).resolves.toMatchObject({ isError: true });
+  });
+
   it("registers exactly 3 compact tools (<= 4.3 KB for 5 entities), routes /query /action /confirmations, sanitizes approvalUrl, and cleans up on dispose", async () => {
     const fiveEntityManifest: TalvyDiscoveryManifest = {
       schemaVersion: "1.0",
@@ -846,6 +878,7 @@ describe("@talvy/client/webmcp", () => {
             done: false,
             confirmation: {
               confirmationId: "conf_compact_1",
+              ...(badOrigin ? { approvalUrl: "https://evil.example/nested" } : {}),
               entity: "orders",
               action: "refundOrder",
               summary: "Refund ORD-101",
@@ -924,6 +957,7 @@ describe("@talvy/client/webmcp", () => {
       params: { reason: "spoof-url" },
     });
     expect(spoofedOut).not.toHaveProperty("approvalUrl");
+    expect(JSON.stringify([spoofedOut, confirmations])).not.toContain("evil.example");
 
     const checkOut = await page.tools.get("talvy_check")?.execute({
       confirmationId: "conf_compact_1",

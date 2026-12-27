@@ -5,10 +5,11 @@ import {
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
   TalvyError,
+  TalvyPostCommitError,
   describeIssues,
   entityIdSchema,
   isTalvyError,
-  pendingConfirmationViewSchema,
+  talvyActionResponseSchema,
   strictArguments,
   talvyDiscoveryManifestSchema,
   type EntityId,
@@ -22,6 +23,7 @@ import { z } from "zod";
 import { checkedUrl, isReservedKey } from "./input.js";
 import {
   createTalvyClient,
+  parseErrorResponse,
   type TalvyActionInput,
   type TalvyClient,
   type TalvyRequestOptions,
@@ -481,6 +483,9 @@ function answerErrors(tool: WebMcpToolDefinition, signal: AbortSignal): WebMcpTo
         if (signal.aborted) throw new TalvyError("FORBIDDEN", "Tool registration ended");
         return result;
       } catch (error) {
+        if (error instanceof TalvyPostCommitError) {
+          return { isError: true, ...error.toPublicJson() };
+        }
         if (isTalvyError(error) && error.code !== "INTERNAL_ERROR" && error.httpStatus < 500) {
           return { isError: true, ...error.toPublicJson() };
         }
@@ -526,45 +531,22 @@ function formatCompactActionSummary(action: TalvyDiscoveryAction): string {
   return `${action.name}${paramsPart}${riskTag}${desc}`;
 }
 
-function extractCompactConfirmation(payload: unknown): PendingConfirmationView | null {
-  if (!isPlainRecord(payload)) {
-    return null;
-  }
-  const candidate =
-    payload["status"] === "awaiting_human_confirmation"
-      ? payload["confirmation"]
-      : isPlainRecord(payload["result"]) &&
-          payload["result"]["status"] === "awaiting_human_confirmation"
-        ? payload["result"]["confirmation"]
-        : undefined;
-  const parsed = pendingConfirmationViewSchema.safeParse(candidate);
-  return parsed.success ? parsed.data : null;
-}
-
-function attachSafeApprovalUrl(
-  payload: unknown,
-  confirmation: PendingConfirmationView,
+function reportAction(
+  response: TalvyActionResponse,
   rpcEndpoint: string,
-  approvalUrlBuilder: ((confirmationId: string) => string) | undefined,
-): unknown {
-  if (!isPlainRecord(payload)) {
-    return payload;
-  }
-  const rawServerUrl = payload["approvalUrl"] ?? confirmation.approvalUrl;
-  const safeServerUrl = sanitizeOriginSafeApprovalUrl(rawServerUrl, rpcEndpoint);
-  const fallbackUrl =
-    safeServerUrl === undefined && approvalUrlBuilder !== undefined
-      ? sanitizeOriginSafeApprovalUrl(approvalUrlBuilder(confirmation.confirmationId), rpcEndpoint)
-      : undefined;
-  const resolvedUrl = safeServerUrl ?? fallbackUrl;
+  onConfirmationRequired: RegisterTalvyWebMcpOptions["onConfirmationRequired"],
+  approvalUrlBuilder?: RegisterTalvyWebMcpOptions["approvalUrl"],
+): TalvyActionResponse {
+  const { approvalUrl, ...payload } = response;
+  const { result } = payload;
+  if (result.status !== "awaiting_human_confirmation") return payload;
 
-  const cleaned: Record<string, unknown> = { ...payload };
-  if (resolvedUrl !== undefined) {
-    cleaned["approvalUrl"] = resolvedUrl;
-  } else {
-    delete cleaned["approvalUrl"];
-  }
-  return cleaned;
+  const { approvalUrl: nestedUrl, ...confirmation } = result.confirmation;
+  const safeUrl = sanitizeOriginSafeApprovalUrl(approvalUrl ?? nestedUrl, rpcEndpoint) ??
+    sanitizeOriginSafeApprovalUrl(approvalUrlBuilder?.(confirmation.confirmationId), rpcEndpoint);
+  const review = safeUrl === undefined ? {} : { approvalUrl: safeUrl };
+  emitConfirmationRequired({ ...confirmation, ...review }, onConfirmationRequired);
+  return { ...payload, ...review, result: { ...result, confirmation } };
 }
 
 async function postCompactEndpoint(
@@ -574,34 +556,20 @@ async function postCompactEndpoint(
   headers: Readonly<Record<string, string>> | undefined,
   signal: AbortSignal,
 ): Promise<unknown> {
+  const requestHeaders = new Headers(headers);
+  requestHeaders.set("Content-Type", "application/json");
+  requestHeaders.set("Accept", "application/json");
+  requestHeaders.set(TALVY_SOURCE_HEADER, TALVY_WEBMCP_SOURCE);
   const response = await fetchFn(url, {
     method: "POST",
     signal,
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      ...headers,
-      [TALVY_SOURCE_HEADER]: TALVY_WEBMCP_SOURCE,
-    },
+    headers: requestHeaders,
     body: JSON.stringify(body),
   });
-
-  let payload: unknown;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = { error: { code: "INTERNAL_ERROR", message: `HTTP ${response.status}` } };
-  }
-
-  if (!response.ok) {
-    if (isPlainRecord(payload)) {
-      return { isError: true, ...payload };
-    }
-    return {
-      isError: true,
-      error: { code: "INTERNAL_ERROR", message: `HTTP ${response.status}` },
-    };
-  }
+  if (!response.ok) throw await parseErrorResponse(response);
+  const payload: unknown = await response.json();
+  signal.throwIfAborted();
+  if (!isPlainRecord(payload)) throw new TalvyError("INTERNAL_ERROR", "Invalid RPC response");
   return payload;
 }
 
@@ -740,7 +708,8 @@ function buildCompactToolsForManifest(
         }
         return postCompactEndpoint(
           `${normalizedRpc}/${TALVY_ROUTES.query}`,
-          data,
+          // A bare { entity } selects the legacy card response on the shared RPC route.
+          Object.keys(data).length === 1 && data.entity !== undefined ? { ...data, where: {} } : data,
           fetchFn,
           headers,
           signal,
@@ -781,27 +750,8 @@ function buildCompactToolsForManifest(
           headers,
           signal,
         );
-        const confirmation = extractCompactConfirmation(responsePayload);
-        if (confirmation !== null) {
-          const safePayload = attachSafeApprovalUrl(
-            responsePayload,
-            confirmation,
-            normalizedRpc,
-            approvalUrlBuilder,
-          );
-          if (!signal.aborted) {
-            const safeUrl =
-              isPlainRecord(safePayload) && typeof safePayload["approvalUrl"] === "string"
-                ? safePayload["approvalUrl"]
-                : undefined;
-            emitConfirmationRequired(
-              safeUrl !== undefined ? { ...confirmation, approvalUrl: safeUrl } : confirmation,
-              onConfirmationRequired,
-            );
-          }
-          return safePayload;
-        }
-        return responsePayload;
+        const response = talvyActionResponseSchema.parse(responsePayload);
+        return reportAction(response, normalizedRpc, onConfirmationRequired, approvalUrlBuilder);
       },
     },
     {
@@ -842,10 +792,8 @@ function buildToolsForManifest(
 
   const act = async (input: TalvyActionInput): Promise<TalvyActionResponse> => {
     const response = await client.act(input, WEBMCP_REQUEST_OPTIONS);
-    if (!signal.aborted && response.result.status === "awaiting_human_confirmation") {
-      emitConfirmationRequired(response.result.confirmation, onConfirmationRequired);
-    }
-    return response;
+    signal.throwIfAborted();
+    return reportAction(response, client.endpoint, onConfirmationRequired);
   };
 
   for (const entity of manifest.entities) {

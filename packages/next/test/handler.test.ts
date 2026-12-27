@@ -733,7 +733,7 @@ describe("/ui-state", () => {
 });
 
 describe("createNextTalvyClient request options", () => {
-  it("forwards headers, so an agent's action and confirmation are not recorded as a person's", async () => {
+  it("forwards WebMCP headers so agents can stage a write but only the human request confirms it", async () => {
     const { handler, store } = await createFixture();
     const seenSources: (string | null)[] = [];
     const intoHandler = fetchInto(handler);
@@ -759,7 +759,11 @@ describe("createNextTalvyClient request options", () => {
     if (staged.result.status !== "awaiting_human_confirmation") {
       throw new Error("Expected awaiting_human_confirmation");
     }
-    await client.confirm({ confirmationId: staged.result.confirmation.confirmationId }, asAgent);
+    const { confirmationId } = staged.result.confirmation;
+    await expect(client.confirm({ confirmationId }, asAgent)).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(seenSources).toEqual([TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE]);
+    const approved = await client.confirm({ confirmationId });
+    expect(approved.result.status).toBe("executed");
+    expect(seenSources.at(-1)).toBeNull();
   });
 });

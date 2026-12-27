@@ -1,5 +1,15 @@
 export * from "./protocol.js";
-export * from "./rpc.js";
+export {
+  createTalvyClient,
+  type RecordLlmTurnInput,
+  type TalvyActionInput,
+  type TalvyClient,
+  type TalvyClientOptions,
+  type TalvyClientSnapshot,
+  type TalvyClientTransport,
+  type TalvyExpandInput,
+  type TalvyRequestOptions,
+} from "./rpc.js";
 export * from "./controller.js";
 export * from "./registry.js";
 export * from "./mcp-bridge.js";

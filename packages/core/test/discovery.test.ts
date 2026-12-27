@@ -807,6 +807,13 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(confirmationId).not.toBe("");
     expect(actionJson.approvalUrl).toBe(`/approvals/${encodeURIComponent(confirmationId)}`);
 
+    const agentConfirm = await handler(new Request("https://ops.example.com/api/talvy/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-talvy-source": "webmcp" },
+      body: JSON.stringify({ confirmationId }),
+    }));
+    expect(agentConfirm.status).toBe(403);
+
     // Read-only POST /api/talvy/confirmations checks status without approving
     const checkRes = await handler(
       new Request("https://ops.example.com/api/talvy/confirmations", {
@@ -820,6 +827,16 @@ describe("auth-safe zero-context discovery helpers", () => {
     );
     expect(checkRes.status).toBe(200);
     expect(await checkRes.json()).toMatchObject({ status: "waiting" });
+    const anotherTenant = createTalvyFetchHandler({
+      runtime, getContext: () => ({ ...aliceCtx, tenantId: "another" }),
+    });
+    const otherStatus = await anotherTenant(new Request("https://ops.example.com/api/talvy/confirmations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirmationId }),
+    }));
+    expect(otherStatus.status).toBe(404);
+    expect(await otherStatus.text()).not.toMatch(/refundOrder|ORD-101/);
   });
 
   it("protects standalone runtime and prebuilt manifests without a resolver", async () => {

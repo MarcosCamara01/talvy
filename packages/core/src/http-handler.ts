@@ -90,9 +90,9 @@ interface ExpandResponsePayload {
 }
 
 function resolveRequestActor(req: Request): ExecutionActor {
-  const source = req.headers.get(TALVY_SOURCE_HEADER)?.trim().toLowerCase();
+  const sources = req.headers.get(TALVY_SOURCE_HEADER)?.toLowerCase().split(",");
   // WebMCP calls are initiated by browser-hosted agents; downgrade to "agent", never elevate.
-  return source === TALVY_WEBMCP_SOURCE ? "agent" : "human";
+  return sources?.some((source) => source.trim() === TALVY_WEBMCP_SOURCE) ? "agent" : "human";
 }
 
 interface ActionResponsePayload {
@@ -359,6 +359,9 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.confirm: {
+      if (actor === "agent") {
+        throw new TalvyError("FORBIDDEN", "WebMCP can check approval status but cannot confirm actions");
+      }
       const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirm");
       const result = await config.runtime.confirmAction(ctx, body.confirmationId);

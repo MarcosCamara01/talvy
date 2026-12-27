@@ -192,7 +192,7 @@ function parseBoundary<T>(
   return parsed.data;
 }
 
-async function parseErrorResponse(response: Response): Promise<TalvyError> {
+export async function parseErrorResponse(response: Response): Promise<TalvyError> {
   let body: unknown;
   try {
     body = await response.json();
