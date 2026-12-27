@@ -15,3 +15,4 @@ export * from "./registry.js";
 export * from "./mcp-bridge.js";
 export * from "./web-component.js";
 export * from "./webmcp.js";
+export * from "./agent-surface.js";
