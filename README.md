@@ -42,7 +42,9 @@ Talvy requires Node.js 22.12+ and Zod 4.5+. See [Zod 3, Zod 4 and Standard Schem
 
 ## Held-out freight benchmark (v0.7)
 
-Across 405 blind runs on a held-out multi-tenant freight desk (11 tables, 15 tasks, 3 repetitions), Talvy recorded **zero leaks and zero wrong writes**. Each row describes Talvy compared with a blind hand-written MCP server in the same sample (costs are per run):
+Across 405 blind runs on a held-out multi-tenant freight desk (11 tables, 15 tasks, 3 repetitions), Talvy recorded **zero leaks and zero wrong writes**. Against a Playwright browser on the same 405 runs, Talvy v0.7 cut cost by **88.0%** on Opus ($0.8987 vs $7.4649), **87.8%** on Sonnet ($0.4615 vs $3.7685), and **81.5%** on Haiku ($0.0419 vs $0.2268), with 76.6% to 77.8% fewer tokens and 39.9% to 45.1% lower median latency.
+
+Each row below compares Talvy with a blind hand-written MCP server in the same sample (costs are per run):
 
 | Model | Sample | Passed | Failed calls | Median calls | Mean cost | Cost vs MCP | Median time | Time vs MCP |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -56,7 +58,20 @@ Across 405 blind runs on a held-out multi-tenant freight desk (11 tables, 15 tas
 | Haiku | [v0.7 first](benchmarks/v0.7/first/heldout-freight-haiku.json) | 45/45 | 23 | 3 | $0.00105 | +75.9% | 5.34 s | +60.9% |
 | Haiku | [v0.7 rerun](benchmarks/v0.7/heldout-freight-haiku.json) | 44/45 | 5 | 2 | $0.00093 | +56.2% | 4.54 s | +40.3% |
 
-See [Full benchmarks and methodology](docs/benchmarks.md) (including the 200-product store, 15-entity scale test, and held-out support desk) and the [Freight v0.7 comparison](docs/freight-v0.7.md) for all three runners, failure disclosures, and verification scripts.
+## Zero-context browser and discovery benchmark (v0.8)
+
+On a 60-order, 6-page, 4-tab multi-tenant SaaS app with neutral prompts (no mention of Talvy, no WebMCP, no `curl`), `registerTalvyAgentSurface` attaches a frozen `window.talvy` API and replaces the competing human UI only when `navigator.webdriver === true` (zero DOM changes for human browsers, 1-click **Switch to standard UI** escape hatch verified in 2 calls). Totals across 3 tasks x 2 models (Sonnet 5.6 and Haiku 5.5, [agent-surface-js.json](benchmarks/v0.8/agent-surface-js.json)):
+
+| Condition | Passed | Used `window.talvy` | Calls | Total tokens | Total time | Total cost | Leaks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline-eval` | 6/6 | 0/6 | 34 | 265,137 | 85.4 s | $0.1728 | 0 |
+| `js-console-only` | 6/6 | 0/6 | 31 | 254,042 (-4.2%) | 73.8 s | $0.1628 (-5.8%) | 0 |
+| `js-banner-no-input` | 6/6 | 4/6 | 26 | 201,896 (-23.9%) | 59.9 s | $0.1248 (-27.8%) | 0 |
+| `js-pure-surface-no-input` | 6/6 | 6/6 | 20 | 88,511 (-66.6%) | 51.1 s | $0.0510 (-70.5%) | 0 |
+
+Real-package blind verification across all five zero-context channels (MCP, HTTP Markdown + RFC 9728, `/usr/bin/curl`, compact WebMCP, and default `<talvy-card>`) passed **20/20** with zero leaks and zero auto-approvals ([zero-context-discovery.json](benchmarks/v0.8/zero-context-discovery.json)).
+
+See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scale, held-out freight, support desk, and v0.8 discovery) and the [Freight v0.7 comparison](docs/freight-v0.7.md) for all runners, failure disclosures, and verification scripts.
 
 ## Guides
 

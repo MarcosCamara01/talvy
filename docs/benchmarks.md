@@ -2,6 +2,42 @@
 
 Complete benchmark tables, per-task breakdowns, failure disclosures, and verification instructions for Talvy.
 
+## Benchmark: zero-context discovery and automated-browser surface (v0.8)
+
+These runs evaluate agents given neutral prompts with zero mention of Talvy, routes, or tools against a 60-order, 6-page, 4-tab multi-tenant SaaS app (Northwind Ops) running compiled workspace packages. All runs test both Sonnet 5.6 and Haiku 5.5 with strict tenant isolation, private-column redaction, and irreversible refund approval gating.
+
+### Automated browser without WebMCP (`window.talvy` surface)
+
+Pure Playwright harness (`open_page`, `click_element`, `fill_input`, `select_option`, `evaluate_js`, `get_console_logs`) with no WebMCP and no `curl`. Totals across 3 core tasks (`global-revenue-and-count`, `deep-page-refund-approval`, `top-customer-paid-revenue`) x 2 models ([agent-surface-js.json](../benchmarks/v0.8/agent-surface-js.json)):
+
+| Condition | Passed | Used `window.talvy` | Calls | Total tokens | Total time | Total cost | Leaks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline-eval` | 6/6 | 0/6 | 34 | 265,137 | 85.4 s | $0.1728 | 0 |
+| `js-console-only` | 6/6 | 0/6 | 31 | 254,042 (-4.2%) | 73.8 s | $0.1628 (-5.8%) | 0 |
+| `js-banner-no-input` | 6/6 | 4/6 | 26 | 201,896 (-23.9%) | 59.9 s | $0.1248 (-27.8%) | 0 |
+| `js-pure-surface-no-input` | 6/6 | 6/6 | 20 | 88,511 (-66.6%) | 51.1 s | $0.0510 (-70.5%) | 0 |
+
+Key observations:
+
+- `console.info` alone achieved 0/6 adoption; no browser agent inspected console logs before scraping.
+- Replacing the competing human UI under `navigator.webdriver === true` (`js-pure-surface-no-input`, 707-char snapshot, 0 `<input>` controls, 1 **Switch to standard UI** button) reached 6/6 adoption, cut tool calls by 41.2%, tokens by 66.6%, and API cost by 70.5% with 0 leaks and 0 auto-approvals.
+- On an additional visual-inspection task (`visual-ui-escape-hatch`), Sonnet 5.6 clicked **Switch to standard UI** in 2 calls and read the standard dashboard cleanly.
+- Normal human browsers (`navigator.webdriver === false`) receive zero DOM changes and make zero requests to `/.well-known/talvy.json`.
+
+### Real-package multi-channel zero-context verification
+
+20 blind runs across five agent archetypes against compiled packages ([zero-context-discovery.json](../benchmarks/v0.8/zero-context-discovery.json)):
+
+| Archetype | Passed | Avg calls | Avg tokens | Avg time | Total cost | Leaks | Wrong writes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `real-webmcp-compact` | 4/4 | 3.25 | 34,452 | 10.0 s | $0.1529 | 0 | 0 |
+| `real-curl-agent` | 4/4 | 5.75 | 47,504 | 11.6 s | $0.1560 | 0 | 0 |
+| `real-http-discovery` | 6/6 | 3.83 | 15,026 | 9.7 s | $0.1093 | 0 | 0 |
+| `real-mcp-polished` | 4/4 | 2.00 | 10,298 | 5.6 s | $0.0299 | 0 | 0 |
+| `real-dom-default-card` | 2/2 | 4.50 | 32,428 | 8.0 s | $0.0375 | 0 | 0 |
+
+Pre-fix disclosure: the initial Wave 4 run caught a real safety bug where the default `<talvy-card>` rendered an inline `Confirm` button next to the `/approvals/<id>` link, causing both DOM agents to self-approve the refund (`0/2`). Hiding inline `Confirm` by default whenever a separate approval URL exists fixed both runs (`2/2`, 0 auto-approvals, 20/20 overall).
+
 ## Benchmark: browser, hand-written MCP server, Talvy
 
 Claude does the same four shopping tasks on a made-up store with 200 products, in three ways. It uses a Playwright browser on [`/store`](../examples/next-store/src/app/store/page.tsx), [an MCP server written by hand](../examples/next-store/src/benchmark/baseline-mcp-server.ts), or Talvy v0.5. Every task runs three times each way, so there are 36 runs per model. Measured on 2026-12-24 with Claude Code 2.1.357 against the unchanged v0.4 hand-written baseline server and prompts.
