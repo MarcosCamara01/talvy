@@ -21,7 +21,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
   const runtime = createOpsRuntime(config.db);
   const authConfig =
     config.signingKey !== undefined ? { signingKey: config.signingKey } : undefined;
-  const baseUrl = (config.baseUrl ?? process.env["APP_URL"] ?? "http://127.0.0.1:3300").replace(
+  const baseUrl = () => (config.baseUrl ?? process.env["APP_URL"] ?? "http://127.0.0.1:3300").replace(
     /\/+$/u,
     "",
   );
@@ -45,7 +45,7 @@ export function createOpsApp(config: OpsAppConfig): Express {
     version: "0.1.0",
     runtime,
     getContext: createSessionResolver("mcp", authConfig),
-    approvalUrl: (confirmationId) => `${baseUrl}/approvals/${confirmationId}`,
+    approvalUrl: (confirmationId) => `${baseUrl()}/approvals/${encodeURIComponent(confirmationId)}`,
   });
 
   const wellKnown = createTalvyWellKnownFetchHandler({

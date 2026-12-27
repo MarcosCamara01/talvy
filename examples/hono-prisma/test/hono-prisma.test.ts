@@ -136,7 +136,7 @@ beforeAll(async () => {
   const app = createBillingApp({
     prisma,
     signingKey: SIGNING_KEY,
-    baseUrl: "http://127.0.0.1:0",
+    get baseUrl() { return baseUrl; },
   });
 
   server = await new Promise<ServerType>((resolveServer) => {
@@ -306,6 +306,7 @@ describe("Hono + Prisma Talvy example", () => {
       jsonRpcSuccessSchema.parse(await stageRes.json()).result,
     );
     const staged = awaitingConfirmationSchema.parse(stageEnvelope.structuredContent);
+    expect(staged.approvalUrl).toBe(`${baseUrl}/approvals/${staged.confirmation.confirmationId}`);
     return staged.confirmation.confirmationId;
   }
 

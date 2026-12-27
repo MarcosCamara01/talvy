@@ -3,11 +3,12 @@ import { createBillingApp } from "./app.ts";
 import { createBillingPrismaClient } from "./db/client.ts";
 
 const port = Number(process.env["PORT"] ?? 3200);
-const baseUrl = process.env["APP_URL"] ?? `http://127.0.0.1:${port}`;
+let boundPort = port;
 const prisma = createBillingPrismaClient();
-const app = createBillingApp({ prisma, baseUrl });
+const app = createBillingApp({ prisma, get baseUrl() { return process.env["APP_URL"] ?? `http://127.0.0.1:${boundPort}`; } });
 
-const server = serve({ fetch: app.fetch, port }, (info) => {
+const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
+  boundPort = info.port;
   console.log(`Hono + Prisma Talvy example listening on http://127.0.0.1:${info.port}`);
 });
 
