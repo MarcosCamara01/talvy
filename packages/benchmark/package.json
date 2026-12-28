@@ -1,6 +1,6 @@
 {
   "name": "@talvy/benchmark",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Compare how an agent does your tasks through a browser and through Talvy, in tokens, cost, time and success rate.",
   "keywords": [
     "talvy",

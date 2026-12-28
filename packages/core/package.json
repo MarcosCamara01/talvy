@@ -1,6 +1,6 @@
 {
   "name": "@talvy/core",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Define database entities with an explicit expose list and run them as typed, permission-checked tools for AI agents.",
   "keywords": [
     "talvy",

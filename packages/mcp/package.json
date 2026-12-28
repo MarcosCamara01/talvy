@@ -1,6 +1,6 @@
 {
   "name": "@talvy/mcp",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Serve Talvy entities over MCP, through Streamable HTTP or stdio.",
   "keywords": [
     "talvy",
