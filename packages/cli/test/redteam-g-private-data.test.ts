@@ -41,10 +41,10 @@ describe("columns that sign someone in", () => {
     expect(sessions).toMatchObject({ exposed: [], notQueryable: "it holds codes that sign people in" });
   });
 
-  it("leaves out one-time codes that a user row holds", () => {
+  it("leaves out one-time codes on otherwise readable rows", () => {
     const [users] = classifyTables(
       introspectDrizzleSource("schema.ts", pg(`
-        export const users = pgTable("users", {
+        export const members = pgTable("members", {
           id: text("id").primaryKey(),
           orgId: text("org_id").notNull(),
           name: text("name").notNull(),

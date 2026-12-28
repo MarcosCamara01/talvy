@@ -323,11 +323,14 @@ describe("@talvy/cli", () => {
     const writeResult = await runInitCommand({ dir, dryRun: false });
     expect(writeResult.written).toBe(true);
     expect(writeResult.files.map((f) => f.relativePath)).toEqual([
-      "src/db/talvy-schema.ts",
       "src/talvy/entities.ts",
       "src/talvy/runtime.ts",
       "src/talvy/context.ts",
       "src/talvy/mcp-context.ts",
+      "src/talvy/discovery.ts",
+      "src/talvy/browser.tsx",
+      "src/app/llms.txt/route.ts",
+      "src/app/.well-known/mcp/server-card.json/route.ts",
       "src/app/api/talvy/[...talvy]/route.ts",
       "src/app/.well-known/talvy.json/route.ts",
       "src/app/api/mcp/route.ts",
@@ -429,7 +432,7 @@ describe("@talvy/cli", () => {
         '  url      = env("DATABASE_URL")',
         "}",
         "",
-        "model User {",
+        "model Author {",
         "  id           Int    @id @default(autoincrement())",
         "  name         String",
         "  email        String @unique",
@@ -442,22 +445,22 @@ describe("@talvy/cli", () => {
         "  title    String",
         "  body     String?",
         "  authorId Int",
-        "  author   User    @relation(fields: [authorId], references: [id])",
+        "  author   Author    @relation(fields: [authorId], references: [id])",
         "}",
         "",
       ].join("\n"),
       "utf8",
     );
 
-    const result = await runInitCommand({ dir, dryRun: false });
+    const result = await runInitCommand({ dir, memory: false, dryRun: false });
     expect(result.written).toBe(true);
     expect(result.stack).toEqual({ framework: "astro", orm: "prisma", schemaFiles: ["prisma/schema.prisma"] });
 
-    const userCls = result.classifications.find((c) => c.table === "User");
+    const userCls = result.classifications.find((c) => c.table === "Author");
     expect(userCls?.exposed).toEqual(["id", "name"]);
     expect(userCls?.excluded.map((e) => e.column)).toEqual(["email", "passwordHash"]);
 
-    const userTable = result.tables.find((t) => t.exportName === "User");
+    const userTable = result.tables.find((t) => t.exportName === "Author");
     expect(userTable?.relations).toEqual([
       {
         name: "posts",
@@ -473,7 +476,7 @@ describe("@talvy/cli", () => {
     expect(postTable?.relations).toEqual([
       {
         name: "author",
-        targetTable: "User",
+        targetTable: "Author",
         localKey: "authorId",
         targetKey: "id",
         cardinality: "one",
@@ -493,7 +496,7 @@ describe("@talvy/cli", () => {
     const viewsSource = await readFile(join(dir, "src/talvy/register-views.ts"), "utf8");
     expect(viewsSource).toContain("defineTalvyCardElement");
     expect(viewsSource).toContain("registerTalvyView");
-    expect(viewsSource).toContain('"user"');
+    expect(viewsSource).toContain('"author"');
     expect(viewsSource).toContain('"post"');
 
     const entitiesSource = await readFile(join(dir, "src/talvy/entities.ts"), "utf8");
@@ -840,7 +843,7 @@ describe("@talvy/cli", () => {
     await writeFile(
       join(dir, "prisma", "schema.prisma"),
       [
-        "model Account {",
+        "model Vendor {",
         "  id          Int     @id",
         '  description String  @default("https://example.com/a")',
         '  metadata    String  @default("{}")',
@@ -856,7 +859,7 @@ describe("@talvy/cli", () => {
     );
 
     const first = await runInitCommand({ dir, dryRun: false });
-    const cls = first.classifications.find((c) => c.table === "Account");
+    const cls = first.classifications.find((c) => c.table === "Vendor");
     expect(cls?.exposed).toEqual(["id", "description", "metadata", "zip"]);
     expect(cls?.excluded.map((e) => e.column)).toEqual([
       "apiKey",

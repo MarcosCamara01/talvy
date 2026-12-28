@@ -29,7 +29,7 @@ export interface InitCommandOptions {
   readonly framework?: "nextjs" | "hono" | "express";
   readonly dryRun?: boolean;
   readonly yes?: boolean;
-  /** Keeps sessions in memory, so the app runs before any migration. */
+  /** Defaults to memory. Set false to generate a persistent database store. */
   readonly memory?: boolean;
   /** Writes a starter entity that reads from your own code instead of tables. It keeps sessions in memory too. */
   readonly source?: boolean;
@@ -233,7 +233,7 @@ function planFromTables(
 
   const entitiesFile = `${sourceFolder}talvy/entities.ts`;
   const runtimeFile = `${sourceFolder}talvy/runtime.ts`;
-  const publicTables = classifications
+  const unscopedTables = classifications
     .filter((item) => item.notQueryable === null && item.owners.length === 0)
     .map((item) => item.table);
   const missingExport = firstTable.orm === "prisma" ? "a PrismaClient" : "the result of drizzle(...)";
@@ -253,10 +253,10 @@ function planFromTables(
         : explainSessionTables(firstTable.dialect, firstTable, project.prisma, dependencies.has("drizzle-kit"))),
     ],
     reviewSteps: [
-      `Read ${entitiesFile} and delete the entities that agents don't need.${publicTables.length === 0 ? "" : ` Every signed-in caller can read all rows of ${joinNames(publicTables)}.`}`,
+      `Read ${entitiesFile} and delete the entities that agents don't need.${unscopedTables.length === 0 ? "" : ` Define a scope before reading ${joinNames(unscopedTables)}.`}`,
       ...(isInMemory
         ? [
-            `Before you deploy, keep the sessions in your database. Replace the store in ${runtimeFile} with ${DATABASE_STORES[firstTable.dialect]}, and create its tables. Until then, a restart forgets every pending approval.`,
+            `Memory needs no migration. Before deploying, preview shared sessions with talvy init --database --dry-run. Replace the store in ${runtimeFile} with ${DATABASE_STORES[firstTable.dialect]}, and create its tables. Until then, a restart forgets every pending approval.`,
           ]
         : []),
     ],
@@ -281,7 +281,10 @@ function planFromSource(app: PlanSourceFilesInput): InitPlan {
 
 function serverSteps({ framework, sourceFolder }: PlanSourceFilesInput): readonly string[] {
   if (framework === "nextjs") {
-    return [`Return who is signed in from ${sourceFolder}talvy/context.ts. Until then, every request gets a 401.`];
+    return [
+      `Read the browser session in ${sourceFolder}talvy/context.ts and verify bearer tokens in ${sourceFolder}talvy/mcp-context.ts. Until configured, RPC and MCP requests get a 401. Set APP_URL.`,
+      `Mount <TalvyBrowser /> from ${sourceFolder}talvy/browser.tsx in the root layout. Allow /llms.txt, /.well-known/talvy.json and /.well-known/mcp/server-card.json through the router.`,
+    ];
   }
   if (framework === "hono" || framework === "express") {
     const mount = framework === "hono" ? 'app.route("/", talvyRoutes)' : "app.use(talvyRoutes) before express.json()";
@@ -307,9 +310,14 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
   const { setupSteps, reviewSteps, ...plan } =
     options.source === true
       ? planFromSource(app)
-      : planFromTables(rootDir, app, appPackage.dependencies, options.memory === true);
+      : planFromTables(rootDir, app, appPackage.dependencies, options.memory !== false);
 
-  const missingPackages = listMissingPackages(plan.files, appPackage);
+  const umbrella = appPackage.dependencies.has("talvy");
+  const files = umbrella ? plan.files.map((file) => ({
+    ...file, content: file.content.replaceAll('from "@talvy/', 'from "talvy/'),
+  })) : plan.files;
+  const missingPackages = listMissingPackages(plan.files, appPackage)
+    .filter((name) => !umbrella || !name.startsWith("@talvy/"));
   const nextSteps = [
     ...(missingPackages.length === 0
       ? []
@@ -317,14 +325,14 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     ...setupSteps,
     ...serverSteps(app),
     ...reviewSteps,
-  ];
+  ].map((step) => umbrella ? step.replaceAll('"@talvy/', '"talvy/') : step);
 
   const written = options.dryRun !== true;
   const writtenFiles: string[] = [];
   const skippedExisting: string[] = [];
 
   if (written) {
-    for (const file of plan.files) {
+    for (const file of files) {
       const targetPath = resolve(rootDir, file.relativePath);
       const rel = relative(rootDir, targetPath);
       if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
@@ -365,5 +373,5 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     writtenFiles.push(...skill.writtenFiles.map(fromRoot));
     skippedExisting.push(...skill.skippedExisting.map(fromRoot));
   }
-  return { ...plan, skillFiles, writtenFiles, skippedExisting, nextSteps, written };
+  return { ...plan, files, skillFiles, writtenFiles, skippedExisting, nextSteps, written };
 }

@@ -73,6 +73,8 @@ async function startApp() {
         },
       });`,
       )}`,
+    "talvy/mcp-context.ts": (await readFile(join(dir, "talvy/mcp-context.ts"), "utf8"))
+      .replace("return null;", 'return _token === "valid" ? { tenantId: "acme", userId: "ana", sessionId: "browser", roles: [] } : null;'),
     "talvy/context.ts": `
       export const getTalvyContext = async (req: { headers: Headers }) => {
         const userId = /^session=(.+)$/.exec(req.headers.get("cookie") ?? "")?.[1];
@@ -118,7 +120,7 @@ async function startApp() {
     act,
     rpc,
     ask: async (action: string): Promise<string> => {
-      const answer = await (await act(action)).text();
+      const answer = await (await act(action, { authorization: "Bearer valid", "content-type": "application/json" })).text();
       const id = /\/approvals\/([\w-]+)/.exec(answer)?.[1];
       if (id === undefined) throw new Error(`No link to approve: ${answer}`);
       return id;
@@ -157,7 +159,7 @@ describe("a link to the approvals page that an agent wrote", () => {
   });
 });
 
-describe("the MCP route that init writes, while it reads the cookie of the site", () => {
+describe("the MCP route that init writes, with only the cookie of the site", () => {
   it("runs nothing for a page of another site", async () => {
     const { act, done } = await startApp();
     // Both headers pass without a preflight, so any page can send them with `mode: "no-cors"`.
@@ -166,7 +168,7 @@ describe("the MCP route that init writes, while it reads the cookie of the site"
       "sec-fetch-site": "cross-site",
       "content-type": "text/plain; a=application/json",
     });
-    expect({ status: response.status, done }).toMatchObject({ done: [] });
+    expect({ status: response.status, done }).toEqual({ status: 401, done: [] });
   });
 
   it("differs from the RPC route, which refuses it", async () => {

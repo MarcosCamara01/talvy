@@ -242,7 +242,7 @@ export function renderScope(orm: IntrospectedOrm, conditions: readonly OwnerCond
 /** Says in words who can read the rows of a table. */
 export function describeReaders(conditions: readonly OwnerCondition[]): string {
   if (conditions.length === 0) {
-    return "Every signed-in caller can read all rows.";
+    return "No owner found. Reads return no rows until you define a scope.";
   }
   const parts = conditions.map((condition) =>
     condition.kind === "column"

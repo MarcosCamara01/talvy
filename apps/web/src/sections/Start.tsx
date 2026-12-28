@@ -30,14 +30,17 @@ products
   Agents can read: id, sku, name, category, priceCents, stock, supplierId
   Left out (1):
     wholesaleCostCents: matches the sensitive pattern "wholesale"
-  Every signed-in caller can read all rows.
+  No owner found. Reads return no rows until you define a scope.
 
-Dry run (19 file(s) planned, nothing written):
-  - src/demo/talvy-schema.ts
+Dry run (22 file(s) planned, nothing written):
   - src/talvy/entities.ts
   - src/talvy/runtime.ts
   - src/talvy/context.ts
   - src/talvy/mcp-context.ts
+  - src/talvy/discovery.ts
+  - src/talvy/browser.tsx
+  - src/app/llms.txt/route.ts
+  - src/app/.well-known/mcp/server-card.json/route.ts
   - src/app/api/talvy/[...talvy]/route.ts
   - src/app/.well-known/talvy.json/route.ts
   - src/app/api/mcp/route.ts

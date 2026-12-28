@@ -30,7 +30,7 @@ export type ParsedCliCommand =
       readonly kind: "init";
       readonly dryRun: boolean;
       readonly yes: boolean;
-      readonly memory?: true;
+      readonly memory?: boolean;
       readonly source?: true;
       readonly skill?: false;
     })
@@ -67,7 +67,7 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory] [--source] [--no-skill] [--dry-run] [--yes]",
+    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source] [--no-skill] [--dry-run] [--yes]",
     "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
@@ -78,7 +78,7 @@ export function formatHelpText(): string {
     "",
     "Commands:",
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
-    "             --memory keeps sessions in memory, so nothing has to be migrated to try it.",
+    "             --memory (default) needs no migrations. Use --database for shared, durable approvals.",
     "             --source starts from an entity that reads from your own API or service, for apps without tables.",
     "             --no-skill skips the project skill in .agents/skills/talvy.",
     "  call       Invoke one MCP tool. Set TALVY_TOKEN for bearer authentication.",
@@ -129,7 +129,7 @@ export function parseCliArgs(
     let dir = cwd;
     let dryRun = false;
     let yes = false;
-    let memory = false;
+    let memory: boolean | undefined;
     let source = false;
 
     for (let i = 0; i < rest.length; i += 1) {
@@ -144,8 +144,9 @@ export function parseCliArgs(
         dryRun = true;
       } else if (token === "--no-skill") {
         skill = false;
-      } else if (token === "--memory") {
-        memory = true;
+      } else if (token === "--memory" || token === "--database") {
+        if (memory !== undefined && memory !== (token === "--memory")) throw new Error("Choose --memory or --database.");
+        memory = token === "--memory";
       } else if (token === "--source") {
         source = true;
       } else if (token === "--framework" || token.startsWith("--framework=")) {
@@ -167,6 +168,7 @@ export function parseCliArgs(
       }
     }
 
+    if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
     return {
       kind: "init",
       ...(framework === undefined ? {} : { framework }),
@@ -174,7 +176,7 @@ export function parseCliArgs(
       dryRun,
       yes,
       ...(!skill ? { skill } : {}),
-      ...(memory ? { memory } : {}),
+      ...(memory === undefined ? {} : { memory }),
       ...(source ? { source } : {}),
     };
   }

@@ -23,13 +23,15 @@ const CREDENTIAL_COLUMN_PATTERN =
 /** `emailVerified` or `passwordChangedAt` say something about a private value without holding it. */
 const COLUMN_ABOUT_A_VALUE_PATTERN = /_(?:at|on|date|count|expires|verified)$/;
 
-/** Tables with codes that sign someone in. Their columns can have harmless names, such as `value`. */
+const PRIVATE_TABLE_PATTERN =
+  /(?:^|_)(?:sessions?|users?|accounts?|customers?|profiles?|payments?|stripe|checkout|fulfillment|sync|audit|logs?|jobs?|queues?|outbox|webhooks?|internal|evidence|tokens?|credentials?|secrets?|migrations?|talvy)(?:_|$)/;
+
 const SIGN_IN_TABLE_PATTERN =
   /(?:^|_)(?:verifications?|password_resets?|magic_links?|otps?|one_time|two_factors?|passkeys?|authenticators?|device_codes?|api_?keys?|jwks)(?:_|$)/;
 
 /** Plumbing that `talvy init` leaves out: keys of files, ids at payment providers and raw requests. Matched against snake_case names. */
 const INTERNAL_COLUMN_PATTERN =
-  /(?:^|_)(?:encrypt(?:ion|ed)|wrapped|credentials?|payload|storage_?key|stripe|customer_id|subscription_id|provider_(?:account_)?id)(?:_|$)/;
+  /(?:^|_)(?:first_name|last_name|full_name|customer_name|idempotency_key|session_id|encrypt(?:ion|ed)|wrapped|credentials?|payload|storage_?key|stripe|customer_id|subscription_id|provider_(?:account_)?id)(?:_|$)/;
 
 export type ColumnRisk = "credential" | "sensitive";
 
@@ -37,6 +39,7 @@ function toSnakeCase(name: string): string {
   return name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .replace(/[^a-zA-Z0-9]+/g, "_")
     .toLowerCase();
 }
 
@@ -78,7 +81,7 @@ export function classifyColumnRisk(
 
 function holdsSignInCodes({ exportName, sqlName, columns }: IntrospectedTable): boolean {
   const names = [toSnakeCase(exportName), toSnakeCase(sqlName)];
-  // `sessions` can be yoga classes too. Those of a login expire.
+  // Give expiring login sessions a more specific exclusion reason.
   const isLoginSession =
     names.some((name) => /(?:^|_)sessions?$/.test(name)) &&
     columns.some((column) =>
@@ -104,9 +107,11 @@ function classifyTable(table: IntrospectedTable, allOwners: TableOwners): Securi
   const owners = allOwners.get(table) ?? [];
   const hiddenBecause = holdsSignInCodes(table)
     ? "it holds codes that sign people in"
-    : table.orm === "drizzle" && followsCompositeKey(table, allOwners)
-      ? "the owner of its rows is behind a key of several columns"
-      : null;
+    : [table.exportName, table.sqlName].some((name) => PRIVATE_TABLE_PATTERN.test(toSnakeCase(name)))
+      ? "identity, payment or internal records need an explicit access policy"
+      : table.orm === "drizzle" && followsCompositeKey(table, allOwners)
+        ? "the owner of its rows is behind a key of several columns"
+        : null;
   if (hiddenBecause !== null) {
     return { table: table.exportName, exposed: [], excluded: [], owners, notQueryable: hiddenBecause, warnings: [] };
   }

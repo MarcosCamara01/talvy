@@ -36,7 +36,7 @@ const schema = (columns: string, more = ""): string => `
 
 async function readEntities(schemaText: string): Promise<{ readonly code: string; readonly steps: string }> {
   const dir = await makeApp({ "package.json": PACKAGE, "db/schema.ts": schemaText });
-  const { files, nextSteps } = await runInitCommand({ dir, dryRun: true });
+  const { files, nextSteps } = await runInitCommand({ dir, dryRun: true, memory: false });
   return {
     code: files.find((file) => file.relativePath.endsWith("talvy/entities.ts"))?.content ?? "",
     steps: nextSteps.join("\n"),
@@ -96,7 +96,7 @@ describe("names of a repository in the commands that init prints", () => {
         }
       `,
     });
-    const { nextSteps } = await runInitCommand({ dir, dryRun: true });
+    const { nextSteps } = await runInitCommand({ dir, dryRun: true, memory: false });
     const command = nextSteps.join("\n").split("\n").find((line) => line.includes("node --input-type=module"));
     if (command === undefined) throw new Error("Expected the command that adds the session models");
     // The person pastes this line. Only the redirection matters here, so node becomes a harmless command.

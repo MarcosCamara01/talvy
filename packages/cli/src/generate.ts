@@ -23,7 +23,7 @@ export interface PlanSourceFilesInput {
 
 export interface PlanInitFilesInput extends PlanSourceFilesInput {
   readonly database: DatabaseExport;
-  /** Where sessions live. Memory needs no tables, and forgets everything on a restart. Defaults to the database. */
+  /** Where sessions live. Memory needs no tables, and forgets everything on a restart. Defaults to memory. */
   readonly sessionStore?: "database" | "memory";
   /** Tables of one app and one database. */
   readonly tables: readonly IntrospectedTable[];
@@ -218,6 +218,10 @@ function listShownRelations(
 }
 
 function renderScopeFunction({ table, review }: ShownTable): string {
+  if (review.owners.length === 0) {
+    const deny = table.orm === "prisma" ? "({ OR: [] })" : "sql`1 = 0`";
+    return `// No owner found. Replace this condition with the access policy for ${toVariableName(table)}.\nconst ${toScopeName(table)} = () => ${deny};\n`;
+  }
   const parameters = table.orm === "prisma" ? "ctx: TalvyContext" : `ctx: TalvyContext, table: typeof ${table.exportName}`;
   const body = renderScope(table.orm, review.owners);
   return `const ${toScopeName(table)} = (${parameters}) =>\n  ${table.orm === "prisma" ? `(${body})` : body};\n`;
@@ -237,7 +241,7 @@ function renderRelation({ relation, target }: ShownRelation): string {
     `targetKey: ${quote(relation.targetKey)},`,
     ...(isMany ? ['cardinality: "many",', "lazy: true,", "maxItemsPerParent: 10,"] : []),
     `expose: ${renderList(review.exposed)},`,
-    ...(review.owners.length > 0 ? [`scope: ${toScopeName(table)},`] : []),
+    `scope: ${toScopeName(table)},`,
   ];
   return `    ${renderKey(relation.name)}: {\n${lines.map((line) => `      ${line}\n`).join("")}    },\n`;
 }
@@ -266,7 +270,6 @@ function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[
   const isCaseSensitive = table.prismaProvider === "postgresql" && filters.some(([, names]) => names.includes("contains"));
 
   return [
-    ...(review.owners.length === 0 ? [`// Every signed-in caller can read all rows of ${variable}. Add a scope if that is too much.`] : []),
     ...(leftOut.length > 0 ? [`// Left out: ${leftOut.map(toCommentText).join(", ")}.`] : []),
     `export const ${variable}Entity = ${adapter.createEntity}({`,
     `  name: ${quote(toEntityName(table))},`,
@@ -277,7 +280,7 @@ function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[
       : `  schema: ${variable}Row.extend({\n${relationFields.join("")}  }),`,
     ...(key === null || key.name === "id" ? [] : [`  key: ${quote(key.name)},`]),
     `  expose: ${renderList(review.exposed)},`,
-    ...(review.owners.length > 0 ? [`  scope: ${toScopeName(table)},`] : []),
+    `  scope: ${toScopeName(table)},`,
     `  filters: {\n${filters.map(([path, names]) => `    ${renderKey(path)}: ${renderList(names)},\n`).join("")}  },`,
     ...(isCaseSensitive ? ['  containsMode: "insensitive",'] : []),
     ...(relations.length === 0 ? [] : [`  relations: {\n${relations.map(renderRelation).join("")}  },`]),
@@ -311,17 +314,20 @@ function renderEntitiesFile(path: string, { input, adapter, entities, importPath
   );
   const owners = new Map([...reviewed.values()].map(({ table, review }) => [table, review.owners] as const));
   const tables = new Set(rows.flatMap(({ table }) => [table, ...listOwnerTables(table, owners)]));
-  const scopes = [...reviewed.values()].filter(({ table, review }) => tables.has(table) && review.owners.length > 0);
+  const scopes = [...reviewed.values()].filter(({ table }) => tables.has(table));
   const scopeCode = scopes.map(renderScopeFunction);
   const isDrizzle = adapter.client === "db";
 
   return [
     renderImports([
-      ...(scopes.length === 0 ? [] : [{ module: "@talvy/core", names: ["type TalvyContext"] }]),
+      ...(scopes.some(({ review }) => review.owners.length > 0) ? [{ module: "@talvy/core", names: ["type TalvyContext"] }] : []),
       { module: adapter.module, names: [adapter.createEntity] },
       {
         module: "drizzle-orm",
-        names: isDrizzle ? [...scopeCode.join("").matchAll(/\b(and|eq|inArray)\(/g)].flatMap((match) => match[1] ?? []) : [],
+        names: isDrizzle ? [
+          ...[...scopeCode.join("").matchAll(/\b(and|eq|inArray)\(/g)].flatMap((match) => match[1] ?? []),
+          ...(scopes.some(({ review }) => review.owners.length === 0) ? ["sql"] : []),
+        ] : [],
       },
       { module: "zod", names: ["z"] },
       importDatabase(input.database, importPath(path, input.database.file), adapter.client),
@@ -400,22 +406,6 @@ interface RouteImports {
   readonly runtime: string;
 }
 
-function renderMcpContext({ context }: RouteImports): string {
-  return `import type { TalvyContext } from "@talvy/core";
-import { getTalvyContext } from ${quote(context)};
-
-/** The session that keeps what agents asked for. Every request needs the same one, and so does the approvals page. */
-export const MCP_SESSION_ID = "mcp";
-
-/** The person an agent works for. */
-export async function getMcpContext(req: Request): Promise<TalvyContext | null> {
-  // TODO: Agents don't have the cookies of your site. Read a token from the authorization header before you deploy.
-  const ctx = await getTalvyContext(req);
-  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
-}
-`;
-}
-
 function renderApiRoute({ context, runtime }: RouteImports): string {
   return `import { createTalvyHandler } from "@talvy/next";
 import { getTalvyContext } from ${quote(context)};
@@ -424,6 +414,7 @@ import { talvyRuntime } from ${quote(runtime)};
 export const { GET, POST } = createTalvyHandler({
   runtime: talvyRuntime,
   getContext: getTalvyContext,
+  approvalUrl: (id) => "/approvals/" + encodeURIComponent(id),
   // The rows that a card shows after an action ran.
   afterActionCard: async (ctx, entity) => {
     const { card } = await talvyRuntime.query(ctx, entity, {}, { actor: "human", recordUiEvent: false });
@@ -433,14 +424,15 @@ export const { GET, POST } = createTalvyHandler({
 `;
 }
 
-function renderWellKnownRoute({ context, runtime }: RouteImports, appName: string): string {
+function renderWellKnownRoute({ context, runtime, mcpContext }: RouteImports, appName: string): string {
   return `import { createTalvyWellKnownHandler } from "@talvy/next";
+import { getMcpContext } from ${quote(mcpContext)};
 import { getTalvyContext } from ${quote(context)};
 import { talvyRuntime } from ${quote(runtime)};
 
 export const GET = createTalvyWellKnownHandler({
   runtime: talvyRuntime,
-  getContext: getTalvyContext,
+  getContext: (req) => req.headers.has("authorization") ? getMcpContext(req) : getTalvyContext(req),
   name: ${quote(appName)},
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
@@ -458,7 +450,7 @@ const handler = createTalvyMcpHttpHandler({
   runtime: talvyRuntime,
   getContext: getMcpContext,
   // The page where a person approves what an agent asked for. Set APP_URL when you deploy.
-  approvalUrl: (id) => \`\${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/\${id}\`,
+  approvalUrl: (id) => \`\${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/\${encodeURIComponent(id)}\`,
 });
 
 // Clients may also GET a stream of messages from the server. Talvy has none to send, so Next.js answers 405.
@@ -467,12 +459,31 @@ export { handler as POST };
 }
 
 const TOKEN_CONTEXT_FILE = `import type { TalvyContext } from "@talvy/core";
+import { createBearerContext } from "@talvy/mcp";
 
-export const MCP_SESSION_ID = "mcp";
+// Verify audience, expiry and revocation. Resolve the real session of the approving user.
+// Never derive identity from cookies, unverified claims or a fixed session ID.
+export const getMcpContext = createBearerContext(async (_token): Promise<TalvyContext | null> => {
+  return null;
+});
+`;
 
-// Verify an agent token from the Authorization header. Never accept browser cookies here.
-// Return the same tenantId and userId as the approver, with sessionId set to MCP_SESSION_ID.
-export async function getMcpContext(_req: Request): Promise<TalvyContext | null> {
+const BROWSER = `"use client";
+
+import { useEffect } from "react";
+import { registerTalvyAgentSurface, registerTalvyWebMcp } from "@talvy/client";
+
+export function TalvyBrowser({ webMcp = true, browser = true } = {}) {
+  useEffect(() => {
+    if (new URLSearchParams(location.search).getAll("talvy_ui").includes("human")) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (webMcp) void registerTalvyWebMcp({ mode: "compact", signal }).catch(() => undefined);
+    if (browser) void registerTalvyAgentSurface({
+      mode: "api-only", skipWhenWebMcpSupported: false, signal,
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [webMcp, browser]);
   return null;
 }
 `;
@@ -490,22 +501,37 @@ import { Router } from "express";`;
 talvyRoutes.all("/api/talvy/*", (c) => pages(c.req.raw));
 talvyRoutes.all("/api/mcp", (c) => mcp(c.req.raw));
 talvyRoutes.get("/.well-known/talvy.json", (c) => manifest(c.req.raw));
+talvyRoutes.get("/llms.txt", (c) => discovery(c.req.raw));
+talvyRoutes.get("/.well-known/mcp/server-card.json", (c) => discovery(c.req.raw));
 talvyRoutes.route("/approvals", approvals);` : `export const talvyRoutes = Router();
 talvyRoutes.use("/api/talvy", getRequestListener(pages));
 talvyRoutes.all("/api/mcp", getRequestListener(mcp));
 talvyRoutes.get("/.well-known/talvy.json", getRequestListener(manifest));
+talvyRoutes.get("/llms.txt", getRequestListener(discovery));
+talvyRoutes.get("/.well-known/mcp/server-card.json", getRequestListener(discovery));
 talvyRoutes.use("/approvals", getRequestListener(approvals.fetch));`;
   return `${imports}
-import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
+import { createDiscoveryHandler, createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talvy/core/http";
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { approvals } from ${quote(approvals)};
 import { getTalvyContext } from ${quote(context)};
 import { getMcpContext } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
 
+const discover = createDiscoveryHandler(talvyRuntime, {
+  name: ${quote(appName)},
+  authSchemes: ["bearer"],
+  getContext: (req) => req.headers.has("authorization") ? getMcpContext(req) : getTalvyContext(req),
+});
+
+async function discovery(request: Request) {
+  return (await discover(request)) ?? new Response(null, { status: 404 });
+}
+
 const pages = createTalvyFetchHandler({
   runtime: talvyRuntime,
   getContext: getTalvyContext,
+  approvalUrl: (id) => "/approvals/" + encodeURIComponent(id),
   afterActionCard: async (ctx, entity) => (await talvyRuntime.query(ctx, entity, {}, { recordUiEvent: false })).card,
 });
 
@@ -524,7 +550,7 @@ function mcp(req: Request) {
 
 const manifest = createTalvyWellKnownFetchHandler({
   runtime: talvyRuntime,
-  getContext: getTalvyContext,
+  getContext: (req) => req.headers.has("authorization") ? getMcpContext(req) : getTalvyContext(req),
   name: ${quote(appName)},
   endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
 });
@@ -533,24 +559,18 @@ ${routes}
 `;
 }
 
-function renderApprovals({ context, runtime, mcpContext }: RouteImports): string {
+function renderApprovals({ context, runtime }: RouteImports): string {
   return `import { isTalvyError } from "@talvy/core";
 import { validateOrigin } from "@talvy/core/http";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { getTalvyContext } from ${quote(context)};
-import { MCP_SESSION_ID } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
 
 export const approvals = new Hono();
 
-async function getApprover(req: Request) {
-  const ctx = await getTalvyContext(req);
-  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
-}
-
 approvals.get("/:id", async (c) => {
-  const ctx = await getApprover(c.req.raw);
+  const ctx = await getTalvyContext(c.req.raw);
   if (ctx === null) return c.notFound();
   const id = c.req.param("id");
   const request = await talvyRuntime.store.getConfirmation(ctx, id);
@@ -564,7 +584,7 @@ approvals.get("/:id", async (c) => {
 });
 
 approvals.post("/:id", async (c) => {
-  const ctx = await getApprover(c.req.raw);
+  const ctx = await getTalvyContext(c.req.raw);
   if (ctx === null) return c.notFound();
   if (!validateOrigin(c.req.raw, undefined, { requireOrigin: true })) {
     return c.text("This request needs a matching origin.", 403);
@@ -601,13 +621,12 @@ approvals.post("/:id", async (c) => {
 `;
 }
 
-function renderApprovalPage({ context, mcpContext, runtime }: RouteImports): string {
+function renderApprovalPage({ context, runtime }: RouteImports): string {
   return `import { isTalvyError, type ApprovalReport, type TalvyContext } from "@talvy/core";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { getTalvyContext } from ${quote(context)};
-import { MCP_SESSION_ID } from ${quote(mcpContext)};
 import { talvyRuntime } from ${quote(runtime)};
 
 // Under "no-referrer", which some sites send with every page, browsers hide where a form comes from and Next.js refuses it.
@@ -629,8 +648,7 @@ function describeState({ status, note }: ApprovalReport, result: string | undefi
 
 /** The person who is signed in on this site, in the session where agents leave their requests. */
 async function getApprover(): Promise<TalvyContext | null> {
-  const ctx = await getTalvyContext({ headers: await headers() });
-  return ctx === null ? null : { ...ctx, sessionId: MCP_SESSION_ID };
+  return getTalvyContext({ headers: await headers() });
 }
 
 interface ApprovalProps {
@@ -711,7 +729,7 @@ function toText(value: unknown): string {
   return typeof value === "object" ? Object.values(value).map(toText).join(", ") : String(value);
 }
 
-function StarterCardView({ card, busy, error, confirmAction }: EntityViewProps) {
+function StarterCardView({ card, busy, error }: EntityViewProps) {
   const columns = Object.keys(card.rows[0] ?? {}).filter((name) => name !== "_actions");
   const pending = card.pendingConfirmation;
 
@@ -719,19 +737,8 @@ function StarterCardView({ card, busy, error, confirmAction }: EntityViewProps) 
     <section aria-busy={busy} style={{ border: "1px solid #e2e8f0", borderRadius: 8, padding: 16 }}>
       <strong>{card.entity}</strong> {card.count} of {card.totalCount}
       {error !== null && <p role="alert">{error}</p>}
-      {/* Without this button, nobody can approve an irreversible action. */}
       {pending !== undefined && (
-        <p>
-          {pending.summary}{" "}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void confirmAction(pending.confirmationId).catch(() => undefined)}
-            style={{ border: "1px solid", borderRadius: 6, padding: "4px 12px" }}
-          >
-            Confirm
-          </button>
-        </p>
+        <a href={"/approvals/" + encodeURIComponent(pending.confirmationId)}>Review: {pending.summary}</a>
       )}
       <table style={{ width: "100%", textAlign: "left" }}>
         <thead>
@@ -795,7 +802,7 @@ function toText(value: unknown): string {
 
 function renderStarterCard(
   container: HTMLElement | ShadowRoot,
-  { card, busy, error, confirmAction }: TalvyCardViewProps,
+  { card, error }: TalvyCardViewProps,
 ): void {
   const title = document.createElement("strong");
   title.textContent = \`\${card.entity} \${card.count} of \${card.totalCount}\`;
@@ -814,14 +821,12 @@ function renderStarterCard(
     container.append(message);
   }
 
-  // Without this button, nobody can approve an irreversible action.
   const pending = card.pendingConfirmation;
   if (pending !== undefined) {
-    const button = document.createElement("button");
-    button.textContent = \`Confirm: \${pending.summary}\`;
-    button.disabled = busy;
-    button.addEventListener("click", () => void confirmAction(pending.confirmationId).catch(() => undefined));
-    container.append(button);
+    const link = document.createElement("a");
+    link.href = "/approvals/" + encodeURIComponent(pending.confirmationId);
+    link.textContent = pending.summary;
+    container.append(link);
   }
 }
 
@@ -899,6 +904,25 @@ function planAppFiles(input: AppFilesInput): readonly GeneratedFile[] {
     runtime: importPath(path, runtimePath),
   });
 
+  const discoveryPath = `${sourceFolder}talvy/discovery.ts`;
+  const discovery = {
+    relativePath: discoveryPath,
+    content: `import { createDiscoveryHandler } from "@talvy/core/http";
+import { talvyRuntime } from ${quote(importsOf(discoveryPath).runtime)};
+import { getTalvyContext } from ${quote(importsOf(discoveryPath).context)};
+import { getMcpContext } from ${quote(importsOf(discoveryPath).mcpContext)};
+
+const discover = createDiscoveryHandler(talvyRuntime, {
+  name: ${quote(input.appName)},
+  authSchemes: ["bearer"],
+  getContext: (req) => req.headers.has("authorization") ? getMcpContext(req) : getTalvyContext(req),
+});
+
+export async function GET(request: Request) {
+  return (await discover(request)) ?? new Response(null, { status: 404 });
+}
+`,
+  };
   const views = { relativePath: `${sourceFolder}talvy/register-views.ts`, content: renderElementViews(entities) };
 
   switch (framework) {
@@ -921,7 +945,13 @@ function planAppFiles(input: AppFilesInput): readonly GeneratedFile[] {
       const approvalPath = `${sourceFolder}app/approvals/[id]/page.tsx`;
       return [
         { relativePath: contextPath, content: CONTEXT_FILE },
-        { relativePath: mcpContextPath, content: renderMcpContext(importsOf(mcpContextPath)) },
+        { relativePath: mcpContextPath, content: TOKEN_CONTEXT_FILE },
+        discovery,
+        { relativePath: `${sourceFolder}talvy/browser.tsx`, content: BROWSER },
+        ...["llms.txt", ".well-known/mcp/server-card.json"].map((route) => {
+          const relativePath = `${sourceFolder}app/${route}/route.ts`;
+          return { relativePath, content: `export { GET } from ${quote(importPath(relativePath, discoveryPath))};\n` };
+        }),
         { relativePath: apiPath, content: renderApiRoute(importsOf(apiPath)) },
         { relativePath: wellKnownPath, content: renderWellKnownRoute(importsOf(wellKnownPath), input.appName) },
         { relativePath: mcpPath, content: renderMcpRoute(importsOf(mcpPath), input.appName) },
@@ -964,7 +994,7 @@ export function planInitFiles(input: PlanInitFilesInput): readonly GeneratedFile
 
   const entitiesPath = `${sourceFolder}talvy/entities.ts`;
   const runtimePath = `${sourceFolder}talvy/runtime.ts`;
-  const isInMemory = input.sessionStore === "memory";
+  const isInMemory = input.sessionStore !== "database";
   const store: StoreCode = isInMemory
     ? MEMORY_STORE
     : {

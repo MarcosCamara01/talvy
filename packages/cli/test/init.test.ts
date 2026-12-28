@@ -55,7 +55,7 @@ function packageJson(...dependencies: readonly string[]): string {
 }
 
 async function plan(files: Files): Promise<ReadonlyMap<string, string>> {
-  const result = await runInitCommand({ dir: await createApp(files), dryRun: true });
+  const result = await runInitCommand({ dir: await createApp(files), dryRun: true, memory: false });
   return new Map(result.files.map((file) => [file.relativePath, file.content]));
 }
 
@@ -279,7 +279,7 @@ const POSTGRES_ROWS = `
 describe("the files of talvy init", () => {
   it("read a PostgreSQL app with every column type, and show each person only their own rows", async () => {
     const dir = await createApp(POSTGRES_APP);
-    await runInitCommand({ dir });
+    await runInitCommand({ dir, memory: false });
     const { client, db }: PostgresModule = await import(join(dir, "db/index.ts"));
     closers.push(() => client.close());
     await client.exec(POSTGRES_ROWS);
@@ -289,14 +289,8 @@ describe("the files of talvy init", () => {
 
     expect(await readEverything(talvyRuntime, ana)).toEqual({
       organizations: [ORG_A],
-      "organizations.users": ["al", "ana"],
       "organizations.products": [1],
-      users: ["al", "ana"],
-      "users.orders": [ANAS_ORDER],
-      categories: [1, 2],
-      "categories.categories": [2],
-      "categories.products": [1],
-      "categories.productCategories": ["no id"],
+      categories: [],
       products: [1],
       "products.orderLines": [1],
       "products.productCategories": ["no id"],
@@ -306,7 +300,6 @@ describe("the files of talvy init", () => {
     });
     expect(await readEverything(talvyRuntime, bo)).toMatchObject({
       organizations: [ORG_B],
-      users: ["bo"],
       products: [2],
       "products.orderLines": [],
       orders: [],
@@ -320,7 +313,7 @@ describe("the files of talvy init", () => {
       opensAt: "09:00:00",
       releasedOn: "2026-01-31",
       createdAt: "2026-02-01T10:00:00.000Z",
-      category: { name: "Desks" },
+      category: null,
     });
     expect(card.rows[0]).not.toHaveProperty("orgId");
     expect(card.rows[0]).not.toHaveProperty("unitCost");
@@ -359,7 +352,7 @@ describe("the files of talvy init", () => {
         });
       `,
     });
-    await runInitCommand({ dir });
+    await runInitCommand({ dir, memory: false });
     const { client }: LibsqlModule = await import(join(dir, "src/lib/database.ts"));
     closers.push(async () => client.close());
     await client.executeMultiple(`
@@ -380,13 +373,10 @@ describe("the files of talvy init", () => {
 
     const withNumber = { ...ana, userId: "7" };
     expect(await readEverything(talvyRuntime, withNumber)).toEqual({
-      users: [7],
-      "users.notes": [1],
-      "users.comments": [1],
       notes: [1],
       comments: [1],
     });
-    expect(await readEverything(talvyRuntime, { ...bo, userId: "8" })).toMatchObject({ users: [8], notes: [2], comments: [2] });
+    expect(await readEverything(talvyRuntime, { ...bo, userId: "8" })).toMatchObject({ notes: [2], comments: [2] });
     expect((await talvyRuntime.query(withNumber, "notes")).card.rows).toEqual([
       {
         id: 1,
@@ -477,19 +467,17 @@ describe("the files of talvy init", () => {
     ]) {
       await client.$executeRawUnsafe(statement);
     }
-    await runInitCommand({ dir });
+    await runInitCommand({ dir, memory: false });
     const { talvyRuntime }: GeneratedRuntime = await import(join(dir, "talvy/runtime.ts"));
 
     expect(await readEverything(talvyRuntime, ana)).toEqual({
-      user: ["ana"],
-      "user.invoices": [1],
       invoice: [1],
       "invoice.lines": [1],
       invoiceLine: [1],
       "invoiceLine.tags": ["no id"],
-      label: [1],
+      label: [],
     });
-    expect(await readEverything(talvyRuntime, bo)).toMatchObject({ user: ["bo"], invoice: [2], invoiceLine: [2] });
+    expect(await readEverything(talvyRuntime, bo)).toMatchObject({ invoice: [2], invoiceLine: [2] });
     expect((await talvyRuntime.query(ana, "invoice")).card.rows[0]).toMatchObject({
       status: "OPEN",
       total: 10.5,
@@ -519,7 +507,7 @@ describe("the files of talvy init", () => {
         });
       `,
     });
-    await runInitCommand({ dir });
+    await runInitCommand({ dir, memory: false });
     await typecheck(dir);
 
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
@@ -548,9 +536,8 @@ describe("the files of talvy init", () => {
     expect(entities).not.toContain("sessionToken");
     expect(entities).not.toContain("sessionsEntity");
     expect(entities).not.toContain("productCategoriesEntity");
-    // The devices of a person still show up with the person.
-    expect(entities).toContain("sessions: z.array(sessionsRow),");
-    expect(entities).toContain("typeof sessions) =>\n  eq(table.userId, ctx.userId);");
+    expect(entities).not.toContain("sessionsRow");
+    expect(entities).not.toContain("usersEntity");
   });
 
   it("leave out keys of files, ids at payment providers and raw requests, but not the customer of an order", () => {
@@ -584,7 +571,7 @@ describe("the files of talvy init", () => {
     expect(entities).toContain(
       "inArray(table.orderId, db.select({ id: orders.id }).from(orders).where(ordersScope(ctx, orders))),",
     );
-    expect(entities).toContain("Every signed-in caller can read all rows of categories.");
+    expect(entities).toContain("Replace this condition with the access policy for categories.");
   });
 });
 
@@ -626,7 +613,7 @@ describe("talvy init without a migration", () => {
     const { stack, files } = await runInitCommand({ dir, source: true });
     await writeFiles(dir, {
       "talvy/context.ts": `export async function getTalvyContext(req: { headers: Headers }) {
-        return req.headers.has("authorization") ? ${JSON.stringify(ana)} : null;
+        return req.headers.has("cookie") ? ${JSON.stringify(ana)} : null;
       }`,
     });
     const { talvyRuntime }: GeneratedRuntime = await import(join(dir, "talvy/runtime.ts"));
@@ -636,7 +623,8 @@ describe("talvy init without a migration", () => {
     expect(card).toMatchObject({ totalCount: 1, rows: [{ title: `Replace these sample rows of ${ana.tenantId}` }] });
     const url = "https://shop.example/.well-known/talvy.json";
     expect((await GET(new Request(url))).status).toBe(401);
-    const signedIn = new Request(url, { headers: { authorization: "Bearer example" } });
+    const signedIn = new Request(url, { headers: { cookie: "session=ana" } });
+    expect((await GET(new Request(url, { headers: { authorization: "Bearer invalid", cookie: "session=ana" } }))).status).toBe(401);
     expect(await (await GET(signedIn)).json()).toMatchObject({
       name: "corner-shop",
       endpoints: { rpc: "/api/talvy", mcp: "/api/mcp" },
@@ -674,7 +662,7 @@ describe("the approvals page that talvy init writes", () => {
         });
       `,
     });
-    await runInitCommand({ dir });
+    await runInitCommand({ dir, memory: false });
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     const agentContext = await readFile(join(dir, "talvy/mcp-context.ts"), "utf8");
     await writeFiles(dir, {
@@ -713,10 +701,9 @@ describe("the approvals page that talvy init writes", () => {
           return userId === undefined ? null : { tenantId: "acme", userId, sessionId: "browser", roles: ["admin"] };
         };
       `,
-      "talvy/mcp-context.ts": agentContext.replace(/getTalvyContext\(req\)/, () =>
-        `getTalvyContext({
-          headers: new Headers({ cookie: (req.headers.get("authorization") ?? "").replace("Bearer token-of-", "session=") }),
-        })`),
+      "talvy/mcp-context.ts": agentContext.replace("return null;", `
+        const userId = /^token-of-(.+)$/.exec(_token)?.[1];
+        return userId ? { tenantId: "acme", userId, sessionId: "browser", roles: ["admin"] } : null;`),
     });
     const { client }: LibsqlModule = await import(join(dir, "db/index.ts"));
     closers.push(async () => client.close());
@@ -863,7 +850,7 @@ describe("whose rows talvy init lets a caller read", () => {
         export const user = pgTable("user", { id: uuid("id").primaryKey() });
         export const posts = pgTable("posts", { id: serial("id").primaryKey(), authorId: uuid("author_id").notNull().references(() => user.id) });
       `,
-      scopes: { user: "eq(table.id, ctx.userId)", posts: "eq(table.authorId, ctx.userId)" },
+      scopes: { user: "hidden", posts: "eq(table.authorId, ctx.userId)" },
     },
     {
       name: "ids that the database stores as numbers",
@@ -1029,6 +1016,10 @@ describe("the layout that talvy init writes for", () => {
       `${base}talvy/runtime.ts`,
       `${base}talvy/context.ts`,
       `${base}talvy/mcp-context.ts`,
+      `${base}talvy/discovery.ts`,
+      `${base}talvy/browser.tsx`,
+      `${base}app/llms.txt/route.ts`,
+      `${base}app/.well-known/mcp/server-card.json/route.ts`,
       `${base}app/api/talvy/[...talvy]/route.ts`,
       `${base}app/.well-known/talvy.json/route.ts`,
       `${base}app/api/mcp/route.ts`,
@@ -1093,7 +1084,7 @@ describe("what talvy init tells people", () => {
     const { code, output } = await init({
       ...POSTGRES_APP,
       "package.json": packageJson("next", "react", "drizzle-orm", "drizzle-kit", "zod", "@talvy/core"),
-    });
+    }, "--database");
 
     expect(code).toBe(0);
     expect(output).toContain("npm install @modelcontextprotocol/sdk @talvy/client @talvy/drizzle @talvy/mcp @talvy/next @talvy/react");
@@ -1111,7 +1102,7 @@ describe("what talvy init tells people", () => {
     expect(output).toContain("attributes: entities can only hold text, numbers and booleans");
     expect(output).toContain("orgId: owner, compared with ctx.tenantId in scope");
     expect(output).toContain("orderLines");
-    expect(output).toContain("Every signed-in caller");
+    expect(output).toContain("No owner found");
     expect(output).toMatch(/verification.*sign/);
     expect(output).toMatch(/productCategories.*key/);
   });
@@ -1136,7 +1127,7 @@ describe("what talvy init tells people", () => {
 
   it("asks for the database when it can't find one", async () => {
     const { "db/index.ts": _db, ...rest } = POSTGRES_APP;
-    const { output } = await init(rest);
+    const { output } = await init(rest, "--database");
 
     expect(output).toContain("talvy/entities.ts and talvy/runtime.ts");
     expect(output).toMatch(/import.*database/i);
@@ -1191,4 +1182,26 @@ export const members = pgTable("members", { teamId: text("team_id"), personId: t
     expect(errors).toContain(message);
     expect(output).not.toContain("Wrote");
   });
+});
+
+it("keeps operational tables out of both entities and relations with umbrella imports", async () => {
+  const names = ["legacyUsers", "accounts", "customerInfo", "checkoutIntents", "stripeEventReceipts",
+    "fulfillmentWork", "catalogSyncOperations", "historicalOrderPriceEvidence", "auditLogs"];
+  const dir = await createApp({
+    "package.json": packageJson("next", "react", "drizzle-orm", "talvy", "zod", "@modelcontextprotocol/sdk"),
+    "app/page.tsx": "export default function Page() { return null; }",
+    "db/schema.ts": `import { pgTable, text } from "drizzle-orm/pg-core";
+      export const orders = pgTable("orders", { id: text().primaryKey(), userId: text().notNull() });
+      ${names.map((name) => `export const ${name} = pgTable("${name}", {
+        id: text().primaryKey(), orderId: text().references(() => orders.id), name: text(),
+      });`).join("\n")}`,
+  });
+  const result = await runInitCommand({ dir });
+  expect(result.classifications.filter((item) => item.notQueryable === null).map((item) => item.table)).toEqual(["orders"]);
+  expect(result.nextSteps.join("\n")).not.toMatch(/Install the packages|@talvy\//);
+  const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
+  expect(entities).toContain('from "talvy/drizzle/pg"');
+  for (const name of names) expect(entities).not.toContain(name);
+  expect(entities).toContain("eq(table.userId, ctx.userId)");
+  expect(result.files.map((file) => file.relativePath)).not.toContain("db/talvy-schema.ts");
 });

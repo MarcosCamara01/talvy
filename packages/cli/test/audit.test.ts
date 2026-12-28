@@ -123,7 +123,7 @@ describe("column risk", () => {
   it("never flags a column that talvy init would expose", () => {
     const tables = introspectDrizzleSource(
       "schema.ts",
-      `export const accounts = pgTable("accounts", {
+      `export const suppliers = pgTable("suppliers", {
         id: serial("id").primaryKey(),
         businessName: text("business_name"),
         lastLoginIp: text("last_seen_from"),
@@ -241,14 +241,13 @@ describe("talvy audit --dir", () => {
     await runInitCommand({ dir });
     const { report: afterInit } = await runAuditCommand({ dir });
 
-    // Only the old route and the actions are left, which init does not write.
-    expect(afterInit.steps.map((step) => step.check)).toEqual(["exposure-routes", "discovery-actions"]);
-    expect(afterInit.categories.map((category) => category.score)).toEqual([75, 100, 100, 75]);
-    expect(afterInit.score).toBe(87);
+    expect(afterInit.steps.map((step) => step.check)).toEqual(["isolation-scope", "exposure-routes", "discovery-actions"]);
+    expect(readCheck(afterInit, "isolation-scope").findings.join(" ")).toContain("products denies every read");
 
     const entities = await readFile(join(dir, "talvy/entities.ts"), "utf8");
     await writeFiles(dir, {
-      "talvy/entities.ts": entities.replace(
+      // This catalog is public. Remove its deny-all scope on direct and related reads.
+      "talvy/entities.ts": entities.replaceAll("scope: productsScope,", "").replace(
         'name: "products",',
         'name: "products",\n  actions: { archive: archiveProduct },',
       ),

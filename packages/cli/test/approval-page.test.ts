@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planSourceFiles } from "../src/generate.js";
 
 const cliPackageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const ana: TalvyContext = { tenantId: "acme", userId: "ana", sessionId: "mcp", roles: [] };
+const ana: TalvyContext = { tenantId: "acme", userId: "ana", sessionId: "browser", roles: [] };
 
 type Approval = ReactElement<{ readonly action: () => Promise<void>; readonly children: unknown }>;
 
@@ -41,7 +41,7 @@ beforeEach(async () => {
   const entities = files.get("talvy/entities.ts") ?? "";
   files.set("tsconfig.json", `{ "compilerOptions": { "jsx": "react-jsx" } }`);
   files.set("package.json", `{ "type": "module" }`);
-  files.set("talvy/context.ts", `export const getTalvyContext = async () => (${JSON.stringify({ ...ana, sessionId: "browser" })});`);
+  files.set("talvy/context.ts", `export const getTalvyContext = async () => (${JSON.stringify(ana)});`);
   files.set(
     "talvy/entities.ts",
     `import { defineAction, TalvyError } from "@talvy/core";\n${entities.replace(
