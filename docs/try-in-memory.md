@@ -10,7 +10,7 @@ Your app needs tables in Drizzle or models in Prisma. Without them, read [Talvy 
 npx @talvy/cli init --memory
 ```
 
-`init` reads your schema and prints which columns it leaves out and why. It never connects to your database. At the end it prints the command that installs the packages. With Drizzle it is this one. With Prisma, `@talvy/prisma` takes the place of `@talvy/drizzle`.
+`init` reads your schema and prints which columns it leaves out and why. It never connects to your database. It lists missing packages and uses `talvy/*` imports when you already have the umbrella package. With Drizzle it is this one. With Prisma, `@talvy/prisma` takes the place of `@talvy/drizzle`.
 
 ```bash
 npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/drizzle @talvy/mcp @talvy/next @talvy/react zod
@@ -18,7 +18,7 @@ npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/drizzle @
 
 Talvy needs Zod 4.5 or later. [More about Zod versions](zod-compatibility.md).
 
-Open `talvy/entities.ts` and delete the entities that agents don't need. If your app has a `src` folder, `talvy` is in there.
+Open `talvy/entities.ts` and delete the entities that agents don't need. If the CLI found no owner, replace the deny-all scope with the access policy for that table. If your app has a `src` folder, `talvy` is in there.
 
 ## 2. Say who is signed in
 
@@ -37,18 +37,31 @@ export const getTalvyContext: GetTalvyContext = async () => {
 };
 ```
 
+For this local fixture, replace `talvy/mcp-context.ts` with the following code. Use the same `SHOP_TOKEN` in both terminals. In production, [verify an app-issued grant](mcp-and-chatgpt.md) tied to a live login.
+
+```ts
+import { createBearerContext } from "@talvy/mcp";
+
+export const getMcpContext = createBearerContext((token) =>
+  process.env.NODE_ENV !== "production" && token === process.env.SHOP_TOKEN
+    ? { tenantId: "acme", userId: "ana", sessionId: "demo", roles: ["admin"] }
+    : null,
+);
+```
+
 `talvy/entities.ts` compares `tenantId` and `userId` with your owner columns, such as `orgId`.
 
 ## 3. Ask something
 
 ```bash
+export SHOP_TOKEN=$(openssl rand -hex 32)
 npm run dev
 ```
 
-Open a second terminal in the same folder.
+Copy the same SHOP_TOKEN securely into a second terminal in the same folder.
 
 ```bash
-claude mcp add --transport http my-app http://localhost:3000/api/mcp
+claude mcp add --transport http my-app http://localhost:3000/api/mcp --header "Authorization: Bearer $SHOP_TOKEN"
 claude "What can you read in my-app?"
 ```
 
@@ -73,14 +86,7 @@ The lines with `globalThis` matter. Next.js loads `talvy/runtime.ts` once for th
 
 ## Keep the sessions in your database
 
-Delete the runtime and run `init` again, without `--memory`. It only writes the files that are missing.
-
-```bash
-rm talvy/runtime.ts
-npx @talvy/cli init
-```
-
-If you changed the runtime by hand, replace only its `store`.
+Run `npx @talvy/cli init --database --dry-run` to preview the schema and migration steps. Run it again without `--dry-run` to add missing files. Existing files are preserved. In your existing runtime, replace the memory store with the adapter below and apply the schema before serving requests. All instances must share the same database.
 
 | Database | Store |
 | --- | --- |

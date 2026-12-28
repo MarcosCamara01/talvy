@@ -50,11 +50,16 @@ function main() {
     process.exit(1);
   }
   const cliVersion = cliMatch[1];
+  const skill = join(ROOT, "skills/talvy/SKILL.md");
+  const source = readFileSync(skill, "utf8");
+  const heading = /^# Talvy v(\S+)$/m;
+  const skillVersion = heading.exec(source)?.[1];
+  if (!skillVersion) throw new Error("Missing Talvy skill version");
 
   if (checkOnly) {
-    const versions = [...new Set([...packages.map(({ manifest }) => manifest.version), cliVersion])];
+    const versions = [...new Set([...packages.map(({ manifest }) => manifest.version), cliVersion, skillVersion])];
     if (versions.length !== 1 || !SEMVER_PATTERN.test(versions[0])) {
-      console.error(`Expected one valid shared semver version (including CLI_VERSION=${cliVersion}), found: ${versions.join(", ")}`);
+      console.error(`Expected one valid shared semver version (including CLI_VERSION=${cliVersion} and skill=${skillVersion}), found: ${versions.join(", ")}`);
       process.exit(1);
     }
     console.log(`Shared version verified across ${packages.length} packages + CLI: ${versions[0]}`);
@@ -85,6 +90,7 @@ function main() {
   const nextCliRaw = cliRaw.replace(CLI_VERSION_PATTERN, `const CLI_VERSION = "${nextVersion}";`);
   if (!dryRun) {
     writeFileSync(CLI_ENTRY, nextCliRaw, "utf8");
+    writeFileSync(skill, source.replace(heading, `# Talvy v${nextVersion}`), "utf8");
   }
   console.log(`${dryRun ? "[dry-run] " : ""}packages/cli/src/cli.ts CLI_VERSION: ${cliVersion} -> ${nextVersion}`);
 }

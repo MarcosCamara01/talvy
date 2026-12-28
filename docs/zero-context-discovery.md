@@ -164,7 +164,7 @@ When `<talvy-card>` receives entity action metadata (via `el.actions`, the `acti
 
 When an irreversible action stages successfully, the banner shows the confirmation summary. The card uses the returned `approvalUrl`, then `approval-base-url` plus the confirmation ID, then `/approvals/<id>` when action metadata is present. Mount a review page that uses the same tenant, user, and session as the RPC request. The generated MCP review page uses a separate MCP session by default.
 
-The default view hides `Confirm` whenever a separate review target exists, even if the URL fails validation. Opt in with `inline-confirm` or `el.inlineConfirm = true`. Without a review target, existing cards keep their inline button. WebMCP-marked requests cannot call `/confirm`. A request header cannot prove a person clicked a button. Enforce any additional approval requirements on the server.
+The default view links to `/approvals/<id>` unless the app provides another review URL. The built-in RPC handler rejects every `/confirm` request. Use a review link and a server action. Inline buttons require a custom transport. A request header cannot prove a person clicked a button. Enforce any additional approval requirements on the server.
 
 - `registerTalvyView` from `@talvy/client` notifies connected `<talvy-card>` elements reactively, so registering a custom view after `defineTalvyCardElement()` and element mount updates existing cards immediately.
 - W3C WebMCP declarative form attributes (`toolname`, `tooldescription`, `toolparamdescription`) are disabled by default because per-row form attributes inflate browser snapshots on multi-row pages. Opt in per element with the `webmcp-declarative` attribute or `el.webMcpDeclarative = true`.

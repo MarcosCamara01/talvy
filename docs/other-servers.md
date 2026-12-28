@@ -21,7 +21,7 @@ npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/mcp zod
 
 `--source` starts from three sample tasks. [Talvy without an ORM](without-an-orm.md#3-read-from-the-api) replaces them with calls to your API. If your app has Drizzle tables or Prisma models, leave the flag out and `init` writes an entity for each one.
 
-Outside Next.js, `init` writes the entities and the runtime, and you write the server. It also leaves `talvy/register-views.ts`, for pages with a `<talvy-card>` element. Delete it if you have no pages.
+For Hono and Express, `init` generates `talvy/routes.ts`. Mount the exported `talvyRoutes` or use the manual setup below. It also leaves `talvy/register-views.ts`, for pages with a `<talvy-card>` element. Delete it if you have no pages.
 
 ## 2. Say who is signed in
 
@@ -47,6 +47,7 @@ import { createTalvyFetchHandler, createTalvyWellKnownFetchHandler } from "@talv
 import { createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { Hono } from "hono";
 import { getTalvyContext } from "./talvy/context";
+import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 const pages = createTalvyFetchHandler({
@@ -60,7 +61,7 @@ const agents = createTalvyMcpHttpHandler({
   name: "tasks",
   version: "1.0.0",
   runtime: talvyRuntime,
-  getContext: getTalvyContext,
+  getContext: getMcpContext,
 });
 
 const manifest = createTalvyWellKnownFetchHandler({
@@ -109,6 +110,7 @@ import { validateOrigin } from "@talvy/core/http";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { getTalvyContext } from "./talvy/context";
+import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 export const approvals = new Hono();
@@ -209,6 +211,7 @@ import { getRequestListener } from "@hono/node-server";
 import { createTalvyFetchHandler } from "@talvy/core/http";
 import express from "express";
 import { getTalvyContext } from "./talvy/context";
+import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 const pages = createTalvyFetchHandler({ runtime: talvyRuntime, getContext: getTalvyContext });

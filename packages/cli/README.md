@@ -13,16 +13,17 @@ npx @talvy/cli skill install   # teach your coding agent to use Talvy
 
 ## init
 
-Reads your Drizzle tables or Prisma models and writes an entity for each one and a runtime. In Next.js you also get the API and MCP routes, `/.well-known/talvy.json`, a page where people approve what an agent asked for, and a card. At the end it lists what is left to do.
+Reads your Drizzle tables or Prisma models and drafts entities and a runtime. If the app already depends on `talvy`, generated imports use its subpaths and the CLI only suggests missing peers. In Next.js you also get the API and MCP routes, `/.well-known/talvy.json`, a page where people approve what an agent asked for, a starter card, `/llms.txt`, an MCP server card and a browser component. Mount `<TalvyBrowser />` in the layout. Set `browser={false}` or `webMcp={false}` to disable either channel. At the end it lists what is left to do.
 
 - It leaves out columns that look private, such as `passwordHash`, `email` or `costCents`, and prints what it left out and why.
-- Tables with an owner column, such as `orgId`, `workspaceId` or `userId`, only show callers their own rows. So do tables that belong to such a table, for example the lines of an order.
-- Tables of a sign-in library, such as `verification`, and tables without a single key get no entity.
+- Tables with an owner column, such as `orgId`, `workspaceId` or `userId`, only show callers their own rows. So do tables that belong to such a table, for example the lines of an order. When no owner is found, the generated scope returns no rows on direct reads and relations until you define a policy.
+- Identity, customer, payment, job, audit and sync tables and tables without a single key get no entity.
 - Files that exist stay as they are, unless you pass `--yes`.
 
 | Flag | Use |
 | --- | --- |
-| `--memory` | Keeps Talvy's sessions in memory, so you can try it without a migration. A restart loses them. To move to your database, delete `talvy/runtime.ts` and run `init` again without the flag |
+| `--memory` | Default. No migration. A restart loses references and pending approvals |
+| `--database` | Generate shared session storage and migration steps. Existing runtimes are skipped, so merge the store change before deploying |
 | `--source` | For an app without tables. Writes an entity with sample rows that you replace with calls to your API, and keeps sessions in memory |
 | `--no-skill` | Skip installing the project skill and references under `.agents/skills/talvy` |
 | `--dry-run` | Prints what it would write |

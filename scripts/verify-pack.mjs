@@ -164,6 +164,37 @@ async function checkConsumer({ title, client, install, entries, umbrella, absent
 
   const tsc = join(dir, "node_modules/typescript/bin/tsc");
   const talvy = (...args) => exec(dir, join(dir, "node_modules/.bin/talvy"), args);
+  if (title === "pnpm-next-adoption") {
+    const app = join(dir, "store");
+    mkdirSync(join(app, "src/app"), { recursive: true });
+    writeFileSync(join(app, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(app, "tsconfig.json"), JSON.stringify(tsconfig({ module: "ESNext", moduleResolution: "Bundler", noEmit: true })));
+    writeFileSync(join(app, "src/app/page.tsx"), "export default function Page() { return null; }");
+    writeFileSync(join(app, "src/schema.ts"), readFileSync(join(dir, "src/schema.ts"), "utf8") + `
+export const legacyUsers = sqliteTable("users", { id: integer().primaryKey(), name: text() });
+export const payments = sqliteTable("payments", { id: integer().primaryKey(), amount: integer() });`);
+    writeFileSync(join(app, "src/db.ts"), `import { drizzle } from "drizzle-orm/libsql";
+import { createClient } from "@libsql/client";
+export const db = drizzle(createClient({ url: ":memory:" }));`);
+    const preview = await talvy("init", "--dir", app, "--dry-run");
+    check(!preview.stdout.includes("Install the packages") && !existsSync(join(app, "src/talvy")), "Unexpected install or dry-run write");
+    await talvy("init", "--dir", app);
+    const read = (file) => readFileSync(join(app, file), "utf8");
+    const entities = read("src/talvy/entities.ts");
+    check(entities.includes("invoicesEntity") && !/payments|legacyUsers|@talvy\//.test(entities), "Unexpected generated entities or imports");
+    check(read("src/talvy/runtime.ts").includes("createMemorySessionStore"), "Missing migration-free runtime");
+    check(read(".agents/skills/talvy/SKILL.md").includes(`# Talvy v${readJson(join(dir, "node_modules/talvy/package.json")).version}`), "Stale skill");
+    await exec(app, process.execPath, [tsc, "-p", "tsconfig.json"]);
+    writeFileSync(join(app, "adoption.mjs"), readFileSync(join(ROOT, "scripts/pack-consumer/adoption.mjs")));
+    await exec(app, join(dir, "node_modules/.bin/esbuild"), [
+      "adoption.mjs", "--bundle", "--platform=node", "--packages=external", "--format=esm", "--outfile=smoke.mjs",
+    ]);
+    await exec(app, process.execPath, ["smoke.mjs"]);
+    const durable = await talvy("init", "--dir", app, "--database", "--dry-run");
+    check(durable.stdout.includes("talvy-schema.ts"), "Missing persistent store schema");
+    log("Isolated Next.js adoption from the umbrella tarball passed");
+    return;
+  }
   const [, , version, audit] = await Promise.all([
     exec(dir, process.execPath, [tsc, "--noEmit", "-p", "tsconfig.bundler.json"]),
     exec(dir, process.execPath, [tsc, "-p", "tsconfig.json"]),
@@ -226,6 +257,10 @@ const all = (list) => Object.fromEntries(list.map(({ name }) => [name, "*"]));
 const withoutWeb = umbrella.flatMap(entriesOf).filter((entry) => !/^talvy\/(?:react|next|ai-sdk)/.test(entry));
 
 await allOrExit([
+  checkConsumer({
+    title: "pnpm-next-adoption", client: "pnpm", install: { ...all(umbrella), ...base, ...web, esbuild: "^0.28.2" },
+    entries: [], umbrella: true,
+  }, packed),
   checkConsumer(
     {
       title: "npm-everything",

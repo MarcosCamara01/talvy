@@ -18,31 +18,24 @@ Claude, Claude Code and Cursor send any token that you give them. Hand one to ea
 
 ```ts
 // talvy/mcp-context.ts
-import { createHash } from "node:crypto";
-import type { TalvyContext } from "@talvy/core";
+import { createBearerContext } from "@talvy/mcp";
+import { verifyAgentToken } from "@/lib/auth";
 
-/** The session that keeps what agents asked for. Every request needs the same one, and so does the approvals page. */
-export const MCP_SESSION_ID = "mcp";
-
-// Look the hash up in a table of your own. This guide knows one token.
-async function findOwner(tokenHash: string) {
-  return tokenHash === process.env.ANAS_TOKEN_HASH ? { tenantId: "acme", userId: "ana", roles: ["admin"] } : null;
-}
-
-export async function getMcpContext(req: Request): Promise<TalvyContext | null> {
-  const token = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-  if (token === undefined) return null;
-  const owner = await findOwner(createHash("sha256").update(token).digest("hex"));
-  return owner === null ? null : { ...owner, sessionId: MCP_SESSION_ID };
-}
+export const getMcpContext = createBearerContext(async (token) => {
+  const grant = await verifyAgentToken(token, { audience: "/api/mcp" });
+  if (!grant) return null;
+  return {
+    tenantId: grant.tenantId,
+    userId: grant.userId,
+    sessionId: grant.sessionId,
+    roles: grant.roles,
+  };
+});
 ```
 
-```bash
-export SHOP_TOKEN=$(openssl rand -hex 32)
-echo "ANAS_TOKEN_HASH=$(printf %s "$SHOP_TOKEN" | openssl dgst -sha256 -r | cut -d ' ' -f 1)" >> .env.local
-```
+Implement `verifyAgentToken` in the app. Check expiry, audience, revocation and current membership. Bind the grant to the actual login session that issued it and reject it when that session ends. The bearer credential must never open the approval page. Missing or malformed credentials return 401 without consulting cookies.
 
-Your app only keeps the hash, so a copy of its data opens nothing. Without the token, agents now get a 401.
+Issue a token through the app and put it in `SHOP_TOKEN` in your local shell.
 
 Make a token that only opens `/api/mcp`. If your app has API keys of its own, don't reuse one that can change data. The agent could call your API with it, and nobody would approve anything.
 
@@ -118,13 +111,7 @@ npm install jose
 import type { TalvyContext } from "@talvy/core";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
-/** The session that keeps what agents asked for. Every request needs the same one, and so does the approvals page. */
-export const MCP_SESSION_ID = "mcp";
-
-// Look the person up in your own tables. This guide knows one.
-async function findMember(userId: string | undefined) {
-  return userId === "ana" ? { tenantId: "acme", userId, roles: ["admin"] } : null;
-}
+import { findActiveGrant } from "@/lib/auth";
 
 let keys: JWTVerifyGetKey | undefined;
 
@@ -139,10 +126,9 @@ export async function getMcpContext(req: Request): Promise<TalvyContext | null> 
     const { payload } = await jwtVerify(token, keys, {
       issuer: AUTH_ISSUER,
       audience: `${APP_URL}/api/mcp`,
-      requiredClaims: ["sub", "exp"],
+      requiredClaims: ["sub", "exp", "jti"],
     });
-    const member = await findMember(payload.sub);
-    return member === null ? null : { ...member, sessionId: MCP_SESSION_ID };
+    return findActiveGrant(payload.sub, payload.jti);
   } catch (error) {
     if (!(error instanceof errors.JOSEError)) throw error;
     // Expired, meant for another app, or not signed by your provider. The message says which.
@@ -160,7 +146,7 @@ After you deploy, connect ChatGPT:
 
 ChatGPT reads on its own and asks before it runs an action. The same sign-in works in Claude and Claude Code. Add the server there without a header.
 
-Data that everyone may read needs none of this. Return the same context for every request and choose **No authentication** in ChatGPT.
+Keep the agent endpoint authenticated. For a public catalog, serve a separate read-only discovery manifest that includes only public fields.
 
 ## Approvals
 
@@ -188,81 +174,9 @@ The handler requires a session by default. Set `requireAuthForCatalog: false` on
 
 [WebMCP](https://developer.chrome.com/docs/ai/webmcp) gives your tools to an agent in the visitor's own browser. It works as the person who is signed in on the page, so it needs no token.
 
-```tsx
-// components/talvy/WebMcpTools.tsx
-"use client";
+Mount the generated `<TalvyBrowser />` from `talvy/browser.tsx` once inside the Next.js root layout. It registers compact WebMCP and, on automated browsers, `window.talvy` in `api-only` mode so the DOM stays intact. Use `webMcp={false}` or `browser={false}` to disable either channel. The query parameter `?talvy_ui=human` disables both at mount. Allow the router to serve `/llms.txt`, `/.well-known/talvy.json` and `/.well-known/mcp/server-card.json`.
 
-import { createTalvyClient } from "@talvy/client";
-import { registerTalvyWebMcp } from "@talvy/client/webmcp";
-import type { PendingConfirmationView } from "@talvy/core/client";
-import { useEffect, useState } from "react";
-
-const client = createTalvyClient();
-
-export function WebMcpTools() {
-  const [requests, setRequests] = useState<readonly PendingConfirmationView[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    const page = new AbortController();
-    registerTalvyWebMcp({
-      client,
-      signal: page.signal,
-      onConfirmationRequired: (next) => setRequests((waiting) => [...waiting, next]),
-    }).catch(console.error);
-    return () => page.abort();
-  }, []);
-
-  const [request] = requests;
-  if (request === undefined) {
-    return notice === null ? null : <p role="status" className="p-4">{notice}</p>;
-  }
-  return (
-    <div key={request.confirmationId} role="alertdialog" aria-label="Approve what an agent asked for" className="space-x-2 p-4">
-      <p>{request.summary}</p>
-      <button
-        className="rounded border px-3 py-1"
-        onClick={async () => {
-          try {
-            const result = await client.confirm(request.confirmationId);
-            setRequests((waiting) => waiting.slice(1));
-            if (result.status === "outcome_unknown") {
-              setNotice("Nobody knows whether this was done. Check the record before you try again.");
-            } else if (result.status === "guard_rejected") {
-              setNotice(`Not done. ${result.reason}`);
-            } else {
-              location.reload();
-            }
-          } catch (error) {
-            setRequests((waiting) => waiting.slice(1));
-            setNotice(error instanceof Error ? error.message : "Not done.");
-          }
-        }}
-      >
-        Approve
-      </button>
-      <button className="rounded border px-3 py-1" onClick={() => setRequests((waiting) => waiting.slice(1))}>
-        Dismiss
-      </button>
-    </div>
-  );
-}
-```
-
-```tsx
-// app/page.tsx
-import { StarterCard } from "@/components/talvy/StarterCard";
-import { WebMcpTools } from "@/components/talvy/WebMcpTools";
-
-export default function Page() {
-  return (
-    <>
-      <StarterCard />
-      <WebMcpTools />
-    </>
-  );
-}
-```
+A browser action returns `result.confirmation.confirmationId`. MCP returns `structuredContent.confirmation.confirmationId`. Link to the server review page. RPC rejects every direct `confirm` call, including calls without an agent header. Only server code may approve or refuse. An agent controlling the signed-in browser can still click buttons. Require separate verification outside that browser for stronger assurance.
 
 Chrome only has WebMCP behind a flag. Turn on `chrome://flags/#enable-webmcp-testing`, restart Chrome, and list the tools of the page in its console.
 

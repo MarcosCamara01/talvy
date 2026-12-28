@@ -284,9 +284,9 @@ export const members = pgTable("members", { orgId: text("org_id").notNull(), use
       deleteMcpToken: (owner: object, id: string) => Promise<void>;
     };
     await client.exec(`create table members (org_id text not null, user_id text not null, role text not null);
-      create table mcp_tokens (id text primary key, hash text not null unique, org_id text not null, user_id text not null, expires_at timestamptz not null);
+      create table mcp_tokens (id text primary key, session_id text not null, hash text not null unique, org_id text not null, user_id text not null, expires_at timestamptz not null);
       insert into members values ('org_a', 'ana', 'admin'), ('org_b', 'ana', 'viewer'), ('org_a', 'bob', 'viewer')`);
-    const ana = { orgId: "org_a", userId: "ana" };
+    const ana = { orgId: "org_a", userId: "ana", sessionId: "login-1" };
     const token = await createMcpToken(ana);
     const { rows } = await client.query<{ id: string; hash: string }>("select id, hash from mcp_tokens");
 

@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { db } from "./src/db";
+import { talvyRuntime } from "./src/talvy/runtime";
+import { GET as guide } from "./src/app/llms.txt/route";
+import { GET as card } from "./src/app/.well-known/mcp/server-card.json/route";
+import { POST as mcp } from "./src/app/api/mcp/route";
+
+await db.run("CREATE TABLE invoices (id integer primary key, org_id text, customer text, status text, internal_note text)");
+await db.run("INSERT INTO invoices VALUES (1, 'a', 'Ana', 'open', 'private'), (2, 'b', 'Bo', 'open', 'private')");
+const ctx = { tenantId: "a", userId: "ana", sessionId: "login", roles: [] };
+const result = await talvyRuntime.query(ctx, "invoices");
+assert.deepEqual(result.card.ids, [1]);
+assert.equal(JSON.stringify(result.card.rows).includes("private"), false);
+const request = (path, init) => new Request("https://store.test" + path, init);
+const anonymous = await guide(request("/llms.txt"));
+assert.doesNotMatch(await anonymous.text(), /invoices|oauth-protected-resource/);
+assert.match(anonymous.headers.get("cache-control"), /no-store/);
+const metadata = await card(request("/.well-known/mcp/server-card.json"));
+assert.deepEqual((await metadata.json()).authentication, { required: true, schemes: ["bearer"] });
+const denied = await mcp(request("/api/mcp", { method: "POST", headers: { cookie: "session=login" } }));
+assert.equal(denied.status, 401);

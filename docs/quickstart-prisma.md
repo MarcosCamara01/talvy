@@ -67,7 +67,7 @@ For PostgreSQL, set `provider = "postgresql"` in the schema, put your address in
 ## 2. Write the entities
 
 ```bash
-npx @talvy/cli init
+npx @talvy/cli init --database
 npm install @modelcontextprotocol/sdk @talvy/client @talvy/core @talvy/mcp @talvy/next @talvy/prisma @talvy/react zod
 ```
 
@@ -136,6 +136,18 @@ export const getTalvyContext: GetTalvyContext = async () => {
 };
 ```
 
+For this local fixture, replace `talvy/mcp-context.ts` with the following code. Use the same `SHOP_TOKEN` in both terminals. In production, [verify an app-issued grant](mcp-and-chatgpt.md) tied to a live login.
+
+```ts
+import { createBearerContext } from "@talvy/mcp";
+
+export const getMcpContext = createBearerContext((token) =>
+  process.env.NODE_ENV !== "production" && token === process.env.SHOP_TOKEN
+    ? { tenantId: "acme", userId: "ana", sessionId: "demo", roles: ["admin"] }
+    : null,
+);
+```
+
 ## 5. See the rows
 
 ```tsx
@@ -148,6 +160,7 @@ export default function Page() {
 ```
 
 ```bash
+export SHOP_TOKEN=$(openssl rand -hex 32)
 npm run dev
 ```
 
@@ -158,7 +171,7 @@ http://localhost:3000 shows the three products of Acme. The robot arm belongs to
 Leave the server running and open a second terminal in the same folder.
 
 ```bash
-claude mcp add --transport http shop http://localhost:3000/api/mcp
+claude mcp add --transport http shop http://localhost:3000/api/mcp --header "Authorization: Bearer $SHOP_TOKEN"
 claude "Which products do we sell, and what do they cost us to buy?"
 ```
 
