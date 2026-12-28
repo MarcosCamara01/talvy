@@ -20,7 +20,7 @@
     "@talvy/mcp": "workspace:*",
     "@talvy/prisma": "workspace:*",
     "esbuild": "^0.28.2",
-    "hono": "^4.13.27",
+    "hono": "^4.13.28",
     "zod": "^4.6.7"
   },
   "devDependencies": {
