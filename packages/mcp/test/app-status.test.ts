@@ -38,7 +38,7 @@ function openApp(result: Readonly<Record<string, unknown>>, answered?: () => voi
     "message",
     (event) => {
       const { id, method } = event.data;
-      if (method !== "talvy/confirm") return;
+      if (method !== "talvy/action") return;
       event.stopImmediatePropagation();
       window.dispatchEvent(new MessageEvent("message", {
         source: window.parent, origin: location.origin, data: { jsonrpc: "2.0", id, result: { result } },
@@ -54,7 +54,7 @@ const readText = (selector: string): string => document.querySelector(selector)?
 it("does not say that an action ran next to one that still waits", async () => {
   openApp({ status: "executed", action: "refund" });
   sendCard("Refund 10 EUR to Acme", "conf_1");
-  document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+  document.querySelector("talvy-card")?.dispatchEvent(new CustomEvent("talvy-action", { detail: { action: "refund" } }));
   await vi.waitFor(() => expect(readText(".talvy-status")).toContain("Action executed"));
 
   sendCard("Refund 900 EUR to Globex", "conf_2");
@@ -66,7 +66,7 @@ it("does not say that an action ran next to one that still waits", async () => {
 it("keeps the warning about an unknown outcome when the chat sends another card", async () => {
   openApp({ status: "outcome_unknown", action: "refund", reason: "Nobody knows whether the refund ran." });
   sendCard("Refund 10 EUR to Acme", "conf_1");
-  document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+  document.querySelector("talvy-card")?.dispatchEvent(new CustomEvent("talvy-action", { detail: { action: "refund" } }));
   await vi.waitFor(() => expect(readText(".talvy-error")).toContain("Nobody knows"));
 
   sendCard("Refund 900 EUR to Globex", "conf_2");
@@ -78,7 +78,7 @@ it("keeps a replacement confirmation when the old answer arrives", async () => {
   const answered = vi.fn();
   openApp({ status: "executed", action: "refund" }, answered);
   sendCard("First refund", "conf_1");
-  document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+  document.querySelector("talvy-card")?.dispatchEvent(new CustomEvent("talvy-action", { detail: { action: "refund" } }));
   sendCard("Second refund", "conf_2");
   await vi.waitFor(() => expect(answered).toHaveBeenCalledOnce());
   expect(readText(".talvy-confirmation")).toContain("Second refund");

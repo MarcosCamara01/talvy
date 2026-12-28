@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createTalvyFetchHandler } from "../src/http.js";
 import { createMemorySessionStore, TalvyPostCommitError, type SessionStore } from "../src/index.js";
-import { ana, openShop, post, stage } from "./helpers/shop.js";
+import { ana, openShop, post } from "./helpers/shop.js";
 
 describe("an action that ran is reported as run", () => {
   let logged: MockInstance<typeof console.error>;
@@ -11,15 +11,13 @@ describe("an action that ran is reported as run", () => {
   afterEach(() => logged.mockRestore());
 
   it("when the card to show afterwards may not be read", async () => {
-    const { runtime, refunds } = openShop({ authorizeRead: (ctx) => ctx.roles.includes("admin") });
+    const { runtime, refunds } = openShop({ risk: "reversible", authorizeRead: (ctx) => ctx.roles.includes("admin") });
     const handler = createTalvyFetchHandler({
       runtime,
       getContext: () => ana,
       afterActionCard: async (ctx, entity) => (await runtime.query(ctx, entity, {}, { recordUiEvent: false })).card,
     });
-    const { confirmation } = await stage(runtime);
-
-    const response = await handler(post("confirm", { confirmationId: confirmation.confirmationId }));
+    const response = await handler(post("action", { entity: "orders", action: "refund", ids: ["o1"], params: { cents: 500 } }));
 
     expect(refunds).toEqual([500]);
     expect({ http: response.status, body: await response.json() }).toMatchObject({

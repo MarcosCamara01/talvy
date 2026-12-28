@@ -592,6 +592,7 @@ describe("@talvy/react", () => {
       );
       const { container, rerender } = render(chat());
       const table = () => container.querySelector("talvy-card")?.shadowRoot;
+      container.querySelector("talvy-card")?.setAttribute("inline-confirm", "");
       table()?.querySelector<HTMLButtonElement>("[data-talvy-confirm]")?.click();
       await waitFor(() => expect(table()?.textContent).toContain("No records found."));
 

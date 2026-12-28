@@ -10,7 +10,7 @@ The HTTP handler takes a `Request` and returns a `Response`, so it runs in Next.
 
 ```ts
 // src/app/api/mcp/route.ts
-import { createTalvyMcpHttpHandler } from "@talvy/mcp";
+import { createBearerContext, createTalvyMcpHttpHandler } from "@talvy/mcp";
 import { findApiToken } from "@/lib/api-tokens";
 import { talvyRuntime } from "@/talvy/runtime";
 
@@ -18,18 +18,16 @@ const handler = createTalvyMcpHttpHandler({
   name: "acme-catalog",
   version: "1.0.0",
   runtime: talvyRuntime,
-  getContext: async (req) => {
-    const bearer = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-    const token = bearer === undefined ? null : await findApiToken(bearer);
-    if (token === null) return null; // Answers 401
-    // Keep sessionId the same for every request, or refs and approvals get lost between them.
-    return { tenantId: token.orgId, userId: token.userId, sessionId: "mcp", roles: [token.role] };
-  },
+  getContext: createBearerContext(async (bearer) => {
+    const token = await findApiToken(bearer);
+    if (!token?.sessionId) return null;
+    return { tenantId: token.orgId, userId: token.userId, sessionId: token.sessionId, roles: [token.role] };
+  }),
   // The agent gets this link with every action that needs approval, so it can pass it on.
   approvalUrl: (id) => `${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/${id}`,
 });
 
-export { handler as DELETE, handler as GET, handler as POST };
+export { handler as POST };
 ```
 
 ```bash
@@ -47,7 +45,7 @@ Compact mode lists fields and descriptions inline for up to 12 entities. Irrever
 
 For one `{entity}_select` and one `{entity}_act` per entity instead, pass `toolMode: "entity"` to `createTalvyRuntime`.
 
-To decline a pending request, call `runtime.cancelConfirmation(ctx, id, reason)` in the signed-in person's handler. Only enable `elicitation: true` for MCP clients you trust to show an approval form. Clients without form support receive the configured `approvalUrl` or `/approvals/<id>`.
+To decline a pending request, call `runtime.cancelConfirmation(ctx, id, reason)` in the signed-in person's handler. Client forms cannot authorize or refuse actions. Supply an absolute `approvalUrl` for external agents. Verify expiry, audience, revocation and current membership in `findApiToken`. Bind the token to the issuing login session. Stateless HTTP uses POST alone.
 
 By default an irreversible action returns `awaiting_human_confirmation`. There is no tool to approve it, so your app needs a page where the signed-in person can. Afterwards the agent reads the result with `talvy_check`. `npx @talvy/cli init` writes that page for Next.js.
 
@@ -64,13 +62,14 @@ import { talvyRuntime } from "@/talvy/runtime";
 
 const tenantId = process.env["TALVY_TENANT_ID"];
 const userId = process.env["TALVY_USER_ID"];
-if (!tenantId || !userId) throw new Error("Set TALVY_TENANT_ID and TALVY_USER_ID");
+const sessionId = process.env["TALVY_SESSION_ID"];
+if (!tenantId || !userId || !sessionId) throw new Error("Set tenant, user and session IDs");
 
 await startTalvyMcpStdio({
   name: "acme-catalog",
   version: "1.0.0",
   runtime: talvyRuntime,
-  resolveContext: () => ({ tenantId, userId, sessionId: "mcp", roles: ["member"] }),
+  resolveContext: () => ({ tenantId, userId, sessionId, roles: ["member"] }),
 });
 ```
 

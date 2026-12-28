@@ -12,6 +12,7 @@ import {
   TALVY_CONFIRMATION_REQUIRED_EVENT,
   formatAgentSurfaceGuide,
   registerTalvyAgentSurface,
+  registerTalvyWebMcp,
   type BrowserModelContext,
   type TalvyAgentSurfaceRegistration,
 } from "../src/index.js";
@@ -278,6 +279,25 @@ describe("registerTalvyAgentSurface", () => {
     expect(mounted.api).not.toBeNull();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-talvy-agent-surface="js-pure"]')).not.toBeNull();
+  });
+
+  it("runs compact WebMCP alongside the browser API without changing the app DOM", async () => {
+    setWebdriver(true);
+    const tools: string[] = [];
+    setModelContext({ registerTool(tool) { tools.push(tool.name); } });
+    const before = document.body.innerHTML;
+    const controller = new AbortController();
+    const options = { signal: controller.signal, manifest: fiveEntityManifest };
+    await Promise.all([
+      registerTalvyWebMcp({ ...options, mode: "compact" }),
+      registerTalvyAgentSurface({ ...options, mode: "api-only", skipWhenWebMcpSupported: false }),
+    ]);
+    expect(tools.sort()).toEqual(["talvy_act", "talvy_check", "talvy_query"]);
+    expect(Reflect.get(window, "talvy")).toHaveProperty("check");
+    expect(Reflect.get(window, "talvy")).not.toHaveProperty("confirm");
+    expect(document.body.innerHTML).toBe(before);
+    controller.abort();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
   });
 
   it("fails closed on 401, network error, invalid manifest, or cross-origin RPC", async () => {

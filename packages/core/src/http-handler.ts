@@ -358,16 +358,8 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
       return Response.json(payload);
     }
 
-    case TALVY_ROUTES.confirm: {
-      if (actor === "agent") {
-        throw new TalvyError("FORBIDDEN", "WebMCP can check approval status but cannot confirm actions");
-      }
-      const rawBody = await readJsonBody(req, config.maxBodyBytes);
-      const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirm");
-      const result = await config.runtime.confirmAction(ctx, body.confirmationId);
-      const payload = await buildActionResponse(config, ctx, result);
-      return Response.json(payload);
-    }
+    case TALVY_ROUTES.confirm:
+      throw new TalvyError("FORBIDDEN", "Only the server approval flow can confirm actions");
 
     case TALVY_ROUTES.confirmations: {
       const rawBody = await readJsonBody(req, config.maxBodyBytes);

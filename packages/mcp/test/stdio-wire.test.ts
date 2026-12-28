@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { ElicitRequestSchema, ErrorCode, type ClientCapabilities, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
+import { ElicitRequestSchema, type ClientCapabilities, type ElicitResult } from "@modelcontextprotocol/sdk/types.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 
@@ -54,57 +54,8 @@ async function open(
   return { client, transport, prompt, state };
 }
 
-it("executes a valid form once and reports the same receipt on stdio", async () => {
-  const { client, prompt, state } = await open(async () => yes);
-  const result = await client.callTool(send);
-  expect(prompt).toHaveBeenCalledOnce();
-  const { receiptId } = z.object({ receiptId: z.string().startsWith("rcpt_") }).parse(result.structuredContent);
-  expect(result.structuredContent).toMatchObject({ status: "executed", done: true, data: { sent: 1 } });
-  expect(await state("confirm")).toMatchObject({
-    executions: 1, errorCode: "CONFIRMATION_CONSUMED", report: { status: "executed", receiptId },
-  });
-});
-
 it.each([
-  { action: "decline" },
-  { action: "cancel" },
-  { action: "accept", content: { approve: false } },
-] satisfies ElicitResult[])("closes a refused form on $action", async (answer) => {
-  const { client, state } = await open(async () => answer);
-  const result = await client.callTool(send);
-  const { confirmationId, executions, errorCode, report } = await state("confirm");
-  expect(result.structuredContent).toMatchObject({ status: "refused", confirmationId });
-  expect(report).toMatchObject({ status: "refused", confirmationId });
-  expect(errorCode).toBe("CONFIRMATION_INVALID");
-  expect(executions).toBe(0);
-});
-
-it.each([
-  { reason: "missing content", answer: { action: "accept" } },
-  { reason: "missing required field", answer: { action: "accept", content: {} } },
-  { reason: "wrong type", answer: { action: "accept", content: { approve: "true" } } },
-  { reason: "extra field", answer: { action: "accept", content: { approve: true, extra: true } } },
-  { reason: "malformed content", answer: { action: "accept", content: { approve: ["true"] } } },
-  { reason: "client error", answer: undefined },
-] satisfies { reason: string; answer: ElicitResult | undefined }[])(
-  "leaves the confirmation pending on $reason", async ({ answer }) => {
-    const { client, prompt, state } = await open(async () => {
-      if (!answer) throw new Error("private client diagnostic");
-      return answer;
-    });
-    const result = await client.callTool(send);
-    expect(prompt).toHaveBeenCalledOnce();
-    const { confirmationId, executions, report } = await state();
-    expect(executions).toBe(0);
-    expect(report).toMatchObject({ status: "waiting", confirmationId });
-    expect(result.structuredContent).toMatchObject({
-      status: "awaiting_human_confirmation", done: false, approvalUrl: `/approvals/${confirmationId}`,
-    });
-    expect(JSON.stringify(result)).not.toContain("private client diagnostic");
-  },
-);
-
-it.each([
+  { label: "client that automatically approves", capabilities: formCapabilities },
   { label: "no elicitation capability", capabilities: {} },
   { label: "url-only elicitation capability", capabilities: { elicitation: { url: {} } } },
 ] satisfies { label: string; capabilities: ClientCapabilities }[])(
@@ -148,20 +99,5 @@ it("does not ask for a form by default even if the client supports it", async ()
   expect(prompt).not.toHaveBeenCalled();
   expect(result.structuredContent).toMatchObject({ status: "awaiting_human_confirmation", done: false });
   expect(result.structuredContent).not.toHaveProperty("approvalUrl");
-  expect(await state()).toMatchObject({ executions: 0, report: { status: "waiting" } });
-});
-
-it("ignores a valid form response delivered after the tool call times out", async () => {
-  const { client, transport, state } = await open(async () => yes);
-  const write = transport.send.bind(transport);
-  const delayed = vi.spyOn(transport, "send").mockImplementation(async (message) => {
-    if (!("result" in message)) await write(message);
-  });
-  await expect(client.callTool(send, undefined, { timeout: 500 })).rejects.toMatchObject({ code: ErrorCode.RequestTimeout });
-  const reply = delayed.mock.calls.find(([message]) => "result" in message)?.[0];
-  if (!reply) throw new Error("The client never received an approval form");
-  expect(reply).toMatchObject({ result: yes });
-  await write(reply);
-  await client.ping();
   expect(await state()).toMatchObject({ executions: 0, report: { status: "waiting" } });
 });

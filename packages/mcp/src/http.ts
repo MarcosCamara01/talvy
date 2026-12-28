@@ -5,7 +5,7 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
-import { readBodyText } from "@talvy/core/http";
+import { hasSession, readBodyText } from "@talvy/core/http";
 import {
   clientSupportsMcpApps,
   createTalvyMcpServer,
@@ -45,12 +45,25 @@ function lookupMcpAppsSupport(runtime: object, ctx: TalvyContext): boolean | und
   return rememberedMcpAppsByRuntime.get(runtime)?.get(sessionCacheKey(ctx));
 }
 
+/** Only the application can map a verified credential to a live, session-bound identity. */
+export function createBearerContext<TCtx extends TalvyContext>(
+  verify: (token: string) => Promise<TCtx | null> | TCtx | null,
+): (request: Request) => Promise<TCtx | null> {
+  return async (request) => {
+    const token = /^Bearer +([a-z0-9._~+/-]+=*)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+    if (!token) return null;
+    const ctx = await verify(token);
+    return hasSession(ctx) ? ctx : null;
+  };
+}
+
 export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly name: string;
   readonly version: string;
   readonly runtime: TalvyRuntime<TCtx>;
   readonly getContext: (req: Request) => Promise<TCtx | null> | TCtx | null;
   readonly appEndpoint?: string;
+  /** @deprecated Only supplies a fallback approval URL. */
   readonly elicitation?: boolean;
   readonly enableJsonResponse?: boolean;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
@@ -126,7 +139,7 @@ export function createTalvyMcpHttpHandler<
       return toErrorResponse(error, config.resourceMetadataUrl);
     }
 
-    if (ctx === null) {
+    if (!hasSession(ctx)) {
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), config.resourceMetadataUrl);
     }
 

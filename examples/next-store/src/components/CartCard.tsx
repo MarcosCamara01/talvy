@@ -1,6 +1,7 @@
 "use client";
 
-import { defineEntityView, type EntityViewProps } from "@talvy/react";
+import { approveCheckout } from "../talvy/approve";
+import { useTalvy, defineEntityView, type EntityViewProps } from "@talvy/react";
 import { useState, type ReactElement } from "react";
 import { z } from "zod";
 
@@ -52,8 +53,11 @@ export function CartCard({
   busy,
   error,
   runAction,
-  confirmAction,
+  patchQuery,
 }: EntityViewProps): ReactElement {
+  const { client } = useTalvy();
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approving, setApproving] = useState(false);
   const [receipt, setReceipt] = useState<OrderReceiptState | null>(null);
 
   const rows = parseCartItems(card.rows);
@@ -86,8 +90,10 @@ export function CartCard({
   };
 
   const handleConfirm = async (confirmationId: string): Promise<void> => {
+    setApproving(true);
+    setApprovalError(null);
     try {
-      const result = await confirmAction(confirmationId);
+      const result = await approveCheckout(confirmationId);
       if (result.status === "executed") {
         const parsedOrder = checkoutOrderDataSchema.safeParse(result.data);
         setReceipt({
@@ -96,9 +102,14 @@ export function CartCard({
           totalCents: parsedOrder.success ? parsedOrder.data.totalCents : null,
           itemCount: parsedOrder.success ? parsedOrder.data.itemCount : null,
         });
+      } else {
+        setApprovalError("The order could not be confirmed. Check your orders before trying again.");
       }
+      await Promise.allSettled([client.getState(), patchQuery({})]);
     } catch {
-      // Card controller surfaces errors in `error`.
+      setApprovalError("Check your order history before trying again.");
+    } finally {
+      setApproving(false);
     }
   };
 
@@ -116,6 +127,7 @@ export function CartCard({
         </div>
       </header>
 
+      {approvalError && <p role="alert">{approvalError}</p>}
       {error !== null ? (
         <div className="banner banner-danger" role="alert">
           {error}
@@ -135,7 +147,7 @@ export function CartCard({
             type="button"
             className="btn btn-confirm"
             data-testid="confirm-order-btn"
-            disabled={busy}
+            disabled={busy || approving}
             onClick={() => {
               void handleConfirm(pending.confirmationId);
             }}

@@ -572,11 +572,9 @@ function renderDefaultCardView(
     summaryEl.textContent = stripBidiControls(pending.summary);
     confirmBar.appendChild(summaryEl);
 
-    const approvalBase = options.approvalBaseUrl ??
-      (options.actions.length > 0 ? DEFAULT_APPROVAL_BASE_URL : null);
-    const target = pending.approvalUrl ?? (approvalBase === null ? null :
-      `${approvalBase.replace(/\/+$/, "")}/${encodeURIComponent(pending.confirmationId)}`);
-    const approvalHref = target === null ? null : toSafeApprovalHref(target, doc);
+    const approvalBase = options.approvalBaseUrl ?? DEFAULT_APPROVAL_BASE_URL;
+    const target = pending.approvalUrl ?? `${approvalBase.replace(/\/+$/, "")}/${encodeURIComponent(pending.confirmationId)}`;
+    const approvalHref = toSafeApprovalHref(target, doc);
     if (approvalHref !== null) {
       const approvalLink = doc.createElement("a");
       approvalLink.className = "talvy-approval-link";
@@ -586,7 +584,7 @@ function renderDefaultCardView(
       confirmBar.appendChild(approvalLink);
     }
 
-    if (target === null || options.inlineConfirm) {
+    if (options.inlineConfirm) {
       const confirmBtn = doc.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "talvy-confirm-btn";

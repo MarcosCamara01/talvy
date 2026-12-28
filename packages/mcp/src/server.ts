@@ -15,7 +15,6 @@ import {
   omitCard,
   strictArguments,
   toPublicError,
-  toSerializableResult,
   type TalvyContext,
   type TalvyRuntime,
   type TalvyToolDescriptor,
@@ -33,7 +32,6 @@ export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui" as const;
 export const TALVY_CHECK_TOOL = "talvy_check" as const;
 
 const checkInputSchema = strictArguments({ confirmationId: z.string().min(1) });
-const elicitationDecisionSchema = z.strictObject({ approve: z.boolean() });
 
 export type McpAppsMode = "auto" | "always" | "never";
 
@@ -43,7 +41,7 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly runtime: TalvyRuntime<TCtx>;
   readonly resolveContext: () => Promise<TCtx> | TCtx;
   readonly appEndpoint?: string;
-  /** Enable forms only for clients trusted to present the decision to a person. */
+  /** @deprecated Only supplies a fallback approval URL. Client answers cannot authorize writes. */
   readonly elicitation?: boolean;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
   readonly approvalUrl?: (confirmationId: string) => string;
@@ -243,7 +241,7 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
         annotations: describeEffects(config.runtime, descriptor),
         ...(isEntityScoped ? { _meta: staticToolMeta } : {}),
       },
-      async (args, { signal }): Promise<CallToolResult> => {
+      async (args): Promise<CallToolResult> => {
         try {
           const ctx = await config.resolveContext();
           const result = await config.runtime.callTool(
@@ -251,34 +249,6 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
             descriptor.name,
             args,
           );
-          if (config.elicitation && "status" in result && result.status === "awaiting_human_confirmation") {
-            const capabilities = server.server.getClientCapabilities()?.elicitation;
-            if (capabilities && ("form" in capabilities || !("url" in capabilities))) {
-              const { confirmationId, summary, entity, action } = result.confirmation;
-              const answer = await server.server.elicitInput({
-                mode: "form",
-                message: [entity + "." + action, summary].join("\n"),
-                requestedSchema: {
-                  type: "object",
-                  properties: { approve: { type: "boolean", title: "Approve this action?", default: false } },
-                  required: ["approve"],
-                },
-              }, { signal }).catch(() => undefined);
-              if (signal.aborted) {
-                return toToolResult(result, approvalUrl, false, {});
-              }
-              const decision = elicitationDecisionSchema.safeParse(answer?.content);
-              if (answer?.action === "accept" && decision.data?.approve === true) {
-                const approved = await config.runtime.confirmAction(ctx, confirmationId);
-                return toToolResult(toSerializableResult(approved), approvalUrl, false, {});
-              }
-              if (answer?.action === "decline" || answer?.action === "cancel" ||
-                  (answer?.action === "accept" && decision.data?.approve === false)) {
-                const refused = await config.runtime.cancelConfirmation(ctx, confirmationId);
-                return { content: [{ type: "text", text: JSON.stringify(refused) }], structuredContent: { ...refused } };
-              }
-            }
-          }
           const includeUiCard = shouldIncludeUiCard(ctx);
           const card = includeUiCard ? extractCard(result) : undefined;
           const callMeta: Record<string, unknown> =

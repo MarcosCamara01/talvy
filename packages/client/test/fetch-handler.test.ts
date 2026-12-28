@@ -62,9 +62,10 @@ describe("createTalvyFetchHandler", () => {
     if (staged.status !== "awaiting_human_confirmation") {
       throw new Error("Expected a confirmation");
     }
-    const { result } = await client.confirm(staged.confirmation.confirmationId);
+    await expect(client.confirm(staged.confirmation.confirmationId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const result = await app.runtime.confirmAction(app.contextFor("ana"), staged.confirmation.confirmationId);
     expect(result).toMatchObject({ status: "executed", data: { purged: 1 } });
-    const again: unknown = await client.confirm(staged.confirmation.confirmationId).catch((error: unknown) => error);
+    const again: unknown = await app.runtime.confirmAction(app.contextFor("ana"), staged.confirmation.confirmationId).catch((error: unknown) => error);
     expect(isTalvyError(again) && again.code).toBe("CONFIRMATION_CONSUMED");
   });
 
@@ -108,13 +109,12 @@ describe("createTalvyFetchHandler", () => {
 
     await controller.runAction("close", { ids: ["c1"] });
     const pending = controller.getSnapshot().card.pendingConfirmation;
-    const result = await controller.confirmAction(pending?.confirmationId ?? "");
+    const result = await runtime.confirmAction(ctx, pending?.confirmationId ?? "");
 
     expect(result).toMatchObject({ status: "outcome_unknown", ids: ["c1"] });
-    const { card, error } = controller.getSnapshot();
+    const { card } = await client.query("cases");
     expect(card).toMatchObject({ rows: [{ id: "c1", status: "closed" }] });
     expect(card.pendingConfirmation).toBeUndefined();
-    expect(error).toContain('Nobody knows whether "close" ran');
     logged.mockRestore();
   });
 

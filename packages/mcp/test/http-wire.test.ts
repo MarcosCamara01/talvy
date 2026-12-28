@@ -6,7 +6,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
-import { createTalvyMcpHttpHandler, MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID, type McpAppsMode } from "../src/index.js";
+import { createBearerContext, createTalvyMcpHttpHandler, MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID, type McpAppsMode } from "../src/index.js";
 import { listen } from "./helpers/http.js";
 
 const docs = sqliteTable("docs", {
@@ -80,7 +80,7 @@ async function shop(mcpApps: McpAppsMode = "auto", enableJsonResponse = true) {
   const handler = createTalvyMcpHttpHandler({
     name: "shop", version: "1", runtime, mcpApps, enableJsonResponse,
     elicitation: true, resourceMetadataUrl: metadata,
-    getContext: (request) => sessions.get(request.headers.get("authorization") ?? "") ?? null,
+    getContext: createBearerContext((token) => sessions.get(`Bearer ${token}`) ?? null),
   });
   return { ...await listen(handler), runtime, db, deleted };
 }
@@ -247,4 +247,20 @@ it("challenges unauthenticated requests before reading the RPC body", async () =
   expect(response.status).toBe(401);
   expect(response.headers.get("www-authenticate")).toBe(`Bearer resource_metadata="${metadata}"`);
   expect(await response.json()).toMatchObject({ error: { code: "UNAUTHORIZED" } });
+});
+
+it("authenticates only a single bearer credential and preserves the verified session", async () => {
+  const verify = vi.fn((token: string) => token === "live" ? alice : null);
+  const resolve = createBearerContext(verify);
+  const request = (authorization: string) => new Request("https://shop.test/api/mcp", {
+    headers: { authorization, cookie: "session=live", "x-user-id": "admin" },
+  });
+  for (const header of ["", "Basic live", "Bearer live, Bearer other", "Bearer live other"]) {
+    expect(await resolve(request(header))).toBeNull();
+  }
+  expect(verify).not.toHaveBeenCalled();
+  expect(await resolve(request("bearer expired"))).toBeNull();
+  expect(await resolve(request("Bearer live"))).toEqual(alice);
+  const unbound = createBearerContext(() => ({ ...alice, sessionId: "" }));
+  expect(await unbound(request("Bearer live"))).toBeNull();
 });

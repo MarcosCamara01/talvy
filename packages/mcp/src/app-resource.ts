@@ -145,21 +145,6 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       font-size: 13px;
       color: #92400e;
     }
-    .talvy-confirm-btn {
-      padding: 6px 12px;
-      border: none;
-      border-radius: 6px;
-      background: #111827;
-      color: #ffffff;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .talvy-confirm-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
     .talvy-table-wrap {
       overflow-x: auto;
     }
@@ -318,9 +303,6 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         if (method === "talvy/action") {
           return "action";
         }
-        if (method === "talvy/confirm") {
-          return "confirm";
-        }
         throw new Error("Unsupported Talvy method: " + String(method));
       }
 
@@ -459,13 +441,6 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           });
         }
 
-        confirm(confirmationId) {
-          var self = this;
-          return this._runRpc("talvy/confirm", { confirmationId: confirmationId }, function (response) {
-            self._applyActionResponse(response);
-          });
-        }
-
         _applyActionResponse(response) {
           var nextCard = extractCardFromPayload(response);
           if (nextCard !== null) {
@@ -505,10 +480,6 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
                 self._error = error instanceof Error ? error.message : String(error);
                 if (error instanceof Error && error.committed === true) {
                   self._writeWarning = true;
-                  if (self._card && self._card.pendingConfirmation &&
-                      self._card.pendingConfirmation.confirmationId === params.confirmationId) {
-                    self._card = Object.assign({}, self._card, { pendingConfirmation: undefined });
-                  }
                 }
               }
               throw error;
@@ -590,17 +561,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
             summaryEl.textContent = String(pending.summary || "Confirmation required.");
             banner.appendChild(summaryEl);
 
-            var confirmBtn = document.createElement("button");
-            confirmBtn.type = "button";
-            confirmBtn.className = "talvy-confirm-btn";
-            confirmBtn.textContent = "Confirm";
-            confirmBtn.disabled = this._busy;
-            confirmBtn.addEventListener("click", () => {
-              if (typeof pending.confirmationId === "string") {
-                this.confirm(pending.confirmationId).catch(function () {});
-              }
-            });
-            banner.appendChild(confirmBtn);
+            banner.appendChild(document.createTextNode(" Review this request in the signed-in app."));
             root.appendChild(banner);
           }
 
@@ -666,11 +627,6 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         cardEl.addEventListener("talvy-action", function (event) {
           if (event instanceof CustomEvent) {
             cardEl.act(event.detail).catch(function () {});
-          }
-        });
-        cardEl.addEventListener("talvy-confirm", function (event) {
-          if (event instanceof CustomEvent && isRecord(event.detail) && typeof event.detail.confirmationId === "string") {
-            cardEl.confirm(event.detail.confirmationId).catch(function () {});
           }
         });
       }

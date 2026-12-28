@@ -27,6 +27,7 @@ export {
   type TalvyFetchHandlerConfig,
 } from "./http-handler.js";
 export {
+  hasSession,
   toErrorResponse,
   validateOrigin,
   type ValidateOriginOptions,

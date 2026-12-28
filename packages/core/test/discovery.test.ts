@@ -519,7 +519,7 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(unauthMd).toContain("# Northwind Ops");
     expect(unauthMd).toContain("Authorization: Bearer");
     expect(unauthMd).toContain("session cookie");
-    expect(unauthMd).toContain("https://ops.example.com/.well-known/oauth-protected-resource");
+    expect(unauthMd).not.toContain("https://ops.example.com/.well-known/oauth-protected-resource");
     expect(unauthMd).toContain("https://ops.example.com/.well-known/mcp/server-card.json");
 
     const forbiddenWhenUnauth = [

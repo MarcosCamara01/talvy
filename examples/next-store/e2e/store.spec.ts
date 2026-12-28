@@ -143,7 +143,7 @@ test.describe("Talvy Store E2E", () => {
     }
   });
 
-  test("only the shopper can confirm once, even when two requests race", async ({ request }) => {
+  test("RPC cannot approve checkout even when requests race", async ({ request }) => {
     await request.post("/api/session");
     const added = await request.post("/api/talvy/action", {
       data: { entity: "products", action: "addToCart", ids: [1] },
@@ -160,13 +160,13 @@ test.describe("Talvy Store E2E", () => {
     const data = result.confirmation;
     const url = "/api/talvy/confirm";
     const invalid = await request.post(url, { data: { ...data, userId: "other" } });
-    expect(invalid.status()).toBe(400);
+    expect(invalid.status()).toBe(403);
     const agent = await request.post(url, { data, headers: { "x-talvy-source": "webmcp" } });
     expect(agent.status()).toBe(403);
     const responses = await Promise.all([request.post(url, { data }), request.post(url, { data })]);
-    expect(responses.map((response) => response.status()).sort()).toEqual([200, 409]);
+    expect(responses.map((response) => response.status()).sort()).toEqual([403, 403]);
     const orders = await request.post("/api/talvy/query", { data: { entity: "orders" } });
-    expect(await orders.json()).toMatchObject({ card: { count: 1 } });
+    expect(await orders.json()).toMatchObject({ card: { count: 0 } });
     assertNoPrivateLeak(await orders.text(), "order history");
   });
 
@@ -330,9 +330,9 @@ test.describe("Talvy Store E2E", () => {
     const replayRes = await page.request.post(`${baseURL}/api/talvy/confirm`, {
       data: { confirmationId },
     });
-    expect(replayRes.status()).toBe(409);
+    expect(replayRes.status()).toBe(403);
     const replayJson: unknown = await replayRes.json();
-    expect(JSON.stringify(replayJson)).toContain("CONFIRMATION_CONSUMED");
+    expect(JSON.stringify(replayJson)).toContain("FORBIDDEN");
 
     const llmBeforeWebComponent = await page.getByTestId("telemetry-llm").textContent();
     const zeroBeforeWebComponent = Number(

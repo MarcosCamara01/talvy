@@ -29,7 +29,9 @@ function renderApprovalHtml(options: {
       : "";
   const pending = options.card?.pendingConfirmation;
   const refusal = pending
-    ? `<form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/refuse">
+    ? `<form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/approve">
+        <button type="submit">Approve</button>
+      </form><form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/refuse">
         <button type="submit">Refuse</button>
       </form>`
     : "";
@@ -189,13 +191,17 @@ export function createApprovalsRouter(config: ApprovalsRouterConfig): Hono {
     );
   });
 
-  approvals.post("/:id/refuse", async (c) => {
+  approvals.post("/:id/:decision", async (c) => {
     const ctx = await config.getContext(c.req.raw);
     if (!ctx) return c.text("Authentication required", 401);
     if (!validateOrigin(c.req.raw, undefined, { requireOrigin: true })) {
       return c.text("A matching origin is required.", 403);
     }
     try {
+      if (c.req.param("decision") === "approve") {
+        return c.json({ result: await config.runtime.confirmAction(ctx, c.req.param("id")) });
+      }
+      if (c.req.param("decision") !== "refuse") return c.notFound();
       const report = await config.runtime.cancelConfirmation(ctx, c.req.param("id"));
       return c.text(report.note);
     } catch (error) {

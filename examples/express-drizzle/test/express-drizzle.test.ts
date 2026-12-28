@@ -360,10 +360,10 @@ describe("Express + Drizzle Talvy example", () => {
     });
     expect(approvalDetailAsTenantB.status).toBe(404);
 
-    const crossTenantConfirm = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const crossTenantConfirm = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(beaconAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),
@@ -376,10 +376,10 @@ describe("Express + Drizzle Talvy example", () => {
       .where(eq(accounts.id, seeded.atlasActiveAccountId));
     expect(stillActive?.status).toBe("active");
 
-    const approveRes = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const approveRes = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(atlasAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),
@@ -394,10 +394,10 @@ describe("Express + Drizzle Talvy example", () => {
       .where(eq(accounts.id, seeded.atlasActiveAccountId));
     expect(afterConfirm?.status).toBe("closed");
 
-    const replayRes = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const replayRes = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(atlasAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),

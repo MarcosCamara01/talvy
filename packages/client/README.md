@@ -25,7 +25,7 @@ const { result } = await client.act({
 });
 if (result.status === "awaiting_human_confirmation") {
   console.log(result.confirmation.summary); // Show this to a person. Nothing has changed yet.
-  await client.confirm(result.confirmation.confirmationId);
+  console.log("/approvals/" + encodeURIComponent(result.confirmation.confirmationId));
 }
 ```
 
@@ -51,7 +51,7 @@ const { supported, registeredTools } = await registerTalvyWebMcp({
 console.log(supported, registeredTools);
 ```
 
-- The card shows a table, and a Confirm button when an action waits for approval. `registerTalvyView(entity, render)` replaces the table with your own markup. In React, use `@talvy/react`.
+- The card shows a table, and a review link when an action waits for approval. `registerTalvyView(entity, render)` replaces the table with your own markup. In React, use `@talvy/react`.
 - WebMCP reads `/.well-known/talvy.json`, which `@talvy/next` and `@talvy/core/http` can serve. Browsers without WebMCP get `supported: false` and nothing else happens.
 - In a React effect, pass the `signal` of an `AbortController` and abort it in the cleanup.
 

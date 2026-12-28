@@ -377,10 +377,10 @@ describe("Hono + Prisma Talvy example", () => {
     });
     expect(approvalDetailAsTenantB.status).toBe(404);
 
-    const crossTenantConfirm = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const crossTenantConfirm = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(solsticeAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),
@@ -392,10 +392,10 @@ describe("Hono + Prisma Talvy example", () => {
     });
     expect(stillOpen?.status).toBe("open");
 
-    const approveRes = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const approveRes = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(northwindAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),
@@ -409,10 +409,10 @@ describe("Hono + Prisma Talvy example", () => {
     });
     expect(afterConfirm?.status).toBe("void");
 
-    const replayRes = await fetch(`${baseUrl}/api/talvy/confirm`, {
+    const replayRes = await fetch(`${baseUrl}/approvals/${confirmationId}/approve`, {
       method: "POST",
       headers: {
-        "content-type": "application/json",
+        origin: baseUrl,
         cookie: cookieHeaderFor(northwindAdminCtx),
       },
       body: JSON.stringify({ confirmationId }),

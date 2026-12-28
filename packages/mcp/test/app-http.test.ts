@@ -36,7 +36,7 @@ it("removes the retry control for a committed HTTP write", async () => {
   </script><script>`));
   document.close();
   sendCard("Refund", "conf_1");
-  document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+  document.querySelector("talvy-card")?.dispatchEvent(new CustomEvent("talvy-action", { detail: { action: "refund" } }));
   await vi.waitFor(() => expect(readText(".talvy-error")).toContain("rcpt_1"));
   expect(document.querySelector(".talvy-confirm-btn")).toBeNull();
 });

@@ -21,7 +21,7 @@ interface ProductRow {
   name: string;
 }
 
-function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction }: EntityViewProps<ProductRow>) {
+function ProductsView({ card, busy, error, patchQuery, runAction }: EntityViewProps<ProductRow>) {
   const pending = card.pendingConfirmation;
   const ignore = () => undefined; // A failed call already shows up in `error`.
   return (
@@ -31,7 +31,7 @@ function ProductsView({ card, busy, error, patchQuery, runAction, confirmAction 
       {pending !== undefined && (
         <p>
           {pending.summary}{" "}
-          <button onClick={() => void confirmAction(pending.confirmationId).catch(ignore)}>Confirm</button>
+          <a href={"/approvals/" + encodeURIComponent(pending.confirmationId)}>Review</a>
         </p>
       )}
       <ul>
@@ -73,7 +73,7 @@ export function Products() {
 }
 ```
 
-An entity without a view gets a plain table with a Confirm button. A view of your own has to render `card.pendingConfirmation`, or nobody can approve an irreversible action.
+An entity without a view gets a plain table with a review link. A view of your own has to render `card.pendingConfirmation`, or nobody can approve an irreversible action.
 
 ## Exports
 

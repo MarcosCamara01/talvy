@@ -91,7 +91,7 @@ describe("MCP App page", () => {
     // The page is its own parent here, so its requests come back to the same window. Answer them before it reads them.
     const answer = (event: MessageEvent): void => {
       const { id, method } = event.data;
-      if (method === "talvy/confirm") {
+      if (method === "talvy/action") {
         event.stopImmediatePropagation();
         const result = { result: { status: "outcome_unknown", reason: "Nobody knows" } };
         window.dispatchEvent(new MessageEvent("message", { source: window.parent, origin: location.origin, data: { jsonrpc: "2.0", id, result } }));
@@ -100,7 +100,7 @@ describe("MCP App page", () => {
     window.addEventListener("message", answer, { capture: true });
     sendCard([{ id: 1 }], { pendingConfirmation: { confirmationId: "conf_1", summary: "Void 1 invoice" } });
 
-    document.querySelector<HTMLButtonElement>(".talvy-confirm-btn")?.click();
+    document.querySelector("talvy-card")?.dispatchEvent(new CustomEvent("talvy-action", { detail: { action: "refund" } }));
 
     await vi.waitFor(() => expect(texts(".talvy-error")).toEqual(["Nobody knows"]));
     expect(texts(".talvy-confirmation")).toEqual([]);

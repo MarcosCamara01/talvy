@@ -84,7 +84,7 @@ describe("<talvy-card> Web Component", () => {
       },
     });
     document.body.append(el);
-    expect(el.shadowRoot?.querySelector("img, a, em")).toBeNull();
+    expect(el.shadowRoot?.querySelector("img, a:not([data-talvy-approval-link]), em")).toBeNull();
     expect(el.shadowRoot?.querySelector("h3")?.textContent).toBe("invoices");
     expect(el.shadowRoot?.querySelector(".talvy-confirmation span")?.textContent).toBe("Pay <em>Acme</em>");
   });
@@ -202,7 +202,7 @@ describe("<talvy-card> Web Component", () => {
     unregister();
   });
 
-  it("clicks built-in Confirm button, calls /api/talvy/confirm at 0 LLM inferences, and dispatches CustomEvents", async () => {
+  it("opts into the legacy Confirm button with a custom backend, calls /api/talvy/confirm at 0 LLM inferences, and dispatches CustomEvents", async () => {
     const confirmation: PendingConfirmationView = {
       confirmationId: "conf-99",
       entity: "invoices",
@@ -261,6 +261,9 @@ describe("<talvy-card> Web Component", () => {
     el.card = makeCard({ pendingConfirmation: confirmation });
     document.body.appendChild(el);
 
+    expect(el.shadowRoot?.querySelector("button[data-talvy-confirm]")).toBeNull();
+    expect(el.shadowRoot?.querySelector("a")?.getAttribute("href")).toBe("/approvals/conf-99");
+    el.inlineConfirm = true;
     const confirmBtn = el.shadowRoot?.querySelector<HTMLButtonElement>(
       'button[data-talvy-confirm="conf-99"]',
     );

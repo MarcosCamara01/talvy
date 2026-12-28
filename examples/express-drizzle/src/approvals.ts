@@ -29,7 +29,9 @@ function renderApprovalHtml(options: {
       : "";
   const pending = options.card?.pendingConfirmation;
   const refusal = pending
-    ? `<form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/refuse">
+    ? `<form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/approve">
+        <button type="submit">Approve</button>
+      </form><form method="post" action="/approvals/${encodeURIComponent(pending.confirmationId)}/refuse">
         <button type="submit">Refuse</button>
       </form>`
     : "";
@@ -216,7 +218,7 @@ export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
     }
   });
 
-  router.post("/:id/refuse", async (req, res) => {
+  router.post("/:id/:decision", async (req, res) => {
     const ctx = config.getContext(req);
     if (!ctx) {
       res.status(401).send("Authentication required");
@@ -227,6 +229,14 @@ export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
       return;
     }
     try {
+      if (req.params.decision === "approve") {
+        res.json({ result: await config.runtime.confirmAction(ctx, req.params.id) });
+        return;
+      }
+      if (req.params.decision !== "refuse") {
+        res.sendStatus(404);
+        return;
+      }
       const report = await config.runtime.cancelConfirmation(ctx, req.params.id);
       res.type("text/plain").send(report.note);
     } catch (error) {

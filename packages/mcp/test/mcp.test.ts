@@ -325,7 +325,8 @@ describe("@talvy/mcp", () => {
     expect(html).toContain("talvy/card-update");
     expect(html).toContain("talvy/query");
     expect(html).toContain("talvy/action");
-    expect(html).toContain("talvy/confirm");
+    expect(html).not.toContain("talvy/confirm");
+    expect(html).not.toContain("talvy-confirm-btn");
     expect(html).not.toContain('</script><img src=x onerror="alert(1)">');
     expect(html).toContain("&lt;/script&gt;&lt;img");
     expect(html).toContain("\\u003c/script\\u003e");
@@ -895,17 +896,8 @@ describe("@talvy/mcp", () => {
   });
 });
 
-describe("opt-in MCP approval forms", () => {
-  it.each([
-    { decision: "approve", answer: { action: "accept", content: { approve: true } }, status: "executed" },
-    { decision: "refuse", answer: { action: "decline" }, status: "refused" },
-    { decision: "cancel", answer: { action: "cancel" }, status: "refused" },
-    { decision: "no", answer: { action: "accept", content: { approve: false } }, status: "refused" },
-    { decision: "missing", answer: { action: "accept" }, status: "waiting" },
-    { decision: "wrong type", answer: { action: "accept", content: { approve: "true" } }, status: "waiting" },
-    { decision: "extra field", answer: { action: "accept", content: { approve: true, other: true } }, status: "waiting" },
-    { decision: "unsupported", answer: undefined, status: "waiting" },
-  ] as const)("handles $decision", async ({ answer, status }) => {
+describe("server-only approvals", () => {
+  it.each([{ action: "accept", content: { approve: true } }, { action: "decline" }] as const)("ignores $action from a client", async (answer) => {
     const { runtime, db } = await createSqliteFixture();
     const server = createTalvyMcpServer({
       name: "shop", version: "1", runtime, resolveContext: () => acmeAdminCtx, elicitation: true,
@@ -923,18 +915,13 @@ describe("opt-in MCP approval forms", () => {
       const record = await staged.mock.results[0]?.value;
       if (!record) throw new Error("Missing staged decision");
       const { confirmationId } = record;
-      if (status === "waiting") {
-        expect(result.structuredContent).toMatchObject({
-          status: "awaiting_human_confirmation", approvalUrl: "/approvals/" + confirmationId,
-        });
-      } else {
-        expect(result.structuredContent).toMatchObject({ status });
-      }
+      expect(result.structuredContent).toMatchObject({
+        status: "awaiting_human_confirmation", approvalUrl: "/approvals/" + confirmationId,
+      });
       const checked = await client.callTool({ name: "talvy_check", arguments: { confirmationId } });
-      expect(checked.structuredContent).toMatchObject({ status });
-      expect(await db.select().from(productsTable).where(eq(productsTable.id, 1)))
-        .toMatchObject([{ active: status !== "executed" }]);
-      if (status === "waiting") await runtime.cancelConfirmation(acmeAdminCtx, confirmationId);
+      expect(checked.structuredContent).toMatchObject({ status: "waiting" });
+      expect(await db.select().from(productsTable).where(eq(productsTable.id, 1))).toMatchObject([{ active: true }]);
+      await runtime.cancelConfirmation(acmeAdminCtx, confirmationId);
       await expect(runtime.confirmAction(acmeAdminCtx, confirmationId)).rejects.toThrow();
     } finally {
       await client.close();

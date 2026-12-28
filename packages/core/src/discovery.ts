@@ -738,7 +738,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       "",
       ...(options.description !== undefined ? [options.description, ""] : []),
       formatAuthRequirementLine(schemes),
-      `OAuth Protected Resource Metadata (RFC 9728): ${paths.oauthProtectedResource}`,
+      ...(schemes.includes("oauth2") ? [`OAuth Protected Resource Metadata (RFC 9728): ${paths.oauthProtectedResource}`] : []),
       ...(paths.serverCard !== null ? [`MCP Server Card: ${paths.serverCard}`] : []),
       "",
     ];
@@ -882,7 +882,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
   const resourceMetadataUrl =
     options.resourceMetadataUrl !== undefined
       ? assertSafeDiscoveryTarget("resourceMetadataUrl", options.resourceMetadataUrl)
-      : paths.oauthProtectedResource;
+      : options.oauth ? paths.oauthProtectedResource : undefined;
 
   const manifestBody = JSON.stringify(
     createDiscoveryManifest(runtime, {
@@ -908,7 +908,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
             ...(options.description !== undefined ? { description: options.description } : {}),
             ...(paths.mcp !== null ? { endpoint: paths.mcp } : {}),
             ...(options.authSchemes !== undefined ? { authSchemes: options.authSchemes } : {}),
-            resourceMetadataUrl,
+            ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
           }),
         )
       : null;
@@ -918,7 +918,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       ? JSON.stringify(buildOAuthProtectedResource(options.oauth))
       : null;
 
-  const wwwAuthenticateHeader = buildWwwAuthenticateHeader({ resourceMetadataUrl });
+  const wwwAuthenticateHeader = resourceMetadataUrl ? buildWwwAuthenticateHeader({ resourceMetadataUrl }) : "Bearer";
   const unauthorizedCatalogBody = JSON.stringify({
     error: {
       code: "UNAUTHORIZED",

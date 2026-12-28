@@ -51,16 +51,17 @@ describe("an app without a database over RPC", () => {
   });
 
   it("confirms an irreversible standalone action once", async () => {
-    const { client } = openClient("ana");
+    const { client, app } = openClient("ana");
     const { result: staged } = await client.act({ action: "purgeClosed" });
     if (staged.status !== "awaiting_human_confirmation") {
       throw new Error("Expected a confirmation");
     }
 
-    const { result } = await client.confirm(staged.confirmation.confirmationId);
+    await expect(client.confirm(staged.confirmation.confirmationId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const result = await app.runtime.confirmAction(app.contextFor("ana"), staged.confirmation.confirmationId);
     expect(result).toMatchObject({ status: "executed", data: { purged: 1 } });
 
-    const again: unknown = await client.confirm(staged.confirmation.confirmationId).catch((error: unknown) => error);
+    const again: unknown = await app.runtime.confirmAction(app.contextFor("ana"), staged.confirmation.confirmationId).catch((error: unknown) => error);
     expect(isTalvyError(again) && again.code).toBe("CONFIRMATION_CONSUMED");
   });
 

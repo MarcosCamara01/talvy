@@ -418,7 +418,7 @@ describe("@talvy/next handler", () => {
 
   it("handles reversible actions, irreversible confirmation staging, atomic confirm, replay 409, and cross-user 404", async () => {
     let activeCtx: TalvyContext = acmeAliceCtx;
-    const { handler, db, store } = await createFixture({
+    const { handler, db, store, runtime } = await createFixture({
       getContext: () => activeCtx,
       includeAfterActionCard: true,
     });
@@ -476,33 +476,14 @@ describe("@talvy/next handler", () => {
       .where(eq(invoicesTable.id, 2));
     expect(row2BeforeConfirm?.status).toBe("open");
 
-    // Cross-user confirmation attempt is rejected with 404 NOT_FOUND.
-    activeCtx = acmeBobCtx;
-    const crossUserConfirmRes = await handler.POST(
-      makePostRequest("confirm", { confirmationId }),
-      routeCtx("confirm"),
-    );
-    expect(crossUserConfirmRes.status).toBe(404);
-    const crossUserErr = talvyErrorEnvelopeSchema.parse(
-      await crossUserConfirmRes.json(),
-    );
-    expect(crossUserErr.error.code).toBe("NOT_FOUND");
-
-    // Original user confirms atomically.
-    activeCtx = acmeAliceCtx;
-    const confirmRes = await handler.POST(
-      makePostRequest("confirm", { confirmationId }),
-      routeCtx("confirm"),
-    );
-    expect(confirmRes.status).toBe(200);
-    const confirmBody = talvyActionResponseSchema.parse(await confirmRes.json());
-    expect(confirmBody.result.status).toBe("executed");
-    expect(confirmBody.card?.entity).toBe("invoices");
-    expect(confirmBody.state).toEqual({
-      tenantId: "tenant_acme",
-      openCount: 0,
-      totalCount: 2,
-    });
+    for (const caller of [acmeBobCtx, acmeAliceCtx]) {
+      activeCtx = caller;
+      const response = await handler.POST(makePostRequest("confirm", { confirmationId }), routeCtx("confirm"));
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
+    }
+    await expect(runtime.confirmAction(acmeBobCtx, confirmationId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(runtime.confirmAction(acmeAliceCtx, confirmationId)).resolves.toMatchObject({ status: "executed" });
 
     const [row2AfterConfirm] = await db
       .select()
@@ -510,14 +491,7 @@ describe("@talvy/next handler", () => {
       .where(eq(invoicesTable.id, 2));
     expect(row2AfterConfirm?.status).toBe("voided");
 
-    // Replay of the same confirmation is rejected with 409 CONFIRMATION_CONSUMED.
-    const replayRes = await handler.POST(
-      makePostRequest("confirm", { confirmationId }),
-      routeCtx("confirm"),
-    );
-    expect(replayRes.status).toBe(409);
-    const replayErr = talvyErrorEnvelopeSchema.parse(await replayRes.json());
-    expect(replayErr.error.code).toBe("CONFIRMATION_CONSUMED");
+    await expect(runtime.confirmAction(acmeAliceCtx, confirmationId)).rejects.toMatchObject({ code: "CONFIRMATION_CONSUMED" });
   });
 
   it("handles GET /state and returns live state and ledger snapshot", async () => {
@@ -627,10 +601,8 @@ describe("@talvy/next handler", () => {
       throw new Error("Expected awaiting_human_confirmation");
     }
 
-    // Confirming executes the mutation -> triggers onMutation.
-    const confirmed = await client.confirm(staged.result.confirmation.confirmationId);
-    expect(confirmed.result.status).toBe("executed");
-    expect(onMutation).toHaveBeenCalledTimes(2);
+    await expect(client.confirm(staged.result.confirmation.confirmationId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(onMutation).toHaveBeenCalledTimes(1);
   });
 
   it("calls onMutation when nobody knows whether the action ran, because it may have", async () => {
@@ -733,7 +705,7 @@ describe("/ui-state", () => {
 });
 
 describe("createNextTalvyClient request options", () => {
-  it("forwards WebMCP headers so agents can stage a write but only the human request confirms it", async () => {
+  it("forwards WebMCP headers so agents can stage a write but neither request can confirm it", async () => {
     const { handler, store } = await createFixture();
     const seenSources: (string | null)[] = [];
     const intoHandler = fetchInto(handler);
@@ -762,8 +734,7 @@ describe("createNextTalvyClient request options", () => {
     const { confirmationId } = staged.result.confirmation;
     await expect(client.confirm({ confirmationId }, asAgent)).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(seenSources).toEqual([TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE, TALVY_WEBMCP_SOURCE]);
-    const approved = await client.confirm({ confirmationId });
-    expect(approved.result.status).toBe("executed");
+    await expect(client.confirm({ confirmationId })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(seenSources.at(-1)).toBeNull();
   });
 });

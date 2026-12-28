@@ -274,7 +274,7 @@ Tables              8       8
 Talvy entities      3       3
 Row filters         2       2
 API routes          6       6
-Other handlers      2       2
+Other handlers      3       3
 
 Agent Readiness Score: 100 of 100
 
