@@ -391,13 +391,26 @@ function readRuntimeEntities(index: CodeIndex, runtime: ts.CallExpression): read
 }
 
 /** The items of a list, also behind `Object.values(entities)` or a function of the app that returns the list. */
-function readElements(index: CodeIndex, expr: ts.Expression, depth = 0): readonly ts.Expression[] | null {
+function readElements(index: CodeIndex, expr: ts.Expression, depth = 0, visited = new Set<ts.Node>()): readonly ts.Expression[] | null {
   const value = index.resolve(expr);
   if (value === null || depth > MAX_HELPER_DEPTH) {
     return null;
   }
   if (ts.isArrayLiteralExpression(value)) {
-    return value.elements;
+    if (visited.has(value)) return null;
+    visited.add(value);
+    const elements: ts.Expression[] = [];
+    for (const item of value.elements) {
+      if (!ts.isSpreadElement(item)) {
+        elements.push(item);
+        continue;
+      }
+      const spread = readElements(index, item.expression, depth + 1, visited);
+      if (spread === null) return null;
+      elements.push(...spread);
+    }
+    visited.delete(value);
+    return elements;
   }
   if (!ts.isCallExpression(value)) {
     return null;
@@ -405,7 +418,7 @@ function readElements(index: CodeIndex, expr: ts.Expression, depth = 0): readonl
   const [argument] = value.arguments;
   if (value.expression.getText() !== "Object.values" || argument === undefined) {
     const returned = index.expandCall(value);
-    return returned === null ? null : readElements(index, returned, depth + 1);
+    return returned === null ? null : readElements(index, returned, depth + 1, visited);
   }
   const values = index.readObject(argument);
   const entries = [...(values?.properties.values() ?? [])].flatMap((item) => (ts.isMethodDeclaration(item) ? [] : [item]));
@@ -440,7 +453,7 @@ function findUnreadEntities(index: CodeIndex, written: ReadonlySet<ts.Node>): re
           });
         }
         for (const element of elements ?? []) {
-          const entity = ts.isSpreadElement(element) ? null : index.resolve(element);
+          const entity = index.resolve(element);
           if (entity === null || !written.has(ts.getOriginalNode(entity))) {
             gaps.push({
               area: "entities",

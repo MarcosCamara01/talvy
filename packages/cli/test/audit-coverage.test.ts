@@ -556,3 +556,26 @@ describe("a total", () => {
     expect(compared).toBeGreaterThan(1_000);
   });
 });
+
+it("follows a named route re-export into a repository without crediting an unknown handler", async () => {
+  const report = await audit({
+    ...ENTITY_FILES,
+    "app/api/boats/route.ts": 'export { list as GET } from "../../../src/handlers";',
+    "app/api/unknown/route.ts": 'export { GET } from "./missing";',
+    "src/handlers.ts": 'import { repository } from "./repo"; export const list = () => repository.all();',
+    "src/repo.ts": 'import { boats } from "./schema"; export const repository = { all() { return db.select().from(boats); } };',
+  });
+  expect(report.coverage.routes).toEqual({ found: 2, judged: 1 });
+  expect(messagesOf(report, "exposure-routes").join(" ")).toContain("This query reads every column of boats, with pin.");
+});
+
+it.each(["base", "unknown"])("follows static entity spreads and flags unresolved lists (%s)", async (list) => {
+  const report = await audit({
+    ...ENTITY_FILES,
+    "src/entities.ts": HEAD + `
+      const boat = drizzleEntity({ name: "boats", table: boats, expose: ["id"], scope: (ctx, t) => eq(t.tenantId, ctx.tenantId) });
+      const base = [boat];
+      createTalvyRuntime({ entities: [...${list}] });`,
+  });
+  expect(report.coverage.gaps.some((gap) => gap.area === "entities")).toBe(list === "unknown");
+});

@@ -439,7 +439,13 @@ class QueryFinder {
         return;
       }
       if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
-        problems.push({ reason: "it only passes on a handler from another file", location: locate(node) });
+        if (node.isTypeOnly) return;
+        const handlers = node.exportClause && ts.isNamedExports(node.exportClause)
+          ? node.exportClause.elements.filter((item) => !item.isTypeOnly && /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(item.name.text))
+          : [];
+        const targets = handlers.map((item) => this.index.exportedFunction(node.getSourceFile(), item.name.text));
+        if (targets.length && targets.every((target) => target !== null)) calls.push(...targets);
+        else problems.push({ reason: "it only passes on a handler from another file", location: locate(node) });
         return;
       }
       if (ts.isTaggedTemplateExpression(node) && isRawQuery(node)) {
@@ -454,7 +460,10 @@ class QueryFinder {
           if (ts.isPropertyAccessExpression(callee) && (RAW_QUERY_PATTERN.test(callee.name.text) || takesRawSql(callee, node))) {
             problems.push({ reason: "it runs a query that is not written with Drizzle or Prisma", location: locate(node) });
           } else {
-            const target = this.index.resolve(callee);
+            const owner = ts.isPropertyAccessExpression(callee) ? this.index.readObject(callee.expression) : null;
+            const method = owner && ts.isPropertyAccessExpression(callee) && !owner.replaceable.has(callee.name.text)
+              ? owner.properties.get(callee.name.text) : undefined;
+            const target = method && ts.isMethodDeclaration(method) ? method : this.index.resolve(callee);
             if (isFunctionNode(target)) {
               calls.push(target);
             } else if (target !== null && target !== callee && ts.isCallExpression(target)) {

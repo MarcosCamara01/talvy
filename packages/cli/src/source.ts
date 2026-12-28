@@ -526,6 +526,13 @@ export class CodeIndex {
     return scope === null ? undefined : this.#namesIn(scope)?.get(identifier.text);
   }
 
+  exportedFunction(source: ts.SourceFile, name: string): FunctionNode | null {
+    const declaration = this.#traceExport(source.fileName, name, new Set())?.declaration;
+    if (!declaration) return null;
+    const target = ts.isFunctionDeclaration(declaration) ? declaration : this.resolve(declaration);
+    return isFunctionNode(target) ? target : null;
+  }
+
   #traceImport(from: ts.SourceFile, name: string, module: string, visited: ReadonlySet<string>): Origin {
     const target = this.#resolveModule(from.fileName, module);
     const found = target.kind === "file" ? this.#traceExport(target.path, name, visited) : null;
