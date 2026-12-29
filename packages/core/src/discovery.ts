@@ -51,6 +51,8 @@ export interface RenderLlmsMarkdownOptions<TCtx extends TalvyContext = TalvyCont
   ) => boolean;
   /** Optional note (such as currency units) included only in authenticated capability cards. */
   readonly notes?: string;
+  /** Optional pre-resolved allowlist of entity names readable by the current caller. */
+  readonly allowedEntities?: ReadonlySet<string>;
 }
 
 export interface BuildMcpServerCardOptions {
@@ -150,6 +152,44 @@ export interface CreateDiscoveryManifestOptions<
     actionName: string,
     action: RuntimeAction<TCtx>,
   ) => boolean;
+  /** Optional pre-resolved allowlist of entity names readable by the current caller. */
+  readonly allowedEntities?: ReadonlySet<string>;
+}
+
+export function hasEntityAuthorizeRead<TCtx extends TalvyContext>(
+  runtime: TalvyRuntime<TCtx>,
+): boolean {
+  for (const entity of runtime.entities.values()) {
+    if (entity.authorizeRead !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function resolveReadableEntities<TCtx extends TalvyContext>(
+  runtime: TalvyRuntime<TCtx>,
+  ctx: TCtx | null,
+): Promise<ReadonlySet<string>> {
+  const allowed = new Set<string>();
+  const validSession = hasSession(ctx);
+  for (const entity of runtime.entities.values()) {
+    if (entity.authorizeRead === undefined) {
+      allowed.add(entity.name);
+      continue;
+    }
+    if (!validSession) {
+      continue;
+    }
+    try {
+      if ((await entity.authorizeRead(ctx)) === true) {
+        allowed.add(entity.name);
+      }
+    } catch {
+      // Fail closed when authorizeRead throws.
+    }
+  }
+  return allowed;
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -762,6 +802,31 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     if (!hasGlobalTools && !entitiesWithTools.has(entity.name)) {
       continue;
     }
+    if (options.allowedEntities !== undefined) {
+      if (!options.allowedEntities.has(entity.name)) {
+        continue;
+      }
+    } else if (entity.authorizeRead !== undefined) {
+      let readable = false;
+      try {
+        const verdict = entity.authorizeRead(ctx);
+        if (verdict === true) {
+          readable = true;
+        } else if (
+          typeof verdict === "object" &&
+          verdict !== null &&
+          typeof verdict.then === "function"
+        ) {
+          // Async authorizeRead cannot be awaited synchronously; fail closed and suppress unhandled rejections.
+          void verdict.then(undefined, () => {});
+        }
+      } catch {
+        readable = false;
+      }
+      if (!readable) {
+        continue;
+      }
+    }
     visibleEntities.push(entity);
 
     const fields = entity.fieldList
@@ -884,20 +949,25 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       ? assertSafeDiscoveryTarget("resourceMetadataUrl", options.resourceMetadataUrl)
       : options.oauth ? paths.oauthProtectedResource : undefined;
 
-  const manifestBody = JSON.stringify(
-    createDiscoveryManifest(runtime, {
-      name: options.name ?? "Talvy API",
-      ...(options.description !== undefined ? { description: options.description } : {}),
-      endpoints: {
-        rpc: paths.rpc,
-        ...(paths.mcp !== null ? { mcp: paths.mcp } : {}),
-        manifest: paths.manifest,
-      },
-      ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
-      ...(options.viewsByEntity !== undefined ? { viewsByEntity: options.viewsByEntity } : {}),
-      ...(options.includeAction !== undefined ? { includeAction: options.includeAction } : {}),
-    }),
-  );
+  const needsPerCallerAuthz = hasEntityAuthorizeRead(runtime);
+  const buildManifestBody = (allowedEntities?: ReadonlySet<string>): string =>
+    JSON.stringify(
+      createDiscoveryManifest(runtime, {
+        name: options.name ?? "Talvy API",
+        ...(options.description !== undefined ? { description: options.description } : {}),
+        endpoints: {
+          rpc: paths.rpc,
+          ...(paths.mcp !== null ? { mcp: paths.mcp } : {}),
+          manifest: paths.manifest,
+        },
+        ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
+        ...(options.viewsByEntity !== undefined ? { viewsByEntity: options.viewsByEntity } : {}),
+        ...(options.includeAction !== undefined ? { includeAction: options.includeAction } : {}),
+        ...(allowedEntities !== undefined ? { allowedEntities } : {}),
+      }),
+    );
+
+  const manifestBody = buildManifestBody();
 
   const serverCardBody =
     serverCardRoutePath !== null
@@ -951,7 +1021,10 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
             },
           });
         }
-        return new Response(isHead ? null : manifestBody, {
+        const body = needsPerCallerAuthz
+          ? buildManifestBody(await resolveReadableEntities(runtime, ctx))
+          : manifestBody;
+        return new Response(isHead ? null : body, {
           status: 200,
           headers: {
             "content-type": "application/json; charset=utf-8",
@@ -963,12 +1036,31 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
         });
       }
 
-      return new Response(isHead ? null : manifestBody, {
+      if (!needsPerCallerAuthz) {
+        return new Response(isHead ? null : manifestBody, {
+          status: 200,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            link: linkHeader,
+            "cache-control": publicCacheControl,
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+
+      const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
+      const body = buildManifestBody(await resolveReadableEntities(runtime, ctx));
+      return new Response(isHead ? null : body, {
         status: 200,
         headers: {
           "content-type": "application/json; charset=utf-8",
           link: linkHeader,
-          "cache-control": publicCacheControl,
+          ...(options.getContext !== undefined
+            ? {
+                vary: "Accept, Cookie, Authorization",
+                "cache-control": "private, no-store",
+              }
+            : { "cache-control": publicCacheControl }),
           "x-content-type-options": "nosniff",
         },
       });
@@ -976,7 +1068,15 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
 
     if (pathname === llmsRoutePath) {
       const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-      const body = renderLlmsMarkdown(runtime, ctx, options);
+      const allowedEntities =
+        hasSession(ctx) && needsPerCallerAuthz
+          ? await resolveReadableEntities(runtime, ctx)
+          : undefined;
+      const body = renderLlmsMarkdown(
+        runtime,
+        ctx,
+        allowedEntities !== undefined ? { ...options, allowedEntities } : options,
+      );
       return new Response(isHead ? null : body, {
         status: 200,
         headers: {
@@ -1029,7 +1129,14 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
         });
       }
 
-      const body = renderLlmsMarkdown(runtime, ctx, options);
+      const allowedEntities = needsPerCallerAuthz
+        ? await resolveReadableEntities(runtime, ctx)
+        : undefined;
+      const body = renderLlmsMarkdown(
+        runtime,
+        ctx,
+        allowedEntities !== undefined ? { ...options, allowedEntities } : options,
+      );
       return new Response(isHead ? null : body, {
         status: 200,
         headers: {
@@ -1080,6 +1187,9 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
 
   for (const entity of runtime.entities.values()) {
     if (!hasGlobalTools && !entitiesWithTools.has(entity.name)) {
+      continue;
+    }
+    if (options.allowedEntities !== undefined && !options.allowedEntities.has(entity.name)) {
       continue;
     }
 

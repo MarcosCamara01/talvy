@@ -6,6 +6,8 @@ import {
   buildDiscoveryLinkHeader,
   buildWwwAuthenticateHeader,
   createDiscoveryManifest,
+  hasEntityAuthorizeRead,
+  resolveReadableEntities,
   type CreateDiscoveryManifestOptions,
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
@@ -81,15 +83,48 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
     resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
   });
 
+  const runtimeOptions = "runtime" in options ? options : null;
+  const needsPerCallerAuthz =
+    runtimeOptions !== null && hasEntityAuthorizeRead(runtimeOptions.runtime);
+
   if (options.requireAuthForCatalog === false) {
-    const headers: Record<string, string> = {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
-      ...(linkHeader !== undefined ? { link: linkHeader } : {}),
-    };
+    if (!needsPerCallerAuthz) {
+      const headers: Record<string, string> = {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
+        ...(linkHeader !== undefined ? { link: linkHeader } : {}),
+      };
+      return async (req) => {
+        const isHead = req?.method.toUpperCase() === "HEAD";
+        return new Response(isHead ? null : body, { headers });
+      };
+    }
+
+    const getContext = options.getContext;
     return async (req) => {
       const isHead = req?.method.toUpperCase() === "HEAD";
-      return new Response(isHead ? null : body, { headers });
+      const ctx = req && getContext ? await getContext(req) : null;
+      const allowedEntities = await resolveReadableEntities(runtimeOptions.runtime, ctx);
+      const filteredBody = JSON.stringify(
+        createDiscoveryManifest(runtimeOptions.runtime, {
+          ...runtimeOptions,
+          allowedEntities,
+        }),
+      );
+      return new Response(isHead ? null : filteredBody, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          ...(linkHeader !== undefined ? { link: linkHeader } : {}),
+          ...(getContext !== undefined
+            ? {
+                vary: "Cookie, Authorization",
+                "cache-control": "private, no-store",
+                "x-content-type-options": "nosniff",
+              }
+            : { "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL }),
+        },
+      });
     };
   }
 
@@ -119,7 +154,16 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       });
     }
 
-    return new Response(isHead ? null : body, {
+    const responseBody = needsPerCallerAuthz
+      ? JSON.stringify(
+          createDiscoveryManifest(runtimeOptions.runtime, {
+            ...runtimeOptions,
+            allowedEntities: await resolveReadableEntities(runtimeOptions.runtime, ctx),
+          }),
+        )
+      : body;
+
+    return new Response(isHead ? null : responseBody, {
       status: 200,
       headers: {
         "content-type": "application/json; charset=utf-8",

@@ -992,4 +992,247 @@ describe("auth-safe zero-context discovery helpers", () => {
     );
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
+
+  it("filters /.well-known/talvy.json, /llms.txt, and Markdown negotiation by entity authorizeRead per caller", async () => {
+    const orders = createSourceEntity({
+      name: "orders",
+      description: "Customer orders",
+      schema: z.object({
+        id: z.string(),
+        tenantId: z.string(),
+        totalCents: z.number().int(),
+      }),
+      expose: ["id", "totalCents"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      source: { list: async () => [] },
+    });
+
+    const auditLogs = createSourceEntity({
+      name: "auditLogs",
+      description: "Internal admin audit trail",
+      schema: z.object({
+        id: z.string(),
+        tenantId: z.string(),
+        actorEmail: z.string(),
+      }),
+      expose: ["id", "actorEmail"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      authorizeRead: async (ctx) => ctx.roles.includes("admin"),
+      source: { list: async () => [] },
+      actions: {
+        purgeAuditLogs: defineAction({
+          risk: "irreversible",
+          description: "Delete expired audit records",
+          params: { reason: z.string().min(1) },
+          authorize: ({ ctx }) => ctx.roles.includes("admin"),
+          execute: async () => ({ purged: true }),
+        }),
+      },
+    });
+
+    const brokenGate = createSourceEntity({
+      name: "brokenGate",
+      description: "Entity whose authorizeRead throws",
+      schema: z.object({
+        id: z.string(),
+        tenantId: z.string(),
+      }),
+      expose: ["id"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      authorizeRead: () => {
+        throw new Error("policy engine unreachable");
+      },
+      source: { list: async () => [] },
+    });
+
+    const syncAdminEntity = createSourceEntity({
+      name: "billingSecrets",
+      description: "Sync-gated admin billing config",
+      schema: z.object({
+        id: z.string(),
+        tenantId: z.string(),
+        planCode: z.string(),
+      }),
+      expose: ["id", "planCode"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      authorizeRead: (ctx) => ctx.roles.includes("admin"),
+      source: { list: async () => [] },
+    });
+
+    const runtime = createTalvyRuntime<TalvyContext>({
+      entities: [orders, auditLogs, brokenGate, syncAdminEntity],
+      store: createInMemoryTestStore(),
+    });
+
+    const memberCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "member_1",
+      sessionId: "sess_member",
+      roles: ["member"],
+    };
+    const adminCtx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "admin_1",
+      sessionId: "sess_admin",
+      roles: ["admin"],
+    };
+
+    const getContext = (req: Request): TalvyContext | null => {
+      const auth = req.headers.get("authorization");
+      if (auth === "Bearer member") return memberCtx;
+      if (auth === "Bearer admin") return adminCtx;
+      return null;
+    };
+
+    // Direct synchronous renderLlmsMarkdown hides sync-denied, async-unverified, and throwing entities.
+    const directMemberMd = renderLlmsMarkdown(runtime, memberCtx, { name: "Portal" });
+    expect(directMemberMd).toContain("`orders`");
+    expect(directMemberMd).not.toContain("billingSecrets");
+    expect(directMemberMd).not.toContain("auditLogs");
+    expect(directMemberMd).not.toContain("purgeAuditLogs");
+    expect(directMemberMd).not.toContain("brokenGate");
+
+    const directAdminMd = renderLlmsMarkdown(runtime, adminCtx, { name: "Portal" });
+    expect(directAdminMd).toContain("`orders`");
+    expect(directAdminMd).toContain("`billingSecrets`");
+    expect(directAdminMd).not.toContain("brokenGate");
+
+    // createDiscoveryHandler resolves async authorizeRead per request across manifest, /llms.txt, and Accept: text/markdown.
+    const discovery = createDiscoveryHandler(runtime, {
+      name: "Portal",
+      negotiatePaths: ["/"],
+      getContext,
+    });
+
+    const memberManifestRes = await discovery(
+      new Request("https://portal.example/.well-known/talvy.json", {
+        headers: { authorization: "Bearer member" },
+      }),
+    );
+    expect(memberManifestRes?.status).toBe(200);
+    expect(memberManifestRes?.headers.get("cache-control")).toBe("private, no-store");
+    const memberManifestText = await memberManifestRes!.text();
+    expect(memberManifestText).toContain('"orders"');
+    expect(memberManifestText).not.toContain("auditLogs");
+    expect(memberManifestText).not.toContain("purgeAuditLogs");
+    expect(memberManifestText).not.toContain("billingSecrets");
+    expect(memberManifestText).not.toContain("brokenGate");
+
+    const adminManifestRes = await discovery(
+      new Request("https://portal.example/.well-known/talvy.json", {
+        headers: { authorization: "Bearer admin" },
+      }),
+    );
+    expect(adminManifestRes?.status).toBe(200);
+    const adminManifest = talvyDiscoveryManifestSchema.parse(await adminManifestRes!.json());
+    expect(adminManifest.entities.map((e) => e.name)).toEqual([
+      "orders",
+      "auditLogs",
+      "billingSecrets",
+    ]);
+    expect(adminManifest.capabilities.twoTierConfirmation).toBe(true);
+
+    const memberLlmsRes = await discovery(
+      new Request("https://portal.example/llms.txt", {
+        headers: { authorization: "Bearer member" },
+      }),
+    );
+    const memberLlms = await memberLlmsRes!.text();
+    expect(memberLlms).toContain("`orders`");
+    expect(memberLlms).not.toContain("auditLogs");
+    expect(memberLlms).not.toContain("purgeAuditLogs");
+    expect(memberLlms).not.toContain("billingSecrets");
+    expect(memberLlms).not.toContain("brokenGate");
+
+    const adminLlmsRes = await discovery(
+      new Request("https://portal.example/llms.txt", {
+        headers: { authorization: "Bearer admin" },
+      }),
+    );
+    const adminLlms = await adminLlmsRes!.text();
+    expect(adminLlms).toContain("`auditLogs`");
+    expect(adminLlms).toContain("`auditLogs.purgeAuditLogs`");
+    expect(adminLlms).not.toContain("brokenGate");
+
+    const memberNegRes = await discovery(
+      new Request("https://portal.example/", {
+        headers: { accept: "text/markdown", authorization: "Bearer member" },
+      }),
+    );
+    const memberNeg = await memberNegRes!.text();
+    expect(memberNeg).toContain("`orders`");
+    expect(memberNeg).not.toContain("auditLogs");
+    expect(memberNeg).not.toContain("purgeAuditLogs");
+
+    // createTalvyWellKnownFetchHandler filters per caller as well.
+    const wellKnown = createTalvyWellKnownFetchHandler({
+      runtime,
+      name: "Portal",
+      getContext,
+    });
+    const wkMember = talvyDiscoveryManifestSchema.parse(
+      await (
+        await wellKnown(
+          new Request("https://portal.example/.well-known/talvy.json", {
+            headers: { authorization: "Bearer member" },
+          }),
+        )
+      ).json(),
+    );
+    expect(wkMember.entities.map((e) => e.name)).toEqual(["orders"]);
+    expect(wkMember.capabilities.twoTierConfirmation).toBe(false);
+
+    const wkAdmin = talvyDiscoveryManifestSchema.parse(
+      await (
+        await wellKnown(
+          new Request("https://portal.example/.well-known/talvy.json", {
+            headers: { authorization: "Bearer admin" },
+          }),
+        )
+      ).json(),
+    );
+    expect(wkAdmin.entities.map((e) => e.name)).toEqual([
+      "orders",
+      "auditLogs",
+      "billingSecrets",
+    ]);
+
+    // Public catalogs (requireAuthForCatalog: false) never leak authorizeRead-gated entities to anonymous callers,
+    // and still elevate authorized callers when getContext is supplied.
+    const publicDiscovery = createDiscoveryHandler(runtime, {
+      name: "Portal",
+      requireAuthForCatalog: false,
+      getContext,
+    });
+    const anonPublicRes = await publicDiscovery(
+      new Request("https://portal.example/.well-known/talvy.json"),
+    );
+    expect(anonPublicRes?.status).toBe(200);
+    expect(anonPublicRes?.headers.get("cache-control")).toBe("private, no-store");
+    const anonPublic = talvyDiscoveryManifestSchema.parse(await anonPublicRes!.json());
+    expect(anonPublic.entities.map((e) => e.name)).toEqual(["orders"]);
+
+    const adminPublicRes = await publicDiscovery(
+      new Request("https://portal.example/.well-known/talvy.json", {
+        headers: { authorization: "Bearer admin" },
+      }),
+    );
+    expect(adminPublicRes?.status).toBe(200);
+    const adminPublic = talvyDiscoveryManifestSchema.parse(await adminPublicRes!.json());
+    expect(adminPublic.entities.map((e) => e.name)).toEqual([
+      "orders",
+      "auditLogs",
+      "billingSecrets",
+    ]);
+
+    const publicWellKnown = createTalvyWellKnownFetchHandler({
+      runtime,
+      name: "Portal",
+      requireAuthForCatalog: false,
+    });
+    const anonWk = talvyDiscoveryManifestSchema.parse(
+      await (await publicWellKnown(new Request("https://portal.example/.well-known/talvy.json"))).json(),
+    );
+    expect(anonWk.entities.map((e) => e.name)).toEqual(["orders"]);
+  });
 });
