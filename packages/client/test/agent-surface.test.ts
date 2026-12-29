@@ -210,6 +210,68 @@ describe("formatAgentSurfaceGuide", () => {
     expect(lines[1]).toMatch(/^await myApi\.query\(\{.*\}\)$/);
     expect(lines[2]).toBe("await myApi.check(id) | await myApi.describe()");
   });
+
+  it("skips key and foreign-key aggregates like sum_id and sum_customerId in favor of real measures or count", () => {
+    const manifestWithIntKeys: TalvyDiscoveryManifest = {
+      ...fiveEntityManifest,
+      entities: [
+        {
+          name: "users",
+          key: "id",
+          exposedFields: ["id", "organizationId", "email"],
+          filters: ["email"],
+          orderBy: ["id:asc"],
+          aggregates: ["count", "sum_id", "avg_id", "sum_organizationId"],
+          lazyRelations: [],
+          actions: [],
+        },
+        {
+          name: "products",
+          key: "id",
+          exposedFields: ["id", "vendorId", "price", "category"],
+          filters: ["category"],
+          orderBy: ["id:asc", "price:desc"],
+          aggregates: ["count", "sum_id", "avg_id", "sum_vendorId", "sum_price", "avg_price"],
+          lazyRelations: [],
+          actions: [],
+        },
+      ],
+    };
+
+    const guide = formatAgentSurfaceGuide(manifestWithIntKeys);
+    expect(guide).not.toContain("sum_id");
+    expect(guide).not.toContain("sum_organizationId");
+    expect(guide).not.toContain("sum_vendorId");
+    expect(guide).toContain("sum_price");
+    const lines = guide.split("\n");
+    const queryMatch = /^await window\.talvy\.query\((\{.*\})\)$/.exec(lines[1] ?? "");
+    expect(queryMatch).not.toBeNull();
+    const payload = JSON.parse(queryMatch![1]!) as Record<string, unknown>;
+    expect(payload["entity"]).toBe("products");
+    expect(payload["aggregate"]).toBe("sum_price");
+    expect(payload["groupBy"]).toEqual(["category"]);
+
+    const keyOnlyManifest: TalvyDiscoveryManifest = {
+      ...fiveEntityManifest,
+      entities: [
+        {
+          name: "users",
+          key: "id",
+          exposedFields: ["id", "organizationId", "role"],
+          filters: ["role"],
+          orderBy: ["id:asc"],
+          aggregates: ["count", "sum_id", "avg_id", "sum_organizationId"],
+          lazyRelations: [],
+          actions: [],
+        },
+      ],
+    };
+    const keyOnlyGuide = formatAgentSurfaceGuide(keyOnlyManifest);
+    expect(keyOnlyGuide).not.toContain("sum_id");
+    expect(keyOnlyGuide).not.toContain("sum_organizationId");
+    expect(keyOnlyGuide).toContain('"aggregate":"count"');
+    expect(keyOnlyGuide).toContain('"groupBy":["role"]');
+  });
 });
 
 describe("registerTalvyAgentSurface", () => {

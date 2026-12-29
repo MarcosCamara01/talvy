@@ -661,6 +661,23 @@ function readActionParamsSummary(
   return { signature: `{ ${parts.join(", ")} }`, sampleParams };
 }
 
+function isKeyLikeField(field: string, entityKey: string): boolean {
+  return (
+    field === entityKey ||
+    field === "id" ||
+    field.endsWith(".id") ||
+    field.endsWith("_id") ||
+    /Id$/.test(field)
+  );
+}
+
+function isMeaningfulSumAggregate(agg: string, entityKey: string): boolean {
+  if (!agg.startsWith("sum_")) {
+    return false;
+  }
+  return !isKeyLikeField(agg.slice(4), entityKey);
+}
+
 function buildDynamicExamples<TCtx extends TalvyContext>(
   entities: readonly AnyCompiledEntity<TCtx>[],
   actions: readonly {
@@ -671,8 +688,9 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   rpcPath: string,
 ): readonly string[] {
   const primary =
-    entities.find((entity) => entity.aggregateNames.some((agg) => agg.startsWith("sum_"))) ??
-    entities[0];
+    entities.find((entity) =>
+      entity.aggregateNames.some((agg) => isMeaningfulSumAggregate(agg, entity.key)),
+    ) ?? entities[0];
   const secondary = entities.find((entity) => entity.name !== primary?.name) ?? primary;
   const lazyEntity = entities.find((entity) => entity.lazyRelationNames.length > 0);
   const firstAction = actions[0];
@@ -680,8 +698,11 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   const examples: string[] = [];
 
   if (primary !== undefined) {
-    const sumAgg = primary.aggregateNames.find((agg) => agg.startsWith("sum_"));
+    const sumAgg = primary.aggregateNames.find((agg) =>
+      isMeaningfulSumAggregate(agg, primary.key),
+    );
     const aggName = sumAgg ?? "count";
+    const aggField = sumAgg !== undefined ? sumAgg.slice(4) : undefined;
     const enumField = primary.fieldList.find(
       (field) =>
         field.relationName === null &&
@@ -689,9 +710,29 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
         field.enumValues.length > 0 &&
         primary.filterOperators[field.path]?.includes("eq") && !field.computed,
     );
-    const groupField = enumField?.path ??
-      primary.fieldList.find((field) => !field.computed && field.relationName === null &&
-        field.column !== primary.key)?.path ?? primary.key;
+    const groupField =
+      enumField?.path ??
+      primary.fieldList.find(
+        (field) =>
+          !field.computed &&
+          field.relationName === null &&
+          !isKeyLikeField(field.column, primary.key) &&
+          field.column !== aggField,
+      )?.path ??
+      primary.fieldList.find(
+        (field) =>
+          !field.computed &&
+          field.relationName === null &&
+          field.column !== primary.key &&
+          field.column !== aggField,
+      )?.path ??
+      primary.fieldList.find(
+        (field) =>
+          !field.computed &&
+          field.relationName === null &&
+          field.column !== primary.key,
+      )?.path ??
+      primary.key;
 
     const sampleWhere =
       enumField !== undefined && enumField.enumValues?.[0] !== undefined

@@ -246,6 +246,26 @@ function exampleJson(payload: Record<string, unknown>): string {
   return JSON.stringify(payload).replaceAll("|", "\\u007c");
 }
 
+function isKeyLikeField(field: string, entityKey: string): boolean {
+  return (
+    field === entityKey ||
+    field === "id" ||
+    field.endsWith(".id") ||
+    field.endsWith("_id") ||
+    /Id$/.test(field)
+  );
+}
+
+function extractAggregateField(agg: string): string | null {
+  const match = /^(?:sum|avg|min|max)_(.+)$/.exec(agg);
+  return match?.[1] ?? null;
+}
+
+function isMeaningfulAggregate(agg: string, entityKey: string): boolean {
+  const field = extractAggregateField(agg);
+  return field !== null && !isKeyLikeField(field, entityKey);
+}
+
 export function formatAgentSurfaceGuide(
   manifest: TalvyDiscoveryManifest,
   globalName = "window.talvy",
@@ -258,7 +278,13 @@ export function formatAgentSurfaceGuide(
   let line2: string;
 
   const primary =
-    entities.find((entity) => entity.aggregates.some((agg) => agg !== "count")) ?? entities[0];
+    entities.find((entity) =>
+      entity.aggregates.some((agg) => agg.startsWith("sum_") && isMeaningfulAggregate(agg, entity.key)),
+    ) ??
+    entities.find((entity) =>
+      entity.aggregates.some((agg) => isMeaningfulAggregate(agg, entity.key)),
+    ) ??
+    entities[0];
 
   if (primary === undefined) {
     line1 = `${apiName} | Entities: none`;
@@ -267,28 +293,37 @@ export function formatAgentSurfaceGuide(
     const entityNames = entities.map((entity) => sanitizeInlineText(entity.name)).join(",");
     const primaryName = sanitizeInlineText(primary.name) || "entity";
     const sampleFilterRaw =
-      primary.filters.find((field) => !field.includes("_") && field !== "id" && !field.endsWith("Id")) ??
-      primary.filters.find((field) => primary.exposedFields.includes(field));
+      primary.filters.find(
+        (field) => !field.includes("_") && !isKeyLikeField(field, primary.key),
+      ) ?? primary.filters.find((field) => primary.exposedFields.includes(field));
     const sampleFilterField = sampleFilterRaw && sanitizeInlineText(sampleFilterRaw);
 
     const aggregates = primary.aggregates
       .map((agg) => sanitizeInlineText(agg))
       .filter((agg) => agg.length > 0);
     const primarySumAgg =
-      aggregates.find((agg) => agg.startsWith("sum_")) ??
-      aggregates.find((agg) => agg !== "count");
-    const sampleAgg = primarySumAgg ?? aggregates[0];
-
-    const sampleGroupRaw =
-      primary.exposedFields.find((field) => field.includes(".") && !field.endsWith(".id")) ??
-      primary.exposedFields.find((field) => field !== primary.key) ??
-      primary.exposedFields[0];
-    const sampleGroupField = sampleGroupRaw && sanitizeInlineText(sampleGroupRaw);
+      aggregates.find((agg) => agg.startsWith("sum_") && isMeaningfulAggregate(agg, primary.key)) ??
+      aggregates.find((agg) => isMeaningfulAggregate(agg, primary.key));
+    const sampleAgg = primarySumAgg ?? (aggregates.includes("count") ? "count" : undefined);
 
     const primaryNumericField =
-      primarySumAgg !== undefined && primarySumAgg.startsWith("sum_")
-        ? primarySumAgg.slice(4)
-        : undefined;
+      primarySumAgg !== undefined ? (extractAggregateField(primarySumAgg) ?? undefined) : undefined;
+
+    const sampleGroupRaw =
+      primary.exposedFields.find(
+        (field) =>
+          field.includes(".") &&
+          !isKeyLikeField(field, primary.key) &&
+          field !== primaryNumericField,
+      ) ??
+      primary.exposedFields.find(
+        (field) => !isKeyLikeField(field, primary.key) && field !== primaryNumericField,
+      ) ??
+      primary.exposedFields.find(
+        (field) => field !== primary.key && field !== primaryNumericField,
+      ) ??
+      primary.exposedFields[0];
+    const sampleGroupField = sampleGroupRaw && sanitizeInlineText(sampleGroupRaw);
 
     const summaryFields: string[] = [];
     for (const candidate of [
@@ -314,11 +349,18 @@ export function formatAgentSurfaceGuide(
       aggregates.length === 0
         ? ""
         : (() => {
+            const meaningfulAggs = aggregates.filter(
+              (agg) => agg === "count" || isMeaningfulAggregate(agg, primary.key),
+            );
             const shown =
               primarySumAgg !== undefined && aggregates.includes("count")
                 ? ["count", primarySumAgg]
-                : aggregates.slice(0, 3);
-            return ` | aggregates: ${shown.join(",")} (page totals; groupBy for all matches)`;
+                : meaningfulAggs.length > 0
+                  ? meaningfulAggs.slice(0, 3)
+                  : [];
+            return shown.length > 0
+              ? ` | aggregates: ${shown.join(",")} (page totals; groupBy for all matches)`
+              : "";
           })();
 
     line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${aggDisplay}`;

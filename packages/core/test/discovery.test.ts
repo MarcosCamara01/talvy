@@ -1235,4 +1235,67 @@ describe("auth-safe zero-context discovery helpers", () => {
     );
     expect(anonWk.entities.map((e) => e.name)).toEqual(["orders"]);
   });
+
+  it("skips primary-key and foreign-key aggregates like sum_id in llms.txt dynamic examples", () => {
+    const users = createSourceEntity({
+      name: "users",
+      schema: z.object({
+        id: z.number().int(),
+        tenantId: z.string(),
+        orgId: z.number().int(),
+        role: z.string(),
+      }),
+      expose: ["id", "orgId", "role"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      source: { list: async () => [] },
+    });
+
+    const products = createSourceEntity({
+      name: "products",
+      schema: z.object({
+        id: z.number().int(),
+        tenantId: z.string(),
+        vendorId: z.number().int(),
+        priceCents: z.number().int(),
+        category: z.string(),
+      }),
+      expose: ["id", "vendorId", "priceCents", "category"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      source: { list: async () => [] },
+    });
+
+    const ctx: TalvyContext = {
+      tenantId: "org_acme",
+      userId: "u1",
+      sessionId: "s1",
+      roles: ["member"],
+    };
+
+    const runtime = createTalvyRuntime<TalvyContext>({
+      entities: [users, products],
+      store: createInMemoryTestStore(),
+    });
+    const md = renderLlmsMarkdown(runtime, ctx, { name: "Shop" });
+    const groupedLine = md.split("\n").find((line) => line.startsWith("- Grouped aggregate:"));
+    expect(groupedLine).toBeDefined();
+    expect(groupedLine).toContain('"entity":"products"');
+    expect(groupedLine).toContain('"aggregate":"sum_priceCents"');
+    expect(groupedLine).toContain('"groupBy":["category"]');
+    expect(groupedLine).not.toContain("sum_id");
+    expect(groupedLine).not.toContain("sum_vendorId");
+
+    const keyOnlyRuntime = createTalvyRuntime<TalvyContext>({
+      entities: [users],
+      store: createInMemoryTestStore(),
+    });
+    const keyOnlyMd = renderLlmsMarkdown(keyOnlyRuntime, ctx, { name: "Users" });
+    const keyOnlyGroupedLine = keyOnlyMd
+      .split("\n")
+      .find((line) => line.startsWith("- Grouped aggregate:"));
+    expect(keyOnlyGroupedLine).toBeDefined();
+    expect(keyOnlyGroupedLine).toContain('"aggregate":"count"');
+    expect(keyOnlyGroupedLine).toContain('"groupBy":["role"]');
+    expect(keyOnlyGroupedLine).not.toContain("sum_id");
+    expect(keyOnlyGroupedLine).not.toContain("sum_orgId");
+  });
 });
