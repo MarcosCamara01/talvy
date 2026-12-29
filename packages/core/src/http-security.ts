@@ -11,10 +11,31 @@ export interface ValidateOriginOptions {
   readonly requireOrigin?: boolean;
 }
 
-function normalizeOrigin(raw: string): string | null {
+const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const STRICT_ORIGIN_PATTERN = /^https?:\/\/[^/?#@\s\u0000-\u001f\u007f]+$/i;
+const IPV6_HOST_PATTERN = /^\[[0-9a-fA-F:]+\](?::[0-9]{1,5})?$/;
+const HOSTNAME_HOST_PATTERN = /^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+function isHttpProtocol(protocol: string): boolean {
+  return protocol === "http:" || protocol === "https:";
+}
+
+function parseStrictOrigin(raw: string): string | null {
+  if (!STRICT_ORIGIN_PATTERN.test(raw) || raw.endsWith(":")) {
+    return null;
+  }
   try {
     const parsed = new URL(raw);
-    if (parsed.origin === "null") {
+    if (
+      !isHttpProtocol(parsed.protocol) ||
+      parsed.origin === "null" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.pathname !== "/" ||
+      parsed.search !== "" ||
+      parsed.hash !== ""
+    ) {
       return null;
     }
     return parsed.origin;
@@ -23,66 +44,140 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
+function parseAllowedOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  const withoutTrailingSlash =
+    trimmed.endsWith("/") && !trimmed.endsWith("//") ? trimmed.slice(0, -1) : trimmed;
+  return parseStrictOrigin(withoutTrailingSlash);
+}
+
+function parseRefererOrigin(raw: string): string | null {
+  if (raw === "" || CONTROL_CHAR_PATTERN.test(raw) || raw !== raw.trim()) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw);
+    if (
+      !isHttpProtocol(parsed.protocol) ||
+      parsed.origin === "null" ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function parseHostHeader(raw: string, protocol: string): string | null {
+  if (!isHttpProtocol(protocol) || raw === "" || CONTROL_CHAR_PATTERN.test(raw)) {
+    return null;
+  }
+  if (raw !== raw.trim() || raw.endsWith(":")) {
+    return null;
+  }
+  if (!IPV6_HOST_PATTERN.test(raw) && !HOSTNAME_HOST_PATTERN.test(raw)) {
+    return null;
+  }
+  try {
+    const candidate = new URL(`${protocol}//${raw}`);
+    if (
+      candidate.origin === "null" ||
+      candidate.pathname !== "/" ||
+      candidate.username !== "" ||
+      candidate.password !== "" ||
+      candidate.search !== "" ||
+      candidate.hash !== ""
+    ) {
+      return null;
+    }
+    return candidate.origin;
+  } catch {
+    return null;
+  }
+}
+
 function resolveRequestOwnOrigins(req: Request): Set<string> {
   const ownOrigins = new Set<string>();
-  const url = new URL(req.url);
-  if (url.origin !== "null") {
+  let url: URL;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return ownOrigins;
+  }
+
+  if (isHttpProtocol(url.protocol) && url.origin !== "null") {
     ownOrigins.add(url.origin);
   }
 
   const hostHeader = req.headers.get("host");
-  if (hostHeader !== null && hostHeader.trim() !== "") {
-    try {
-      const candidate = new URL(`${url.protocol}//${hostHeader.trim()}`);
-      if (
-        candidate.origin !== "null" &&
-        candidate.pathname === "/" &&
-        candidate.username === "" &&
-        candidate.password === "" &&
-        candidate.search === "" &&
-        candidate.hash === ""
-      ) {
-        ownOrigins.add(candidate.origin);
-      }
-    } catch {
-      // Ignore malformed Host headers.
+  if (hostHeader !== null) {
+    const hostOrigin = parseHostHeader(hostHeader, url.protocol);
+    if (hostOrigin !== null) {
+      ownOrigins.add(hostOrigin);
     }
   }
 
   return ownOrigins;
 }
 
-/** Whether a POST comes from the server's own origin or an allowed one. Every other method passes. */
-export function validateOrigin(
+function isTrustedOrigin(
+  candidateOrigin: string,
   req: Request,
   allowedOrigins?: readonly string[],
-  options?: ValidateOriginOptions,
 ): boolean {
-  if (req.method.toUpperCase() !== "POST") {
-    return true;
-  }
-
-  const originHeader = req.headers.get("origin");
-  if (originHeader === null) {
-    return options?.requireOrigin !== true;
-  }
-
-  const normalizedOrigin = normalizeOrigin(originHeader);
-  if (normalizedOrigin === null) {
-    return false;
-  }
-
   if (allowedOrigins !== undefined) {
     for (const allowed of allowedOrigins) {
-      const normalizedAllowed = normalizeOrigin(allowed);
-      if (normalizedAllowed !== null && normalizedAllowed === normalizedOrigin) {
+      const normalizedAllowed = parseAllowedOrigin(allowed);
+      if (normalizedAllowed !== null && normalizedAllowed === candidateOrigin) {
         return true;
       }
     }
   }
 
-  const ownOrigins = resolveRequestOwnOrigins(req);
-  return ownOrigins.has(normalizedOrigin);
+  return resolveRequestOwnOrigins(req).has(candidateOrigin);
+}
+
+/** Whether a state-changing request comes from the server's own origin or an allowed one. */
+export function validateOrigin(
+  req: Request,
+  allowedOrigins?: readonly string[],
+  options?: ValidateOriginOptions,
+): boolean {
+  if (SAFE_HTTP_METHODS.has(req.method.toUpperCase())) {
+    return true;
+  }
+
+  const originHeader = req.headers.get("origin");
+  if (originHeader !== null) {
+    const normalizedOrigin = parseStrictOrigin(originHeader);
+    if (normalizedOrigin === null) {
+      return false;
+    }
+    return isTrustedOrigin(normalizedOrigin, req, allowedOrigins);
+  }
+
+  if (options?.requireOrigin === true) {
+    return false;
+  }
+
+  const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    return false;
+  }
+
+  const refererHeader = req.headers.get("referer");
+  if (refererHeader !== null) {
+    const refererOrigin = parseRefererOrigin(refererHeader);
+    if (refererOrigin === null) {
+      return false;
+    }
+    return isTrustedOrigin(refererOrigin, req, allowedOrigins);
+  }
+
+  return true;
 }
 
 /** Turns any error into a JSON answer. What is not a `TalvyError` goes to the server log and out as a plain 500. */

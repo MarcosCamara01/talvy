@@ -1,0 +1,189 @@
+import { describe, expect, it } from "vitest";
+import { createTalvyFetchHandler, validateOrigin } from "../src/http.js";
+import { ana, openShop } from "./helpers/shop.js";
+
+describe("@talvy/core validateOrigin hardening", () => {
+  it("rejects malformed Origin headers containing paths, trailing slashes, queries, fragments, userinfo, or non-HTTP schemes", () => {
+    const badOrigins = [
+      "http://localhost:3000/",
+      "http://localhost:3000/api",
+      "http://localhost:3000?a=1",
+      "http://localhost:3000#hash",
+      "http://user:pass@localhost:3000",
+      "ws://localhost:3000",
+      "ftp://localhost:3000",
+      "javascript:alert(1)",
+      "https://localhost:3000",
+      "",
+      "null",
+    ];
+
+    for (const origin of badOrigins) {
+      const req = new Request("http://localhost:3000/api/talvy/query", {
+        method: "POST",
+        headers: { origin },
+      });
+      expect(validateOrigin(req), `expected Origin "${origin}" to be rejected`).toBe(false);
+    }
+  });
+
+  it("normalizes trailing slashes in allowedOrigins while rejecting malformed allowedOrigins", () => {
+    const req = new Request("http://localhost:3000/api/talvy/query", {
+      method: "POST",
+      headers: { origin: "https://app.talvy.dev" },
+    });
+
+    expect(validateOrigin(req, ["https://app.talvy.dev/"])).toBe(true);
+    expect(validateOrigin(req, ["https://app.talvy.dev//"])).toBe(false);
+    expect(validateOrigin(req, ["https://app.talvy.dev/subpath"])).toBe(false);
+    expect(validateOrigin(req, ["https://user:pass@app.talvy.dev"])).toBe(false);
+    expect(validateOrigin(req, ["ws://app.talvy.dev"])).toBe(false);
+  });
+
+  it("handles IPv6 hosts and default ports accurately", () => {
+    expect(
+      validateOrigin(
+        new Request("http://[::1]:3000/api/talvy/query", {
+          method: "POST",
+          headers: { origin: "http://[::1]:3000" },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      validateOrigin(
+        new Request("http://[::1]/api/talvy/query", {
+          method: "POST",
+          headers: { origin: "http://[::1]:80" },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      validateOrigin(
+        new Request("https://[::1]/api/talvy/query", {
+          method: "POST",
+          headers: { origin: "https://[::1]:443" },
+        }),
+      ),
+    ).toBe(true);
+
+    expect(
+      validateOrigin(
+        new Request("http://[::1]:3000/api/talvy/query", {
+          method: "POST",
+          headers: { origin: "http://[::1]:3001" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("ignores forwarded headers and rejects malformed Host headers", () => {
+    const spoofedForwarded = new Request("http://localhost:3000/api/talvy/query", {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-proto": "https",
+      },
+    });
+    expect(validateOrigin(spoofedForwarded)).toBe(false);
+
+    const trailingColonHost = new Request("http://localhost:3000/api/talvy/query", {
+      method: "POST",
+      headers: {
+        host: "evil.example:",
+        origin: "http://evil.example",
+      },
+    });
+    expect(validateOrigin(trailingColonHost)).toBe(false);
+
+    const commaHost = new Request("http://localhost:3000/api/talvy/query", {
+      method: "POST",
+      headers: {
+        host: "localhost:3000, evil.example",
+        origin: "http://evil.example",
+      },
+    });
+    expect(validateOrigin(commaHost)).toBe(false);
+  });
+
+  it("validates Referer and Sec-Fetch-Site fail-closed when Origin is absent", () => {
+    expect(
+      validateOrigin(
+        new Request("http://localhost:3000/api/talvy/query", {
+          method: "POST",
+          headers: { referer: "https://evil.example/csrf.html" },
+        }),
+      ),
+    ).toBe(false);
+
+    expect(
+      validateOrigin(
+        new Request("http://localhost:3000/api/talvy/query", {
+          method: "POST",
+          headers: { referer: "not-a-valid-url" },
+        }),
+      ),
+    ).toBe(false);
+
+    const sameOriginReferer = new Request("http://localhost:3000/api/talvy/query", {
+      method: "POST",
+      headers: { referer: "http://localhost:3000/dashboard" },
+    });
+    expect(validateOrigin(sameOriginReferer)).toBe(true);
+    expect(validateOrigin(sameOriginReferer, undefined, { requireOrigin: true })).toBe(false);
+
+    expect(
+      validateOrigin(
+        new Request("http://localhost:3000/api/talvy/query", {
+          method: "POST",
+          headers: { "sec-fetch-site": "cross-site" },
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it("validates Origin on non-POST mutating HTTP methods while allowing safe methods", () => {
+    for (const method of ["PUT", "PATCH", "DELETE"]) {
+      const foreign = new Request("http://localhost:3000/api/talvy/action", {
+        method,
+        headers: { origin: "https://evil.example" },
+      });
+      expect(validateOrigin(foreign), `expected ${method} with foreign Origin to fail`).toBe(false);
+    }
+
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      const safe = new Request("http://localhost:3000/api/talvy/state", {
+        method,
+        headers: { origin: "https://evil.example" },
+      });
+      expect(validateOrigin(safe), `expected ${method} to pass`).toBe(true);
+    }
+  });
+
+  it("rejects cross-site Sec-Fetch-Site, foreign Referer, and malformed Origin in createTalvyFetchHandler", async () => {
+    const { runtime } = openShop();
+    const handler = createTalvyFetchHandler({
+      runtime,
+      getContext: () => ana,
+    });
+
+    const cases: readonly Record<string, string>[] = [
+      { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+      { "content-type": "application/json", referer: "https://evil.example/page" },
+      { "content-type": "application/json", origin: "http://localhost:3000/subpath" },
+    ];
+
+    for (const headers of cases) {
+      const res = await handler(
+        new Request("http://localhost:3000/api/talvy/query", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ entity: "orders" }),
+        }),
+      );
+      expect(res.status).toBe(403);
+    }
+  });
+});

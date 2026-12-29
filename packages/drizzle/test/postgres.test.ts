@@ -1,7 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { boolean, doublePrecision, integer, pgTable, text } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, integer, pgSchema, pgTable, text } from "drizzle-orm/pg-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -17,8 +17,10 @@ import {
 } from "../src/index.js";
 import {
   TALVY_PG_SESSION_STORE_DDL,
+  buildTalvyPgSessionStoreDdl,
   createDrizzlePgEntity,
   createDrizzlePgSessionStore,
+  createTalvyPgSessionTables,
   ensureTalvyPgSessionStoreSchema,
 } from "../src/pg.js";
 
@@ -585,5 +587,122 @@ describe("@talvy/drizzle PostgreSQL (real PGlite)", () => {
       orderBy: "id:asc",
     });
     expect(remaining.card.ids).toEqual([10, 11]);
+  });
+
+  it("supports custom PostgreSQL schemas for session tables, DDL, and store operations", async () => {
+    for (const bad of ["", "   ", " app_private", "app_private ", "bad\u0000name", "bad\nname"]) {
+      expect(() => buildTalvyPgSessionStoreDdl({ schema: bad })).toThrow();
+      expect(() => createTalvyPgSessionTables({ schema: bad })).toThrow();
+    }
+
+    const appPrivate = pgSchema("app_private");
+    const ddlFromObj = buildTalvyPgSessionStoreDdl({ schema: appPrivate });
+    const ddlFromStr = buildTalvyPgSessionStoreDdl({ schema: "app_private" });
+    expect(ddlFromObj).toEqual(ddlFromStr);
+    expect(ddlFromObj[0]).toBe('CREATE SCHEMA IF NOT EXISTS "app_private"');
+    expect(ddlFromObj[1]).toContain('CREATE TABLE IF NOT EXISTS "app_private"."talvy_sessions"');
+
+    const client = new PGlite();
+    openClients.push(client);
+    await ensureTalvyPgSessionStoreSchema(client, { schema: appPrivate });
+
+    const tableSchemas = await client.query<{ table_schema: string; table_name: string }>(
+      `SELECT table_schema, table_name FROM information_schema.tables
+       WHERE table_name LIKE 'talvy_%' ORDER BY table_name`,
+    );
+    expect(tableSchemas.rows).toHaveLength(6);
+    expect(new Set(tableSchemas.rows.map((row) => row.table_schema))).toEqual(
+      new Set(["app_private"]),
+    );
+
+    const db = drizzle(client);
+    let currentTime = 1_700_000_000_000;
+    const tables = createTalvyPgSessionTables({ schema: appPrivate });
+    const storeBySchema = createDrizzlePgSessionStore(db, {
+      schema: appPrivate,
+      now: () => currentTime,
+    });
+    const storeByTables = createDrizzlePgSessionStore(db, {
+      tables,
+      now: () => currentTime,
+    });
+    const storeByAuto = createDrizzleSessionStore(db, {
+      schema: "app_private",
+      now: () => currentTime,
+    });
+
+    const session = await storeBySchema.getOrCreateSession(acmeCtx);
+    expect(session.currentTurn).toBe(0);
+    const updated = await storeByTables.updateSession(acmeCtx, { currentTurn: 2 });
+    expect(updated.currentTurn).toBe(2);
+
+    const savedRef = await storeByAuto.saveRef(acmeCtx, {
+      entity: "products",
+      ids: [10, 11],
+      query: { category: "audio" },
+      createdTurn: 2,
+      ttlMs: 60_000,
+    });
+    const loadedRef = await storeBySchema.getRef(acmeCtx, savedRef.refId);
+    expect(loadedRef?.ids).toEqual([10, 11]);
+    await storeByTables.invalidateRefs(acmeCtx, "products");
+    expect((await storeByAuto.getRef(acmeCtx, savedRef.refId))?.stale).toBe(true);
+
+    await storeBySchema.appendLedgerEntry(acmeCtx, {
+      epoch: 0,
+      turn: 2,
+      kind: "selection",
+      payload: {
+        turn: 2,
+        entity: "products",
+        refId: savedRef.refId,
+        filters: { category: "audio" },
+        ids: [10, 11],
+        count: 2,
+        total: 2,
+        aggregate: "count",
+      },
+    });
+    expect(await storeByTables.listLedgerEntries(acmeCtx, { epoch: 0 })).toHaveLength(1);
+
+    await storeBySchema.appendUiEvent(acmeCtx, {
+      entity: "products",
+      eventType: "query",
+      summary: { count: 2 },
+    });
+    expect(await storeByTables.consumePendingUiEvents(acmeCtx, 2)).toHaveLength(1);
+    expect(await storeByAuto.listRecentUiEvents(acmeCtx, 5)).toHaveLength(1);
+
+    await storeBySchema.setUiState(acmeCtx, "selectedTab", "orders");
+    expect(await storeByTables.getUiState(acmeCtx)).toEqual({ selectedTab: "orders" });
+    await storeByAuto.deleteUiState(acmeCtx, "selectedTab");
+    expect(await storeBySchema.getUiState(acmeCtx)).toEqual({});
+
+    const conf = await storeBySchema.createConfirmation(acmeCtx, {
+      entity: "products",
+      action: "purgeProducts",
+      ids: [10],
+      params: { reason: "cleanup" },
+      payloadHash: "hash_1",
+      summary: "Purge product 10",
+      ttlMs: 30_000,
+    });
+    expect((await storeByTables.getConfirmation(acmeCtx, conf.confirmationId))?.status).toBe("pending");
+    const [winA, winB] = await Promise.all([
+      storeBySchema.consumeConfirmation(acmeCtx, conf.confirmationId),
+      storeByAuto.consumeConfirmation(acmeCtx, conf.confirmationId),
+    ]);
+    expect([winA, winB].filter((r) => r.ok)).toHaveLength(1);
+
+    currentTime += 120_000;
+    await storeBySchema.pruneExpired({ olderThanMs: 60_000 });
+    expect(await storeByTables.getConfirmation(acmeCtx, conf.confirmationId)).toBeNull();
+
+    // Quoted schema names with hyphens work cleanly in real Postgres DDL & queries.
+    const hyphenSchema = "app-private";
+    await ensureTalvyPgSessionStoreSchema(client, { schema: hyphenSchema });
+    const hyphenStore = createDrizzlePgSessionStore(db, { schema: hyphenSchema });
+    const hyphenSession = await hyphenStore.getOrCreateSession(globexCtx);
+    expect(hyphenSession.sessionId).toBe(globexCtx.sessionId);
   });
 });

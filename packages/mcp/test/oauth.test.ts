@@ -185,4 +185,96 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
       talvy_check: reads,
     });
   });
+
+  it("rejects unsafe resourceMetadataUrl values eagerly to prevent WWW-Authenticate injection", () => {
+    for (const bad of [
+      'https://shop.test/meta"\r\nX-Injected: true',
+      'https://shop.test/meta" evil',
+      "javascript:alert(1)",
+      "//evil.test/meta.json",
+    ]) {
+      expect(
+        () =>
+          createTalvyMcpHttpHandler({
+            name: "shop",
+            version: "1.0.0",
+            runtime,
+            getContext: () => null,
+            resourceMetadataUrl: bad,
+          }),
+        `expected unsafe resourceMetadataUrl "${bad}" to throw`,
+      ).toThrow();
+    }
+  });
+
+  it("supports RFC 6750 Bearer challenges and invalid_token errors on rejected credentials", async () => {
+    const withMetadata = createHandler(() => null);
+    const badMetaRes = await withMetadata(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: { authorization: "Bearer expired-token" },
+      }),
+    );
+    expect(badMetaRes.status).toBe(401);
+    expect(badMetaRes.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${METADATA_URL}", error="invalid_token"`,
+    );
+    expect(badMetaRes.headers.get("cache-control")).toBe("no-store");
+
+    const plainBearer = createTalvyMcpHttpHandler({
+      name: "shop",
+      version: "1.0.0",
+      runtime,
+      getContext: (req) => {
+        if (req.headers.get("x-deny") === "1") {
+          throw new TalvyError("FORBIDDEN", "Access denied");
+        }
+        return null;
+      },
+      bearerChallenge: true,
+    });
+
+    const missingCreds = await plainBearer(new Request(MCP_URL, { method: "POST" }));
+    expect(missingCreds.status).toBe(401);
+    expect(missingCreds.headers.get("www-authenticate")).toBe("Bearer");
+    expect(missingCreds.headers.get("cache-control")).toBe("no-store");
+
+    const rejectedCreds = await plainBearer(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: { authorization: "Bearer revoked-token" },
+      }),
+    );
+    expect(rejectedCreds.status).toBe(401);
+    expect(rejectedCreds.headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
+    expect(rejectedCreds.headers.get("cache-control")).toBe("no-store");
+
+    const basicCreds = await plainBearer(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: { authorization: "Basic dXNlcjpwYXNz" },
+      }),
+    );
+    expect(basicCreds.status).toBe(401);
+    expect(basicCreds.headers.get("www-authenticate")).toBe("Bearer");
+
+    const forbidden = await plainBearer(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: { "x-deny": "1" },
+      }),
+    );
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.headers.has("www-authenticate")).toBe(false);
+
+    const noChallenge = createTalvyMcpHttpHandler({
+      name: "shop",
+      version: "1.0.0",
+      runtime,
+      getContext: () => null,
+    });
+    const noChallengeRes = await noChallenge(new Request(MCP_URL, { method: "POST" }));
+    expect(noChallengeRes.status).toBe(401);
+    expect(noChallengeRes.headers.has("www-authenticate")).toBe(false);
+  });
 });

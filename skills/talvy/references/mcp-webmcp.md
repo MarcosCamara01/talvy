@@ -22,6 +22,8 @@ const handler = createTalvyMcpHttpHandler({
   version: "1.0.0",
   runtime: talvyRuntime,
   getContext: getMcpContext,
+  // Emit RFC 6750 WWW-Authenticate: Bearer on 401 when OAuth resourceMetadataUrl is not used.
+  bearerChallenge: true,
   // An agent gets this link with every action that needs approval, so it can pass it on.
   approvalUrl: (id) => `${process.env["APP_URL"] ?? "http://localhost:3000"}/approvals/${id}`,
 });
@@ -343,7 +345,7 @@ export const GET = createTalvyWellKnownHandler({
 });
 ```
 
-The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default. Only set `requireAuthForCatalog: false` for a public catalog. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
+The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default. Only set `requireAuthForCatalog: false` for a public catalog. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Entities with `authorizeRead` are filtered per caller across `/.well-known/talvy.json`, `/llms.txt`, and Markdown negotiation. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
 ### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and Talvy server cards
 

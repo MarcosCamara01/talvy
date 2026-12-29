@@ -16,6 +16,8 @@ export {
 } from "./dialect.js";
 export {
   TALVY_PG_SESSION_STORE_DDL,
+  buildTalvyPgSessionStoreDdl,
+  createTalvyPgSessionTables,
   ensureTalvyPgSessionStoreSchema,
   talvyPgConfirmations,
   talvyPgLedgerEntries,
@@ -24,8 +26,11 @@ export {
   talvyPgUiEvents,
   talvyPgUiState,
   type PgSqlExecutableClient,
+  type TalvyPgSessionSchemaOptions,
+  type TalvyPgSessionTables,
 } from "./schema-pg.js";
 export {
   createDrizzlePgSessionStore,
+  type DrizzlePgSessionStoreOptions,
   type DrizzleSessionStoreOptions,
 } from "./session-store.js";
