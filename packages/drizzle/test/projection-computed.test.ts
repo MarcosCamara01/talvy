@@ -441,4 +441,57 @@ describe.each([
       client.close();
     }
   });
+
+  it("rejects grouped aggregates on computed fields without fromAggregate instead of returning raw column values", async () => {
+    const client = createClient({ url: ":memory:" });
+    try {
+      await client.execute(
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, category TEXT NOT NULL, price_cents INTEGER NOT NULL)",
+      );
+      await client.execute(
+        "INSERT INTO items (id, tenant_id, category, price_cents) VALUES (1, 'acme', 'audio', 5895), (2, 'acme', 'audio', 4900)",
+      );
+      const items = sqliteTable("items", {
+        id: integer("id").primaryKey(),
+        tenantId: text("tenant_id").notNull(),
+        category: text("category").notNull(),
+        priceCents: integer("price_cents").notNull(),
+      });
+      const db = drizzleLibsql(client, { schema: { items } });
+      const entity = drizzleEntity({
+        name: "items",
+        db,
+        table: items,
+        schema: z.object({ id: z.number().int(), category: z.string() }),
+        expose: ["id", "category"],
+        computed: {
+          priceUsd: {
+            schema: z.number(),
+            from: ["priceCents"],
+            compute: (row) => Number(row["priceCents"]) / 100,
+            mapFilter: {
+              column: "priceCents",
+              toSourceValue: (usd) => Math.round(Number(usd) * 100),
+            },
+          },
+        },
+        scope: (ctx, table) => eq(table.tenantId, ctx.tenantId),
+      });
+
+      const base = entity.parseFilter({ groupBy: ["category"] });
+      await expect(
+        entity.adapter.select({
+          ctx: acme,
+          filters: base.filters,
+          groupBy: base.groupBy,
+          orderBy: base.orderBy,
+          limit: base.limit,
+          offset: base.offset,
+          aggregate: { kind: "sum", field: "priceUsd" },
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    } finally {
+      client.close();
+    }
+  });
 });

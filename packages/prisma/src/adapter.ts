@@ -1022,7 +1022,17 @@ export function createPrismaEntity<
             (aggregate.kind !== "count" && aggregate.field.includes("."))) {
           throw new TalvyError("INVALID_INPUT", "Prisma grouping requires base columns and SQL filters");
         }
-        const mapping = aggregate.kind === "count" ? undefined : computedConfigs[aggregate.field]?.mapFilter;
+        const aggComputed =
+          aggregate.kind !== "count" && Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
+            ? computedConfigs[aggregate.field]
+            : undefined;
+        if (aggComputed !== undefined && aggComputed.mapFilter?.fromAggregate === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Aggregate "${aggregate.kind}" on computed field "${aggregate.field}" requires an explicit fromAggregate conversion`,
+          );
+        }
+        const mapping = aggComputed?.mapFilter;
         const descending = mapping?.ascending === false;
         const kind = descending && aggregate.kind === "min" ? "max"
           : descending && aggregate.kind === "max" ? "min" : aggregate.kind;
@@ -1046,8 +1056,14 @@ export function createPrismaEntity<
             const values = group[metric];
             if (!isPlainRecord(values)) throw new TalvyError("INTERNAL_ERROR", "Missing group aggregate");
             const value = parseNumericValue(values[target]);
-            row[aggregate.kind + "_" + aggregate.field] = value !== null && mapping?.fromAggregate
-              ? mapping.fromAggregate(value, aggregate.kind) : value;
+            row[aggregate.kind + "_" + aggregate.field] =
+              value === null
+                ? null
+                : mapping?.fromAggregate !== undefined
+                  ? mapping.fromAggregate(value, aggregate.kind)
+                  : aggregate.kind === "avg"
+                    ? roundAverage(value)
+                    : value;
           }
           return row;
         });

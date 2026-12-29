@@ -1691,7 +1691,17 @@ function compileDrizzleEntityWithDriver<
           projection[key] = column;
           return column;
         });
-        const mapping = aggregate.kind === "count" ? undefined : computedConfigs[aggregate.field]?.mapFilter;
+        const aggComputed =
+          aggregate.kind !== "count" && Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
+            ? computedConfigs[aggregate.field]
+            : undefined;
+        if (aggComputed !== undefined && aggComputed.mapFilter?.fromAggregate === undefined) {
+          throw new TalvyError(
+            "INVALID_INPUT",
+            `Aggregate "${aggregate.kind}" on computed field "${aggregate.field}" requires an explicit fromAggregate conversion`,
+          );
+        }
+        const mapping = aggComputed?.mapFilter;
         const descending = mapping?.ascending === false;
         if (aggregate.kind !== "count") {
           const column = columnByPath.get(aggregate.field);
