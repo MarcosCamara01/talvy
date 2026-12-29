@@ -390,7 +390,7 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
       productsNoFromAgg.adapter.select({
         ctx: acme,
         filters: groupedBase.filters,
-        groupBy: groupedBase.groupBy,
+        ...(groupedBase.groupBy !== undefined ? { groupBy: groupedBase.groupBy } : {}),
         orderBy: groupedBase.orderBy,
         limit: groupedBase.limit,
         offset: groupedBase.offset,
@@ -411,7 +411,7 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
       const res = await productsNoFromAgg.adapter.select({
         ctx: avgCtx,
         filters: groupedAvg.filters,
-        groupBy: groupedAvg.groupBy,
+        ...(groupedAvg.groupBy !== undefined ? { groupBy: groupedAvg.groupBy } : {}),
         orderBy: groupedAvg.orderBy,
         limit: groupedAvg.limit,
         offset: groupedAvg.offset,

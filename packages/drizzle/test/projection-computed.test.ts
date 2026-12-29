@@ -483,7 +483,7 @@ describe.each([
         entity.adapter.select({
           ctx: acme,
           filters: base.filters,
-          groupBy: base.groupBy,
+          ...(base.groupBy !== undefined ? { groupBy: base.groupBy } : {}),
           orderBy: base.orderBy,
           limit: base.limit,
           offset: base.offset,

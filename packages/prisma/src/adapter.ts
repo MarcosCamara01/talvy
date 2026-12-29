@@ -1023,10 +1023,16 @@ export function createPrismaEntity<
           throw new TalvyError("INVALID_INPUT", "Prisma grouping requires base columns and SQL filters");
         }
         const aggComputed =
-          aggregate.kind !== "count" && Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
-            ? computedConfigs[aggregate.field]
-            : undefined;
-        if (aggComputed !== undefined && aggComputed.mapFilter?.fromAggregate === undefined) {
+          aggregate.kind === "count"
+            ? undefined
+            : Object.prototype.hasOwnProperty.call(computedConfigs, aggregate.field)
+              ? computedConfigs[aggregate.field]
+              : undefined;
+        if (
+          aggregate.kind !== "count" &&
+          aggComputed !== undefined &&
+          aggComputed.mapFilter?.fromAggregate === undefined
+        ) {
           throw new TalvyError(
             "INVALID_INPUT",
             `Aggregate "${aggregate.kind}" on computed field "${aggregate.field}" requires an explicit fromAggregate conversion`,
