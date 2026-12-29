@@ -155,7 +155,9 @@ export function createTalvyMcpHttpHandler<
         : undefined;
 
   return async (req: Request): Promise<Response> => {
-    const challenge = req.headers.has("authorization") ? invalidTokenChallenge : unauthChallenge;
+    const authHeader = req.headers.get("authorization");
+    const hasBearerAttempt = authHeader !== null && /^\s*Bearer\b/i.test(authHeader);
+    const challenge = hasBearerAttempt ? invalidTokenChallenge : unauthChallenge;
 
     let ctx: TCtx | null;
     try {

@@ -249,6 +249,15 @@ describe("MCP clients that sign people in, such as ChatGPT", () => {
     expect(rejectedCreds.headers.get("www-authenticate")).toBe('Bearer error="invalid_token"');
     expect(rejectedCreds.headers.get("cache-control")).toBe("no-store");
 
+    const basicCreds = await plainBearer(
+      new Request(MCP_URL, {
+        method: "POST",
+        headers: { authorization: "Basic dXNlcjpwYXNz" },
+      }),
+    );
+    expect(basicCreds.status).toBe(401);
+    expect(basicCreds.headers.get("www-authenticate")).toBe("Bearer");
+
     const forbidden = await plainBearer(
       new Request(MCP_URL, {
         method: "POST",
