@@ -569,6 +569,14 @@ import { talvyRuntime } from ${quote(runtime)};
 
 export const approvals = new Hono();
 
+approvals.use("*", async (c, next) => {
+  await next();
+  c.header("content-security-policy", "frame-ancestors 'none'");
+  c.header("x-frame-options", "DENY");
+  c.header("cache-control", "no-store");
+  c.header("x-content-type-options", "nosniff");
+});
+
 approvals.get("/:id", async (c) => {
   const ctx = await getTalvyContext(c.req.raw);
   if (ctx === null) return c.notFound();
@@ -615,6 +623,9 @@ approvals.post("/:id", async (c) => {
     if (!isTalvyError(error)) throw error;
     if ("committed" in error && error.committed === true) return c.text(error.message, 500);
     const { status, note } = await talvyRuntime.checkApproval(ctx, id);
+    if (status === "waiting") {
+      await talvyRuntime.cancelConfirmation(ctx, id);
+    }
     return c.text(status === "waiting" ? \`Not done. \${error.message}\` : note, 409);
   }
 });

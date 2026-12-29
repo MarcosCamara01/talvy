@@ -68,6 +68,8 @@ describe.each(["hono", "express"])("init with %s", (framework) => {
     expect(routes).toContain(framework === "hono" ? "c.req.raw" : "getRequestListener");
     const approvals = await read("approvals.ts");
     expect(approvals).toContain("validateOrigin(");
+    expect(approvals).toContain("frame-ancestors 'none'");
+    expect(approvals).toContain("no-store");
     expect(approvals).toContain('value="approve"');
     expect(approvals).toContain('value="refuse"');
     expect(approvals).toContain("talvyRuntime.confirmAction(");

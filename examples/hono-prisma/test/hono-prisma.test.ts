@@ -424,6 +424,10 @@ describe("Hono + Prisma Talvy example", () => {
     const pageRes = await fetch(`${baseUrl}/approvals`);
     expect(pageRes.status).toBe(200);
     expect(pageRes.headers.get("content-type")).toContain("text/html");
+    expect(pageRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    expect(pageRes.headers.get("x-frame-options")).toBe("DENY");
+    expect(pageRes.headers.get("cache-control")).toBe("no-store");
+    expect(pageRes.headers.get("x-content-type-options")).toBe("nosniff");
     const html = await pageRes.text();
     expect(html).toContain('<talvy-card endpoint="/api/talvy" entity="invoices">');
     expect(html).toContain('<script type="module" src="/assets/talvy-client.js"></script>');
