@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql, type SQL } from "drizzle-orm";
+import type { PgSchema } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
   TalvyError,
@@ -49,12 +50,14 @@ import {
   talvyUiState,
 } from "./schema.js";
 import {
+  createTalvyPgSessionTables,
   talvyPgConfirmations,
   talvyPgLedgerEntries,
   talvyPgRefs,
   talvyPgSessions,
   talvyPgUiEvents,
   talvyPgUiState,
+  type TalvyPgSessionTables,
 } from "./schema-pg.js";
 import {
   talvyMysqlConfirmations,
@@ -68,6 +71,16 @@ import {
 export interface DrizzleSessionStoreOptions {
   readonly now?: () => number;
   readonly dialect?: TalvySqlDialect;
+}
+
+export interface DrizzlePgSessionStoreOptions extends DrizzleSessionStoreOptions {
+  /**
+   * Optional PostgreSQL schema (`pgSchema("app_private")` or schema name string) containing the Talvy session tables.
+   * Ignored when `tables` is provided explicitly.
+   */
+  readonly schema?: PgSchema | string;
+  /** Pre-built PostgreSQL session tables from `createTalvyPgSessionTables({ schema })`. */
+  readonly tables?: TalvyPgSessionTables;
 }
 
 const recordSchema = z.record(z.string(), z.unknown());
@@ -969,14 +982,32 @@ function createDrizzleSqliteSessionStore(
 
 export function createDrizzlePgSessionStore(
   db: DrizzlePgDb,
-  options?: DrizzleSessionStoreOptions,
+  options?: DrizzlePgSessionStoreOptions,
 ): SessionStore {
   const now = options?.now ?? Date.now;
+  const resolvedTables =
+    options?.tables ??
+    (options?.schema !== undefined
+      ? createTalvyPgSessionTables({ schema: options.schema })
+      : {
+          sessions: talvyPgSessions,
+          refs: talvyPgRefs,
+          ledgerEntries: talvyPgLedgerEntries,
+          uiEvents: talvyPgUiEvents,
+          confirmations: talvyPgConfirmations,
+          uiState: talvyPgUiState,
+        });
+  const sessionsTable = resolvedTables.sessions;
+  const refsTable = resolvedTables.refs;
+  const ledgerEntriesTable = resolvedTables.ledgerEntries;
+  const uiEventsTable = resolvedTables.uiEvents;
+  const confirmationsTable = resolvedTables.confirmations;
+  const uiStateTable = resolvedTables.uiState;
 
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
     const timestamp = now();
     await db
-      .insert(talvyPgSessions)
+      .insert(sessionsTable)
       .values({
         tenantId: key.tenantId,
         userId: key.userId,
@@ -992,12 +1023,12 @@ export function createDrizzlePgSessionStore(
 
     const rows = await db
       .select()
-      .from(talvyPgSessions)
+      .from(sessionsTable)
       .where(
         and(
-          eq(talvyPgSessions.tenantId, key.tenantId),
-          eq(talvyPgSessions.userId, key.userId),
-          eq(talvyPgSessions.sessionId, key.sessionId),
+          eq(sessionsTable.tenantId, key.tenantId),
+          eq(sessionsTable.userId, key.userId),
+          eq(sessionsTable.sessionId, key.sessionId),
         ),
       )
       .limit(1);
@@ -1011,9 +1042,9 @@ export function createDrizzlePgSessionStore(
 
   const ownUiState = (key: SessionKey) =>
     and(
-      eq(talvyPgUiState.tenantId, key.tenantId),
-      eq(talvyPgUiState.userId, key.userId),
-      eq(talvyPgUiState.sessionId, key.sessionId),
+      eq(uiStateTable.tenantId, key.tenantId),
+      eq(uiStateTable.userId, key.userId),
+      eq(uiStateTable.sessionId, key.sessionId),
     );
 
   async function decide(
@@ -1022,19 +1053,19 @@ export function createDrizzlePgSessionStore(
     const currentTime = nowMs ?? now();
 
     const consumedRows = await db
-      .update(talvyPgConfirmations)
+      .update(confirmationsTable)
       .set({
         status: decision,
         consumedAt: decision === "consumed" ? currentTime : null,
       })
       .where(
         and(
-          eq(talvyPgConfirmations.confirmationId, confirmationId),
-          eq(talvyPgConfirmations.tenantId, key.tenantId),
-          eq(talvyPgConfirmations.userId, key.userId),
-          eq(talvyPgConfirmations.sessionId, key.sessionId),
-          eq(talvyPgConfirmations.status, "pending"),
-          gt(talvyPgConfirmations.expiresAt, currentTime),
+          eq(confirmationsTable.confirmationId, confirmationId),
+          eq(confirmationsTable.tenantId, key.tenantId),
+          eq(confirmationsTable.userId, key.userId),
+          eq(confirmationsTable.sessionId, key.sessionId),
+          eq(confirmationsTable.status, "pending"),
+          gt(confirmationsTable.expiresAt, currentTime),
         ),
       )
       .returning();
@@ -1046,13 +1077,13 @@ export function createDrizzlePgSessionStore(
 
     const existingRows = await db
       .select()
-      .from(talvyPgConfirmations)
+      .from(confirmationsTable)
       .where(
         and(
-          eq(talvyPgConfirmations.confirmationId, confirmationId),
-          eq(talvyPgConfirmations.tenantId, key.tenantId),
-          eq(talvyPgConfirmations.userId, key.userId),
-          eq(talvyPgConfirmations.sessionId, key.sessionId),
+          eq(confirmationsTable.confirmationId, confirmationId),
+          eq(confirmationsTable.tenantId, key.tenantId),
+          eq(confirmationsTable.userId, key.userId),
+          eq(confirmationsTable.sessionId, key.sessionId),
         ),
       )
       .limit(1);
@@ -1073,16 +1104,16 @@ export function createDrizzlePgSessionStore(
       case "pending":
         if (existing.expiresAt <= currentTime) {
           await db
-            .update(talvyPgConfirmations)
+            .update(confirmationsTable)
             .set({ status: "expired" })
             .where(
               and(
-                eq(talvyPgConfirmations.confirmationId, confirmationId),
-                eq(talvyPgConfirmations.tenantId, key.tenantId),
-                eq(talvyPgConfirmations.userId, key.userId),
-                eq(talvyPgConfirmations.sessionId, key.sessionId),
-                eq(talvyPgConfirmations.status, "pending"),
-                lte(talvyPgConfirmations.expiresAt, currentTime),
+                eq(confirmationsTable.confirmationId, confirmationId),
+                eq(confirmationsTable.tenantId, key.tenantId),
+                eq(confirmationsTable.userId, key.userId),
+                eq(confirmationsTable.sessionId, key.sessionId),
+                eq(confirmationsTable.status, "pending"),
+                lte(confirmationsTable.expiresAt, currentTime),
               ),
             );
           return { ok: false, reason: "expired" };
@@ -1098,68 +1129,68 @@ export function createDrizzlePgSessionStore(
   return {
     async pruneExpired({ olderThanMs }) {
       const cutoff = pruneCutoff(now(), olderThanMs);
-      await db.delete(talvyPgConfirmations).where(lte(talvyPgConfirmations.expiresAt, cutoff));
-      const expired = await db.select({ refId: talvyPgRefs.refId }).from(talvyPgRefs).where(lte(talvyPgRefs.expiresAt, cutoff));
+      await db.delete(confirmationsTable).where(lte(confirmationsTable.expiresAt, cutoff));
+      const expired = await db.select({ refId: refsTable.refId }).from(refsTable).where(lte(refsTable.expiresAt, cutoff));
       await pruneStoredRefs(
         expired.map(({ refId }) => refId),
-        async (ids) => db.update(talvyPgRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
-          .where(inArray(talvyPgRefs.refId, ids)),
-        async (ids) => db.delete(talvyPgRefs).where(inArray(talvyPgRefs.refId, ids)),
+        async (ids) => db.update(refsTable).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
+          .where(inArray(refsTable.refId, ids)),
+        async (ids) => db.delete(refsTable).where(inArray(refsTable.refId, ids)),
       );
       const sessions = await db.select({
-        tenantId: talvyPgSessions.tenantId, userId: talvyPgSessions.userId, sessionId: talvyPgSessions.sessionId,
-      }).from(talvyPgSessions).where(lt(talvyPgSessions.updatedAt, cutoff));
+        tenantId: sessionsTable.tenantId, userId: sessionsTable.userId, sessionId: sessionsTable.sessionId,
+      }).from(sessionsTable).where(lt(sessionsTable.updatedAt, cutoff));
       if (!sessions.length) return;
       const refs = await db.select({
-        tenantId: talvyPgRefs.tenantId, userId: talvyPgRefs.userId, sessionId: talvyPgRefs.sessionId,
-      }).from(talvyPgRefs).where(gte(talvyPgRefs.expiresAt, cutoff))
-        .groupBy(talvyPgRefs.tenantId, talvyPgRefs.userId, talvyPgRefs.sessionId);
+        tenantId: refsTable.tenantId, userId: refsTable.userId, sessionId: refsTable.sessionId,
+      }).from(refsTable).where(gte(refsTable.expiresAt, cutoff))
+        .groupBy(refsTable.tenantId, refsTable.userId, refsTable.sessionId);
       const confirmations = await db.select({
-        tenantId: talvyPgConfirmations.tenantId, userId: talvyPgConfirmations.userId, sessionId: talvyPgConfirmations.sessionId,
-      }).from(talvyPgConfirmations).where(gte(talvyPgConfirmations.expiresAt, cutoff))
-        .groupBy(talvyPgConfirmations.tenantId, talvyPgConfirmations.userId, talvyPgConfirmations.sessionId);
+        tenantId: confirmationsTable.tenantId, userId: confirmationsTable.userId, sessionId: confirmationsTable.sessionId,
+      }).from(confirmationsTable).where(gte(confirmationsTable.expiresAt, cutoff))
+        .groupBy(confirmationsTable.tenantId, confirmationsTable.userId, confirmationsTable.sessionId);
       const ledgerEntries = await db.select({
-        tenantId: talvyPgLedgerEntries.tenantId, userId: talvyPgLedgerEntries.userId, sessionId: talvyPgLedgerEntries.sessionId,
-      }).from(talvyPgLedgerEntries).where(gte(talvyPgLedgerEntries.createdAt, cutoff))
-        .groupBy(talvyPgLedgerEntries.tenantId, talvyPgLedgerEntries.userId, talvyPgLedgerEntries.sessionId);
+        tenantId: ledgerEntriesTable.tenantId, userId: ledgerEntriesTable.userId, sessionId: ledgerEntriesTable.sessionId,
+      }).from(ledgerEntriesTable).where(gte(ledgerEntriesTable.createdAt, cutoff))
+        .groupBy(ledgerEntriesTable.tenantId, ledgerEntriesTable.userId, ledgerEntriesTable.sessionId);
       const uiEvents = await db.select({
-        tenantId: talvyPgUiEvents.tenantId, userId: talvyPgUiEvents.userId, sessionId: talvyPgUiEvents.sessionId,
-      }).from(talvyPgUiEvents).where(gte(talvyPgUiEvents.createdAt, cutoff))
-        .groupBy(talvyPgUiEvents.tenantId, talvyPgUiEvents.userId, talvyPgUiEvents.sessionId);
+        tenantId: uiEventsTable.tenantId, userId: uiEventsTable.userId, sessionId: uiEventsTable.sessionId,
+      }).from(uiEventsTable).where(gte(uiEventsTable.createdAt, cutoff))
+        .groupBy(uiEventsTable.tenantId, uiEventsTable.userId, uiEventsTable.sessionId);
       const uiState = await db.select({
-        tenantId: talvyPgUiState.tenantId, userId: talvyPgUiState.userId, sessionId: talvyPgUiState.sessionId,
-      }).from(talvyPgUiState).where(gte(talvyPgUiState.updatedAt, cutoff))
-        .groupBy(talvyPgUiState.tenantId, talvyPgUiState.userId, talvyPgUiState.sessionId);
+        tenantId: uiStateTable.tenantId, userId: uiStateTable.userId, sessionId: uiStateTable.sessionId,
+      }).from(uiStateTable).where(gte(uiStateTable.updatedAt, cutoff))
+        .groupBy(uiStateTable.tenantId, uiStateTable.userId, uiStateTable.sessionId);
       for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
-        await db.delete(talvyPgLedgerEntries).where(and(
-          eq(talvyPgLedgerEntries.tenantId, key.tenantId), eq(talvyPgLedgerEntries.userId, key.userId),
-          eq(talvyPgLedgerEntries.sessionId, key.sessionId), lt(talvyPgLedgerEntries.createdAt, cutoff),
+        await db.delete(ledgerEntriesTable).where(and(
+          eq(ledgerEntriesTable.tenantId, key.tenantId), eq(ledgerEntriesTable.userId, key.userId),
+          eq(ledgerEntriesTable.sessionId, key.sessionId), lt(ledgerEntriesTable.createdAt, cutoff),
         ));
-        await db.delete(talvyPgUiEvents).where(and(
-          eq(talvyPgUiEvents.tenantId, key.tenantId), eq(talvyPgUiEvents.userId, key.userId),
-          eq(talvyPgUiEvents.sessionId, key.sessionId), lt(talvyPgUiEvents.createdAt, cutoff),
+        await db.delete(uiEventsTable).where(and(
+          eq(uiEventsTable.tenantId, key.tenantId), eq(uiEventsTable.userId, key.userId),
+          eq(uiEventsTable.sessionId, key.sessionId), lt(uiEventsTable.createdAt, cutoff),
         ));
-        await db.delete(talvyPgUiState).where(and(
-          eq(talvyPgUiState.tenantId, key.tenantId), eq(talvyPgUiState.userId, key.userId),
-          eq(talvyPgUiState.sessionId, key.sessionId), lt(talvyPgUiState.updatedAt, cutoff),
+        await db.delete(uiStateTable).where(and(
+          eq(uiStateTable.tenantId, key.tenantId), eq(uiStateTable.userId, key.userId),
+          eq(uiStateTable.sessionId, key.sessionId), lt(uiStateTable.updatedAt, cutoff),
         ));
-        await db.delete(talvyPgSessions).where(and(
-          eq(talvyPgSessions.tenantId, key.tenantId), eq(talvyPgSessions.userId, key.userId),
-          eq(talvyPgSessions.sessionId, key.sessionId), lt(talvyPgSessions.updatedAt, cutoff),
+        await db.delete(sessionsTable).where(and(
+          eq(sessionsTable.tenantId, key.tenantId), eq(sessionsTable.userId, key.userId),
+          eq(sessionsTable.sessionId, key.sessionId), lt(sessionsTable.updatedAt, cutoff),
         ));
       }
     },
     ...createUiStateMethods({
       list: (key, limit) =>
         db
-          .select({ stateKey: talvyPgUiState.stateKey, valueJson: talvyPgUiState.valueJson })
-          .from(talvyPgUiState)
+          .select({ stateKey: uiStateTable.stateKey, valueJson: uiStateTable.valueJson })
+          .from(uiStateTable)
           .where(ownUiState(key))
           .limit(limit),
       async upsert(key, { stateKey, valueJson }) {
         const updatedAt = now();
         await db
-          .insert(talvyPgUiState)
+          .insert(uiStateTable)
           .values({
             tenantId: key.tenantId,
             userId: key.userId,
@@ -1170,18 +1201,18 @@ export function createDrizzlePgSessionStore(
           })
           .onConflictDoUpdate({
             target: [
-              talvyPgUiState.tenantId,
-              talvyPgUiState.userId,
-              talvyPgUiState.sessionId,
-              talvyPgUiState.stateKey,
+              uiStateTable.tenantId,
+              uiStateTable.userId,
+              uiStateTable.sessionId,
+              uiStateTable.stateKey,
             ],
             set: { valueJson, updatedAt },
           });
       },
       async remove(key, stateKey) {
         await db
-          .delete(talvyPgUiState)
-          .where(and(ownUiState(key), eq(talvyPgUiState.stateKey, stateKey)));
+          .delete(uiStateTable)
+          .where(and(ownUiState(key), eq(uiStateTable.stateKey, stateKey)));
       },
     }),
 
@@ -1192,13 +1223,13 @@ export function createDrizzlePgSessionStore(
       const updateValues = buildSessionUpdateValues(patch, now());
 
       const rows = await db
-        .update(talvyPgSessions)
+        .update(sessionsTable)
         .set(updateValues)
         .where(
           and(
-            eq(talvyPgSessions.tenantId, key.tenantId),
-            eq(talvyPgSessions.userId, key.userId),
-            eq(talvyPgSessions.sessionId, key.sessionId),
+            eq(sessionsTable.tenantId, key.tenantId),
+            eq(sessionsTable.userId, key.userId),
+            eq(sessionsTable.sessionId, key.sessionId),
           ),
         )
         .returning();
@@ -1216,18 +1247,18 @@ export function createDrizzlePgSessionStore(
       const scopePrefix = await sessionRefScopePrefix(key);
       const readNextSeq = async (): Promise<number> => {
         const existing = await db
-          .select({ refId: talvyPgRefs.refId })
-          .from(talvyPgRefs)
+          .select({ refId: refsTable.refId })
+          .from(refsTable)
           .where(
             and(
-              eq(talvyPgRefs.tenantId, key.tenantId),
-              eq(talvyPgRefs.userId, key.userId),
-              eq(talvyPgRefs.sessionId, key.sessionId),
-              gte(talvyPgRefs.refId, `${scopePrefix}r`),
-              lt(talvyPgRefs.refId, `${scopePrefix}s`),
+              eq(refsTable.tenantId, key.tenantId),
+              eq(refsTable.userId, key.userId),
+              eq(refsTable.sessionId, key.sessionId),
+              gte(refsTable.refId, `${scopePrefix}r`),
+              lt(refsTable.refId, `${scopePrefix}s`),
             ),
           )
-          .orderBy(desc(sql`length(${talvyPgRefs.refId})`), desc(talvyPgRefs.refId))
+          .orderBy(desc(sql`length(${refsTable.refId})`), desc(refsTable.refId))
           .limit(1);
         return nextShortRefSequence(existing.map((r) => r.refId));
       };
@@ -1237,7 +1268,7 @@ export function createDrizzlePgSessionStore(
         const shortRef = formatShortRef(seq);
         const storedRefId = `${scopePrefix}${shortRef}`;
         try {
-          await db.insert(talvyPgRefs).values({
+          await db.insert(refsTable).values({
             refId: storedRefId,
             tenantId: key.tenantId,
             userId: key.userId,
@@ -1275,13 +1306,13 @@ export function createDrizzlePgSessionStore(
       const scopedId = await encodeScopedRefId(key, refId);
       const rows = await db
         .select()
-        .from(talvyPgRefs)
+        .from(refsTable)
         .where(
           and(
-            inArray(talvyPgRefs.refId, [scopedId, refId]),
-            eq(talvyPgRefs.tenantId, key.tenantId),
-            eq(talvyPgRefs.userId, key.userId),
-            eq(talvyPgRefs.sessionId, key.sessionId),
+            inArray(refsTable.refId, [scopedId, refId]),
+            eq(refsTable.tenantId, key.tenantId),
+            eq(refsTable.userId, key.userId),
+            eq(refsTable.sessionId, key.sessionId),
           ),
         )
         .limit(1);
@@ -1292,16 +1323,16 @@ export function createDrizzlePgSessionStore(
 
     async invalidateRefs(key: SessionKey, entity?: string) {
       const conditions: SQL[] = [
-        eq(talvyPgRefs.tenantId, key.tenantId),
-        eq(talvyPgRefs.userId, key.userId),
-        eq(talvyPgRefs.sessionId, key.sessionId),
+        eq(refsTable.tenantId, key.tenantId),
+        eq(refsTable.userId, key.userId),
+        eq(refsTable.sessionId, key.sessionId),
       ];
       if (entity !== undefined) {
-        conditions.push(eq(talvyPgRefs.entity, entity));
+        conditions.push(eq(refsTable.entity, entity));
       }
 
       await db
-        .update(talvyPgRefs)
+        .update(refsTable)
         .set({ stale: true })
         .where(and(...conditions));
     },
@@ -1310,7 +1341,7 @@ export function createDrizzlePgSessionStore(
       const id = nextId("led");
       const createdAt = now();
 
-      await db.insert(talvyPgLedgerEntries).values({
+      await db.insert(ledgerEntriesTable).values({
         id,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -1327,15 +1358,15 @@ export function createDrizzlePgSessionStore(
 
     async listLedgerEntries(key: SessionKey, options: ListLedgerEntriesOptions) {
       const conditions: SQL[] = [
-        eq(talvyPgLedgerEntries.tenantId, key.tenantId),
-        eq(talvyPgLedgerEntries.userId, key.userId),
-        eq(talvyPgLedgerEntries.sessionId, key.sessionId),
+        eq(ledgerEntriesTable.tenantId, key.tenantId),
+        eq(ledgerEntriesTable.userId, key.userId),
+        eq(ledgerEntriesTable.sessionId, key.sessionId),
       ];
       if (options.epoch !== undefined) {
-        conditions.push(eq(talvyPgLedgerEntries.epoch, options.epoch));
+        conditions.push(eq(ledgerEntriesTable.epoch, options.epoch));
       }
       if (options.kind !== undefined) {
-        conditions.push(eq(talvyPgLedgerEntries.kind, options.kind));
+        conditions.push(eq(ledgerEntriesTable.kind, options.kind));
       }
 
       if (options.limit !== undefined) {
@@ -1344,9 +1375,9 @@ export function createDrizzlePgSessionStore(
         }
         const rows = await db
           .select()
-          .from(talvyPgLedgerEntries)
+          .from(ledgerEntriesTable)
           .where(and(...conditions))
-          .orderBy(desc(talvyPgLedgerEntries.seq))
+          .orderBy(desc(ledgerEntriesTable.seq))
           .limit(options.limit);
         rows.reverse();
         return rows.map(toLedgerEntryRecord);
@@ -1354,9 +1385,9 @@ export function createDrizzlePgSessionStore(
 
       const rows = await db
         .select()
-        .from(talvyPgLedgerEntries)
+        .from(ledgerEntriesTable)
         .where(and(...conditions))
-        .orderBy(asc(talvyPgLedgerEntries.seq));
+        .orderBy(asc(ledgerEntriesTable.seq));
       return rows.map(toLedgerEntryRecord);
     },
 
@@ -1364,7 +1395,7 @@ export function createDrizzlePgSessionStore(
       const id = nextId("ui");
       const createdAt = now();
 
-      await db.insert(talvyPgUiEvents).values({
+      await db.insert(uiEventsTable).values({
         id,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -1388,14 +1419,14 @@ export function createDrizzlePgSessionStore(
 
     async consumePendingUiEvents(key: SessionKey, turn: number) {
       const rows = await db
-        .update(talvyPgUiEvents)
+        .update(uiEventsTable)
         .set({ consumedAtTurn: turn })
         .where(
           and(
-            eq(talvyPgUiEvents.tenantId, key.tenantId),
-            eq(talvyPgUiEvents.userId, key.userId),
-            eq(talvyPgUiEvents.sessionId, key.sessionId),
-            isNull(talvyPgUiEvents.consumedAtTurn),
+            eq(uiEventsTable.tenantId, key.tenantId),
+            eq(uiEventsTable.userId, key.userId),
+            eq(uiEventsTable.sessionId, key.sessionId),
+            isNull(uiEventsTable.consumedAtTurn),
           ),
         )
         .returning();
@@ -1410,15 +1441,15 @@ export function createDrizzlePgSessionStore(
       }
       const rows = await db
         .select()
-        .from(talvyPgUiEvents)
+        .from(uiEventsTable)
         .where(
           and(
-            eq(talvyPgUiEvents.tenantId, key.tenantId),
-            eq(talvyPgUiEvents.userId, key.userId),
-            eq(talvyPgUiEvents.sessionId, key.sessionId),
+            eq(uiEventsTable.tenantId, key.tenantId),
+            eq(uiEventsTable.userId, key.userId),
+            eq(uiEventsTable.sessionId, key.sessionId),
           ),
         )
-        .orderBy(desc(talvyPgUiEvents.seq))
+        .orderBy(desc(uiEventsTable.seq))
         .limit(limit);
       rows.reverse();
       return rows.map(toUiEventRecord);
@@ -1429,7 +1460,7 @@ export function createDrizzlePgSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
 
-      await db.insert(talvyPgConfirmations).values({
+      await db.insert(confirmationsTable).values({
         confirmationId,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -1467,13 +1498,13 @@ export function createDrizzlePgSessionStore(
     async getConfirmation(key: SessionKey, confirmationId: string) {
       const rows = await db
         .select()
-        .from(talvyPgConfirmations)
+        .from(confirmationsTable)
         .where(
           and(
-            eq(talvyPgConfirmations.confirmationId, confirmationId),
-            eq(talvyPgConfirmations.tenantId, key.tenantId),
-            eq(talvyPgConfirmations.userId, key.userId),
-            eq(talvyPgConfirmations.sessionId, key.sessionId),
+            eq(confirmationsTable.confirmationId, confirmationId),
+            eq(confirmationsTable.tenantId, key.tenantId),
+            eq(confirmationsTable.userId, key.userId),
+            eq(confirmationsTable.sessionId, key.sessionId),
           ),
         )
         .limit(1);
@@ -2069,7 +2100,7 @@ export function createDrizzleSessionStore(
 ): SessionStore;
 export function createDrizzleSessionStore(
   db: DrizzlePgDb,
-  options?: DrizzleSessionStoreOptions,
+  options?: DrizzlePgSessionStoreOptions,
 ): SessionStore;
 export function createDrizzleSessionStore(
   db: DrizzleMysqlDb,
@@ -2077,7 +2108,7 @@ export function createDrizzleSessionStore(
 ): SessionStore;
 export function createDrizzleSessionStore(
   db: DrizzleDb,
-  options?: DrizzleSessionStoreOptions,
+  options?: DrizzlePgSessionStoreOptions,
 ): SessionStore {
   const dialect = options?.dialect ?? detectDbDialect(db);
   switch (dialect) {
