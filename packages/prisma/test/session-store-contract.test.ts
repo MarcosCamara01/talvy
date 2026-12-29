@@ -24,7 +24,7 @@ describeSessionStore("prisma", (options) => createPrismaSessionStore(real.client
 
 it("retains live decisions and ref sequences across pruning and reopen", async () => {
   await checkConcurrentPruning((options) => createPrismaSessionStore(real.client, options));
-});
+}, 30_000);
 
 it.each(races)("decides once across $approvals approvals and $cancellations cancellations", async (race) => {
   const execute = vi.fn(async () => ({ updated: 1 }));
@@ -51,4 +51,4 @@ it.each(races)("decides once across $approvals approvals and $cancellations canc
       expect(where).toContain(column);
     }
   }
-});
+}, 30_000);

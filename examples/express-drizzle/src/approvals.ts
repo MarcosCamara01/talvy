@@ -125,6 +125,14 @@ export interface ExpressApprovalsConfig {
 export function createApprovalsRouter(config: ExpressApprovalsConfig): Router {
   const router = Router();
 
+  router.use((_req, res, next) => {
+    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    next();
+  });
+
   router.get("/", async (req, res, next) => {
     try {
       const rawConfirmationId = req.query["confirmationId"];

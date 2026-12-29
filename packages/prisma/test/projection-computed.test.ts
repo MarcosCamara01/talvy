@@ -361,4 +361,65 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
     });
     expect(resNotNull.rows).toEqual([{ id: 2, assigneeName: "Nora" }]);
   });
+
+  it("rejects grouped aggregates on computed fields without fromAggregate and rounds grouped avg consistently", async () => {
+    const productsNoFromAgg = createPrismaEntity({
+      name: "productsNoFromAgg",
+      prisma: real.client,
+      model: "product",
+      schema: productSchema,
+      expose: ["id", "name", "category", "stock"],
+      computed: {
+        priceUsd: {
+          schema: z.number(),
+          from: ["priceCents"],
+          compute: (row) => Number(row["priceCents"]) / 100,
+          mapFilter: {
+            column: "priceCents",
+            toSourceValue: (usd) => Math.round(Number(usd) * 100),
+          },
+        },
+      },
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+    });
+
+    const groupedBase = productsNoFromAgg.parseFilter({
+      groupBy: ["category"],
+    });
+    await expect(
+      productsNoFromAgg.adapter.select({
+        ctx: acme,
+        filters: groupedBase.filters,
+        ...(groupedBase.groupBy !== undefined ? { groupBy: groupedBase.groupBy } : {}),
+        orderBy: groupedBase.orderBy,
+        limit: groupedBase.limit,
+        offset: groupedBase.offset,
+        aggregate: { kind: "sum", field: "priceUsd" },
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    // Seed an isolated tenant with 3 rows whose mean is repeating (4 / 3 = 1.3333...) -> must round to 1.33.
+    await real.client.$executeRawUnsafe(
+      "INSERT INTO products (id, tenant_id, name, category, price_cents, stock, supplier_id) VALUES (101, 'acme_avg', 'A', 'audio', 100, 1, 1), (102, 'acme_avg', 'B', 'audio', 100, 1, 1), (103, 'acme_avg', 'C', 'audio', 100, 2, 1)",
+    );
+    try {
+      const avgCtx: TalvyContext = { ...acme, tenantId: "acme_avg" };
+      const groupedAvg = productsNoFromAgg.parseFilter({
+        groupBy: ["category"],
+        aggregate: "avg_stock",
+      });
+      const res = await productsNoFromAgg.adapter.select({
+        ctx: avgCtx,
+        filters: groupedAvg.filters,
+        ...(groupedAvg.groupBy !== undefined ? { groupBy: groupedAvg.groupBy } : {}),
+        orderBy: groupedAvg.orderBy,
+        limit: groupedAvg.limit,
+        offset: groupedAvg.offset,
+        aggregate: groupedAvg.aggregate,
+      });
+      expect(res.rows).toEqual([{ category: "audio", count: 3, avg_stock: 1.33 }]);
+    } finally {
+      await real.client.$executeRawUnsafe("DELETE FROM products WHERE tenant_id = 'acme_avg'");
+    }
+  });
 });

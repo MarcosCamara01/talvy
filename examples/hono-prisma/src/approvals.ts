@@ -125,6 +125,14 @@ export interface ApprovalsRouterConfig {
 export function createApprovalsRouter(config: ApprovalsRouterConfig): Hono {
   const approvals = new Hono();
 
+  approvals.use("*", async (c, next) => {
+    await next();
+    c.header("content-security-policy", "frame-ancestors 'none'");
+    c.header("x-frame-options", "DENY");
+    c.header("cache-control", "no-store");
+    c.header("x-content-type-options", "nosniff");
+  });
+
   approvals.get("/", async (c) => {
     const confirmationId = c.req.query("confirmationId")?.trim();
     if (confirmationId === undefined || confirmationId.length === 0) {

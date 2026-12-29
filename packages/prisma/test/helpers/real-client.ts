@@ -20,6 +20,7 @@ export interface RealPrismaClient extends PrismaSessionStoreClient<PrismaSession
   $connect(): Promise<void>;
   $disconnect(): Promise<void>;
   $executeRawUnsafe(statement: string): Promise<number>;
+  $queryRawUnsafe<T = unknown>(statement: string): Promise<T>;
   $on(event: "query", listener: (event: { readonly query: string }) => void): void;
 }
 
@@ -74,13 +75,16 @@ ${TALVY_PRISMA_SESSION_SCHEMA}
     ]);
 
     const generated: GeneratedModule = await import(pathToFileURL(join(dir, "generated", "index.js")).href);
+    const clientUrl = `${url}?connection_limit=1&socket_timeout=30&pool_timeout=30`;
     const client = new generated.PrismaClient({
-      datasources: { db: { url } },
+      datasources: { db: { url: clientUrl } },
       log: [{ emit: "event", level: "query" }],
     });
+    await client.$connect();
+    await client.$queryRawUnsafe("PRAGMA journal_mode = WAL");
+    await client.$queryRawUnsafe("PRAGMA busy_timeout = 30000");
     const queries: string[] = [];
     client.$on("query", (event) => void queries.push(event.query));
-    await client.$connect();
 
     return {
       client,
