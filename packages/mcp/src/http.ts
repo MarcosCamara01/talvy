@@ -5,7 +5,7 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
-import { hasSession, readBodyText } from "@talvy/core/http";
+import { buildWwwAuthenticateHeader, hasSession, readBodyText } from "@talvy/core/http";
 import {
   clientSupportsMcpApps,
   createTalvyMcpServer,
@@ -73,6 +73,11 @@ export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
    * is how clients such as ChatGPT find out where people sign in.
    */
   readonly resourceMetadataUrl?: string;
+  /**
+   * Emits an RFC 6750 `WWW-Authenticate: Bearer` (or `Bearer error="invalid_token"` when credentials were supplied)
+   * header on `401` responses when `resourceMetadataUrl` is not configured. Defaults to `false`.
+   */
+  readonly bearerChallenge?: boolean;
   /** The largest body of a POST, 1 MiB by default. A larger one gets a 413. */
   readonly maxBodyBytes?: number;
   /** Controls whether UI cards are attached under `CallToolResult._meta.talvyCard` (default `"auto"`). */
@@ -117,11 +122,14 @@ async function limitRequest(req: Request, maxBodyBytes: number | undefined): Pro
   return calls.length > 0 ? rebuild(JSON.stringify(calls)) : rebuild(text);
 }
 
-function toErrorResponse(error: unknown, resourceMetadataUrl: string | undefined): Response {
+function toErrorResponse(error: unknown, wwwAuthenticate: string | undefined): Response {
   const publicError = toPublicError(error);
   const headers = new Headers({ "content-type": "application/json; charset=utf-8" });
-  if (publicError.httpStatus === 401 && resourceMetadataUrl !== undefined) {
-    headers.set("www-authenticate", `Bearer resource_metadata="${resourceMetadataUrl}"`);
+  if (publicError.httpStatus === 401) {
+    headers.set("cache-control", "no-store");
+    if (wwwAuthenticate !== undefined) {
+      headers.set("www-authenticate", wwwAuthenticate);
+    }
   }
   return new Response(JSON.stringify(publicError.toPublicJson()), { status: publicError.httpStatus, headers });
 }
@@ -130,24 +138,41 @@ export function createTalvyMcpHttpHandler<
   TCtx extends TalvyContext = TalvyContext,
 >(config: TalvyMcpHttpConfig<TCtx>): (req: Request) => Promise<Response> {
   const enableJsonResponse = config.enableJsonResponse ?? true;
+  const unauthChallenge =
+    config.resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl })
+      : config.bearerChallenge === true
+        ? "Bearer"
+        : undefined;
+  const invalidTokenChallenge =
+    config.resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({
+          resourceMetadataUrl: config.resourceMetadataUrl,
+          error: "invalid_token",
+        })
+      : config.bearerChallenge === true
+        ? 'Bearer error="invalid_token"'
+        : undefined;
 
   return async (req: Request): Promise<Response> => {
+    const challenge = req.headers.has("authorization") ? invalidTokenChallenge : unauthChallenge;
+
     let ctx: TCtx | null;
     try {
       ctx = await config.getContext(req);
     } catch (error) {
-      return toErrorResponse(error, config.resourceMetadataUrl);
+      return toErrorResponse(error, challenge);
     }
 
     if (!hasSession(ctx)) {
-      return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), config.resourceMetadataUrl);
+      return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), challenge);
     }
 
     let request: Request;
     try {
       request = await limitRequest(req, config.maxBodyBytes);
     } catch (error) {
-      return toErrorResponse(error, config.resourceMetadataUrl);
+      return toErrorResponse(error, challenge);
     }
 
     const boundCtx = ctx;
@@ -197,7 +222,7 @@ export function createTalvyMcpHttpHandler<
       return response;
     } catch (error) {
       await server.close();
-      return toErrorResponse(error, config.resourceMetadataUrl);
+      return toErrorResponse(error, challenge);
     }
   };
 }
