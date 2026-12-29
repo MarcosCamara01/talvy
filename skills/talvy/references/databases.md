@@ -54,6 +54,17 @@ process.exit(0); // An open database pool keeps the script running.
 | SQLite, libSQL | `ensureTalvySessionStoreSchema` from `@talvy/drizzle` | the libSQL client, not `db` | `TALVY_SESSION_STORE_DDL` |
 | MySQL | `ensureTalvyMysqlSessionStoreSchema` from `@talvy/drizzle/mysql` | the Drizzle `db` | `TALVY_MYSQL_SESSION_STORE_DDL` |
 
+To place the six PostgreSQL session tables in a custom schema such as `app_private`, pass `{ schema }` (either a `pgSchema(...)` instance or a schema name string) to `createTalvyPgSessionTables`, `ensureTalvyPgSessionStoreSchema`, `buildTalvyPgSessionStoreDdl`, and `createDrizzlePgSessionStore`.
+
+```ts
+// src/db/talvy-schema.ts
+import { createTalvyPgSessionTables } from "@talvy/drizzle/pg";
+import { pgSchema } from "drizzle-orm/pg-core";
+
+const appPrivate = pgSchema("app_private");
+export const talvyTables = createTalvyPgSessionTables({ schema: appPrivate });
+```
+
 ### What stays in them
 
 These tables hold data of your users: rows that agents read in `talvy_ledger_entries`, and the summary that a person approved in `talvy_confirmations`. Talvy does not run background jobs on its own, so call `talvyRuntime.store.pruneExpired({ olderThanMs })` once a day from the app's own scheduled job.

@@ -154,15 +154,15 @@ export function teardown() {
 
 ## Consistent `401` challenges on RPC and standalone well-known routes
 
-Both `createTalvyWellKnownFetchHandler` from `@talvy/core/http` and `createTalvyWellKnownHandler` from `@talvy/next` require a session by default. Pass `getContext` and forward the incoming request. Only set `requireAuthForCatalog: false` for a public catalog.
+Both `createTalvyWellKnownFetchHandler` from `@talvy/core/http` and `createTalvyWellKnownHandler` from `@talvy/next` require a session by default. Pass `getContext` and forward the incoming request. Only set `requireAuthForCatalog: false` for a public catalog. When entities define `authorizeRead`, discovery manifests (`/.well-known/talvy.json`), `/llms.txt`, and Markdown negotiation filter entities per caller so unauthorized or anonymous requests never see restricted schemas or actions.
 
-Use an absolute HTTPS `resourceMetadataUrl` for the deployed OAuth metadata endpoint. The discovery handler can build it from `origin`. Without an origin or explicit URL, discovery uses a root-relative path. The RPC handlers `createTalvyFetchHandler` and `createTalvyHandler` add the challenge when you supply `resourceMetadataUrl`. Set `discoveryLinkHeader` to include discovery links as well.
+Use an absolute HTTPS `resourceMetadataUrl` for the deployed OAuth metadata endpoint. The discovery handler can build it from `origin`. Without an origin or explicit URL, discovery uses a root-relative path. The RPC handlers `createTalvyFetchHandler` and `createTalvyHandler` add the challenge when you supply `resourceMetadataUrl`. Set `discoveryLinkHeader` to include discovery links as well. For Bearer-only MCP endpoints without OAuth metadata, pass `bearerChallenge: true` to `createTalvyMcpHttpHandler` to emit `WWW-Authenticate: Bearer` (and `error="invalid_token"` when credentials fail).
 
 ## Accessible `<talvy-card>` action forms and opt-in declarative WebMCP
 
 When `<talvy-card>` receives entity action metadata (via `el.actions`, the `actions` JSON attribute, or `card.actions`), its default table renders accessible `<form>`, `<label>`, and typed `<input>` or `<select>` controls per row. Irreversible action forms include a factual notice stating that submitting stages a request for separate human approval.
 
-When an irreversible action stages successfully, the banner shows the confirmation summary. The card uses the returned `approvalUrl`, then `approval-base-url` plus the confirmation ID, then `/approvals/<id>` when action metadata is present. Mount a review page that uses the same tenant, user, and session as the RPC request. The generated MCP review page uses a separate MCP session by default.
+When an irreversible action stages successfully, the banner shows the confirmation summary. The card uses the returned `approvalUrl`, then `approval-base-url` plus the confirmation ID, then `/approvals/<id>` when action metadata is present. Mount a review page that uses the same tenant, user, and session as the RPC request.
 
 The default view links to `/approvals/<id>` unless the app provides another review URL. The built-in RPC handler rejects every `/confirm` request. Use a review link and a server action. Inline buttons require a custom transport. A request header cannot prove a person clicked a button. Enforce any additional approval requirements on the server.
 
