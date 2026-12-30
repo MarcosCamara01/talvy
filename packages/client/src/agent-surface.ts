@@ -15,6 +15,11 @@ import {
 } from "@talvy/core/client";
 import { checkedUrl, isReservedKey } from "./input.js";
 import { parseErrorResponse } from "./rpc.js";
+import {
+  STATIC_TALVY_RPC_PREFIX,
+  createStaticTalvyFetch,
+  isStaticDiscoveryManifest,
+} from "./static-fetch.js";
 import { TALVY_CONFIRMATION_REQUIRED_EVENT, getModelContext } from "./webmcp.js";
 
 export type TalvyAgentSurfaceMode = "surface" | "api-only";
@@ -286,16 +291,38 @@ export function formatAgentSurfaceGuide(
     ) ??
     entities[0];
 
+  const isStatic = isStaticDiscoveryManifest(manifest);
+  const staticLazyRelations =
+    isStatic && primary !== undefined
+      ? primary.lazyRelations
+          .map((rel) => sanitizeInlineText(rel))
+          .filter((rel) => rel.length > 0)
+      : [];
+
   if (primary === undefined) {
     line1 = `${apiName} | Entities: none`;
     line2 = "No entities available to query.";
   } else {
     const entityNames = entities.map((entity) => sanitizeInlineText(entity.name)).join(",");
     const primaryName = sanitizeInlineText(primary.name) || "entity";
+    const isLazyField = (field: string): boolean =>
+      primary.lazyRelations.some((rel) => field.startsWith(`${rel}.`));
+    const isUrlLikeField = (field: string): boolean => /(?:^|\.)url$|Url$/i.test(field);
+    const nonLazyFields = primary.exposedFields.filter((field) => !isLazyField(field));
+
     const sampleFilterRaw =
       primary.filters.find(
-        (field) => !field.includes("_") && !isKeyLikeField(field, primary.key),
-      ) ?? primary.filters.find((field) => primary.exposedFields.includes(field));
+        (field) =>
+          !field.includes("_") &&
+          !isKeyLikeField(field, primary.key) &&
+          !isLazyField(field) &&
+          !isUrlLikeField(field),
+      ) ??
+      primary.filters.find(
+        (field) =>
+          !field.includes("_") && !isKeyLikeField(field, primary.key) && !isLazyField(field),
+      ) ??
+      primary.filters.find((field) => nonLazyFields.includes(field));
     const sampleFilterField = sampleFilterRaw && sanitizeInlineText(sampleFilterRaw);
 
     const aggregates = primary.aggregates
@@ -310,19 +337,26 @@ export function formatAgentSurfaceGuide(
       primarySumAgg !== undefined ? (extractAggregateField(primarySumAgg) ?? undefined) : undefined;
 
     const sampleGroupRaw =
-      primary.exposedFields.find(
+      nonLazyFields.find(
         (field) =>
           field.includes(".") &&
           !isKeyLikeField(field, primary.key) &&
           field !== primaryNumericField,
       ) ??
-      primary.exposedFields.find(
+      nonLazyFields.find(
+        (field) =>
+          !isKeyLikeField(field, primary.key) &&
+          !isUrlLikeField(field) &&
+          field !== primaryNumericField &&
+          field !== sampleFilterField,
+      ) ??
+      nonLazyFields.find(
         (field) => !isKeyLikeField(field, primary.key) && field !== primaryNumericField,
       ) ??
-      primary.exposedFields.find(
+      nonLazyFields.find(
         (field) => field !== primary.key && field !== primaryNumericField,
       ) ??
-      primary.exposedFields[0];
+      nonLazyFields[0];
     const sampleGroupField = sampleGroupRaw && sanitizeInlineText(sampleGroupRaw);
 
     const summaryFields: string[] = [];
@@ -331,7 +365,7 @@ export function formatAgentSurfaceGuide(
       sampleFilterField,
       primaryNumericField,
       sampleGroupField,
-      ...primary.exposedFields,
+      ...nonLazyFields,
     ]) {
       if (candidate === undefined) {
         continue;
@@ -363,7 +397,10 @@ export function formatAgentSurfaceGuide(
               : "";
           })();
 
-    line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${aggDisplay}`;
+    const includeDisplay =
+      staticLazyRelations.length > 0 ? ` | include: ${staticLazyRelations.join(",")}` : "";
+
+    line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${includeDisplay}${aggDisplay}`;
 
     const queryPayload: Record<string, unknown> = { entity: primaryName };
     if (sampleFilterField && !isReservedKey(sampleFilterField)) {
@@ -409,8 +446,26 @@ export function formatAgentSurfaceGuide(
             ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
           };
     line3Parts.push(`await ${apiName}.act(${exampleJson(actionPayload)})`);
+    line3Parts.push(`await ${apiName}.check(id)`);
+  } else if (isStatic && primary !== undefined && staticLazyRelations[0] !== undefined) {
+    const primaryName = sanitizeInlineText(primary.name) || "entity";
+    const keyField = sanitizeInlineText(primary.key) || "id";
+    const hasExcerptContains =
+      primary.filters.includes("excerpt_contains") ||
+      primary.filters.includes("excerpt");
+    const includePayload: Record<string, unknown> = {
+      entity: primaryName,
+      where: hasExcerptContains
+        ? { excerpt: { contains: "..." } }
+        : isReservedKey(keyField)
+          ? {}
+          : { [keyField]: "..." },
+      include: [staticLazyRelations[0]],
+    };
+    line3Parts.push(`await ${apiName}.query(${exampleJson(includePayload)})`);
+  } else {
+    line3Parts.push(`await ${apiName}.check(id)`);
   }
-  line3Parts.push(`await ${apiName}.check(id)`);
   line3Parts.push(`await ${apiName}.describe()`);
 
   return [line1, line2, line3Parts.join(" | ")].join("\n");
@@ -570,7 +625,12 @@ async function resolveManifestFailClosed(
   options: RegisterTalvyAgentSurfaceOptions,
   signal: AbortSignal,
 ): Promise<
-  | { readonly ok: true; readonly manifest: TalvyDiscoveryManifest; readonly rpcEndpoint: string }
+  | {
+      readonly ok: true;
+      readonly manifest: TalvyDiscoveryManifest;
+      readonly rpcEndpoint: string;
+      readonly indexUrl?: string;
+    }
   | { readonly ok: false; readonly reason: "unauthenticated" | "disposed" }
 > {
   const failed = { ok: false, reason: "unauthenticated" } as const;
@@ -603,11 +663,35 @@ async function resolveManifestFailClosed(
   if (!parsed.success) return failed;
 
   try {
-    const rpc = resolveUrl(joinUrl(options.baseUrl, options.endpoint ?? parsed.data.endpoints.rpc));
+    if (options.endpoint !== undefined) {
+      const rpc = resolveUrl(joinUrl(options.baseUrl, options.endpoint));
+      if (/[?#]/.test(rpc.href)) {
+        throw new TalvyError("INVALID_INPUT", "RPC endpoint cannot contain a query or fragment");
+      }
+      return { ok: true, manifest: parsed.data, rpcEndpoint: rpc.href.replace(/\/+$/, "") };
+    }
+
+    if (isStaticDiscoveryManifest(parsed.data)) {
+      const rawIndex = parsed.data.endpoints.index;
+      if (rawIndex === undefined) return failed;
+      const index = resolveUrl(joinUrl(options.baseUrl, rawIndex));
+      if (/[?#]/.test(index.href)) return failed;
+      if (options.manifest === undefined && index.origin !== source.origin) return failed;
+      return {
+        ok: true,
+        manifest: parsed.data,
+        rpcEndpoint: `${index.origin}${STATIC_TALVY_RPC_PREFIX}`,
+        indexUrl: index.href,
+      };
+    }
+
+    const rawRpc = parsed.data.endpoints.rpc;
+    if (rawRpc === undefined) return failed;
+    const rpc = resolveUrl(joinUrl(options.baseUrl, rawRpc));
     if (/[?#]/.test(rpc.href)) {
       throw new TalvyError("INVALID_INPUT", "RPC endpoint cannot contain a query or fragment");
     }
-    if (options.endpoint === undefined && rpc.origin !== source.origin) return failed;
+    if (rpc.origin !== source.origin) return failed;
     return { ok: true, manifest: parsed.data, rpcEndpoint: rpc.href.replace(/\/+$/, "") };
   } catch (error) {
     if (options.endpoint !== undefined) throw error;
@@ -925,14 +1009,23 @@ export async function registerTalvyAgentSurface(
     if (controller.signal.aborted) return createInactiveRegistration("disposed");
     if (hasHumanOverride(humanQueryParam)) return createInactiveRegistration("human-override");
 
-    const fetchFn = options.fetch ?? globalThis.fetch;
-    if (typeof fetchFn !== "function") return createInactiveRegistration("unauthenticated");
+    const baseFetchFn = options.fetch ?? globalThis.fetch;
+    if (typeof baseFetchFn !== "function") return createInactiveRegistration("unauthenticated");
     target = getTarget();
     previousGlobalDescriptor = Object.getOwnPropertyDescriptor(host, globalName);
     if (activeApis.has(previousGlobalDescriptor?.value) || (target && activeTargets.has(target))) {
       throw new TalvyError("INVALID_INPUT", "Talvy global or surface target is already registered");
     }
-    const { manifest, rpcEndpoint } = result;
+    const { manifest, rpcEndpoint, indexUrl } = result;
+    const fetchFn =
+      indexUrl !== undefined
+        ? createStaticTalvyFetch({
+            indexUrl,
+            ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+            fetch: baseFetchFn,
+            ...(options.headers !== undefined ? { headers: options.headers } : {}),
+          })
+        : baseFetchFn;
     apiInstance = createWindowApi(
       manifest,
       rpcEndpoint,
