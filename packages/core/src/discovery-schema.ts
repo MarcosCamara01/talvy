@@ -3,11 +3,17 @@ import { talvyDiscoveryActionSchema, type TalvyDiscoveryAction } from "./types.j
 
 export { talvyDiscoveryActionSchema, type TalvyDiscoveryAction };
 
-export const talvyDiscoveryEndpointsSchema = z.strictObject({
-  rpc: z.string().min(1),
-  mcp: z.string().min(1).exactOptional(),
-  manifest: z.string().min(1).exactOptional(),
-});
+export const talvyDiscoveryEndpointsSchema = z
+  .strictObject({
+    rpc: z.string().min(1).exactOptional(),
+    index: z.string().min(1).exactOptional(),
+    llms: z.string().min(1).exactOptional(),
+    mcp: z.string().min(1).exactOptional(),
+    manifest: z.string().min(1).exactOptional(),
+  })
+  .refine((e) => e.rpc !== undefined || e.index !== undefined, {
+    message: 'Discovery endpoints must include "rpc" or "index"',
+  });
 
 export const talvyDiscoveryCapabilitiesSchema = z.strictObject({
   zeroInferenceUi: z.boolean(),
@@ -32,6 +38,7 @@ export const talvyDiscoveryEntitySchema = z.strictObject({
 
 export const talvyDiscoveryManifestSchema = z.strictObject({
   schemaVersion: z.literal("1.0"),
+  transport: z.enum(["rpc", "static"]).exactOptional(),
   name: z.string().min(1),
   description: z.string().exactOptional(),
   endpoints: talvyDiscoveryEndpointsSchema,
