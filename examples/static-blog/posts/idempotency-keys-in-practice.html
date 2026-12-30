@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Idempotency Keys and Safe Retries for Write APIs | Field Notes Engineering</title>
+  <meta name="description" content="Designing safe write API retries using client-generated UUIDv7 idempotency keys, atomic lock rows, SHA-256 request fingerprinting, and a 24-hour retention TTL.">
+  <meta name="author" content="Priya Nair">
+  <meta property="article:published_time" content="2026-01-19">
+  <meta property="article:section" content="Distributed Systems">
+  <meta name="keywords" content="api, reliability, payments">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases">Databases</a>
+        <a href="/index.html#distributed-systems" aria-current="page">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Distributed Systems</span>
+          <h1>Idempotency Keys and Safe Retries for Write APIs</h1>
+          <p class="article-standfirst">Networks drop packets after a server commits a database transaction and before the client reads the HTTP response. Without server-enforced idempotency keys, every automatic retry risks duplicate charges, duplicate shipments, or broken ledger balances.</p>
+          <div class="article-byline">
+            <span>By <strong>Priya Nair</strong></span>
+            <time datetime="2026-01-19">January 19, 2026</time>
+            <span>5 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>api</li>
+            <li>reliability</li>
+            <li>payments</li>
+          </ul>
+        </header>
+
+        <p>HTTP defines <code>GET</code>, <code>PUT</code>, and <code>DELETE</code> as idempotent, while <code>POST</code> carries no such guarantee. Yet most real-world state transitions—capturing a payment, issuing a refund, creating an invoice, or dispatching a fulfillment order—are modeled as <code>POST</code> endpoints. When a mobile client loses connectivity right after tapping Confirm, neither the client nor the API gateway knows whether the backend committed the write.</p>
+
+        <p>Idempotency keys make retries safe by binding a client-generated unique token to a single logical operation. Every retry of that logical operation sends the exact same <code>Idempotency-Key</code> header. On the server side, the key acts as a durable state machine that either executes the write once, signals that execution is still underway, or replays the original stored response verbatim.</p>
+
+        <h2>Client-Generated UUIDv7 Keys and Scope</h2>
+        <p>Require clients to generate keys as <code>UUIDv7</code> values rather than random strings or timestamps. Because UUIDv7 embeds a millisecond Unix timestamp in its leading 48 bits, B-tree primary key inserts stay monotonically ordered inside PostgreSQL instead of causing random index page splits across the idempotency table. Always scope keys by authenticated tenant and endpoint—<code>(tenant_id, route_key, idempotency_key)</code>—so one customer can never probe or collide with another customer's stored responses.</p>
+
+        <pre><code>POST /v1/charges HTTP/1.1
+Host: api.example.com
+Authorization: Bearer &lt;access-token&gt;
+Idempotency-Key: 01900000-0000-7000-8000-000000000001
+Content-Type: application/json
+
+{"order_id":"ord_84912","amount_cents":4900,"currency":"USD"}</code></pre>
+
+        <h2>Atomic Lock Acquisition and Payload Fingerprinting</h2>
+        <p>A naive implementation checks whether the key exists with a <code>SELECT</code>, runs business logic, and then inserts the key at the end. That design fails under concurrent duplicate requests: two identical requests arriving 2 milliseconds apart both see no existing row and both charge the card.</p>
+
+        <p>Instead, claim the idempotency key atomically inside a database transaction before calling external payment processors or mutating ledger tables. Compute a canonical SHA-256 hash of the normalized request body—called the payload fingerprint—and store it in the initial lock row:</p>
+
+        <pre><code>CREATE TABLE idempotency_keys (
+  tenant_id          TEXT        NOT NULL,
+  idempotency_key    UUID        NOT NULL,
+  request_sha256     BYTEA       NOT NULL,
+  status             TEXT        NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  response_code      INTEGER,
+  response_body      JSONB,
+  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at         TIMESTAMPTZ NOT NULL DEFAULT now() + INTERVAL '24 hours',
+  PRIMARY KEY (tenant_id, idempotency_key)
+);
+
+INSERT INTO idempotency_keys (tenant_id, idempotency_key, request_sha256, status)
+VALUES ($1, $2, $3, 'in_progress')
+ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+RETURNING idempotency_key;</code></pre>
+
+        <p>When the <code>INSERT</code> returns a row, the current request owns the exclusive execution lock. When it returns zero rows, another worker already claimed the key, so we read the existing row and inspect both <code>request_sha256</code> and <code>status</code>:</p>
+
+        <ul>
+          <li><strong>Payload mismatch:</strong> If the incoming request's SHA-256 fingerprint differs from the stored <code>request_sha256</code>, immediately reject the request with <code>422 Unprocessable Entity</code>. Reusing an old key with a different dollar amount or destination account is always a client bug and must fail closed.</li>
+          <li><strong>Concurrent execution in flight:</strong> If the fingerprints match and <code>status = 'in_progress'</code>, return <code>409 Conflict</code> with a short <code>Retry-After: 1</code> hint rather than holding the database connection open.</li>
+          <li><strong>Completed operation:</strong> If the fingerprints match and <code>status = 'completed'</code>, return the stored response status and body (replaying <code>200 OK</code> or the cached result) with an <code>Idempotent-Replayed: true</code> header.</li>
+        </ul>
+
+        <h2>Exact HTTP Status Code Matrix for Retry Scenarios</h2>
+        <p>Consistent status codes let client SDKs decide automatically whether to retry with exponential backoff or surface a programming error to developers.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Retry Scenario</th>
+                <th>HTTP Status</th>
+                <th>Client Action</th>
+                <th>Server Side Effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>First execution of a new key succeeds</td>
+                <td><code>201 Created</code></td>
+                <td>Accept created resource and stop retrying</td>
+                <td>Commits domain write and persists response snapshot</td>
+              </tr>
+              <tr>
+                <td>Retry with matching key and matching SHA-256 after completion</td>
+                <td><code>200 OK</code></td>
+                <td>Consume replayed response as authoritative result</td>
+                <td>Zero new writes; serves cached response payload</td>
+              </tr>
+              <tr>
+                <td>Duplicate request arrives while original request is still in progress</td>
+                <td><code>409 Conflict</code></td>
+                <td>Back off with jitter and retry using the same key</td>
+                <td>Blocks concurrent execution; lock row remains active</td>
+              </tr>
+              <tr>
+                <td>Same key reused with a different payload (SHA-256 mismatch)</td>
+                <td><code>422 Unprocessable Entity</code></td>
+                <td>Do not retry; fix client key generation bug</td>
+                <td>Fails closed before touching domain tables</td>
+              </tr>
+              <tr>
+                <td>Idempotency store unavailable or upstream timeout before lock commit</td>
+                <td><code>503 Service Unavailable</code></td>
+                <td>Retry safely with the same key after backoff</td>
+                <td>No lock committed; write never executed</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>24-Hour Retention TTL and Failure Recovery</h2>
+        <p>Idempotency keys are designed for transient retry windows, not permanent deduplication. Storing keys indefinitely bloats indexes and complicates schema migrations. A 24-hour retention TTL covers mobile offline recovery, webhook redelivery schedules, and multi-hour regional failovers while keeping the hot table small enough to stay pinned in memory.</p>
+
+        <h3>Handling Crashes While a Lock Is In Progress</h3>
+        <p>If an application worker crashes after inserting an <code>in_progress</code> row and before reaching the downstream processor, you need a clean recovery path. Record a <code>locked_until</code> timestamp (typically 30 seconds after creation) on the lock row, and pair database mutations with an outbox record inside the same local transaction so an external processor call never diverges from local state. If the handler encounters a permanent validation error before side effects occur, delete the <code>in_progress</code> lock row so the caller can fix the payload or retry cleanly.</p>
+
+        <p>Finally, guard retry traffic at the API edge so a downstream brownout does not turn client retries into a self-inflicted denial of service. Combining idempotent write APIs with <a href="/posts/backpressure-and-bounded-queues.html">bounded queues and load shedding</a> keeps overload contained, and reviewing every duplicate-write near miss through <a href="/posts/incident-postmortems-without-blame.html">actionable incident reviews</a> ensures subtle edge cases get fixed permanently.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a> — Keep retry storms from saturating worker pools.</li>
+            <li><a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a> — Turning payment retry failures into durable engineering fixes.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Priya Nair</strong> is a staff distributed systems engineer specializing in payment APIs, consistency protocols, and fault-tolerant write pipelines. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

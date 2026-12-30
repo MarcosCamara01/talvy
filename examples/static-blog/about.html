@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About | Field Notes Engineering</title>
+  <meta name="description" content="About Field Notes Engineering and its five staff engineers writing practical production essays on databases, distributed systems, frontend architecture, and operations.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html" aria-current="page">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Publication</span>
+          <h1>About Field Notes Engineering</h1>
+          <p class="article-standfirst">Field Notes Engineering is a reader-supported technical publication focused on the operational mechanics that keep production software fast, predictable, and maintainable.</p>
+        </header>
+
+        <p>Most engineering blogs stop at architecture diagrams and idealized launch announcements. Field Notes Engineering documents what happens six months after launch: when vacuum workers fall behind on append-heavy tables, when retry storms amplify a transient timeout, or when client JavaScript bundles quietly double form latency on mid-range phones.</p>
+
+        <p>The entire site is authored as plain HTML and CSS with zero client-side JavaScript, zero third-party analytics, and zero framework runtime overhead. Every article includes concrete configuration files, reproducible SQL or markup examples, and a measured reference table taken from staging or production workloads.</p>
+
+        <h2 id="authors">The Five Authors</h2>
+        <div class="author-grid">
+          <section class="author-card">
+            <h3>Elena Park</h3>
+            <p class="author-role">Staff Database Engineer — Storage Engines &amp; PostgreSQL</p>
+            <p>Elena spends her days diagnosing table bloat, WAL checkpoint bottlenecks, and query plan regressions across multi-terabyte PostgreSQL and embedded SQLite deployments. She wrote <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a> and <a href="/posts/sqlite-wal-production.html">Running SQLite in WAL Mode for Single-Region Services</a>.</p>
+          </section>
+
+          <section class="author-card">
+            <h3>David Chen</h3>
+            <p class="author-role">Principal Infrastructure Engineer — Connection Routing &amp; SRE</p>
+            <p>David leads database connectivity and incident response programs for high-throughput transaction services. He focuses on connection pooling, graceful degradation, and blameless operational learning. He wrote <a href="/posts/connection-pooling-pgbouncer.html">Transaction Pooling with PgBouncer Under Spike Traffic</a> and <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>.</p>
+          </section>
+
+          <section class="author-card">
+            <h3>Priya Nair</h3>
+            <p class="author-role">Staff Distributed Systems Engineer — Payment APIs &amp; Consistency</p>
+            <p>Priya designs write-heavy financial APIs, ledger state machines, and safe client retry protocols. Her work centers on making partial failures boring and recoverable without manual reconciliation. She wrote <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>.</p>
+          </section>
+
+          <section class="author-card">
+            <h3>Marcus Webb</h3>
+            <p class="author-role">Senior Staff Systems Engineer — Queuing Theory &amp; Load Shedding</p>
+            <p>Marcus builds edge proxies, admission controllers, and adaptive concurrency limiters that protect backend fleets during sudden traffic surges. He wrote <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>.</p>
+          </section>
+
+          <section class="author-card">
+            <h3>Hannah Brooks</h3>
+            <p class="author-role">Staff Frontend Architect — Design Systems &amp; Web Platform</p>
+            <p>Hannah specializes in resilient HTML, modern CSS layout primitives, and accessibility-first component libraries that delete unnecessary client JavaScript. She wrote <a href="/posts/css-container-queries-migration.html">Replacing Media Queries with CSS Container Queries in Component Libraries</a> and <a href="/posts/zero-js-progressive-forms.html">Building Resilient Forms with Zero Client JavaScript</a>.</p>
+          </section>
+        </div>
+
+        <h2 id="editorial-standards">Editorial Standards</h2>
+        <ul>
+          <li><strong>Measured numbers only:</strong> Every latency, bundle size, queue depth, and remediation metric is captured from a documented workload rather than estimated.</li>
+          <li><strong>Explicit trade-offs:</strong> Every recommended configuration lists the exact failure mode or constraint it introduces.</li>
+          <li><strong>Durable links and markup:</strong> Articles use semantic HTML landmarks, standard metadata tags, and stable URLs so readers and archival tools can inspect content cleanly for years.</li>
+        </ul>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Publication</h2>
+        <p>Field Notes Engineering is an independent engineering journal written by five staff engineers sharing battle-tested storage, systems, frontend, and operations guides.</p>
+        <p><a href="/index.html">Browse all 8 essays</a></p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

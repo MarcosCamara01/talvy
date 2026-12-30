@@ -50,6 +50,8 @@
   },
   "dependencies": {
     "@talvy/benchmark": "workspace:^",
+    "@talvy/core": "workspace:^",
+    "@talvy/mcp": "workspace:^",
     "typescript": "^5.8.3",
     "zod": "^4.6.7"
   },
@@ -57,9 +59,7 @@
     "@electric-sql/pglite": "^0.6.4",
     "@libsql/client": "^0.18.0",
     "@talvy/client": "workspace:*",
-    "@talvy/core": "workspace:*",
     "@talvy/drizzle": "workspace:*",
-    "@talvy/mcp": "workspace:*",
     "@talvy/next": "workspace:*",
     "@talvy/prisma": "workspace:*",
     "@talvy/react": "workspace:*",

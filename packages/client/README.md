@@ -62,6 +62,8 @@ console.log(supported, registeredTools);
 | `createTalvyClient({ endpoint, headers })` | `query`, `expand`, `act`, `confirm`, `setUiState`, `getUiState`, `flushUiState`, `subscribe` |
 | `createCardController(client, card)` | The state of one card, for frameworks without a Talvy package |
 | `isActionAvailable(row, action)` | Whether the server says that the action applies to this row |
+| `registerStaticTalvyBrowser(options)` | Zero-overhead static-site loader wiring WebMCP or `window.talvy` to `/talvy/index.json` only in automated or WebMCP browsers |
+| `createStaticTalvyFetch(options)` | In-memory Fetch wrapper executing static Talvy queries over `/talvy/index.json` and lazy `.md` fetches |
 | `@talvy/client/protocol` | Zod schemas of every request and response |
 | `@talvy/client/webmcp` | `registerTalvyWebMcp` without the element |
 

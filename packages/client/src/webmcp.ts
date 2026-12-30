@@ -28,6 +28,12 @@ import {
   type TalvyClient,
   type TalvyRequestOptions,
 } from "./rpc.js";
+import {
+  STATIC_TALVY_RPC_PREFIX,
+  createStaticTalvyFetch,
+  isStaticDiscoveryManifest,
+  resolveStaticUrl,
+} from "./static-fetch.js";
 
 export const TALVY_CONFIRMATION_REQUIRED_EVENT =
   "talvy:confirmation-required" as const;
@@ -345,9 +351,22 @@ async function resolveManifest(
   if (!options.client && options.endpoint === undefined) {
     const base = globalThis.location?.href ?? "https://talvy.invalid/";
     const source = new URL(manifestUrl, base);
-    const rpc = new URL(checkedUrl(joinUrl(options.baseUrl, parsed.data.endpoints.rpc)), base);
-    if (rpc.origin !== source.origin) {
-      throw new TalvyError("INVALID_INPUT", "Discovery cannot change the RPC origin");
+    if (isStaticDiscoveryManifest(parsed.data)) {
+      const rawIndex = parsed.data.endpoints.index;
+      if (rawIndex === undefined) {
+        throw new TalvyError("INVALID_INPUT", "Static discovery manifest is missing endpoints.index");
+      }
+      const indexUrl = resolveStaticUrl(rawIndex, options.baseUrl);
+      if (indexUrl.origin !== source.origin) {
+        throw new TalvyError("INVALID_INPUT", "Discovery cannot change the index origin");
+      }
+    } else if (parsed.data.endpoints.rpc !== undefined) {
+      const rpc = new URL(checkedUrl(joinUrl(options.baseUrl, parsed.data.endpoints.rpc)), base);
+      if (rpc.origin !== source.origin) {
+        throw new TalvyError("INVALID_INPUT", "Discovery cannot change the RPC origin");
+      }
+    } else {
+      throw new TalvyError("INVALID_INPUT", "Discovery manifest is missing an RPC endpoint");
     }
   }
   return parsed.data;
@@ -716,68 +735,78 @@ function buildCompactToolsForManifest(
         );
       },
     },
-    {
-      name: "talvy_act",
-      description: actDescription,
-      inputSchema: actInputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: hasIrreversible },
-      async execute(input) {
-        const parsed = compactActToolInputSchema.safeParse(input);
-        if (!parsed.success) {
-          throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_act"', {
-            details: parsed.error.issues,
-            hint: describeIssues(parsed.error),
-          });
-        }
-        const data = parsed.data;
-        const targetEntity = data.entity ?? STANDALONE_ENTITY;
-        const actionDef =
-          targetEntity === STANDALONE_ENTITY
-            ? standaloneActions.find((action) => action.name === data.action)
-            : entityByName.get(targetEntity)?.actions.find((action) => action.name === data.action);
-        if (actionDef === undefined) {
-          throw new TalvyError("INVALID_INPUT", `Unknown action "${data.action}"`);
-        }
-        const paramValidator = z.fromJSONSchema(actionDef.paramsSchema);
-        if (!paramValidator.safeParse(data.params ?? {}).success) {
-          throw new TalvyError("INVALID_INPUT", `Invalid parameters for "${data.action}"`);
-        }
-
-        const responsePayload = await postCompactEndpoint(
-          `${normalizedRpc}/${TALVY_ROUTES.action}`,
-          data,
-          fetchFn,
-          headers,
-          signal,
-        );
-        const response = talvyActionResponseSchema.parse(responsePayload);
-        return reportAction(response, normalizedRpc, onConfirmationRequired, approvalUrlBuilder);
-      },
-    },
-    {
-      name: "talvy_check",
-      description:
-        "Check the approval status of a staged [confirm] action by confirmationId. Read-only; never approves anything.",
-      inputSchema: checkInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
-      async execute(input) {
-        const parsed = compactCheckToolInputSchema.safeParse(input);
-        if (!parsed.success) {
-          throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_check"', {
-            details: parsed.error.issues,
-            hint: describeIssues(parsed.error),
-          });
-        }
-        return postCompactEndpoint(
-          `${normalizedRpc}/${TALVY_ROUTES.confirmations}`,
-          parsed.data,
-          fetchFn,
-          headers,
-          signal,
-        );
-      },
-    },
   ];
+
+  const isReadOnlyStatic =
+    isStaticDiscoveryManifest(manifest) &&
+    entitiesWithActions.length === 0 &&
+    standaloneActions.length === 0;
+
+  if (!isReadOnlyStatic) {
+    tools.push(
+      {
+        name: "talvy_act",
+        description: actDescription,
+        inputSchema: actInputSchema,
+        annotations: { readOnlyHint: false, destructiveHint: hasIrreversible },
+        async execute(input) {
+          const parsed = compactActToolInputSchema.safeParse(input);
+          if (!parsed.success) {
+            throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_act"', {
+              details: parsed.error.issues,
+              hint: describeIssues(parsed.error),
+            });
+          }
+          const data = parsed.data;
+          const targetEntity = data.entity ?? STANDALONE_ENTITY;
+          const actionDef =
+            targetEntity === STANDALONE_ENTITY
+              ? standaloneActions.find((action) => action.name === data.action)
+              : entityByName.get(targetEntity)?.actions.find((action) => action.name === data.action);
+          if (actionDef === undefined) {
+            throw new TalvyError("INVALID_INPUT", `Unknown action "${data.action}"`);
+          }
+          const paramValidator = z.fromJSONSchema(actionDef.paramsSchema);
+          if (!paramValidator.safeParse(data.params ?? {}).success) {
+            throw new TalvyError("INVALID_INPUT", `Invalid parameters for "${data.action}"`);
+          }
+
+          const responsePayload = await postCompactEndpoint(
+            `${normalizedRpc}/${TALVY_ROUTES.action}`,
+            data,
+            fetchFn,
+            headers,
+            signal,
+          );
+          const response = talvyActionResponseSchema.parse(responsePayload);
+          return reportAction(response, normalizedRpc, onConfirmationRequired, approvalUrlBuilder);
+        },
+      },
+      {
+        name: "talvy_check",
+        description:
+          "Check the approval status of a staged [confirm] action by confirmationId. Read-only; never approves anything.",
+        inputSchema: checkInputSchema,
+        annotations: { readOnlyHint: true, destructiveHint: false },
+        async execute(input) {
+          const parsed = compactCheckToolInputSchema.safeParse(input);
+          if (!parsed.success) {
+            throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_check"', {
+              details: parsed.error.issues,
+              hint: describeIssues(parsed.error),
+            });
+          }
+          return postCompactEndpoint(
+            `${normalizedRpc}/${TALVY_ROUTES.confirmations}`,
+            parsed.data,
+            fetchFn,
+            headers,
+            signal,
+          );
+        },
+      },
+    );
+  }
 
   return tools.map((tool) => answerErrors(tool, signal));
 }
@@ -940,19 +969,40 @@ export async function registerTalvyWebMcp(
 
     let tools: readonly WebMcpToolDefinition[];
     if (mode === "compact") {
-      const fetchFn = options.fetch ?? globalThis.fetch;
-      if (typeof fetchFn !== "function") {
+      const baseFetchFn = options.fetch ?? globalThis.fetch;
+      if (typeof baseFetchFn !== "function") {
         throw new TalvyError(
           "INTERNAL_ERROR",
           "Global fetch is unavailable; pass fetch to registerTalvyWebMcp in compact mode",
         );
       }
-      const rpcEndpoint = checkedUrl(
-        joinUrl(
-          options.baseUrl,
-          options.endpoint ?? options.client?.endpoint ?? manifest.endpoints.rpc,
-        ),
-      );
+      const useStaticTransport =
+        options.client === undefined &&
+        options.endpoint === undefined &&
+        isStaticDiscoveryManifest(manifest);
+
+      let fetchFn = baseFetchFn;
+      let rpcEndpoint: string;
+      if (useStaticTransport) {
+        const rawIndex = manifest.endpoints.index;
+        if (rawIndex === undefined) {
+          throw new TalvyError("INVALID_INPUT", "Static discovery manifest is missing endpoints.index");
+        }
+        const resolvedIndex = resolveStaticUrl(rawIndex, options.baseUrl);
+        fetchFn = createStaticTalvyFetch({
+          indexUrl: resolvedIndex.href,
+          ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+          fetch: baseFetchFn,
+          ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        });
+        rpcEndpoint = `${resolvedIndex.origin}${STATIC_TALVY_RPC_PREFIX}`;
+      } else {
+        const rawEndpoint = options.endpoint ?? options.client?.endpoint ?? manifest.endpoints.rpc;
+        if (rawEndpoint === undefined) {
+          throw new TalvyError("INVALID_INPUT", "Discovery manifest is missing an RPC endpoint");
+        }
+        rpcEndpoint = checkedUrl(joinUrl(options.baseUrl, rawEndpoint));
+      }
       tools = buildCompactToolsForManifest(
         manifest,
         rpcEndpoint,
@@ -963,6 +1013,9 @@ export async function registerTalvyWebMcp(
         options.approvalUrl,
       );
     } else {
+      if (manifest.endpoints.rpc === undefined) {
+        throw new TalvyError("INVALID_INPUT", 'Static manifests require WebMCP mode "compact"');
+      }
       const client =
         options.client ??
         createTalvyClient({

@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bounded Queues and Load Shedding Before Tail Latency Explodes | Field Notes Engineering</title>
+  <meta name="description" content="Using Little's Law, LIFO queue draining, and CoDel 120 ms sojourn targets to cap p99 latency under overload instead of timing out every request in flight.">
+  <meta name="author" content="Marcus Webb">
+  <meta property="article:published_time" content="2025-08-03">
+  <meta property="article:section" content="Distributed Systems">
+  <meta name="keywords" content="queues, latency, load-shedding">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases">Databases</a>
+        <a href="/index.html#distributed-systems" aria-current="page">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Distributed Systems</span>
+          <h1>Bounded Queues and Load Shedding Before Tail Latency Explodes</h1>
+          <p class="article-standfirst">Unbounded request queues feel safe because they avoid immediate 503 responses. In reality, deep queues convert a brief capacity dip into total goodput collapse as workers spend 100% of CPU serving requests whose callers already timed out.</p>
+          <div class="article-byline">
+            <span>By <strong>Marcus Webb</strong></span>
+            <time datetime="2025-08-03">August 3, 2025</time>
+            <span>4 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>queues</li>
+            <li>latency</li>
+            <li>load-shedding</li>
+          </ul>
+        </header>
+
+        <p>When a backend fleet runs at 105% of its sustainable throughput, a queue does not create extra capacity—it only delays work. If each worker processes 40 requests per second and an HTTP server accepts 4,000 requests into an internal channel, Little's Law (<code>L = &lambda; &times; W</code>) guarantees that average wait time approaches 100 seconds. Every single caller waiting behind a 2-second gateway timeout receives a 504 error, retries immediately, and pushes the backlog even deeper.</p>
+
+        <p>Protecting a service under overload requires rejecting excess work early so the requests you do admit still finish well inside their latency budget. That means replacing unbounded buffers with small, explicitly bounded queues and pairing them with sojourn-time load shedding.</p>
+
+        <h2>Why LIFO Beats FIFO During Overload</h2>
+        <p>Under normal traffic, a First-In First-Out (FIFO) queue is fair and intuitive. During sustained overload, FIFO becomes the worst possible scheduling order. Because the oldest request at the head of the queue has already spent the longest time waiting, it is the most likely request to exceed its client deadline right after your workers finish executing it.</p>
+
+        <p>Switching to Last-In First-Out (LIFO) draining when a queue crosses its overload threshold flips that pathology around. Workers pick up the freshest requests first—the ones with nearly their full timeout budget remaining—so goodput stays close to 100% of hardware capacity even during a 3x traffic surge. Requests that sit idle at the bottom of the stack are dropped cleanly once their sojourn time breaches your Controlled Delay (CoDel) target.</p>
+
+        <h2>Setting a 120 ms CoDel Timeout Target</h2>
+        <p>Queue depth alone is an imperfect signal because a fast cache lookup drains 256 items in 20 ms while a complex search query takes 2 seconds. CoDel tracks the minimum queue sojourn time observed over a sliding interval. Once minimum wait time exceeds our target of <code>120 ms</code>, the admission layer actively sheds stale queued entries and rejects new low-priority arrivals with <code>503 Service Unavailable</code>.</p>
+
+        <pre><code>type AdmissionConfig struct {
+    MaxQueueDepth int
+    CoDelTarget   time.Duration // 120ms sojourn target
+    CoDelInterval time.Duration // 1000ms observation window
+    DrainOrder    string        // "LIFO" under overload
+}
+
+func (q *BoundedQueue) Dequeue(now time.Time) (*Request, bool) {
+    for len(q.items) &gt; 0 {
+        req := q.popLIFO()
+        if now.Sub(req.EnqueuedAt) &gt; q.cfg.CoDelTarget {
+            req.Reject(http.StatusServiceUnavailable)
+            continue
+        }
+        return req, true
+    }
+    return nil, false
+}</code></pre>
+
+        <h2>Measured Impact of Queue Depth on Tail Latency</h2>
+        <p>We replayed a 180% sustained overload spike against our order-pricing service (2-second upstream client timeout) across four fixed queue capacities while holding worker concurrency constant at 32 goroutines.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Max Queue Depth</th>
+                <th>Measured p99 Latency</th>
+                <th>Shed Rate</th>
+                <th>Effective Goodput</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>64</code></td>
+                <td>44 ms</td>
+                <td>46.2%</td>
+                <td>99.4% of capacity</td>
+              </tr>
+              <tr>
+                <td><code>256</code></td>
+                <td>118 ms</td>
+                <td>44.8%</td>
+                <td>98.9% of capacity</td>
+              </tr>
+              <tr>
+                <td><code>1024</code></td>
+                <td>690 ms</td>
+                <td>41.5%</td>
+                <td>79.3% of capacity</td>
+              </tr>
+              <tr>
+                <td><code>4096</code></td>
+                <td>3140 ms</td>
+                <td>12.0%</td>
+                <td>8.4% of capacity (timeout collapse)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>At a queue depth of <code>256</code>, p99 latency settled at <code>118 ms</code>—just inside our <code>120 ms</code> CoDel budget—while serving nearly every request the hardware could execute. Raising the queue to <code>4096</code> cut the immediate shed rate to 12.0% on paper, yet pushed p99 latency to <code>3140 ms</code>, past the 2-second client deadline, collapsing useful goodput to 8.4%.</p>
+
+        <h3>Propagating Backpressure Cleanly</h3>
+        <p>Load shedding only works cleanly when callers know how to handle <code>503</code> responses without corrupting state or amplifying storms. Combine bounded queues with client-side retry budgets, jittered backoff, and <a href="/posts/idempotency-keys-in-practice.html">idempotency keys for write APIs</a> so shed writes retry safely. Downstream of the API layer, keep database concurrency bounded with <a href="/posts/connection-pooling-pgbouncer.html">transaction pooling in PgBouncer</a> so overload never spills into PostgreSQL backend exhaustion.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/connection-pooling-pgbouncer.html">Transaction Pooling with PgBouncer Under Spike Traffic</a> — Keep database wait queues shallow under burst load.</li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a> — Make client retries after 503 load shedding completely safe.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Marcus Webb</strong> is a senior staff systems engineer focused on admission control, queuing theory, and adaptive load shedding for high-throughput APIs. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -5,7 +5,13 @@ import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
 import { runAuditCommand } from "./commands/audit.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
+import {
+  runBuildStaticCommand,
+  type BuildStaticOptions,
+  type StaticHeadersTarget,
+} from "./commands/build-static.js";
 import { runInitCommand, type InitCommandOptions } from "./commands/init.js";
+import { runMcpStaticCommand } from "./commands/mcp-static.js";
 import {
   listSkillFiles,
   runSkillInstallCommand,
@@ -34,6 +40,16 @@ export type ParsedCliCommand =
       readonly source?: true;
       readonly skill?: false;
     })
+  | (BuildStaticOptions & {
+      readonly kind: "init_static";
+    })
+  | (BuildStaticOptions & {
+      readonly kind: "build_static";
+    })
+  | {
+      readonly kind: "mcp_static";
+      readonly dir: string;
+    }
   | {
       readonly kind: "audit";
       readonly format?: "markdown";
@@ -68,6 +84,9 @@ export function formatHelpText(): string {
     "",
     "Usage:",
     "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source] [--no-skill] [--dry-run] [--yes]",
+    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli mcp --static <dir>",
     "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
@@ -80,7 +99,10 @@ export function formatHelpText(): string {
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
     "             --memory (default) needs no migrations. Use --database for shared, durable approvals.",
     "             --source starts from an entity that reads from your own API or service, for apps without tables.",
+    "             --static indexes a static HTML site into Markdown, llms.txt, /.well-known/talvy.json, and /talvy/browser.js.",
     "             --no-skill skips the project skill in .agents/skills/talvy.",
+    "  build      Build static site agent artifacts (--static <dir>) with clean Markdown, discovery files, and browser bundle.",
+    "  mcp        Start a local stdio MCP server for a built static site (--static <dir>).",
     "  call       Invoke one MCP tool. Set TALVY_TOKEN for bearer authentication.",
     "  audit      Score how ready an app is for agents, from its schema and routes (--dir) or from a live page (--url, needs Playwright).",
     "  benchmark  Run a Talvy benchmark configuration, print summary metrics, and optionally emit JSON/HTML artifacts.",
@@ -100,6 +122,13 @@ function readFlagValue(
   return nextValue;
 }
 
+function parseStaticHeadersFlag(value: string): StaticHeadersTarget {
+  if (value !== "cloudflare" && value !== "vercel" && value !== "both") {
+    throw new Error('--headers must be "cloudflare", "vercel", or "both".');
+  }
+  return value;
+}
+
 export function parseCliArgs(
   argv: readonly string[],
   cwd = process.cwd(),
@@ -113,6 +142,110 @@ export function parseCliArgs(
   }
 
   const rest = argv.slice(1);
+
+  if (first === "build") {
+    let dir: string | undefined;
+    let outDir: string | undefined;
+    let origin: string | undefined;
+    let basePath: string | undefined;
+    let name: string | undefined;
+    let description: string | undefined;
+    let headers: StaticHeadersTarget | undefined;
+    let dryRun = false;
+
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--help" || token === "-h") {
+        return { kind: "help" };
+      }
+      if (token === "--dry-run") {
+        dryRun = true;
+      } else if (token === "--static") {
+        dir = readFlagValue(rest, i, "--static");
+        i += 1;
+      } else if (token.startsWith("--static=")) {
+        dir = token.slice("--static=".length);
+      } else if (token === "--out") {
+        outDir = readFlagValue(rest, i, "--out");
+        i += 1;
+      } else if (token.startsWith("--out=")) {
+        outDir = token.slice("--out=".length);
+      } else if (token === "--origin") {
+        origin = readFlagValue(rest, i, "--origin");
+        i += 1;
+      } else if (token.startsWith("--origin=")) {
+        origin = token.slice("--origin=".length);
+      } else if (token === "--base-path") {
+        basePath = readFlagValue(rest, i, "--base-path");
+        i += 1;
+      } else if (token.startsWith("--base-path=")) {
+        basePath = token.slice("--base-path=".length);
+      } else if (token === "--name") {
+        name = readFlagValue(rest, i, "--name");
+        i += 1;
+      } else if (token.startsWith("--name=")) {
+        name = token.slice("--name=".length);
+      } else if (token === "--description") {
+        description = readFlagValue(rest, i, "--description");
+        i += 1;
+      } else if (token.startsWith("--description=")) {
+        description = token.slice("--description=".length);
+      } else if (token === "--headers") {
+        headers = parseStaticHeadersFlag(readFlagValue(rest, i, "--headers"));
+        i += 1;
+      } else if (token.startsWith("--headers=")) {
+        headers = parseStaticHeadersFlag(token.slice("--headers=".length));
+      } else {
+        throw new Error(`Unknown option for "talvy build": ${token}`);
+      }
+    }
+
+    if (dir === undefined || dir === "") {
+      throw new Error(
+        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
+      );
+    }
+
+    return {
+      kind: "build_static",
+      dir,
+      ...(outDir !== undefined ? { outDir } : {}),
+      ...(origin !== undefined ? { origin } : {}),
+      ...(basePath !== undefined ? { basePath } : {}),
+      ...(name !== undefined ? { name } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(headers !== undefined ? { headers } : {}),
+      ...(dryRun ? { dryRun } : {}),
+    };
+  }
+
+  if (first === "mcp") {
+    let dir: string | undefined;
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) {
+        continue;
+      }
+      if (token === "--help" || token === "-h") {
+        return { kind: "help" };
+      }
+      if (token === "--static") {
+        dir = readFlagValue(rest, i, "--static");
+        i += 1;
+      } else if (token.startsWith("--static=")) {
+        dir = token.slice("--static=".length);
+      } else {
+        throw new Error(`Unknown option for "talvy mcp": ${token}`);
+      }
+    }
+    if (dir === undefined || dir === "") {
+      throw new Error("Usage: talvy mcp --static <dir>");
+    }
+    return { kind: "mcp_static", dir };
+  }
 
   if (first === "call") {
     if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
@@ -131,6 +264,13 @@ export function parseCliArgs(
     let yes = false;
     let memory: boolean | undefined;
     let source = false;
+    let staticMode = false;
+    let outDir: string | undefined;
+    let origin: string | undefined;
+    let basePath: string | undefined;
+    let name: string | undefined;
+    let description: string | undefined;
+    let headers: StaticHeadersTarget | undefined;
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
@@ -142,6 +282,38 @@ export function parseCliArgs(
       }
       if (token === "--dry-run") {
         dryRun = true;
+      } else if (token === "--static") {
+        staticMode = true;
+      } else if (token === "--out") {
+        outDir = readFlagValue(rest, i, "--out");
+        i += 1;
+      } else if (token.startsWith("--out=")) {
+        outDir = token.slice("--out=".length);
+      } else if (token === "--origin") {
+        origin = readFlagValue(rest, i, "--origin");
+        i += 1;
+      } else if (token.startsWith("--origin=")) {
+        origin = token.slice("--origin=".length);
+      } else if (token === "--base-path") {
+        basePath = readFlagValue(rest, i, "--base-path");
+        i += 1;
+      } else if (token.startsWith("--base-path=")) {
+        basePath = token.slice("--base-path=".length);
+      } else if (token === "--name") {
+        name = readFlagValue(rest, i, "--name");
+        i += 1;
+      } else if (token.startsWith("--name=")) {
+        name = token.slice("--name=".length);
+      } else if (token === "--description") {
+        description = readFlagValue(rest, i, "--description");
+        i += 1;
+      } else if (token.startsWith("--description=")) {
+        description = token.slice("--description=".length);
+      } else if (token === "--headers") {
+        headers = parseStaticHeadersFlag(readFlagValue(rest, i, "--headers"));
+        i += 1;
+      } else if (token.startsWith("--headers=")) {
+        headers = parseStaticHeadersFlag(token.slice("--headers=".length));
       } else if (token === "--no-skill") {
         skill = false;
       } else if (token === "--memory" || token === "--database") {
@@ -166,6 +338,34 @@ export function parseCliArgs(
       } else {
         throw new Error(`Unknown option for "talvy init": ${token}`);
       }
+    }
+
+    if (staticMode) {
+      if (framework !== undefined || memory !== undefined || source) {
+        throw new Error("--static cannot be combined with --framework, --memory, --database, or --source.");
+      }
+      return {
+        kind: "init_static",
+        dir,
+        ...(outDir !== undefined ? { outDir } : {}),
+        ...(origin !== undefined ? { origin } : {}),
+        ...(basePath !== undefined ? { basePath } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(headers !== undefined ? { headers } : {}),
+        ...(dryRun ? { dryRun } : {}),
+      };
+    }
+
+    if (
+      outDir !== undefined ||
+      origin !== undefined ||
+      basePath !== undefined ||
+      name !== undefined ||
+      description !== undefined ||
+      headers !== undefined
+    ) {
+      throw new Error("--out, --origin, --base-path, --name, --description, and --headers require --static.");
     }
 
     if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
@@ -402,6 +602,50 @@ export async function runCli(
         if (failed) stderr(output);
         else stdout(output);
         return failed ? 1 : 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "init_static":
+    case "build_static": {
+      try {
+        const { kind: _kind, dir, outDir, ...restOptions } = command;
+        const result = await runBuildStaticCommand({
+          dir: resolve(cwd, dir),
+          ...(outDir !== undefined ? { outDir: resolve(cwd, outDir) } : {}),
+          ...restOptions,
+        });
+
+        stdout(
+          `Indexed ${result.pagesCount} page(s) (${result.articlesCount} article(s)) for "${result.index.name}"`,
+        );
+        if (result.written) {
+          stdout(`Wrote ${result.files.length} file(s) to ${result.outDir}:`);
+        } else {
+          stdout(`Dry run (${result.files.length} file(s) planned for ${result.outDir}, nothing written):`);
+        }
+        for (const filePath of result.files) {
+          stdout(`  - ${filePath}`);
+        }
+        stdout("");
+        stdout("Next steps");
+        stdout("==========");
+        stdout(`1. Deploy ${result.outDir} to your static host (Cloudflare Pages, Vercel, Netlify, GitHub Pages, or S3).`);
+        stdout("2. Verify /llms.txt, /.well-known/talvy.json, /talvy/index.json, and /talvy/browser.js.");
+        stdout(`3. Query locally over MCP stdio: npx @talvy/cli mcp --static ${result.outDir}`);
+        return 0;
+      } catch (error) {
+        stderr(error instanceof Error ? error.message : String(error));
+        return 1;
+      }
+    }
+
+    case "mcp_static": {
+      try {
+        await runMcpStaticCommand({ dir: resolve(cwd, command.dir) });
+        return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
         return 1;

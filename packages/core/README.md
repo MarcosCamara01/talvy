@@ -150,6 +150,8 @@ The actions of `createSourceEntity` are external on their own, unless its source
 | `defineEntity` | An entity on your own `adapter`, when you want to build the queries yourself |
 | `createMemorySessionStore` | Sessions in memory, for tests and for trying Talvy without a migration |
 | `createDiscoveryManifest` | The public description of a runtime. It has no rows and no private columns |
+| `createStaticSiteRuntime` | In-memory read-only runtime over a `StaticSiteIndex` with lazy Markdown loading |
+| `createStaticDiscoveryManifest`, `renderStaticLlmsMarkdown` | Static-transport `/.well-known/talvy.json` and `/llms.txt` helpers |
 | `TalvyError`, `isTalvyError` | Errors with a stable `code`, a `message` and often a `hint` |
 | `toPublicError` | For handlers of your own. Hides an unexpected error from the caller and prints it on the server |
 

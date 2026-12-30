@@ -6,6 +6,8 @@ Command line for [Talvy](https://www.npmjs.com/package/@talvy/core), which gives
 npx @talvy/cli audit           # score how ready an app is for agents
 npx @talvy/cli init --dry-run  # show what it would write from your schema
 npx @talvy/cli init
+npx @talvy/cli build --static ./site --out ./dist-site  # generate static discovery, .md, and /talvy/index.json
+npx @talvy/cli mcp --static ./dist-site                 # serve a built static site over local stdio MCP
 npx @talvy/cli skill install   # teach your coding agent to use Talvy
 ```
 
@@ -25,6 +27,7 @@ Reads your Drizzle tables or Prisma models and drafts entities and a runtime. If
 | `--memory` | Default. No migration. A restart loses references and pending approvals |
 | `--database` | Generate shared session storage and migration steps. Existing runtimes are skipped, so merge the store change before deploying |
 | `--source` | For an app without tables. Writes an entity with sample rows that you replace with calls to your API, and keeps sessions in memory |
+| `--static` | For a pure HTML/CSS site with no backend. Generates static Markdown, `/llms.txt`, `/.well-known/talvy.json`, `/talvy/index.json`, and `/talvy/browser.js` |
 | `--no-skill` | Skip installing the project skill and references under `.agents/skills/talvy` |
 | `--dry-run` | Prints what it would write |
 

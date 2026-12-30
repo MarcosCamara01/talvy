@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Replacing Media Queries with CSS Container Queries in Component Libraries | Field Notes Engineering</title>
+  <meta name="description" content="Migrating four design-system components from viewport media queries and ResizeObserver JavaScript to named CSS container queries.">
+  <meta name="author" content="Hannah Brooks">
+  <meta property="article:published_time" content="2025-03-17">
+  <meta property="article:section" content="Frontend">
+  <meta name="keywords" content="css, layout, performance">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend" aria-current="page">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Frontend</span>
+          <h1>Replacing Media Queries with CSS Container Queries in Component Libraries</h1>
+          <p class="article-standfirst">Viewport media queries break down the moment a reusable component moves from a full-width main column into a 320 px drawer or split dashboard pane. Named CSS container queries let components adapt purely in CSS without ResizeObserver hooks.</p>
+          <div class="article-byline">
+            <span>By <strong>Hannah Brooks</strong></span>
+            <time datetime="2025-03-17">March 17, 2025</time>
+            <span>3 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>css</li>
+            <li>layout</li>
+            <li>performance</li>
+          </ul>
+        </header>
+
+        <p>For years, component libraries had two awkward ways to make a card or toolbar adapt to its parent slot. Teams either added bespoke variant props like <code>compact</code> and <code>stacked</code> everywhere a layout changed, or attached a JavaScript <code>ResizeObserver</code> to measure element width after hydration and toggle classes dynamically. Both approaches leaked layout trivia into application logic and triggered visible first-paint layout shifts.</p>
+
+        <p>Native CSS Container Queries solve this directly inside the stylesheet. By declaring <code>container-type: inline-size</code> and an explicit name on the wrapper element, any descendant can query its ancestor's actual inline width regardless of viewport dimensions.</p>
+
+        <h2>Named Containers and Inline-Size Containment</h2>
+        <p>Always prefer <code>container-type: inline-size</code> over <code>size</code>. Full <code>size</code> containment isolates both width and height, which causes elements without an explicit fixed height to collapse to zero pixels. Naming containers such as <code>card-shell</code> also prevents inner utility wrappers from accidentally shadowing the outer component boundary.</p>
+
+        <pre><code>.card-wrapper {
+  container-type: inline-size;
+  container-name: card-shell;
+}
+
+.metric-card {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.75rem;
+}
+
+@container card-shell (min-width: 28rem) {
+  .metric-card {
+    grid-template-columns: 1fr auto;
+    align-items: baseline;
+  }
+}</code></pre>
+
+        <h2>Migration Results Across Four Components</h2>
+        <p>During our design-system audit, we migrated four layout-sensitive components off viewport breakpoints and custom <code>ResizeObserver</code> utilities. Every migrated component became strictly declarative CSS and deleted its measurement JavaScript entirely.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th>Before (Media Query + JS)</th>
+                <th>After (Container Query CSS)</th>
+                <th>Removed JS</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>MetricCard</code></td>
+                <td>3 <code>@media</code> rules + ResizeObserver width hook</td>
+                <td>2 <code>@container card-shell</code> rules</td>
+                <td>4.2 KB</td>
+              </tr>
+              <tr>
+                <td><code>FilterBar</code></td>
+                <td>4 <code>@media</code> rules + ResizeObserver overflow menu calc</td>
+                <td>3 <code>@container filter-bar</code> rules</td>
+                <td>6.8 KB</td>
+              </tr>
+              <tr>
+                <td><code>PricingGrid</code></td>
+                <td>3 <code>@media</code> rules + ResizeObserver column sync</td>
+                <td>2 <code>@container pricing-shell</code> rules</td>
+                <td>3.1 KB</td>
+              </tr>
+              <tr>
+                <td><code>ArticlePreview</code></td>
+                <td>2 <code>@media</code> rules + ResizeObserver thumbnail toggle</td>
+                <td>1 <code>@container card-shell</code> rule</td>
+                <td>2.4 KB</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Lessons From Deleting 16.5 KB of Layout JavaScript</h3>
+        <p>Beyond removing <code>16.5 KB</code> of minified JavaScript across those four primitives, our Cumulative Layout Shift on dashboard routes dropped to zero because the browser resolves container queries during the initial layout pass before first paint. Server-rendered HTML arrives in its final responsive geometry immediately.</p>
+
+        <p>One caution when migrating: avoid querying a container that is itself sized solely by its children inside an unconstrained flex item, or the layout engine will fall back to intrinsic width. Give the container wrapper a defined track in CSS Grid or <code>flex: 1 1 0%</code>. If you are trimming unnecessary client scripts elsewhere in your UI, see our companion guide on <a href="/posts/zero-js-progressive-forms.html">building resilient forms with zero client JavaScript</a>.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/zero-js-progressive-forms.html">Building Resilient Forms with Zero Client JavaScript</a> — Continue eliminating client runtime overhead with native HTML forms.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Hannah Brooks</strong> is a staff frontend architect focused on resilient HTML, modern CSS layout systems, and accessible zero-JS UI patterns. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

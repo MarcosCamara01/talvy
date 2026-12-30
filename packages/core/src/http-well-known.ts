@@ -69,9 +69,11 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       ? talvyDiscoveryManifestSchema.parse(options.manifest)
       : createDiscoveryManifest(options.runtime, options);
   const defaultLink = buildDiscoveryLinkHeader({
-    rpcPath: manifest.endpoints.rpc,
+    ...(manifest.endpoints.rpc !== undefined ? { rpcPath: manifest.endpoints.rpc } : {}),
     mcpPath: manifest.endpoints.mcp ?? null,
     ...(manifest.endpoints.manifest !== undefined ? { manifestPath: manifest.endpoints.manifest } : {}),
+    ...(manifest.endpoints.llms !== undefined ? { llmsPath: manifest.endpoints.llms } : {}),
+    ...(manifest.endpoints.index !== undefined ? { indexPath: manifest.endpoints.index } : {}),
   });
   const body = JSON.stringify(manifest);
   const linkHeader = resolveOptionalLinkHeader(options.discoveryLinkHeader);

@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Building Resilient Forms with Zero Client JavaScript | Field Notes Engineering</title>
+  <meta name="description" content="Using native HTML validation attributes, Post/Redirect/Get, and accessible server-rendered error summaries to build zero-JS forms with 110 ms Time to Interactive.">
+  <meta name="author" content="Hannah Brooks">
+  <meta property="article:published_time" content="2024-12-05">
+  <meta property="article:section" content="Frontend">
+  <meta name="keywords" content="html, forms, accessibility">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend" aria-current="page">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Frontend</span>
+          <h1>Building Resilient Forms with Zero Client JavaScript</h1>
+          <p class="article-standfirst">Account settings, billing updates, and support intake forms rarely need a client-side state library. Standard HTML constraints, Post/Redirect/Get responses, and server-rendered error summaries work on every device from the first byte.</p>
+          <div class="article-byline">
+            <span>By <strong>Hannah Brooks</strong></span>
+            <time datetime="2024-12-05">December 5, 2024</time>
+            <span>3 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>html</li>
+            <li>forms</li>
+            <li>accessibility</li>
+          </ul>
+        </header>
+
+        <p>When a form requires a JavaScript bundle just to intercept submit events and validate an email field, any stalled script download or browser extension conflict turns a revenue-critical workflow into a dead button. Browsers already ship battle-tested form submission, keyboard navigation, and constraint validation directly in HTML.</p>
+
+        <h2>Native HTML Validation and Server Error Summaries</h2>
+        <p>Start with semantic inputs—<code>type="email"</code>, <code>required</code>, <code>minlength</code>, <code>pattern</code>, and <code>autocomplete</code>—so mobile keyboards adapt automatically and obvious typos are caught before a network round-trip. Always repeat the same validation rules on the server. When server validation fails, re-render the page with HTTP <code>422</code>, preserve the user's non-sensitive field values, and place an accessible error summary at the top of the form linking directly to each invalid input by <code>id</code>.</p>
+
+        <pre><code>&lt;form action="/settings/billing" method="post"&gt;
+  &lt;div role="alert" aria-labelledby="err-heading"&gt;
+    &lt;h2 id="err-heading"&gt;Please fix 1 issue before saving&lt;/h2&gt;
+    &lt;ul&gt;
+      &lt;li&gt;&lt;a href="#invoice-email"&gt;Enter a valid billing email address.&lt;/a&gt;&lt;/li&gt;
+    &lt;/ul&gt;
+  &lt;/div&gt;
+
+  &lt;label for="invoice-email"&gt;Billing email&lt;/label&gt;
+  &lt;input
+    id="invoice-email"
+    name="invoice_email"
+    type="email"
+    required
+    autocomplete="email"
+    aria-invalid="true"
+    aria-describedby="invoice-email-err"&gt;
+  &lt;p id="invoice-email-err"&gt;Example: billing@company.com&lt;/p&gt;
+
+  &lt;button type="submit"&gt;Save billing email&lt;/button&gt;
+&lt;/form&gt;</code></pre>
+
+        <h2>Preventing Duplicate Submissions with Post/Redirect/Get</h2>
+        <p>After a valid <code>POST</code> succeeds, never return an HTML confirmation page directly on the <code>POST</code> response. If the user refreshes the tab or taps Back, the browser replays the submission. Instead, respond with <code>303 See Other</code> pointing to a fresh <code>GET</code> URL carrying a one-time flash confirmation state:</p>
+
+        <pre><code>HTTP/1.1 303 See Other
+Location: /settings/billing?saved=1</code></pre>
+
+        <h2>HTML Form vs. SPA Form Benchmarks</h2>
+        <p>We benchmarked our account settings form on a throttled mid-tier Android profile (4x CPU slowdown, Fast 3G network) before and after replacing the client-hydrated React form implementation with plain HTML.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Metric</th>
+                <th>Zero-JS HTML Form</th>
+                <th>Client-Hydrated SPA Form</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Hydration Bundle Size (gzipped)</td>
+                <td>0 KB</td>
+                <td>94 KB</td>
+              </tr>
+              <tr>
+                <td>Time to Interactive (TTI)</td>
+                <td>110 ms</td>
+                <td>840 ms</td>
+              </tr>
+              <tr>
+                <td>Usable Before Script Execution</td>
+                <td>Yes (immediate on HTML parse)</td>
+                <td>No (submit handler blocked until hydration)</td>
+              </tr>
+              <tr>
+                <td>Screen Reader Error Jump Links</td>
+                <td>Native anchor focus on reload</td>
+                <td>Requires manual focus management</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>Dropping the hydration bundle from <code>94 KB</code> to <code>0 KB</code> cut Time to Interactive from <code>840 ms</code> to <code>110 ms</code> and eliminated a recurring class of mobile form-abandonment bugs. Pair zero-JS forms with <a href="/posts/css-container-queries-migration.html">CSS container queries</a> to keep your entire frontend fast, responsive, and dependency-light.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/css-container-queries-migration.html">Replacing Media Queries with CSS Container Queries in Component Libraries</a> — Remove ResizeObserver layout scripts alongside form bundles.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Hannah Brooks</strong> is a staff frontend architect focused on resilient HTML, modern CSS layout systems, and accessible zero-JS UI patterns. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

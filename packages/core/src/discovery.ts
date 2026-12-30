@@ -16,6 +16,7 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const WHITESPACE_PATTERN = /\s/;
 const DEFAULT_MANIFEST_PATH = "/.well-known/talvy.json";
 const DEFAULT_LLMS_PATH = "/llms.txt";
+const DEFAULT_INDEX_PATH = "/talvy/index.json";
 const DEFAULT_MCP_PATH = "/api/mcp";
 const DEFAULT_SERVER_CARD_PATH = "/.well-known/mcp/server-card.json";
 const DEFAULT_OAUTH_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource";
@@ -31,6 +32,7 @@ export interface DiscoveryPathsOptions {
   readonly origin?: string;
   readonly manifestPath?: string;
   readonly llmsPath?: string;
+  readonly indexPath?: string;
   /** Set to `null` to omit the MCP link when no MCP endpoint is mounted. */
   readonly mcpPath?: string | null;
   /** Set to `null` to omit the MCP server card link when no server card is mounted. */
@@ -39,10 +41,23 @@ export interface DiscoveryPathsOptions {
   readonly rpcPath?: string;
 }
 
+export interface RenderLlmsStaticPageEntry {
+  readonly title: string;
+  readonly url: string;
+  readonly markdownUrl: string;
+  readonly kind: "article" | "page";
+  readonly date: string | null;
+  readonly category: string | null;
+  readonly tags: readonly string[];
+  readonly wordCount: number;
+}
+
 export interface RenderLlmsMarkdownOptions<TCtx extends TalvyContext = TalvyContext>
   extends DiscoveryPathsOptions {
   readonly name?: string;
   readonly description?: string;
+  readonly transport?: "rpc" | "static";
+  readonly staticPages?: readonly RenderLlmsStaticPageEntry[];
   readonly authSchemes?: readonly DiscoveryAuthScheme[];
   readonly includeAction?: (
     entityName: string,
@@ -143,6 +158,7 @@ export interface CreateDiscoveryManifestOptions<
 > {
   readonly name: string;
   readonly description?: string;
+  readonly transport?: "rpc" | "static";
   readonly endpoints?: Partial<TalvyDiscoveryEndpoints>;
   readonly capabilities?: Partial<TalvyDiscoveryCapabilities>;
   readonly viewsByEntity?: Readonly<Record<string, readonly string[]>>;
@@ -306,16 +322,17 @@ function resolvePath(
   return origin === "" ? prefixed : `${origin}${prefixed}`;
 }
 
-interface ResolvedDiscoveryPaths {
+export interface ResolvedDiscoveryPaths {
   readonly manifest: string;
   readonly llms: string;
+  readonly index: string;
   readonly mcp: string | null;
   readonly serverCard: string | null;
   readonly oauthProtectedResource: string;
   readonly rpc: string;
 }
 
-function resolveDiscoveryPaths(options: DiscoveryPathsOptions = {}): ResolvedDiscoveryPaths {
+export function resolveDiscoveryPaths(options: DiscoveryPathsOptions = {}): ResolvedDiscoveryPaths {
   const origin = normalizeOrigin(options.origin);
   const basePath = normalizeBasePath(options.basePath);
 
@@ -326,6 +343,7 @@ function resolveDiscoveryPaths(options: DiscoveryPathsOptions = {}): ResolvedDis
     basePath,
   );
   const llms = resolvePath("llmsPath", options.llmsPath ?? DEFAULT_LLMS_PATH, origin, basePath);
+  const index = resolvePath("indexPath", options.indexPath ?? DEFAULT_INDEX_PATH, origin, basePath);
   const mcp =
     options.mcpPath === null
       ? null
@@ -350,7 +368,7 @@ function resolveDiscoveryPaths(options: DiscoveryPathsOptions = {}): ResolvedDis
     "",
   );
 
-  return { manifest, llms, mcp, serverCard, oauthProtectedResource, rpc };
+  return { manifest, llms, index, mcp, serverCard, oauthProtectedResource, rpc };
 }
 
 function escapeHtmlAttribute(value: string): string {
@@ -925,7 +943,37 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     exampleActions.push({ entity: STANDALONE_ENTITY, name: actionName, sampleParams });
   }
 
-  const exampleLines = buildDynamicExamples(visibleEntities, exampleActions, paths.rpc);
+  const isStatic = options.transport === "static";
+  const exampleLines = buildDynamicExamples(
+    visibleEntities,
+    isStatic ? [] : exampleActions,
+    paths.rpc,
+  );
+
+  const endpointLines = isStatic
+    ? [
+        `- \`GET ${paths.manifest}\`: Machine-readable static discovery manifest.`,
+        `- \`GET ${paths.index}\`: Structured JSON index of all pages and articles (metadata, categories, tags, word counts, headings, excerpts).`,
+        "- Clean Markdown per page is available at each page's `markdownUrl` (for example `/posts/<slug>.md`).",
+        `- Automated browsers expose \`window.talvy\` (or WebMCP \`talvy_query\`) backed by \`${paths.index}\`.`,
+      ]
+    : [
+        `- \`POST ${paths.rpc}/query\`: Query one page or a batch. Use \`groupBy\` to aggregate all matches.`,
+        `- \`POST ${paths.rpc}/action\`: Execute or stage an action. Irreversible actions return \`status: "awaiting_human_confirmation"\` and optional \`approvalUrl\`.`,
+        `- \`POST ${paths.rpc}/confirmations\`: Read-only approval status check \`{"confirmationId":"<id>"}\`.`,
+        ...(paths.mcp !== null
+          ? [`- \`POST ${paths.mcp}\`: Streamable HTTP MCP endpoint. Use \`tools/list\` for available tools.`]
+          : []),
+        `- \`GET ${paths.manifest}\`: Machine-readable discovery manifest.`,
+      ];
+
+  const staticPageLines =
+    isStatic && options.staticPages !== undefined && options.staticPages.length > 0
+      ? options.staticPages.map(
+          (page) =>
+            `- [${page.title}](${page.markdownUrl}) | ${page.kind}${page.date ? ` | ${page.date}` : ""}${page.category ? ` | ${page.category}` : ""}${page.tags.length ? ` | tags: ${page.tags.join(", ")}` : ""} | ${page.wordCount} words`,
+        )
+      : [];
 
   const lines = [
     `# ${name}`,
@@ -934,13 +982,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     ...(options.notes !== undefined ? [options.notes] : []),
     ...(options.description !== undefined || options.notes !== undefined ? [""] : []),
     "## Endpoints",
-    `- \`POST ${paths.rpc}/query\`: Query one page or a batch. Use \`groupBy\` to aggregate all matches.`,
-    `- \`POST ${paths.rpc}/action\`: Execute or stage an action. Irreversible actions return \`status: "awaiting_human_confirmation"\` and optional \`approvalUrl\`.`,
-    `- \`POST ${paths.rpc}/confirmations\`: Read-only approval status check \`{"confirmationId":"<id>"}\`.`,
-    ...(paths.mcp !== null
-      ? [`- \`POST ${paths.mcp}\`: Streamable HTTP MCP endpoint. Use \`tools/list\` for available tools.`]
-      : []),
-    `- \`GET ${paths.manifest}\`: Machine-readable discovery manifest.`,
+    ...endpointLines,
     "",
     "## Query Rules & 1-Line JSON Examples",
     '- `aggregate` MUST be a single string (`"sum_<field>"` or `"count"`), NEVER an array.',
@@ -948,7 +990,8 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     "- `include` is ONLY for lazy relations; eager relation fields (`rel.field`) go directly in `fields`, `where`, or `groupBy`.",
     ...exampleLines,
     ...(entityLines.length > 0 ? ["", "## Entities", ...entityLines] : []),
-    ...(actionLines.length > 0 ? ["", "## Actions", ...actionLines] : []),
+    ...(!isStatic && actionLines.length > 0 ? ["", "## Actions", ...actionLines] : []),
+    ...(staticPageLines.length > 0 ? ["", "## Pages", ...staticPageLines] : []),
     "",
   ];
 
@@ -1266,16 +1309,22 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
 
   const standaloneActions = describeActions(STANDALONE_ENTITY, runtime.actions);
 
-  const rpcEndpoint = options.endpoints?.rpc ?? "/api/talvy";
+  const isStatic = options.transport === "static";
+  const rpcEndpoint = isStatic ? options.endpoints?.rpc : (options.endpoints?.rpc ?? DEFAULT_RPC_PATH);
+  const indexEndpoint = isStatic ? (options.endpoints?.index ?? DEFAULT_INDEX_PATH) : options.endpoints?.index;
+  const llmsEndpoint = options.endpoints?.llms;
   const mcpEndpoint = options.endpoints?.mcp;
-  const manifestEndpoint = options.endpoints?.manifest ?? "/.well-known/talvy.json";
+  const manifestEndpoint = options.endpoints?.manifest ?? DEFAULT_MANIFEST_PATH;
 
   const candidate: TalvyDiscoveryManifest = {
     schemaVersion: "1.0",
+    ...(options.transport !== undefined ? { transport: options.transport } : {}),
     name: options.name,
     ...(options.description !== undefined ? { description: options.description } : {}),
     endpoints: {
-      rpc: rpcEndpoint,
+      ...(rpcEndpoint !== undefined ? { rpc: rpcEndpoint } : {}),
+      ...(indexEndpoint !== undefined ? { index: indexEndpoint } : {}),
+      ...(llmsEndpoint !== undefined ? { llms: llmsEndpoint } : {}),
       ...(mcpEndpoint !== undefined ? { mcp: mcpEndpoint } : {}),
       manifest: manifestEndpoint,
     },
