@@ -1,0 +1,96 @@
+# Static sites without a backend
+
+Talvy can index pure HTML and CSS sites with zero server runtime and zero database. One CLI pass extracts clean Markdown per page, writes a structured JSON index and static discovery manifest, generates `/llms.txt`, and adds an 866-byte loader script that activates only in automated or WebMCP browsers.
+
+## Build static artifacts
+
+Run `talvy build --static` against any directory of HTML files (such as `examples/static-blog`):
+
+```bash
+npx @talvy/cli build --static examples/static-blog --out dist-static
+```
+
+Pass `--headers cloudflare`, `--headers vercel`, or `--headers both` to emit RFC 8288 `Link` headers and `text/markdown` content-type rules for static hosts:
+
+```bash
+npx @talvy/cli build --static examples/static-blog --out dist-static --headers both
+```
+
+To preview planned files without writing, pass `--dry-run` (or `npx @talvy/cli init --static --dir examples/static-blog --dry-run`). Running `talvy build --static` against the same directory repeatedly is idempotent: the `<head>` block wrapped in `<!-- talvy:static:start -->` and `<!-- talvy:static:end -->` is replaced in place without duplicating tags.
+
+### Generated files
+
+| Path | Purpose |
+| --- | --- |
+| `<page>.md` | Clean GitHub Flavored Markdown per HTML page with site navigation, sidebars, newsletter forms, scripts, styles, footers, HTML comments, and hidden elements removed. |
+| `/llms.txt` | Compact capability card and page directory generated through `renderLlmsMarkdown` from `@talvy/core`. |
+| `/.well-known/talvy.json` | Static-transport discovery manifest (`transport: "static"`, `endpoints.index`, `endpoints.llms`, `endpoints.manifest`). |
+| `/talvy/index.json` | Validated `StaticSiteIndex` containing `id`, `url`, `markdownUrl`, `kind`, `title`, `date`, `author`, `category`, `tags`, `wordCount`, `readingTimeMin`, `headings`, `excerpt`, and normalized `searchText`. |
+| `/talvy/browser.js` | 866-byte (442 bytes gzipped) loader script injected with `defer` into `<head>`. Exits immediately in standard human browsers without fetching `runtime.js`, `talvy.json`, or `index.json` and without touching the DOM. |
+| `/talvy/runtime.js` | Self-contained in-memory browser runtime loaded only when `navigator.webdriver === true` or WebMCP (`document.modelContext` / `navigator.modelContext`) is present and `?talvy_ui=human` is absent. |
+
+## Query a built static site over local MCP
+
+Serve any built static site over stdio MCP in one command:
+
+```bash
+npx @talvy/cli mcp --static dist-static
+```
+
+The server exposes Talvy's standard read-only `talvy_query` tool over the `pages` entity. Agents can filter by `kind`, `category`, `date`, `author`, `tags`, `wordCount`, or full-text search via `excerpt: { contains: "..." }`, group and aggregate (`groupBy: ["category"], aggregate: "count"` or `"sum_wordCount"`), and load clean Markdown on demand with `include: ["content"]`.
+
+## Programmatic APIs
+
+Use the same static-site primitives directly in custom build pipelines or browser code:
+
+```ts
+import {
+  createStaticDiscoveryManifest,
+  createStaticSiteRuntime,
+  executeStaticSiteQuery,
+  renderStaticLlmsMarkdown,
+  type StaticSiteIndex,
+} from "@talvy/core";
+
+export async function summarizeCategories(
+  index: StaticSiteIndex,
+  loadMarkdown: (markdownUrl: string) => Promise<string>,
+) {
+  const runtime = createStaticSiteRuntime({
+    index,
+    loadMarkdown: (page) => loadMarkdown(page.markdownUrl),
+  });
+
+  const manifest = createStaticDiscoveryManifest(index);
+  const llmsTxt = renderStaticLlmsMarkdown(index);
+  const counts = await executeStaticSiteQuery(runtime, {
+    entity: "pages",
+    where: { kind: "article" },
+    groupBy: ["category"],
+    aggregate: "count",
+    orderBy: "count:desc",
+  });
+
+  return { manifest, llmsTxt, counts };
+}
+```
+
+In browser code, `registerStaticTalvyBrowser` from `@talvy/client` wires WebMCP (`registerTalvyWebMcp` in compact read-only mode) or the automated-browser surface (`registerTalvyAgentSurface`) to `createStaticTalvyFetch` from `@talvy/client`, leaving standard human browsers untouched:
+
+```ts
+import { registerStaticTalvyBrowser } from "@talvy/client";
+
+export async function mountStaticAgentLayer() {
+  return registerStaticTalvyBrowser({
+    manifestUrl: "/.well-known/talvy.json",
+    indexUrl: "/talvy/index.json",
+  });
+}
+```
+
+## Security boundaries
+
+- **Path traversal and symlink containment:** Both `talvy build --static` and `talvy mcp --static` reject `..`, encoded traversal (`%2e%2e`), null bytes, backslashes, broken symlinks, and any symlink whose real path escapes the site root. `talvy mcp --static` only reads `.md` files contained inside the built directory.
+- **Prompt-injection and hidden-text stripping:** The HTML extractor removes HTML comments, `<script>`, `<style>`, `<form>`, `<svg>`, `<iframe>`, and hidden elements (`hidden`, `aria-hidden="true"`, `sr-only`, `visually-hidden`, `display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`), strips Unicode Bidi and ASCII control characters, and drops `javascript:`, `data:`, and `vbscript:` links down to plain text.
+- **Same-origin and XSS safety:** The browser runtime rejects cross-origin `endpoints.index` and `markdownUrl` redirects, renders all agent-surface text with `textContent`, and keeps static sites strictly read-only (`POST .../action` returns `403 FORBIDDEN`).
+- **Human browser zero-overhead guarantee:** When `navigator.webdriver !== true` and no WebMCP host is present (or when `?talvy_ui=human` is set), `/talvy/browser.js` performs zero extra fetches and zero DOM changes.
