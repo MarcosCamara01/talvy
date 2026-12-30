@@ -21,7 +21,7 @@ export default defineConfig([
     dts: true,
     sourcemap: true,
     target: "es2023",
-    external: ["typescript", "@talvy/benchmark"],
+    external: ["typescript", "@talvy/benchmark", "@talvy/core", "@talvy/mcp"],
     onSuccess: async () => {
       copyBundledSkill();
     },
@@ -34,9 +34,24 @@ export default defineConfig([
     dts: false,
     sourcemap: true,
     target: "es2023",
-    external: ["typescript", "@talvy/benchmark"],
+    external: ["typescript", "@talvy/benchmark", "@talvy/core", "@talvy/mcp"],
     banner: {
       js: "#!/usr/bin/env node",
     },
+  },
+  {
+    entry: {
+      "static/browser": "src/static/browser-loader.ts",
+      "static/runtime": "src/static/browser-entry.ts",
+    },
+    format: ["iife"],
+    platform: "browser",
+    target: "es2022",
+    noExternal: [/.*/],
+    treeshake: true,
+    minify: true,
+    dts: false,
+    sourcemap: false,
+    outExtension: () => ({ js: ".js" }),
   },
 ]);
