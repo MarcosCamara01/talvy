@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Running SQLite in WAL Mode for Single-Region Services | Field Notes Engineering</title>
+  <meta name="description" content="Production SQLite configuration with WAL mode, synchronous NORMAL, a 5000 ms busy timeout, and strategies to prevent WAL checkpoint starvation.">
+  <meta name="author" content="Elena Park">
+  <meta property="article:published_time" content="2024-10-08">
+  <meta property="article:section" content="Databases">
+  <meta name="keywords" content="sqlite, storage, reliability">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases" aria-current="page">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Databases</span>
+          <h1>Running SQLite in WAL Mode for Single-Region Services</h1>
+          <p class="article-standfirst">For read-heavy internal tools, configuration catalogs, and single-region SaaS services, an embedded SQLite database on local NVMe eliminates network round-trips completely—provided you replace its conservative default pragmas.</p>
+          <div class="article-byline">
+            <span>By <strong>Elena Park</strong></span>
+            <time datetime="2024-10-08">October 8, 2024</time>
+            <span>3 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>sqlite</li>
+            <li>storage</li>
+            <li>reliability</li>
+          </ul>
+        </header>
+
+        <p>Out of the box, SQLite uses rollback journal mode (<code>DELETE</code>), where writers acquire an exclusive file lock that blocks every reader until the transaction commits and removes the journal file. Under a concurrent web server, that default immediately produces <code>SQLITE_BUSY</code> errors and stalls read requests behind routine writes.</p>
+
+        <p>Enabling Write-Ahead Logging (<code>WAL</code>) changes the concurrency model. Instead of modifying the main database file directly, writers append new pages to an adjacent <code>-wal</code> file. Readers continue scanning consistent snapshots from the main file and earlier WAL frames without blocking the single writer, and the writer never waits on active readers.</p>
+
+        <h2>Baseline Production PRAGMA Configuration</h2>
+        <p>Apply these settings every time a connection opens, because only <code>journal_mode = WAL</code> persists inside the database header while connection-scoped pragmas reset for each new handle.</p>
+
+        <pre><code>PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA wal_autocheckpoint = 1000;
+PRAGMA foreign_keys = ON;</code></pre>
+
+        <p>Setting <code>PRAGMA synchronous = NORMAL</code> in WAL mode is safe against application crashes and avoids calling <code>fsync()</code> on every single commit; SQLite syncs the WAL file during checkpoints instead. The trade-off is narrow: in a sudden host power loss, the last committed transaction not yet checkpointed could roll back, though the database itself will never corrupt. Adding <code>PRAGMA busy_timeout = 5000</code> instructs SQLite to retry lock acquisition for up to five seconds when two writers collide instead of failing immediately.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>PRAGMA Setting</th>
+                <th>SQLite Default</th>
+                <th>Production Value</th>
+                <th>Operational Effect</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>journal_mode</code></td>
+                <td><code>DELETE</code></td>
+                <td><code>WAL</code></td>
+                <td>Allows concurrent readers alongside an active writer</td>
+              </tr>
+              <tr>
+                <td><code>synchronous</code></td>
+                <td><code>FULL</code> (2)</td>
+                <td><code>NORMAL</code> (1)</td>
+                <td>Removes per-commit fsync overhead while preserving crash integrity</td>
+              </tr>
+              <tr>
+                <td><code>busy_timeout</code></td>
+                <td><code>0</code> ms</td>
+                <td><code>5000</code> ms</td>
+                <td>Absorbs brief write contention without surfacing SQLITE_BUSY errors</td>
+              </tr>
+              <tr>
+                <td><code>wal_autocheckpoint</code></td>
+                <td><code>1000</code> pages</td>
+                <td><code>1000</code> pages</td>
+                <td>Triggers passive checkpoints roughly every 4 MB of WAL growth</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2>Preventing WAL Checkpoint Starvation</h2>
+        <p>The most common production surprise with SQLite WAL mode is unbounded <code>-wal</code> file growth caused by checkpoint starvation. A checkpoint copies committed frames from the WAL back into the main database file and resets the WAL offset to zero. However, SQLite cannot overwrite frames that an older open read transaction still needs.</p>
+
+        <p>If a background analytics report holds a read transaction open for 45 minutes while web requests keep writing, every automatic passive checkpoint stops short of the reader's mark. The WAL file grows to hundreds of megabytes, read performance degrades because lookups must scan the WAL index, and disk alerts fire.</p>
+
+        <h3>Practical Defenses Against Unbounded WAL Growth</h3>
+        <ul>
+          <li><strong>Use <code>BEGIN IMMEDIATE</code> for write transactions:</strong> Acquiring the write lock up front prevents deadlocks where two connections start as readers and both attempt to upgrade to writers simultaneously.</li>
+          <li><strong>Cap read transaction lifetimes:</strong> Never hold an open SQLite cursor across outbound HTTP calls or streaming downloads. Read the rows into memory, close the statement, and release the snapshot.</li>
+          <li><strong>Run periodic explicit checkpoints:</strong> Schedule a maintenance task every few minutes to inspect checkpoint progress and verify that the WAL file resets cleanly.</li>
+        </ul>
+
+        <pre><code>PRAGMA wal_checkpoint(TRUNCATE);</code></pre>
+
+        <p>The query returns three integers: <code>busy</code>, <code>log</code>, and <code>checkpointed</code>. If <code>busy</code> stays <code>1</code> across consecutive intervals, inspect your application for leaked read handles. Once your write concurrency outgrows a single writer thread or requires multi-host failover, graduate to PostgreSQL and apply the maintenance patterns covered in <a href="/posts/postgres-autovacuum-tuning.html">tuning PostgreSQL autovacuum on high-churn tables</a>.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a> — When your service outgrows single-node SQLite and moves to high-churn PostgreSQL.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Elena Park</strong> is a staff database engineer focused on PostgreSQL storage internals, MVCC maintenance, and embedded SQLite reliability. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

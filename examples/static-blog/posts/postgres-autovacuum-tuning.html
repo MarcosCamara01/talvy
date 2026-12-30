@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tuning PostgreSQL Autovacuum on High-Churn Tables | Field Notes Engineering</title>
+  <meta name="description" content="How to diagnose dead tuple bloat with pg_stat_user_tables and configure per-table PostgreSQL autovacuum overrides across four high-churn workloads.">
+  <meta name="author" content="Elena Park">
+  <meta property="article:published_time" content="2025-11-14">
+  <meta property="article:section" content="Databases">
+  <meta name="keywords" content="postgres, operations, performance">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases" aria-current="page">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Databases</span>
+          <h1>Tuning PostgreSQL Autovacuum on High-Churn Tables</h1>
+          <p class="article-standfirst">Default PostgreSQL autovacuum settings are calibrated for modest tables on spinning disks. On write-heavy production tables with tens of millions of rows, those defaults let dead tuples pile up until index scans slow to a crawl.</p>
+          <div class="article-byline">
+            <span>By <strong>Elena Park</strong></span>
+            <time datetime="2025-11-14">November 14, 2025</time>
+            <span>5 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>postgres</li>
+            <li>operations</li>
+            <li>performance</li>
+          </ul>
+        </header>
+
+        <p>PostgreSQL uses Multi-Version Concurrency Control (MVCC) so readers never block writers and writers never block readers. Whenever an <code>UPDATE</code> or <code>DELETE</code> modifies a row, PostgreSQL does not overwrite the existing heap tuple in place. Instead, it marks the old version as expired and appends a fresh tuple. Those expired row versions remain on disk as dead tuples until vacuum reclaims their space and removes stale entries from B-tree indexes.</p>
+
+        <p>On small tables, the default trigger threshold works well enough: PostgreSQL launches a vacuum worker once dead tuples exceed <code>50 + 0.20 * n_live_tup</code>. On a 200-million-row table, however, a 20% scale factor waits until 40 million dead tuples accumulate before vacuum even starts. By that point, heap pages are half empty, index scans touch twice as many shared buffers, and the eventual vacuum run saturates I/O for hours while trying to catch up.</p>
+
+        <h2>Why Dead Tuple Bloat Hurts More Than Disk Space</h2>
+        <p>Teams often dismiss table bloat as a cheap storage problem because NVMe volumes are inexpensive. The real penalty shows up in memory efficiency and query latency. Every dead tuple sitting inside a leaf page occupies space in <code>shared_buffers</code> and the operating system page cache. When a table doubles in physical size without adding live rows, your effective cache hit ratio drops and sequential scans read twice as many pages.</p>
+
+        <p>Index-only scans suffer even faster. PostgreSQL can only skip heap fetches when the visibility map marks a page as all-visible. Heavy churn clears visibility map bits continuously, and until vacuum visits those pages again, every index-only query falls back to random heap lookups. On our billing cluster, a single neglected <code>job_queue</code> table degraded unrelated reporting queries because stale queue pages evicted hot ledger indexes from memory.</p>
+
+        <h2>Measuring Bloat and Churn with pg_stat_user_tables</h2>
+        <p>Before changing any global parameter, inspect which tables actually generate dead tuples and how frequently autovacuum runs on them. The built-in <code>pg_stat_user_tables</code> view surfaces live tuples, dead tuples, vacuum counts, and the timestamp of the most recent autovacuum pass.</p>
+
+        <pre><code>SELECT
+  relname AS table_name,
+  n_live_tup,
+  n_dead_tup,
+  round(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2) AS dead_pct,
+  autovacuum_count,
+  last_autovacuum
+FROM pg_stat_user_tables
+WHERE n_dead_tup &gt; 10000
+ORDER BY n_dead_tup DESC
+LIMIT 15;</code></pre>
+
+        <p>Watch two warning signals in that output. First, look for large tables where <code>n_dead_tup</code> climbs steadily into the millions while <code>last_autovacuum</code> stays null or days old; those tables are starving because the default 0.20 scale factor is too coarse. Second, look for tables where <code>last_autovacuum</code> runs repeatedly yet <code>dead_pct</code> stays above 15%; those tables are hitting the vacuum cost throttle or being blocked by long-running transactions that hold back the global <code>xmin</code> horizon.</p>
+
+        <h3>Check Long-Running Transactions Before Tuning Cost Limits</h3>
+        <p>No vacuum setting can reclaim tuples that are still visible to an open snapshot. Always pair <code>pg_stat_user_tables</code> checks with a query against <code>pg_stat_activity</code> for transactions in state <code>idle in transaction</code> longer than five minutes. If your application leaks idle connections during traffic bursts, read our guide on <a href="/posts/connection-pooling-pgbouncer.html">transaction pooling with PgBouncer under spike traffic</a> to keep transaction lifetimes tightly bounded.</p>
+
+        <h2>Per-Table Autovacuum Overrides Across Four Workloads</h2>
+        <p>Raising global autovacuum aggression across an entire database cluster is rarely the right move. Append-only archive tables behave very differently from high-turnover job queues. PostgreSQL lets you attach storage parameters directly to individual tables so hot tables vacuum frequently with generous I/O budgets while calmer tables stay out of the way.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Workload Table</th>
+                <th>Churn Pattern</th>
+                <th>autovacuum_vacuum_scale_factor</th>
+                <th>autovacuum_vacuum_cost_limit</th>
+                <th>Observed Outcome</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>events_log</code></td>
+                <td>High insert plus 30-day rolling deletes</td>
+                <td><code>0.01</code></td>
+                <td><code>2000</code></td>
+                <td>Bloat capped under 4% during nightly retention sweeps</td>
+              </tr>
+              <tr>
+                <td><code>session_tokens</code></td>
+                <td>Frequent updates on expiry and token rotation</td>
+                <td><code>0.02</code></td>
+                <td><code>1500</code></td>
+                <td>Index-only lookup hit rate stayed above 98%</td>
+              </tr>
+              <tr>
+                <td><code>job_queue</code></td>
+                <td>Rapid insert, claim update, and immediate delete</td>
+                <td><code>0.005</code></td>
+                <td><code>3000</code></td>
+                <td>Heap stayed under 120 MB instead of growing to 9 GB</td>
+              </tr>
+              <tr>
+                <td><code>ledger_entries</code></td>
+                <td>Mostly append-only with rare settlement updates</td>
+                <td><code>0.05</code></td>
+                <td><code>800</code></td>
+                <td>Predictable visibility map updates with minimal I/O spike</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>Applying these overrides takes an <code>ALTER TABLE</code> command and does not rewrite the table or require an exclusive lock that blocks queries for long periods. It acquires a brief <code>SHARE UPDATE EXCLUSIVE</code> lock to update catalog metadata.</p>
+
+        <pre><code>ALTER TABLE job_queue SET (
+  autovacuum_vacuum_scale_factor = 0.005,
+  autovacuum_vacuum_threshold = 200,
+  autovacuum_vacuum_cost_limit = 3000,
+  autovacuum_analyze_scale_factor = 0.005
+);
+
+ALTER TABLE events_log SET (
+  autovacuum_vacuum_scale_factor = 0.01,
+  autovacuum_vacuum_cost_limit = 2000
+);</code></pre>
+
+        <h2>Operational Guardrails for Rollout</h2>
+        <p>Remember that <code>autovacuum_vacuum_cost_limit</code> is normally shared across all active workers, unless you explicitly override it per table. When you set a per-table cost limit of <code>3000</code> on <code>job_queue</code>, that worker receives its own 3000-point budget per <code>autovacuum_vacuum_cost_delay</code> cycle (2 ms by default in modern PostgreSQL). Verify that your underlying storage volume has enough write IOPS headroom before assigning high cost limits to more than two tables simultaneously.</p>
+
+        <p>Monitor <code>pg_stat_progress_vacuum</code> during the first week after applying overrides, track WAL generation rate in megabytes per second, and alert whenever any high-churn table goes more than two hours without completing a vacuum pass. If your workload is single-region and does not require multi-node client-server concurrency at all, you may also want to compare PostgreSQL operational overhead against <a href="/posts/sqlite-wal-production.html">running SQLite in WAL mode for single-region services</a>.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/connection-pooling-pgbouncer.html">Transaction Pooling with PgBouncer Under Spike Traffic</a> — Prevent idle transactions from holding back vacuum horizons.</li>
+            <li><a href="/posts/sqlite-wal-production.html">Running SQLite in WAL Mode for Single-Region Services</a> — How WAL checkpointing compares to MVCC vacuuming on single-node storage.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>Elena Park</strong> is a staff database engineer focused on PostgreSQL storage internals, MVCC maintenance, and embedded SQLite reliability. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

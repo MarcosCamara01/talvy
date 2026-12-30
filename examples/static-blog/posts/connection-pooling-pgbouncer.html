@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transaction Pooling with PgBouncer Under Spike Traffic | Field Notes Engineering</title>
+  <meta name="description" content="Eliminating PostgreSQL connection exhaustion during traffic spikes with PgBouncer transaction pooling, prepared statement safety, and benchmarked p99 latency.">
+  <meta name="author" content="David Chen">
+  <meta property="article:published_time" content="2025-06-22">
+  <meta property="article:section" content="Databases">
+  <meta name="keywords" content="postgres, pgbouncer, latency">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/index.html">
+        <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect x="2" y="2" width="28" height="28" rx="6" fill="#1d4ed8"/>
+          <path d="M9 10h14v3H12.5v3.5h8.5v3h-8.5V24H9V10z" fill="#ffffff"/>
+        </svg>
+        <span>Field Notes Engineering</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="/index.html">Home</a>
+        <a href="/index.html#databases" aria-current="page">Databases</a>
+        <a href="/index.html#distributed-systems">Distributed Systems</a>
+        <a href="/index.html#frontend">Frontend</a>
+        <a href="/about.html">About</a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-shell">
+    <main>
+      <article class="essay">
+        <header class="article-header">
+          <span class="category-badge">Databases</span>
+          <h1>Transaction Pooling with PgBouncer Under Spike Traffic</h1>
+          <p class="article-standfirst">When an autoscaling web tier spins up 80 application pods during a flash spike, direct PostgreSQL connections fail long before CPU or disk hits saturation. Transaction pooling decouples client fan-out from backend process count.</p>
+          <div class="article-byline">
+            <span>By <strong>David Chen</strong></span>
+            <time datetime="2025-06-22">June 22, 2025</time>
+            <span>4 min read</span>
+          </div>
+          <ul class="tag-list">
+            <li>postgres</li>
+            <li>pgbouncer</li>
+            <li>latency</li>
+          </ul>
+        </header>
+
+        <p>PostgreSQL uses a process-per-connection architecture. Every open client socket corresponds to an operating system backend process with its own local memory caches, catalog snapshots, and lock array slot. Holding 1,500 mostly idle backend processes wastes gigabytes of RAM and increases snapshot acquisition cost whenever active transactions scan the shared <code>ProcArray</code>.</p>
+
+        <p>That mismatch surfaces dramatically during traffic spikes. Suppose each application container configures an ORM pool of 20 connections and your orchestrator scales from 12 pods to 60 pods during a marketing launch. Suddenly the fleet demands 1,200 database connections. Raising <code>max_connections</code> to 1,500 makes the failure slower instead of fixing it: context switching climbs, memory pressure triggers swap or OOM kills, and query tail latency balloons while clients retry.</p>
+
+        <h2>How Transaction Pooling Breaks the Fan-Out Bottleneck</h2>
+        <p>PgBouncer sits between your application fleet and PostgreSQL as a lightweight single-threaded C proxy. In <code>pool_mode = session</code>, PgBouncer assigns a server connection to a client until that client disconnects, which saves TCP handshake overhead during churn but still ties up a backend slot while an application thread waits on downstream HTTP calls.</p>
+
+        <p>Switching to <code>pool_mode = transaction</code> changes the unit of multiplexing. PgBouncer lends a PostgreSQL backend only for the duration of a single SQL transaction. The moment the client commits or rolls back, the server connection returns to the pool and serves another waiting client milliseconds later. In a typical web API where each request spends 4 ms inside SQL and 45 ms serializing JSON or calling external services, 40 PostgreSQL backends can smoothly serve thousands of concurrent client connections.</p>
+
+        <pre><code>[databases]
+orders_prod = host=10.24.0.18 port=5432 dbname=orders
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 6432
+auth_type = scram-sha-256
+pool_mode = transaction
+max_client_conn = 8000
+default_pool_size = 40
+reserve_pool_size = 10
+reserve_pool_timeout = 3
+server_idle_timeout = 300
+max_prepared_statements = 200</code></pre>
+
+        <h2>Measured Latency Under a 5x Spike Benchmark</h2>
+        <p>To validate the architecture before rolling it out to checkout services, we ran a 20-minute burst benchmark against a 16-vCPU PostgreSQL 16 primary with NVMe storage. The load generator simulated 1,200 to 8,000 concurrent HTTP workers performing mixed primary-key reads and two-statement order updates, while PostgreSQL kept <code>max_connections = 250</code>.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Connection Strategy</th>
+                <th>Measured p99 Latency</th>
+                <th>Max Supported Clients</th>
+                <th>Active Postgres Backends</th>
+                <th>Failure Mode Under Burst</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Direct Connections</td>
+                <td>412 ms</td>
+                <td>200</td>
+                <td>200</td>
+                <td>Immediate <code>too many clients already</code> errors above 200 sockets</td>
+              </tr>
+              <tr>
+                <td>Session Pooling</td>
+                <td>185 ms</td>
+                <td>1200</td>
+                <td>120</td>
+                <td>Wait queue spikes whenever clients hold idle connections between queries</td>
+              </tr>
+              <tr>
+                <td>Transaction Pooling</td>
+                <td>38 ms</td>
+                <td>8000</td>
+                <td>40</td>
+                <td>Flat CPU utilization; bounded wait times with clean backpressure</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <p>The drop from <code>412 ms</code> down to <code>38 ms</code> at p99 did not come from faster SQL execution plans. It came from eliminating context-switch thrash inside PostgreSQL and keeping the active backend count aligned with physical CPU cores.</p>
+
+        <h2>Handling Prepared Statements and Session State Safely</h2>
+        <p>Historically, teams hesitated to enable transaction pooling because named prepared statements live per PostgreSQL backend session. If transaction A prepared statement <code>s1</code> on backend 7 and transaction B executed <code>s1</code> on backend 12, PostgreSQL rejected the query with an unknown statement error.</p>
+
+        <p>Two practices eliminate that hazard today:</p>
+        <ul>
+          <li><strong>Enable PgBouncer protocol-level prepared statements:</strong> Starting in PgBouncer 1.21, setting <code>max_prepared_statements = 200</code> allows PgBouncer to track client statement names and transparently prepare them on whichever server connection handles the next transaction.</li>
+          <li><strong>Forbid session-scoped mutations:</strong> Never rely on <code>SET search_path</code>, <code>LISTEN/NOTIFY</code>, advisory session locks, or <code>CREATE TEMP TABLE</code> across transactions on a transaction-pooled route. Use transaction-local <code>SET LOCAL</code> inside explicit <code>BEGIN ... COMMIT</code> blocks, or route dedicated background listeners through a separate small session pool.</li>
+        </ul>
+
+        <h3>Inspecting Pool Health Live</h3>
+        <p>During incidents, connect to PgBouncer's virtual <code>pgbouncer</code> admin database and inspect <code>SHOW POOLS</code> to see whether clients are waiting for server slots:</p>
+
+        <pre><code>psql -h 127.0.0.1 -p 6432 -U pgbouncer_admin pgbouncer -c "SHOW POOLS;"</code></pre>
+
+        <p>Pay close attention to <code>cl_waiting</code> and <code>maxwait</code>. If <code>maxwait</code> stays above 50 ms for more than a few seconds, your database is genuinely saturated and you should shed load upstream rather than inflating <code>default_pool_size</code>. Pair PgBouncer with <a href="/posts/backpressure-and-bounded-queues.html">bounded queues and load shedding</a> at the API edge, and keep your tables lean with <a href="/posts/postgres-autovacuum-tuning.html">per-table PostgreSQL autovacuum tuning</a> so every pooled transaction completes in single-digit milliseconds.</p>
+
+        <section class="related-box">
+          <h2>Related Reading</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a> — Keep query latency low so pooled transactions release backends immediately.</li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a> — Protect PgBouncer wait queues during extreme traffic surges.</li>
+          </ul>
+        </section>
+      </article>
+    </main>
+
+    <aside class="sidebar" aria-label="Sidebar">
+      <section class="sidebar-card">
+        <h2>About the Author</h2>
+        <p><strong>David Chen</strong> is a principal infrastructure engineer working on database routing, connection pooling, and incident response systems. <a href="/about.html#authors">Read all author bios</a>.</p>
+      </section>
+
+      <section class="sidebar-card" id="newsletter">
+        <h2>Biweekly Dispatch</h2>
+        <p>Receive new engineering essays and benchmark tables directly in your inbox.</p>
+        <form class="newsletter-form" action="/index.html#newsletter" method="get">
+          <label for="newsletter-email">Work or personal email</label>
+          <input id="newsletter-email" name="email" type="email" placeholder="engineer@example.com" required autocomplete="email">
+          <button type="submit">Subscribe</button>
+        </form>
+        <p class="privacy-note">Sent twice a month in plain HTML and text. No tracking pixels, no third-party data brokers, and one-click unsubscribe on every email.</p>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Popular Tags</h2>
+        <div class="tag-cloud">
+          <a href="/index.html#tag-postgres">postgres</a>
+          <a href="/index.html#tag-reliability">reliability</a>
+          <a href="/index.html#tag-latency">latency</a>
+          <a href="/index.html#tag-performance">performance</a>
+          <a href="/index.html#tag-operations">operations</a>
+          <a href="/index.html#tag-frontend">css</a>
+          <a href="/index.html#tag-frontend">html</a>
+          <a href="/index.html#operations">sre</a>
+        </div>
+      </section>
+
+      <section class="sidebar-card">
+        <h2>Recent Posts</h2>
+        <ul class="recent-posts">
+          <li>
+            <a href="/posts/incident-postmortems-without-blame.html">Writing Actionable Incident Reviews That Cut Repeat Outages</a>
+            <time datetime="2026-02-11">Feb 11, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys and Safe Retries for Write APIs</a>
+            <time datetime="2026-01-19">Jan 19, 2026</time>
+          </li>
+          <li>
+            <a href="/posts/postgres-autovacuum-tuning.html">Tuning PostgreSQL Autovacuum on High-Churn Tables</a>
+            <time datetime="2025-11-14">Nov 14, 2025</time>
+          </li>
+          <li>
+            <a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding Before Tail Latency Explodes</a>
+            <time datetime="2025-08-03">Aug 3, 2025</time>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-columns">
+        <div class="footer-col">
+          <h2>Sections</h2>
+          <ul>
+            <li><a href="/index.html#databases">Databases</a></li>
+            <li><a href="/index.html#distributed-systems">Distributed Systems</a></li>
+            <li><a href="/index.html#frontend">Frontend</a></li>
+            <li><a href="/index.html#operations">Operations</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Featured Essays</h2>
+          <ul>
+            <li><a href="/posts/postgres-autovacuum-tuning.html">PostgreSQL Autovacuum Tuning</a></li>
+            <li><a href="/posts/idempotency-keys-in-practice.html">Idempotency Keys in Practice</a></li>
+            <li><a href="/posts/backpressure-and-bounded-queues.html">Bounded Queues and Load Shedding</a></li>
+            <li><a href="/posts/css-container-queries-migration.html">CSS Container Queries Migration</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h2>Publication</h2>
+          <ul>
+            <li><a href="/index.html">Home Archive</a></li>
+            <li><a href="/about.html">About the Authors</a></li>
+            <li><a href="/about.html#editorial-standards">Editorial Standards</a></li>
+            <li><a href="/index.html#newsletter">Newsletter Signup</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>Syndication: Static RSS feed and XML sitemap are generated at deploy time from page metadata.</p>
+        <p>&copy; 2026 Field Notes Engineering. All essays and benchmark tables are published under CC BY 4.0.</p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
