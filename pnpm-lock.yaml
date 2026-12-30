@@ -353,6 +353,12 @@ importers:
       '@talvy/benchmark':
         specifier: workspace:^
         version: link:../benchmark
+      '@talvy/core':
+        specifier: workspace:^
+        version: link:../core
+      '@talvy/mcp':
+        specifier: workspace:^
+        version: link:../mcp
       typescript:
         specifier: ^5.8.3
         version: 5.9.3
@@ -369,15 +375,9 @@ importers:
       '@talvy/client':
         specifier: workspace:*
         version: link:../client
-      '@talvy/core':
-        specifier: workspace:*
-        version: link:../core
       '@talvy/drizzle':
         specifier: workspace:*
         version: link:../drizzle
-      '@talvy/mcp':
-        specifier: workspace:*
-        version: link:../mcp
       '@talvy/next':
         specifier: workspace:*
         version: link:../next
