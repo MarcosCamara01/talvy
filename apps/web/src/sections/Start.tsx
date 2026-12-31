@@ -32,7 +32,7 @@ products
     wholesaleCostCents: matches the sensitive pattern "wholesale"
   No owner found. Reads return no rows until you define a scope.
 
-Dry run (23 file(s) planned, nothing written):
+Dry run (24 file(s) planned, nothing written):
   - src/talvy/entities.ts
   - src/talvy/runtime.ts
   - src/talvy/context.ts

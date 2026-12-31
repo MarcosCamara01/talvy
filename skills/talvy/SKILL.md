@@ -21,6 +21,7 @@ Build only what the user asked for, then read the matching reference before writ
 | Cards in HTML, Vue, Astro or Angular, or a server that isn't Next.js | Entities, `createTalvyFetchHandler`, `<talvy-card>` | [references/web-components.md](references/web-components.md) |
 | Data from an API instead of a database, or permissions and writes in another service | `createSourceEntity`, async `scope`, `execution: "external"`, standalone actions | [references/services.md](references/services.md) |
 | Static HTML and CSS sites without a backend or database | `npx @talvy/cli build --static`, `npx @talvy/cli mcp --static` | [references/static-sites.md](references/static-sites.md) |
+| Pure frontend or client-side JS actions without a backend | `defineClientAction`, `registerClientAction`, `registerClientActions` | [references/client-actions.md](references/client-actions.md) |
 | The assistant to know what a person checked or picked on the page | `useAgentState` | [references/nextjs.md](references/nextjs.md#selections-the-agent-can-see) |
 | Numbers for browser automation vs MCP | `talvy.benchmark.mjs` | [references/benchmark.md](references/benchmark.md) |
 | To know how ready the app is for agents | Nothing. Run `npx @talvy/cli audit` | [references/security-checklist.md](references/security-checklist.md#audit) |

@@ -18,3 +18,5 @@ npx @talvy/cli mcp --static <dir>
 
 - `@talvy/core` and `@talvy/core/client`: `createStaticSiteRuntime`, `createStaticDiscoveryManifest`, `renderStaticLlmsMarkdown`, `executeStaticSiteQuery`, `staticSiteIndexSchema`, `assertSafeStaticSitePath`.
 - `@talvy/client`: `registerStaticTalvyBrowser`, `createStaticTalvyFetch`, plus native static-manifest support in `registerTalvyAgentSurface` and `registerTalvyWebMcp` (`mode: "compact"`).
+
+Static sites can combine read-only `pages` queries with interactive client-side JavaScript actions by passing `actions` to `registerStaticTalvyBrowser` or calling `registerClientAction`. See [references/client-actions.md](client-actions.md).
