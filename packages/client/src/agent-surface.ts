@@ -14,6 +14,7 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { checkedUrl, isReservedKey } from "./input.js";
+import { CLIENT_TALVY_RPC_PREFIX } from "./client-action-core.js";
 import { parseErrorResponse } from "./rpc.js";
 import {
   STATIC_TALVY_RPC_PREFIX,
@@ -51,6 +52,8 @@ export interface RegisterTalvyAgentSurfaceOptions {
   readonly title?: string;
   readonly identity?: string;
   readonly manifest?: TalvyDiscoveryManifest;
+  readonly getManifest?: () => TalvyDiscoveryManifest;
+  readonly subscribeManifest?: (listener: () => void) => () => void;
   readonly manifestUrl?: string;
   readonly endpoint?: string;
   readonly baseUrl?: string;
@@ -112,11 +115,12 @@ function isJsonSafe(value: unknown, ancestors = new Set<object>()): boolean {
   }
   ancestors.add(value);
   const valid = Array.isArray(value)
-    ? value.every((item: unknown) => isJsonSafe(item, ancestors))
+    ? Object.getOwnPropertySymbols(value).length === 0 &&
+      value.every((item: unknown) => isJsonSafe(item, ancestors))
     : isPlainRecord(value) &&
-      Object.entries(value).every(
-        ([key, item]) => !isReservedKey(key) && isJsonSafe(item, ancestors),
-      );
+      Object.getOwnPropertySymbols(value).length === 0 &&
+      Object.getOwnPropertyNames(value).every((key) => !isReservedKey(key)) &&
+      Object.entries(value).every(([, item]) => isJsonSafe(item, ancestors));
   ancestors.delete(value);
   return valid;
 }
@@ -271,6 +275,53 @@ function isMeaningfulAggregate(agg: string, entityKey: string): boolean {
   return field !== null && !isKeyLikeField(field, entityKey);
 }
 
+function formatClientActionSignature(action: TalvyDiscoveryAction): string {
+  const cleanName = sanitizeInlineText(action.name).replace(/\|/g, "") || "action";
+  const props = isPlainRecord(action.paramsSchema["properties"])
+    ? action.paramsSchema["properties"]
+    : {};
+  const required = new Set(
+    Array.isArray(action.paramsSchema["required"])
+      ? action.paramsSchema["required"].filter((entry): entry is string => typeof entry === "string")
+      : [],
+  );
+  const paramNames = Object.keys(props)
+    .filter((key) => !isReservedKey(key))
+    .map((key) => {
+      const cleaned = sanitizeInlineText(key).replace(/\|/g, "");
+      return cleaned.length > 0 ? `${cleaned}${required.has(key) ? "" : "?"}` : "";
+    })
+    .filter((key) => key.length > 0);
+  return `${cleanName}(${paramNames.join(",")})`;
+}
+
+function buildSampleActionPayload(entry: ActionCatalogEntry): Record<string, unknown> {
+  const props = isPlainRecord(entry.action.paramsSchema["properties"])
+    ? entry.action.paramsSchema["properties"]
+    : {};
+  const sampleParams: Record<string, string> = {};
+  for (const key of Object.keys(props).slice(0, 3)) {
+    if (!isReservedKey(key)) {
+      const cleanKey = sanitizeInlineText(key);
+      if (cleanKey.length > 0 && !isReservedKey(cleanKey)) {
+        sampleParams[cleanKey] = "...";
+      }
+    }
+  }
+  const actionName = sanitizeInlineText(entry.action.name) || "action";
+  return entry.entity === null
+    ? {
+        action: actionName,
+        ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
+      }
+    : {
+        entity: sanitizeInlineText(entry.entity) || "entity",
+        action: actionName,
+        ids: ["..."],
+        ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
+      };
+}
+
 export function formatAgentSurfaceGuide(
   manifest: TalvyDiscoveryManifest,
   globalName = "window.talvy",
@@ -278,6 +329,21 @@ export function formatAgentSurfaceGuide(
   const apiName = sanitizeInlineText(globalName) || "window.talvy";
   const entities = manifest.entities;
   const actions = collectManifestActions(manifest);
+
+  if (manifest.transport === "client" && entities.length === 0) {
+    if (actions.length > 0) {
+      const actionList = actions.map((entry) => formatClientActionSignature(entry.action)).join(", ");
+      const line1 = `${apiName} | Client actions: ${actionList}`;
+      const line2 = `await ${apiName}.act(${exampleJson(buildSampleActionPayload(actions[0]!))})`;
+      const line3 = `await ${apiName}.describe()`;
+      return [line1, line2, line3].join("\n");
+    }
+    return [
+      `${apiName} | Client actions: none`,
+      "No client actions registered.",
+      `await ${apiName}.describe()`,
+    ].join("\n");
+  }
 
   let line1: string;
   let line2: string;
@@ -399,8 +465,12 @@ export function formatAgentSurfaceGuide(
 
     const includeDisplay =
       staticLazyRelations.length > 0 ? ` | include: ${staticLazyRelations.join(",")}` : "";
+    const actionsDisplay =
+      isStatic && actions.length > 0
+        ? ` | Actions: ${actions.map((entry) => formatClientActionSignature(entry.action)).join(", ")}`
+        : "";
 
-    line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${includeDisplay}${aggDisplay}`;
+    line1 = `${apiName} | Entities: ${entityNames} | ${primaryName}: ${summaryFields.join(",")}${includeDisplay}${aggDisplay}${actionsDisplay}`;
 
     const queryPayload: Record<string, unknown> = { entity: primaryName };
     if (sampleFilterField && !isReservedKey(sampleFilterField)) {
@@ -420,33 +490,10 @@ export function formatAgentSurfaceGuide(
   const line3Parts: string[] = [];
   const firstAction = actions[0];
   if (firstAction !== undefined) {
-    const props = isPlainRecord(firstAction.action.paramsSchema["properties"])
-      ? firstAction.action.paramsSchema["properties"]
-      : {};
-    const sampleParams: Record<string, string> = {};
-    for (const key of Object.keys(props).slice(0, 3)) {
-      if (!isReservedKey(key)) {
-        const cleanKey = sanitizeInlineText(key);
-        if (cleanKey.length > 0 && !isReservedKey(cleanKey)) {
-          sampleParams[cleanKey] = "...";
-        }
-      }
+    line3Parts.push(`await ${apiName}.act(${exampleJson(buildSampleActionPayload(firstAction))})`);
+    if (!isStatic) {
+      line3Parts.push(`await ${apiName}.check(id)`);
     }
-    const actionName = sanitizeInlineText(firstAction.action.name) || "action";
-    const actionPayload: Record<string, unknown> =
-      firstAction.entity === null
-        ? {
-            action: actionName,
-            ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
-          }
-        : {
-            entity: sanitizeInlineText(firstAction.entity) || "entity",
-            action: actionName,
-            ids: ["..."],
-            ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
-          };
-    line3Parts.push(`await ${apiName}.act(${exampleJson(actionPayload)})`);
-    line3Parts.push(`await ${apiName}.check(id)`);
   } else if (isStatic && primary !== undefined && staticLazyRelations[0] !== undefined) {
     const primaryName = sanitizeInlineText(primary.name) || "entity";
     const keyField = sanitizeInlineText(primary.key) || "id";
@@ -637,7 +684,7 @@ async function resolveManifestFailClosed(
   const disposed = { ok: false, reason: "disposed" } as const;
   if (signal.aborted) return disposed;
 
-  let payload: unknown = options.manifest;
+  let payload: unknown = options.getManifest ? options.getManifest() : options.manifest;
   let source: URL;
   try {
     const manifestPath = payload === undefined ? options.manifestUrl : undefined;
@@ -671,12 +718,26 @@ async function resolveManifestFailClosed(
       return { ok: true, manifest: parsed.data, rpcEndpoint: rpc.href.replace(/\/+$/, "") };
     }
 
+    if (parsed.data.transport === "client") {
+      const rawRpc = parsed.data.endpoints.rpc ?? CLIENT_TALVY_RPC_PREFIX;
+      const rpc = resolveUrl(joinUrl(options.baseUrl, rawRpc));
+      if (/[?#]/.test(rpc.href)) {
+        throw new TalvyError("INVALID_INPUT", "RPC endpoint cannot contain a query or fragment");
+      }
+      if (options.manifest === undefined && options.getManifest === undefined && rpc.origin !== source.origin) {
+        return failed;
+      }
+      return { ok: true, manifest: parsed.data, rpcEndpoint: rpc.href.replace(/\/+$/, "") };
+    }
+
     if (isStaticDiscoveryManifest(parsed.data)) {
       const rawIndex = parsed.data.endpoints.index;
       if (rawIndex === undefined) return failed;
       const index = resolveUrl(joinUrl(options.baseUrl, rawIndex));
       if (/[?#]/.test(index.href)) return failed;
-      if (options.manifest === undefined && index.origin !== source.origin) return failed;
+      if (options.manifest === undefined && options.getManifest === undefined && index.origin !== source.origin) {
+        return failed;
+      }
       return {
         ok: true,
         manifest: parsed.data,
@@ -719,7 +780,7 @@ const activeApis = new WeakSet<TalvyWindowApi>();
 const activeTargets = new WeakSet<HTMLElement>();
 
 function createWindowApi(
-  manifest: TalvyDiscoveryManifest,
+  getCurrentManifest: () => TalvyDiscoveryManifest,
   rpcEndpoint: string,
   fetchFn: typeof globalThis.fetch,
   headers: Readonly<Record<string, string>> | undefined,
@@ -777,7 +838,7 @@ function createWindowApi(
       if (signal.aborted) {
         throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
       }
-      return structuredClone(manifest);
+      return structuredClone(getCurrentManifest());
     },
 
     async query(request: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -791,7 +852,7 @@ function createWindowApi(
       if (!isPlainRecord(request) || !isJsonSafe(request)) {
         throw new TalvyError("INVALID_INPUT", "Action request must be a plain JSON object");
       }
-      const wireBody = resolveActionWirePayload(request, manifest);
+      const wireBody = resolveActionWirePayload(request, getCurrentManifest());
       const rawResponse = await postJson(TALVY_ROUTES.action, wireBody);
       const parsed = talvyActionResponseSchema.safeParse(rawResponse);
       if (!parsed.success) {
@@ -863,15 +924,19 @@ export async function registerTalvyAgentSurface(
   const controller = new AbortController();
   const host = globalThis.window ?? globalThis;
   let state: TalvyAgentSurfaceState = { kind: "inactive", reason: "unauthenticated" };
+  let currentManifest: TalvyDiscoveryManifest | null = null;
   let surfaceElement: HTMLElement | null = null;
+  let guideElement: HTMLPreElement | null = null;
   let switchButton: HTMLButtonElement | null = null;
   const hiddenSiblings = new Map<HTMLElement, SavedElementState>();
   let previousGlobalDescriptor: PropertyDescriptor | undefined;
   let apiInstance: TalvyWindowApi | null = null;
+  let unsubscribeManifest: (() => void) | null = null;
 
   const restoreDom = (): void => {
     switchButton?.removeEventListener("click", switchToStandardUi);
     switchButton = null;
+    guideElement = null;
     if (surfaceElement !== null) {
       surfaceElement.remove();
       surfaceElement = null;
@@ -902,6 +967,8 @@ export async function registerTalvyAgentSurface(
   const dispose = (): void => {
     if (state.kind === "inactive" && state.reason === "disposed") return;
     state = Object.freeze({ kind: "inactive", reason: "disposed" });
+    unsubscribeManifest?.();
+    unsubscribeManifest = null;
     options.signal?.removeEventListener("abort", onAbort);
     controller.abort();
     restoreDom();
@@ -996,11 +1063,29 @@ export async function registerTalvyAgentSurface(
     const guide = doc.createElement("pre");
     guide.style.cssText = "margin:0;white-space:pre-wrap;font-size:13px;line-height:1.5;";
     guide.textContent = formatAgentSurfaceGuide(manifest, `window.${globalName}`);
+    guideElement = guide;
 
     surface.appendChild(header);
     surface.appendChild(guide);
     Node.prototype.appendChild.call(target, surface);
   }
+
+  const refreshManifest = (): void => {
+    if (controller.signal.aborted || options.getManifest === undefined) {
+      return;
+    }
+    const parsed = talvyDiscoveryManifestSchema.safeParse(options.getManifest());
+    if (!parsed.success) {
+      return;
+    }
+    currentManifest = parsed.data;
+    if (guideElement !== null) {
+      guideElement.textContent = formatAgentSurfaceGuide(currentManifest, `window.${globalName}`);
+    }
+    if (state.kind === "surface-active" || state.kind === "api-only" || state.kind === "switched-to-human") {
+      state = Object.freeze({ kind: state.kind, manifest: currentManifest });
+    }
+  };
 
   options.signal?.addEventListener("abort", onAbort, { once: true });
   try {
@@ -1017,6 +1102,13 @@ export async function registerTalvyAgentSurface(
       throw new TalvyError("INVALID_INPUT", "Talvy global or surface target is already registered");
     }
     const { manifest, rpcEndpoint, indexUrl } = result;
+    currentManifest = manifest;
+    if (options.getManifest !== undefined) {
+      const latest = talvyDiscoveryManifestSchema.safeParse(options.getManifest());
+      if (latest.success) {
+        currentManifest = latest.data;
+      }
+    }
     const fetchFn =
       indexUrl !== undefined
         ? createStaticTalvyFetch({
@@ -1027,7 +1119,7 @@ export async function registerTalvyAgentSurface(
           })
         : baseFetchFn;
     apiInstance = createWindowApi(
-      manifest,
+      () => currentManifest ?? manifest,
       rpcEndpoint,
       fetchFn,
       options.headers,
@@ -1042,9 +1134,13 @@ export async function registerTalvyAgentSurface(
       writable: false,
     });
     activeApis.add(apiInstance);
-    if (target) mount(manifest, target);
+    if (target) mount(currentManifest, target);
     if (controller.signal.aborted) return createInactiveRegistration("disposed");
-    state = Object.freeze({ kind: target ? "surface-active" : "api-only", manifest });
+    state = Object.freeze({ kind: target ? "surface-active" : "api-only", manifest: currentManifest });
+    if (options.subscribeManifest !== undefined) {
+      unsubscribeManifest = options.subscribeManifest(refreshManifest);
+      refreshManifest();
+    }
   } finally {
     if (state.kind === "inactive") dispose();
   }

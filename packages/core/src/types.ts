@@ -127,6 +127,8 @@ export const talvyDiscoveryActionSchema = z.strictObject({
   name: z.string().min(1),
   description: z.string().exactOptional(),
   risk: actionRiskSchema,
+  readOnly: z.boolean().exactOptional(),
+  destructive: z.boolean().exactOptional(),
   paramsSchema: z.record(z.string(), z.unknown()),
 });
 

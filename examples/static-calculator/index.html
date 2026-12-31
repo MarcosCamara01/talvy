@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Home Mortgage &amp; Affordability Calculator</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container">
+        <p class="eyebrow">Pure HTML + CSS + JavaScript</p>
+        <h1>Home Mortgage &amp; Affordability Calculator</h1>
+        <p class="subtitle">
+          Deterministic fixed-rate mortgage modeling with tiered LTV PMI, automatic 78% LTV PMI
+          drop-off, marginal lender origination fees, and exact affordability search.
+        </p>
+      </div>
+    </header>
+
+    <main class="container">
+      <nav class="tabs" role="tablist" aria-label="Calculator sections">
+        <button
+          id="tab-calculator"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-calculator"
+        >
+          Calculator
+        </button>
+        <button
+          id="tab-amortization"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-amortization"
+          tabindex="-1"
+        >
+          Amortization Schedule
+        </button>
+        <button
+          id="tab-compare"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-compare"
+          tabindex="-1"
+        >
+          Compare Scenarios
+          <span id="saved-count-badge" class="count-pill">0</span>
+        </button>
+        <button
+          id="tab-affordability"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-affordability"
+          tabindex="-1"
+        >
+          Affordability Finder
+        </button>
+      </nav>
+
+      <section
+        id="panel-calculator"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-calculator"
+      >
+        <div class="two-col">
+          <div class="card">
+            <h2>Loan Inputs</h2>
+            <form id="mortgage-form" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="homePrice">Home Price ($)</label>
+                  <input id="homePrice" name="homePrice" type="number" step="1000" min="1" value="450000" required />
+                </div>
+                <div class="field">
+                  <label for="downPayment">Down Payment ($)</label>
+                  <input id="downPayment" name="downPayment" type="number" step="1000" min="0" value="45000" required />
+                </div>
+                <div class="field">
+                  <label for="annualRatePercent">Annual Interest Rate (%)</label>
+                  <input id="annualRatePercent" name="annualRatePercent" type="number" step="0.05" min="0" max="50" value="6.5" required />
+                </div>
+                <div class="field">
+                  <label for="termYears">Loan Term (Years)</label>
+                  <select id="termYears" name="termYears">
+                    <option value="10">10 years</option>
+                    <option value="15">15 years</option>
+                    <option value="20">20 years</option>
+                    <option value="25">25 years</option>
+                    <option value="30" selected>30 years</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="propertyTaxAnnual">Annual Property Tax ($)</label>
+                  <input id="propertyTaxAnnual" name="propertyTaxAnnual" type="number" step="100" min="0" value="4800" />
+                </div>
+                <div class="field">
+                  <label for="homeInsuranceAnnual">Annual Home Insurance ($)</label>
+                  <input id="homeInsuranceAnnual" name="homeInsuranceAnnual" type="number" step="100" min="0" value="1500" />
+                </div>
+                <div class="field">
+                  <label for="hoaMonthly">Monthly HOA ($)</label>
+                  <input id="hoaMonthly" name="hoaMonthly" type="number" step="25" min="0" value="0" />
+                </div>
+                <div class="field">
+                  <label for="extraMonthlyPrincipal">Extra Monthly Principal ($)</label>
+                  <input id="extraMonthlyPrincipal" name="extraMonthlyPrincipal" type="number" step="50" min="0" value="0" />
+                </div>
+                <div class="field field-full">
+                  <label for="scenarioLabel">Scenario Label (optional, for Comparison)</label>
+                  <input id="scenarioLabel" name="scenarioLabel" type="text" placeholder="e.g. 30-Year Fixed, 10% Down" maxlength="80" />
+                </div>
+              </div>
+
+              <div id="mortgage-error" class="alert-error" role="alert" hidden></div>
+
+              <div class="button-row">
+                <button id="calculate-btn" class="btn btn-primary" type="submit">Calculate</button>
+                <button id="save-scenario-btn" class="btn btn-secondary" type="button">
+                  Save to Comparison
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="stack">
+            <div class="card hero-card">
+              <div class="hero-metric">
+                <span class="metric-label">Total Monthly Payment</span>
+                <strong class="metric-value-lg" data-field="totalMonthlyPayment">$0.00</strong>
+              </div>
+              <dl class="breakdown-list">
+                <div>
+                  <dt>Principal &amp; Interest</dt>
+                  <dd data-field="principalAndInterest">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly Property Tax</dt>
+                  <dd data-field="monthlyPropertyTax">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly Insurance</dt>
+                  <dd data-field="monthlyInsurance">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly HOA</dt>
+                  <dd data-field="monthlyHoa">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Initial Monthly PMI</dt>
+                  <dd data-field="initialMonthlyPmi">$0.00</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Loan Amount</span>
+                <strong data-field="loanAmount">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Loan-to-Value (LTV)</span>
+                <strong data-field="ltvPercent">0.00%</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Annual PMI Tier</span>
+                <strong data-field="pmiAnnualRatePercent">0.00%</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">PMI Drop-Off (78% LTV)</span>
+                <strong data-field="pmiDropOffMonth">No PMI required</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Estimated Closing Costs</span>
+                <strong data-field="estimatedClosingCosts">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Cash to Close</span>
+                <strong data-field="cashToClose">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Payoff Duration</span>
+                <strong data-field="payoffMonths">0 mo</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Time Saved (Extra Principal)</span>
+                <strong data-field="monthsSaved">0 months</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Total Interest Paid</span>
+                <strong data-field="totalInterestPaid">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Total PMI Paid</span>
+                <strong data-field="totalPmiPaid">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Lender Origination Fee</span>
+                <strong data-field="originationFee">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Total Cost of Loan</span>
+                <strong data-field="totalCostOfLoan">$0.00</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="card rules-card">
+          <h3>Product Rules &amp; Fee Schedule</h3>
+          <div class="rules-grid">
+            <div>
+              <h4>Tiered Annual PMI (when LTV &gt; 80%)</h4>
+              <ul>
+                <li>LTV &le; 80%: 0.00%</li>
+                <li>80% &lt; LTV &le; 85%: 0.38% of loan amount</li>
+                <li>85% &lt; LTV &le; 90%: 0.58% of loan amount</li>
+                <li>90% &lt; LTV &le; 95%: 0.82% of loan amount</li>
+                <li>LTV &gt; 95%: 1.15% of loan amount</li>
+                <li>PMI drops off automatically once remaining balance reaches &le; 78% of home price.</li>
+              </ul>
+            </div>
+            <div>
+              <h4>Closing Costs (Rounded to Cents)</h4>
+              <ul>
+                <li>Title &amp; recording flat fee: $1,450.00</li>
+                <li>Appraisal fee: $625.00</li>
+                <li>Marginal lender origination fee: 0.65% up to $400,000 loan amount + 0.50% above $400,000.</li>
+                <li>Cash to Close = Down Payment + Estimated Closing Costs.</li>
+              </ul>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <section
+        id="panel-amortization"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-amortization"
+        hidden
+      >
+        <div class="card">
+          <div class="panel-header">
+            <div>
+              <h2>Yearly Amortization Schedule</h2>
+              <p class="muted">Computed month-by-month with automatic 78% LTV PMI drop-off.</p>
+            </div>
+            <div class="filter-controls">
+              <label for="amortization-year-filter">Filter Year</label>
+              <input
+                id="amortization-year-filter"
+                type="number"
+                min="1"
+                max="50"
+                placeholder="All"
+              />
+              <button id="clear-year-filter-btn" class="btn btn-secondary btn-sm" type="button">
+                Show All
+              </button>
+            </div>
+          </div>
+
+          <div class="summary-strip">
+            <div>
+              <span class="stat-label">Loan Amount</span>
+              <strong data-field="scheduleLoanAmount">$0.00</strong>
+            </div>
+            <div>
+              <span class="stat-label">Payoff Duration</span>
+              <strong data-field="schedulePayoffMonths">0 mo</strong>
+            </div>
+            <div>
+              <span class="stat-label">Total Interest</span>
+              <strong data-field="scheduleTotalInterest">$0.00</strong>
+            </div>
+            <div>
+              <span class="stat-label">Total PMI</span>
+              <strong data-field="scheduleTotalPmi">$0.00</strong>
+            </div>
+            <div>
+              <span class="stat-label">PMI Drop-Off</span>
+              <strong data-field="schedulePmiDropOff">No PMI</strong>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Year</th>
+                  <th>Principal Paid</th>
+                  <th>Interest Paid</th>
+                  <th>PMI Paid</th>
+                  <th>Ending Balance</th>
+                  <th>Cumulative Interest</th>
+                </tr>
+              </thead>
+              <tbody id="amortization-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="panel-compare"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-compare"
+        hidden
+      >
+        <div class="card">
+          <div class="panel-header">
+            <div>
+              <h2>Compare Saved Scenarios</h2>
+              <p class="muted">Compare 2 to 6 loan configurations side-by-side.</p>
+            </div>
+            <button id="clear-scenarios-btn" class="btn btn-danger btn-sm" type="button">
+              Clear All
+            </button>
+          </div>
+
+          <p id="compare-empty" class="empty-banner"></p>
+
+          <div id="compare-summary" class="summary-strip" hidden>
+            <div>
+              <span class="stat-label">Lowest Monthly Payment</span>
+              <strong data-field="compareLowestMonthly">-</strong>
+            </div>
+            <div>
+              <span class="stat-label">Lowest Total Interest</span>
+              <strong data-field="compareLowestInterest">-</strong>
+            </div>
+            <div>
+              <span class="stat-label">Monthly Spread</span>
+              <strong data-field="compareMonthlySpread">$0.00</strong>
+            </div>
+            <div>
+              <span class="stat-label">Total Interest Spread</span>
+              <strong data-field="compareInterestSpread">$0.00</strong>
+            </div>
+          </div>
+
+          <div id="compare-table-wrap" class="table-wrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Scenario</th>
+                  <th>Home Price</th>
+                  <th>Down Payment</th>
+                  <th>Rate / Term</th>
+                  <th>Monthly Payment</th>
+                  <th>Initial PMI</th>
+                  <th>Cash to Close</th>
+                  <th>Total Interest</th>
+                  <th>Total Cost</th>
+                </tr>
+              </thead>
+              <tbody id="compare-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section
+        id="panel-affordability"
+        class="tab-panel"
+        role="tabpanel"
+        aria-labelledby="tab-affordability"
+        hidden
+      >
+        <div class="two-col">
+          <div class="card">
+            <h2>Affordability Target</h2>
+            <form id="affordability-form" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="affMaxMonthlyPayment">Max Monthly Payment ($)</label>
+                  <input id="affMaxMonthlyPayment" name="maxMonthlyPayment" type="number" step="50" min="1" value="3200" required />
+                </div>
+                <div class="field">
+                  <label for="affDownPaymentPercent">Down Payment (%)</label>
+                  <input id="affDownPaymentPercent" name="downPaymentPercent" type="number" step="0.5" min="0" max="99.99" value="15" required />
+                </div>
+                <div class="field">
+                  <label for="affAnnualRatePercent">Annual Interest Rate (%)</label>
+                  <input id="affAnnualRatePercent" name="annualRatePercent" type="number" step="0.05" min="0" max="50" value="6.5" required />
+                </div>
+                <div class="field">
+                  <label for="affTermYears">Loan Term (Years)</label>
+                  <select id="affTermYears" name="termYears">
+                    <option value="10">10 years</option>
+                    <option value="15">15 years</option>
+                    <option value="20">20 years</option>
+                    <option value="25">25 years</option>
+                    <option value="30" selected>30 years</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="affPropertyTaxRatePercent">Annual Property Tax Rate (%)</label>
+                  <input id="affPropertyTaxRatePercent" name="propertyTaxRatePercent" type="number" step="0.05" min="0" max="20" value="1.2" />
+                </div>
+                <div class="field">
+                  <label for="affHomeInsuranceAnnual">Annual Home Insurance ($)</label>
+                  <input id="affHomeInsuranceAnnual" name="homeInsuranceAnnual" type="number" step="100" min="0" value="1500" />
+                </div>
+                <div class="field">
+                  <label for="affHoaMonthly">Monthly HOA ($)</label>
+                  <input id="affHoaMonthly" name="hoaMonthly" type="number" step="25" min="0" value="0" />
+                </div>
+              </div>
+
+              <div id="affordability-error" class="alert-error" role="alert" hidden></div>
+
+              <div class="button-row">
+                <button id="find-max-price-btn" class="btn btn-primary" type="submit">
+                  Find Max Home Price
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div class="stack">
+            <div class="card hero-card">
+              <div class="hero-metric">
+                <span class="metric-label">Maximum Affordable Home Price</span>
+                <strong class="metric-value-lg" data-field="maxHomePrice">$0</strong>
+              </div>
+              <dl class="breakdown-list">
+                <div>
+                  <dt>Total Monthly Payment</dt>
+                  <dd data-field="affordabilityTotalMonthly">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Remaining Monthly Budget</dt>
+                  <dd data-field="affordabilityRemainingBudget">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Principal &amp; Interest</dt>
+                  <dd data-field="affordabilityPrincipalInterest">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly Property Tax</dt>
+                  <dd data-field="affordabilityPropertyTax">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly Insurance</dt>
+                  <dd data-field="affordabilityInsurance">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Monthly HOA</dt>
+                  <dd data-field="affordabilityHoa">$0.00</dd>
+                </div>
+                <div>
+                  <dt>Initial Monthly PMI</dt>
+                  <dd data-field="affordabilityMonthlyPmi">$0.00</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class="stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Down Payment</span>
+                <strong data-field="affordabilityDownPayment">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Loan Amount</span>
+                <strong data-field="affordabilityLoanAmount">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Loan-to-Value (LTV)</span>
+                <strong data-field="affordabilityLtv">0.00%</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Estimated Closing Costs</span>
+                <strong data-field="affordabilityClosingCosts">$0.00</strong>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Cash to Close</span>
+                <strong data-field="affordabilityCashToClose">$0.00</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/calculator.js"></script>
+    <script type="module" src="/talvy-actions.js"></script>
+  </body>
+</html>

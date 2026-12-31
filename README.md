@@ -87,6 +87,7 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 | [MCP, ChatGPT and WebMCP](docs/mcp-and-chatgpt.md) | Authenticated MCP servers, discovery manifests, and browser WebMCP tools |
 | [Zero-context agent discovery](docs/zero-context-discovery.md) | Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728, compact WebMCP, `<talvy-card>` forms, and `registerTalvyAgentSurface` |
 | [Static sites without a backend](docs/static-sites.md) | `talvy build --static`, `talvy mcp --static`, clean per-page `.md`, `/llms.txt`, and zero-overhead browser discovery for HTML/CSS sites |
+| [Client-side actions without a backend](docs/client-actions.md) | Zero-backend typed JavaScript actions in `@talvy/client` with `defineClientAction`, `registerClientAction`, `window.talvy`, and WebMCP |
 | [Multi-tenant security](docs/multi-tenant-security.md) | Fail-closed `expose` allowlists, `scope`, row-locked approvals, and receipt verification |
 | [Migrating from custom MCP](docs/migrating-from-custom-mcp.md) | Moving from per-endpoint MCP tools to Talvy, with v0.6 and v0.7 tradeoffs |
 | [Audit in CI](docs/audit-in-ci.md) | Running `talvy audit`, `--format markdown`, and the reusable GitHub Action on pull requests |
@@ -102,14 +103,14 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 - `@talvy/core` (`packages/core`): `defineEntity`, `createSourceEntity`, `defineStandaloneAction`, `createTalvyRuntime`, `confirmedAction`, `TalvyPostCommitError`, `createDiscoveryManifest`, `createMemorySessionStore`, and standard Fetch handlers in `@talvy/core/http`.
 - `@talvy/drizzle` (`packages/drizzle`): SQLite, PostgreSQL (`@talvy/drizzle/pg`), and MySQL (`@talvy/drizzle/mysql`) compiler, `groupBy` pushdown, windowed aggregates, and row-locked session store.
 - `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`) with strict projected `select` and transactional writes.
-- `@talvy/client` (`packages/client`): Zero-inference RPC client, canonical wire schemas (`@talvy/client/protocol`), `<talvy-card>` Web Component (`registerTalvyView`), WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`), and automated-browser JS surface (`registerTalvyAgentSurface`).
+- `@talvy/client` (`packages/client`): Zero-inference RPC client, canonical wire schemas (`@talvy/client/protocol`), `<talvy-card>` Web Component (`registerTalvyView`), WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`), automated-browser JS API (`registerTalvyAgentSurface`), and client-side actions (`defineClientAction`, `registerClientAction`).
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
 - `@talvy/next` (`packages/next`): Next.js App Router handlers (`createTalvyHandler`, `createTalvyWellKnownHandler`, `createDiscoveryHandler`) and `@talvy/next/client`.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools`, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`).
 - `@talvy/mcp` (`packages/mcp`): Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`) MCP server, placing UI cards in `_meta.talvyCard` and including cards when capabilities are unknown in `mcpApps: "auto"` mode, with `ui://talvy/entity/{name}` resources and opt-in elicitation.
 - `@talvy/cli` (`packages/cli`): `talvy init`, `talvy build --static`, `talvy mcp --static`, `talvy audit`, `talvy call`, `talvy benchmark`, and `talvy skill print` / `install`.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark runner (`defineBenchmark`, `runBenchmark`, `inspectPage`) comparing Playwright browsers, hand-written MCP servers, and Talvy.
-- Runnable examples: `examples/next-store`, `examples/hono-prisma`, `examples/express-drizzle`, and `examples/static-blog`.
+- Runnable examples: `examples/next-store`, `examples/hono-prisma`, `examples/express-drizzle`, `examples/static-blog`, and `examples/static-calculator`.
 
 ## Audit an app
 

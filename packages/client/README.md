@@ -55,6 +55,31 @@ console.log(supported, registeredTools);
 - WebMCP reads `/.well-known/talvy.json`, which `@talvy/next` and `@talvy/core/http` can serve. Browsers without WebMCP get `supported: false` and nothing else happens.
 - In a React effect, pass the `signal` of an `AbortController` and abort it in the cleanup.
 
+## Client-side actions without a backend
+
+Expose typed JavaScript actions directly to WebMCP (`document.modelContext`) and automated browsers (`window.talvy`) without a server or discovery endpoint.
+
+```ts
+// src/calculator-actions.ts
+import { defineClientAction, registerClientActions } from "@talvy/client";
+import { z } from "zod";
+
+const add = defineClientAction({
+  name: "add",
+  description: "Add two numbers and return their sum",
+  readOnly: true,
+  inputSchema: z.object({ a: z.number(), b: z.number() }),
+  execute: ({ a, b }) => ({ sum: a + b }),
+});
+
+const registration = await registerClientActions([add], {
+  name: "Calculator",
+});
+console.log(registration.kind, registration.registeredActions);
+```
+
+In standard human browsers where `navigator.webdriver !== true` and WebMCP is absent, `registerClientActions` returns `{ kind: "inactive", reason: "not-webdriver" }` without modifying the DOM. Pass `actions` to `registerStaticTalvyBrowser` to combine client actions with a static site index.
+
 ## Exports
 
 | Name | Use |
@@ -62,7 +87,12 @@ console.log(supported, registeredTools);
 | `createTalvyClient({ endpoint, headers })` | `query`, `expand`, `act`, `confirm`, `setUiState`, `getUiState`, `flushUiState`, `subscribe` |
 | `createCardController(client, card)` | The state of one card, for frameworks without a Talvy package |
 | `isActionAvailable(row, action)` | Whether the server says that the action applies to this row |
-| `registerStaticTalvyBrowser(options)` | Zero-overhead static-site loader wiring WebMCP or `window.talvy` to `/talvy/index.json` only in automated or WebMCP browsers |
+| `defineClientAction(config)` | Defines a typed client action with a strict Zod `inputSchema`, `readOnly` or `destructive` metadata, and a pure-JSON `execute` handler |
+| `registerClientAction(action, options)` | Registers one client action on WebMCP or `window.talvy` without a backend |
+| `registerClientActions(actionsOrConfig, options)` | Registers multiple client actions from an array or config object without a backend |
+| `createClientActionRegistry(initialActions)` | Creates an isolated in-memory registry for client actions |
+| `createClientActionsFetch(options)` | In-memory Fetch wrapper executing client actions over `/__talvy_client__/action` |
+| `registerStaticTalvyBrowser(options)` | Zero-overhead static-site loader wiring WebMCP or `window.talvy` to `/talvy/index.json` and optional `actions` only in automated or WebMCP browsers |
 | `createStaticTalvyFetch(options)` | In-memory Fetch wrapper executing static Talvy queries over `/talvy/index.json` and lazy `.md` fetches |
 | `@talvy/client/protocol` | Zod schemas of every request and response |
 | `@talvy/client/webmcp` | `registerTalvyWebMcp` without the element |

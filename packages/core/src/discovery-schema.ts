@@ -38,7 +38,7 @@ export const talvyDiscoveryEntitySchema = z.strictObject({
 
 export const talvyDiscoveryManifestSchema = z.strictObject({
   schemaVersion: z.literal("1.0"),
-  transport: z.enum(["rpc", "static"]).exactOptional(),
+  transport: z.enum(["rpc", "static", "client"]).exactOptional(),
   name: z.string().min(1),
   description: z.string().exactOptional(),
   endpoints: talvyDiscoveryEndpointsSchema,

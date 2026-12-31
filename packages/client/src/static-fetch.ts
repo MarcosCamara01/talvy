@@ -11,6 +11,13 @@ import {
   type TalvyDiscoveryManifest,
   type TalvyErrorCode,
 } from "@talvy/core/client";
+import {
+  assertJsonSafePlainObject,
+  executeClientActionHttpBody,
+  resolveClientActionRegistry,
+  type AnyClientActionDefinition,
+  type ClientActionRegistry,
+} from "./client-action-core.js";
 import { checkedUrl } from "./input.js";
 
 export const STATIC_TALVY_RPC_PREFIX = "/__talvy_static__" as const;
@@ -23,6 +30,7 @@ export interface CreateStaticTalvyFetchOptions {
   readonly rpcPrefix?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly clientActions?: ClientActionRegistry | readonly AnyClientActionDefinition[];
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -184,7 +192,12 @@ export function createStaticTalvyFetch(
   const rpcPrefix = assertSafeStaticSitePath("rpcPrefix", rawPrefix);
   const queryPath = `${rpcPrefix}/${TALVY_ROUTES.query}`;
   const actionPath = `${rpcPrefix}/${TALVY_ROUTES.action}`;
+  const confirmPath = `${rpcPrefix}/${TALVY_ROUTES.confirm}`;
   const confirmationsPath = `${rpcPrefix}/${TALVY_ROUTES.confirmations}`;
+  const clientActionRegistry =
+    options.clientActions !== undefined
+      ? resolveClientActionRegistry(options.clientActions)
+      : null;
 
   const allowedOrigins = new Set<string>([resolvedIndexUrl.origin]);
   if (resolvedBaseUrl !== null) {
@@ -336,14 +349,60 @@ export function createStaticTalvyFetch(
       return getBaseFetch()(input, init);
     }
 
-    if (requestUrl.pathname === actionPath || requestUrl.pathname === confirmationsPath) {
+    if (requestUrl.pathname === confirmationsPath || requestUrl.pathname === confirmPath) {
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
+      const hasClientActions = clientActionRegistry !== null && clientActionRegistry.size > 0;
       return jsonResponse(
-        { error: { code: "FORBIDDEN", message: "Static Talvy sites are read-only" } },
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: hasClientActions
+              ? "Client-side Talvy actions do not use server confirmations"
+              : "Static Talvy sites are read-only",
+          },
+        },
         403,
       );
+    }
+
+    if (requestUrl.pathname === actionPath) {
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
+      if (clientActionRegistry === null || clientActionRegistry.size === 0) {
+        return jsonResponse(
+          { error: { code: "FORBIDDEN", message: "Static Talvy sites are read-only" } },
+          403,
+        );
+      }
+      try {
+        const rawBody = await readJsonRequestBody(input, init);
+        const body = assertJsonSafePlainObject(
+          rawBody,
+          "Client action request body must be a plain JSON object",
+        );
+        if (signal?.aborted) {
+          throw createAbortError(signal);
+        }
+        const response = await executeClientActionHttpBody(clientActionRegistry, body);
+        if (signal?.aborted) {
+          throw createAbortError(signal);
+        }
+        return jsonResponse(response, 200);
+      } catch (error) {
+        if (signal?.aborted) {
+          throw createAbortError(signal);
+        }
+        if (isTalvyError(error)) {
+          return jsonResponse(error.toPublicJson(), error.httpStatus);
+        }
+        return jsonResponse(
+          { error: { code: "INTERNAL_ERROR", message: "Internal server error" } },
+          500,
+        );
+      }
     }
 
     if (requestUrl.pathname !== queryPath) {
