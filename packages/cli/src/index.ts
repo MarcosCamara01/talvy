@@ -9,6 +9,7 @@ export * from "./commands/build-static.js";
 export * from "./commands/init.js";
 export * from "./commands/mcp-static.js";
 export * from "./commands/skill.js";
+export * from "./static/edge-middleware.js";
 export * from "./static/html-to-markdown.js";
 export * from "./static/path-safety.js";
 export * from "./detect.js";

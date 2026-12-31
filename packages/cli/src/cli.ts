@@ -10,6 +10,7 @@ import {
   type BuildStaticOptions,
   type StaticHeadersTarget,
 } from "./commands/build-static.js";
+import type { StaticEdgeTarget } from "./static/edge-middleware.js";
 import { runInitCommand, type InitCommandOptions } from "./commands/init.js";
 import { runMcpStaticCommand } from "./commands/mcp-static.js";
 import {
@@ -84,8 +85,8 @@ export function formatHelpText(): string {
     "",
     "Usage:",
     "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source] [--no-skill] [--dry-run] [--yes]",
-    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
-    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
     "  npx @talvy/cli mcp --static <dir>",
     "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
@@ -122,9 +123,12 @@ function readFlagValue(
   return nextValue;
 }
 
-function parseStaticHeadersFlag(value: string): StaticHeadersTarget {
+function parseStaticTargetFlag(
+  flagName: "--headers" | "--edge",
+  value: string,
+): StaticHeadersTarget & StaticEdgeTarget {
   if (value !== "cloudflare" && value !== "vercel" && value !== "both") {
-    throw new Error('--headers must be "cloudflare", "vercel", or "both".');
+    throw new Error(`${flagName} must be "cloudflare", "vercel", or "both".`);
   }
   return value;
 }
@@ -151,6 +155,7 @@ export function parseCliArgs(
     let name: string | undefined;
     let description: string | undefined;
     let headers: StaticHeadersTarget | undefined;
+    let edge: StaticEdgeTarget | undefined;
     let dryRun = false;
 
     for (let i = 0; i < rest.length; i += 1) {
@@ -194,10 +199,15 @@ export function parseCliArgs(
       } else if (token.startsWith("--description=")) {
         description = token.slice("--description=".length);
       } else if (token === "--headers") {
-        headers = parseStaticHeadersFlag(readFlagValue(rest, i, "--headers"));
+        headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
         i += 1;
       } else if (token.startsWith("--headers=")) {
-        headers = parseStaticHeadersFlag(token.slice("--headers=".length));
+        headers = parseStaticTargetFlag("--headers", token.slice("--headers=".length));
+      } else if (token === "--edge") {
+        edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
+        i += 1;
+      } else if (token.startsWith("--edge=")) {
+        edge = parseStaticTargetFlag("--edge", token.slice("--edge=".length));
       } else {
         throw new Error(`Unknown option for "talvy build": ${token}`);
       }
@@ -205,7 +215,7 @@ export function parseCliArgs(
 
     if (dir === undefined || dir === "") {
       throw new Error(
-        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--dry-run]",
+        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
       );
     }
 
@@ -218,6 +228,7 @@ export function parseCliArgs(
       ...(name !== undefined ? { name } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(headers !== undefined ? { headers } : {}),
+      ...(edge !== undefined ? { edge } : {}),
       ...(dryRun ? { dryRun } : {}),
     };
   }
@@ -271,6 +282,7 @@ export function parseCliArgs(
     let name: string | undefined;
     let description: string | undefined;
     let headers: StaticHeadersTarget | undefined;
+    let edge: StaticEdgeTarget | undefined;
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
@@ -310,10 +322,15 @@ export function parseCliArgs(
       } else if (token.startsWith("--description=")) {
         description = token.slice("--description=".length);
       } else if (token === "--headers") {
-        headers = parseStaticHeadersFlag(readFlagValue(rest, i, "--headers"));
+        headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
         i += 1;
       } else if (token.startsWith("--headers=")) {
-        headers = parseStaticHeadersFlag(token.slice("--headers=".length));
+        headers = parseStaticTargetFlag("--headers", token.slice("--headers=".length));
+      } else if (token === "--edge") {
+        edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
+        i += 1;
+      } else if (token.startsWith("--edge=")) {
+        edge = parseStaticTargetFlag("--edge", token.slice("--edge=".length));
       } else if (token === "--no-skill") {
         skill = false;
       } else if (token === "--memory" || token === "--database") {
@@ -353,6 +370,7 @@ export function parseCliArgs(
         ...(name !== undefined ? { name } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(headers !== undefined ? { headers } : {}),
+        ...(edge !== undefined ? { edge } : {}),
         ...(dryRun ? { dryRun } : {}),
       };
     }
@@ -363,9 +381,10 @@ export function parseCliArgs(
       basePath !== undefined ||
       name !== undefined ||
       description !== undefined ||
-      headers !== undefined
+      headers !== undefined ||
+      edge !== undefined
     ) {
-      throw new Error("--out, --origin, --base-path, --name, --description, and --headers require --static.");
+      throw new Error("--out, --origin, --base-path, --name, --description, --headers, and --edge require --static.");
     }
 
     if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
