@@ -22,6 +22,13 @@ import {
 import { z } from "zod";
 import { checkedUrl, isReservedKey } from "./input.js";
 import {
+  createClientReceiptId,
+  markRegistryActionsMounted,
+  unmarkRegistryActionsMounted,
+  type AnyClientActionDefinition,
+  type ClientActionRegistry,
+} from "./client-action-core.js";
+import {
   createTalvyClient,
   parseErrorResponse,
   type TalvyActionInput,
@@ -460,30 +467,33 @@ function buildActionInputSchema(action: TalvyDiscoveryAction): Record<string, un
 }
 
 function describeActionTool(
-  { description, risk }: TalvyDiscoveryAction,
+  { description, risk, readOnly, destructive }: TalvyDiscoveryAction,
   fallback: string,
 ): Pick<WebMcpToolDefinition, "description" | "annotations"> {
   const isIrreversible = risk === "irreversible";
+  const readOnlyHint = readOnly === true;
+  const destructiveHint = readOnlyHint ? false : (destructive ?? isIrreversible);
   const riskNote = isIrreversible
     ? " Irreversible action: stages a server confirmation for human approval."
     : "";
   return {
     description: `${description ?? fallback}.${riskNote}`,
-    annotations: { readOnlyHint: false, destructiveHint: isIrreversible },
+    annotations: { readOnlyHint, destructiveHint },
   };
 }
 
 function isJsonArgument(value: unknown, ancestors = new Set<object>()): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value !== "object") return Number.isFinite(value);
+  if (typeof value !== "object") return typeof value === "number" && Number.isFinite(value);
   if (ancestors.has(value)) return false;
   ancestors.add(value);
   const valid = Array.isArray(value)
-    ? value.every((item: unknown) => isJsonArgument(item, ancestors))
+    ? Object.getOwnPropertySymbols(value).length === 0 &&
+      value.every((item: unknown) => isJsonArgument(item, ancestors))
     : (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
-      Object.entries(value).every(
-        ([key, item]) => !isReservedKey(key) && isJsonArgument(item, ancestors),
-      );
+      Object.getOwnPropertySymbols(value).length === 0 &&
+      Object.getOwnPropertyNames(value).every((key) => !isReservedKey(key)) &&
+      Object.entries(value).every(([, item]) => isJsonArgument(item, ancestors));
   ancestors.delete(value);
   return valid;
 }
@@ -700,8 +710,16 @@ function buildCompactToolsForManifest(
     additionalProperties: false,
   };
 
-  const tools: WebMcpToolDefinition[] = [
-    {
+  const isClientTransport = manifest.transport === "client";
+  const isStaticTransport = isStaticDiscoveryManifest(manifest);
+  const useClientActionTools =
+    isClientTransport ||
+    (isStaticTransport && entitiesWithActions.length === 0 && standaloneActions.length > 0);
+
+  const tools: WebMcpToolDefinition[] = [];
+
+  if (!useClientActionTools || manifest.entities.length > 0) {
+    tools.push({
       name: "talvy_query",
       description: queryDescription,
       inputSchema: {
@@ -734,15 +752,51 @@ function buildCompactToolsForManifest(
           signal,
         );
       },
-    },
-  ];
+    });
+  }
 
   const isReadOnlyStatic =
-    isStaticDiscoveryManifest(manifest) &&
+    isStaticTransport &&
     entitiesWithActions.length === 0 &&
     standaloneActions.length === 0;
 
-  if (!isReadOnlyStatic) {
+  if (useClientActionTools) {
+    for (const action of standaloneActions) {
+      if (
+        action.name === "confirm" ||
+        action.name === "talvy_check" ||
+        action.name === "talvy_query" ||
+        action.name === "talvy_act"
+      ) {
+        throw new TalvyError("INVALID_INPUT", `Forbidden client action name "${action.name}"`);
+      }
+      const readOnlyHint = action.readOnly === true;
+      const destructiveHint = readOnlyHint
+        ? false
+        : (action.destructive ?? action.risk === "irreversible");
+      const paramValidator = z.fromJSONSchema(action.paramsSchema);
+      tools.push({
+        name: action.name,
+        description: action.description ?? `Execute "${action.name}"`,
+        inputSchema: action.paramsSchema,
+        annotations: { readOnlyHint, destructiveHint },
+        async execute(input) {
+          if (!paramValidator.safeParse(input).success) {
+            throw new TalvyError("INVALID_INPUT", `Invalid parameters for "${action.name}"`);
+          }
+          const responsePayload = await postCompactEndpoint(
+            `${normalizedRpc}/${TALVY_ROUTES.action}`,
+            { action: action.name, params: input },
+            fetchFn,
+            headers,
+            signal,
+          );
+          const response = talvyActionResponseSchema.parse(responsePayload);
+          return reportAction(response, normalizedRpc, onConfirmationRequired, approvalUrlBuilder);
+        },
+      });
+    }
+  } else if (!isReadOnlyStatic) {
     tools.push(
       {
         name: "talvy_act",
@@ -927,6 +981,93 @@ function buildToolsForManifest(
   }
 
   return tools.map((tool) => answerErrors(tool, signal));
+}
+
+export async function registerWebMcpClientActionTools(options: {
+  readonly actions: readonly AnyClientActionDefinition[];
+  readonly registry: ClientActionRegistry;
+  readonly modelContext: BrowserModelContext;
+  readonly signal?: AbortSignal;
+}): Promise<TalvyWebMcpRegistration> {
+  const { actions, registry, modelContext } = options;
+  const active = activeNames.get(modelContext) ?? new Set<string>();
+  activeNames.set(modelContext, active);
+  const reserved = new Set<string>();
+  const names: string[] = [];
+  const registration = new AbortController();
+
+  const dispose = (): void => {
+    if (!registration.signal.aborted) {
+      options.signal?.removeEventListener("abort", dispose);
+      registration.abort();
+      for (const name of reserved) {
+        active.delete(name);
+      }
+      unmarkRegistryActionsMounted(modelContext, registry, [...reserved]);
+      removeTools(modelContext, names);
+    }
+  };
+
+  if (options.signal?.aborted === true) {
+    dispose();
+  } else {
+    options.signal?.addEventListener("abort", dispose, { once: true });
+  }
+
+  try {
+    registration.signal.throwIfAborted();
+    const tools: WebMcpToolDefinition[] = actions.map((action) =>
+      answerErrors(
+        {
+          name: action.name,
+          description: action.description,
+          inputSchema: structuredClone(action.paramsSchema) as Readonly<Record<string, unknown>>,
+          annotations: {
+            readOnlyHint: action.readOnly,
+            destructiveHint: action.destructive,
+          },
+          async execute(input) {
+            const data = await registry.execute(action.name, input);
+            return {
+              result: {
+                status: "executed",
+                done: true,
+                receiptId: createClientReceiptId(),
+                entity: STANDALONE_ENTITY,
+                action: action.name,
+                ids: [],
+                data,
+              },
+            };
+          },
+        },
+        registration.signal,
+      ),
+    );
+
+    if (tools.length > 0 && !modelContext.registerTool && active.size > 0) {
+      throw new TalvyError("INVALID_INPUT", "This model context already provides tools");
+    }
+    for (const { name } of tools) {
+      if (active.has(name)) {
+        throw new TalvyError("INVALID_INPUT", `Duplicate tool "${name}"`);
+      }
+      active.add(name);
+      reserved.add(name);
+    }
+    markRegistryActionsMounted(modelContext, registry, [...reserved]);
+    await addTools(modelContext, tools, names, registration.signal);
+    registration.signal.throwIfAborted();
+    return { supported: true, registeredTools: [...names], dispose };
+  } catch (error) {
+    const wasCancelled = registration.signal.aborted;
+    names.reverse();
+    dispose();
+    if (wasCancelled) {
+      return { supported: true, registeredTools: [], dispose };
+    }
+    throw error;
+  }
 }
 
 export async function registerTalvyWebMcp(
