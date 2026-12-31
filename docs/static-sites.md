@@ -28,6 +28,27 @@ To preview planned files without writing, pass `--dry-run` (or `npx @talvy/cli i
 | `/talvy/index.json` | Validated `StaticSiteIndex` containing `id`, `url`, `markdownUrl`, `kind`, `title`, `date`, `author`, `category`, `tags`, `wordCount`, `readingTimeMin`, `headings`, `excerpt`, and normalized `searchText`. |
 | `/talvy/browser.js` | 866-byte (442 bytes gzipped) loader script injected with `defer` into `<head>`. Exits immediately in standard human browsers without fetching `runtime.js`, `talvy.json`, or `index.json` and without touching the DOM. |
 | `/talvy/runtime.js` | Self-contained in-memory browser runtime loaded only when `navigator.webdriver === true` or WebMCP (`document.modelContext` / `navigator.modelContext`) is present and `?talvy_ui=human` is absent. |
+| `functions/_middleware.js` | Optional (`--edge cloudflare` or `--edge both`). Zero-dependency Cloudflare Pages Function for `Accept: text/markdown` negotiation. |
+| `middleware.js` | Optional (`--edge vercel` or `--edge both`). Zero-dependency Vercel Routing Middleware for `Accept: text/markdown` negotiation. |
+
+## Edge `Accept: text/markdown` negotiation
+
+Static hosts serve HTML by default when an agent requests a page URL. Passing `--edge cloudflare`, `--edge vercel`, or `--edge both` to `talvy build --static` or `talvy init --static` generates edge middleware that serves `/llms.txt` or per-page `.md` files on the same URL when the caller prefers Markdown.
+
+```bash
+npx @talvy/cli build --static examples/static-blog --out dist-static --edge both
+```
+
+### Runtime contracts
+
+- **Cloudflare Pages (`functions/_middleware.js`):** Zero-dependency ESM `onRequest(context)` handler. It reads static Markdown assets with `context.env.ASSETS.fetch` and delegates normal requests and fallbacks with `context.next()`.
+- **Vercel (`middleware.js`):** Zero-dependency ESM Routing Middleware exporting `default function middleware(request)` and `export const config = { matcher }`. It uses Vercel's standard `x-middleware-rewrite` and `x-middleware-next` control headers, with no `@vercel/edge` package or Next.js runtime required.
+
+### Negotiation and security behavior
+
+- **Closed route allowlist:** The middleware intercepts only `GET` and `HEAD` requests whose pathname appears in the build-time allowlist map. `/` and `/index.html` map to `/llms.txt`. HTML pages and their clean URL aliases map to their matching `.md` asset. Unlisted routes and non-`GET`/`HEAD` requests pass through untouched.
+- **RFC 9110 `Accept` quality negotiation:** Selection follows `prefersMarkdown` from `@talvy/core`, comparing explicit `q=` quality weights for `text/markdown` against `text/html`, `text/*`, and `*/*`. When Markdown wins, the response includes `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept`, `X-Content-Type-Options: nosniff`, and RFC 8288 `Link`. Wildcards (`*/*`) and browser `Accept: text/html` requests receive unmodified HTML with `Vary: Accept` and `Link`. The middleware never inspects `User-Agent`.
+- **Fail-closed path and header safety:** Raw request paths containing `..`, `.`, `%2e`, double slashes, backslashes, control characters, or invalid percent-encoding return `400 Bad Request` immediately. Existing `Vary` header values are sanitized against CR/LF and control characters. If a `.md` asset is missing at runtime, Cloudflare Pages falls back to `context.next()` (or returns `404 Not Found`) without leaking error details or stack traces.
 
 ## Query a built static site over local MCP
 
