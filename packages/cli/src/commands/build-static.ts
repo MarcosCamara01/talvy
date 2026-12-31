@@ -25,6 +25,11 @@ import {
   type StaticSiteIndex,
   type TalvyDiscoveryManifest,
 } from "@talvy/core";
+import {
+  renderCloudflareEdgeMiddleware,
+  renderVercelEdgeMiddleware,
+  type StaticEdgeTarget,
+} from "../static/edge-middleware.js";
 import { extractStaticPageFromHtml } from "../static/html-to-markdown.js";
 import { isPathInsideRoot, resolveContainedPath } from "../static/path-safety.js";
 
@@ -44,6 +49,7 @@ export interface BuildStaticOptions {
   readonly name?: string;
   readonly description?: string;
   readonly headers?: StaticHeadersTarget;
+  readonly edge?: StaticEdgeTarget;
   readonly dryRun?: boolean;
 }
 
@@ -421,12 +427,16 @@ export async function runBuildStaticCommand(
 
   // Copy non-HTML static assets when building into a separate output directory
   if (!inPlace) {
+    const skipCloudflareEdge = options.edge === "cloudflare" || options.edge === "both";
+    const skipVercelEdge = options.edge === "vercel" || options.edge === "both";
     for (const relAssetPath of assetFiles) {
       if (
         generatedMdSet.has(relAssetPath) ||
         relAssetPath === "llms.txt" ||
         (options.headers !== undefined &&
-          (relAssetPath === "_headers" || relAssetPath === "vercel.json"))
+          (relAssetPath === "_headers" || relAssetPath === "vercel.json")) ||
+        (skipCloudflareEdge && relAssetPath === "functions/_middleware.js") ||
+        (skipVercelEdge && relAssetPath === "middleware.js")
       ) {
         continue;
       }
@@ -482,15 +492,18 @@ export async function runBuildStaticCommand(
     }
   }
 
-  // Optional edge/hosting header files
-  if (options.headers !== undefined) {
-    const linkHeader = buildDiscoveryLinkHeader({
-      ...(normalizedOrigin !== undefined ? { origin: normalizedOrigin } : {}),
-      ...(normalizedBasePath !== "" ? { basePath: normalizedBasePath } : {}),
-      mcpPath: null,
-      serverCardPath: null,
-    });
+  const linkHeader =
+    options.headers !== undefined || options.edge !== undefined
+      ? buildDiscoveryLinkHeader({
+          ...(normalizedOrigin !== undefined ? { origin: normalizedOrigin } : {}),
+          ...(normalizedBasePath !== "" ? { basePath: normalizedBasePath } : {}),
+          mcpPath: null,
+          serverCardPath: null,
+        })
+      : undefined;
 
+  // Optional edge/hosting header files
+  if (options.headers !== undefined && linkHeader !== undefined) {
     if (options.headers === "cloudflare" || options.headers === "both") {
       plannedFiles.push("_headers");
       if (!dryRun) {
@@ -509,6 +522,37 @@ export async function runBuildStaticCommand(
           outRoot,
           "vercel.json",
           renderVercelHeadersJson(linkHeader, normalizedBasePath),
+        );
+      }
+    }
+  }
+
+  // Optional edge middleware for Accept: text/markdown negotiation
+  if (options.edge !== undefined && linkHeader !== undefined) {
+    const edgeInput = {
+      pages: sortedPages,
+      ...(normalizedBasePath !== "" ? { basePath: normalizedBasePath } : {}),
+      linkHeader,
+    };
+
+    if (options.edge === "cloudflare" || options.edge === "both") {
+      plannedFiles.push("functions/_middleware.js");
+      if (!dryRun) {
+        writeContainedTextFile(
+          outRoot,
+          "functions/_middleware.js",
+          renderCloudflareEdgeMiddleware(edgeInput),
+        );
+      }
+    }
+
+    if (options.edge === "vercel" || options.edge === "both") {
+      plannedFiles.push("middleware.js");
+      if (!dryRun) {
+        writeContainedTextFile(
+          outRoot,
+          "middleware.js",
+          renderVercelEdgeMiddleware(edgeInput),
         );
       }
     }
