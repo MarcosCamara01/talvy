@@ -178,6 +178,45 @@ describe("static-site schemas and sanitization", () => {
     }
   });
 
+  it("supports client transport and optional readOnly/destructive action metadata in discovery schemas", () => {
+    const parsed = talvyDiscoveryManifestSchema.parse({
+      schemaVersion: "1.0",
+      transport: "client",
+      name: "Browser Tools",
+      endpoints: { rpc: "/__talvy_client__" },
+      capabilities: {
+        zeroInferenceUi: false,
+        twoTierConfirmation: false,
+        lazyRelations: false,
+        webMcp: true,
+        mcp: false,
+      },
+      entities: [],
+      actions: [
+        {
+          name: "getState",
+          description: "Read current app state",
+          risk: "reversible",
+          readOnly: true,
+          destructive: false,
+          paramsSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+        {
+          name: "resetWorkspace",
+          description: "Clear local workspace",
+          risk: "reversible",
+          readOnly: false,
+          destructive: true,
+          paramsSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+      ],
+    });
+    expect(parsed.transport).toBe("client");
+    expect(parsed.actions?.[0]?.readOnly).toBe(true);
+    expect(parsed.actions?.[0]?.destructive).toBe(false);
+    expect(parsed.actions?.[1]?.destructive).toBe(true);
+  });
+
   it("sanitizes inline text and markdown consistently", () => {
     expect(
       sanitizeStaticInlineText("  Hello\u202E \t World\r\nNext\u0000Line\u007F  "),
