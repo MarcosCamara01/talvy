@@ -134,6 +134,11 @@ export function buildStaticEdgeRouteTable(
         register(cleanPath, page.markdownUrl);
         register(`${cleanPath}/`, page.markdownUrl);
       }
+    } else if (page.url.endsWith("/") && page.url.length > 1) {
+      const withoutSlash = page.url.slice(0, -1);
+      if (withoutSlash !== "") {
+        register(withoutSlash, page.markdownUrl);
+      }
     }
   }
 
@@ -198,7 +203,7 @@ function renderSharedRuntimePreamble(
     "}",
     "",
     "function prefersMarkdown(acceptHeader) {",
-    '  if (typeof acceptHeader !== "string" || acceptHeader.trim().length === 0) {',
+    '  if (typeof acceptHeader !== "string" || acceptHeader.length > 4096 || acceptHeader.trim().length === 0) {',
     "    return false;",
     "  }",
     '  const unquoted = acceptHeader.replace(/"(?:[^"\\\\]|\\\\.)*(?:"|$)/g, \'""\');',
@@ -206,8 +211,10 @@ function renderSharedRuntimePreamble(
     "  let htmlQ = -1;",
     "  let textQ = -1;",
     "  let anyQ = 0;",
+    "  let count = 0;",
     "",
     '  for (const part of unquoted.split(",")) {',
+    "    if (++count > 64) break;",
     "    const segments = part",
     '      .split(";")',
     "      .map((segment) => segment.trim())",
@@ -265,7 +272,7 @@ function renderSharedRuntimePreamble(
 }
 
 function escapeVercelMatcherPrefix(prefix: string): string {
-  return prefix.replace(/([\\:*+?()])/g, "\\$1");
+  return prefix.replace(/([\\:*+?().[\]{}^$|])/g, "\\$1");
 }
 
 function buildVercelMatcher(normalizedBasePath: string): readonly string[] {
@@ -340,9 +347,22 @@ export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput)
     "  return status === 204 || status === 205 || status === 304;",
     "}",
     "",
+    "function appendLinkHeader(headers) {",
+    '  const existing = headers.get("link");',
+    "  if (!existing) {",
+    '    headers.set("link", LINK_HEADER);',
+    "    return;",
+    "  }",
+    "  const sanitized = sanitizeHeaderValue(existing);",
+    "  if (sanitized.includes(LINK_HEADER)) {",
+    "    return;",
+    "  }",
+    '  headers.set("link", `${sanitized}, ${LINK_HEADER}`);',
+    "}",
+    "",
     "function withDiscoveryHeaders(response, method) {",
     "  const headers = new Headers(response.headers);",
-    '  headers.set("link", LINK_HEADER);',
+    "  appendLinkHeader(headers);",
     "  appendVaryAccept(headers);",
     '  const omitBody = method === "HEAD" || isNullBodyStatus(response.status);',
     "  if (omitBody) {",
@@ -389,10 +409,11 @@ export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput)
     '      const assetResponse = typeof context.env?.ASSETS?.fetch === "function"',
     "        ? await context.env.ASSETS.fetch(assetRequest)",
     "        : await context.next(assetRequest);",
-    "      if (assetResponse.ok) {",
+    '      const assetContentType = (assetResponse.headers.get("content-type") || "").toLowerCase();',
+    '      if (assetResponse.ok && !assetContentType.includes("text/html")) {',
     "        const headers = new Headers(assetResponse.headers);",
     '        headers.set("content-type", "text/markdown; charset=utf-8");',
-    '        headers.set("link", LINK_HEADER);',
+    "        appendLinkHeader(headers);",
     '        headers.set("x-content-type-options", "nosniff");',
     "        appendVaryAccept(headers);",
     '        const omitBody = method === "HEAD" || isNullBodyStatus(assetResponse.status);',

@@ -1,6 +1,11 @@
 import { normalizeQueryInput, parseJsonString } from "./normalize-input.js";
 import { z } from "zod";
-import { acceptStoredParams, parseActionParams } from "./action-params.js";
+import {
+  acceptStoredParams,
+  extractConfirmationRawParams,
+  parseActionParams,
+  restoreStoredRawParams,
+} from "./action-params.js";
 import { describeCall, keepReadingOrder } from "./approval-text.js";
 import { createReceiptId, readApproval, type ApprovalReport } from "./approval.js";
 import { describeIssues, strictArguments } from "./arguments.js";
@@ -584,11 +589,24 @@ const parseCallParams = <TCtx extends TalvyContext>(
 ): Record<string, unknown> => parseActionParams(paramSchema, rawParams, `Invalid parameters for action "${name}"`);
 
 const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
+const CONFIRMATION_RAW_PARAMS_MARKER = "__talvyRawParamsV1";
+
+function isPlainRecordObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function packConfirmationParams(
   params: Readonly<Record<string, unknown>>,
+  rawParams: Readonly<Record<string, unknown>> | null,
   uniqueWhere?: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
+  if (rawParams !== null) {
+    return {
+      [CONFIRMATION_RAW_PARAMS_MARKER]: true,
+      rawParams,
+      ...(uniqueWhere !== undefined ? { uniqueWhere } : {}),
+    };
+  }
   if (uniqueWhere === undefined) {
     return params;
   }
@@ -602,30 +620,43 @@ function packConfirmationParams(
 function unpackConfirmationParams(
   stored: Readonly<Record<string, unknown>>,
 ): {
+  readonly isRaw: boolean;
   readonly params: Readonly<Record<string, unknown>>;
   readonly uniqueWhere?: Readonly<Record<string, unknown>>;
 } {
+  if (stored[CONFIRMATION_RAW_PARAMS_MARKER] === true) {
+    const innerRaw = stored["rawParams"];
+    const innerWhere = stored["uniqueWhere"];
+    if (
+      !isPlainRecordObject(innerRaw) ||
+      (innerWhere !== undefined && !isPlainRecordObject(innerWhere))
+    ) {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        "Stored confirmation parameter envelope is malformed",
+      );
+    }
+    return {
+      isRaw: true,
+      params: innerRaw,
+      ...(innerWhere !== undefined ? { uniqueWhere: innerWhere } : {}),
+    };
+  }
   if (stored[CONFIRMATION_ENVELOPE_MARKER] !== true) {
-    return { params: stored };
+    return { isRaw: false, params: stored };
   }
   const innerParams = stored["params"];
   const innerWhere = stored["uniqueWhere"];
-  if (
-    typeof innerParams !== "object" ||
-    innerParams === null ||
-    Array.isArray(innerParams) ||
-    typeof innerWhere !== "object" ||
-    innerWhere === null ||
-    Array.isArray(innerWhere)
-  ) {
+  if (!isPlainRecordObject(innerParams) || !isPlainRecordObject(innerWhere)) {
     throw new TalvyError(
       "CONFIRMATION_INVALID",
       "Stored unique confirmation envelope is malformed",
     );
   }
   return {
-    params: innerParams as Readonly<Record<string, unknown>>,
-    uniqueWhere: innerWhere as Readonly<Record<string, unknown>>,
+    isRaw: false,
+    params: innerParams,
+    uniqueWhere: innerWhere,
   };
 }
 
@@ -697,11 +728,21 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   const buildToolDescriptors = (
     entities: readonly AnyCompiledEntity<TCtx>[],
     actions: readonly RuntimeAction<TCtx>[],
+    allowedEntities?: ReadonlySet<string>,
   ): readonly TalvyToolDescriptor[] =>
     toolMode === "compact"
-      ? buildCompactToolDescriptors(entities, { describeThreshold, standaloneActions: actions })
+      ? buildCompactToolDescriptors(entities, {
+          describeThreshold,
+          standaloneActions: actions,
+          ...(allowedEntities !== undefined ? { allowedEntities } : {}),
+        })
       : [
-          ...entities.flatMap((entity) => buildEntityToolDescriptors(entity, { compose })),
+          ...entities.flatMap((entity) =>
+            buildEntityToolDescriptors(entity, {
+              compose,
+              ...(allowedEntities !== undefined ? { allowedEntities } : {}),
+            }),
+          ),
           ...buildStandaloneToolDescriptors(actions),
         ];
 
@@ -716,10 +757,77 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     toolRegistry.set(descriptor.name, descriptor);
   }
 
-  const requireEntity = (entityName: string): AnyCompiledEntity<TCtx> => {
+  const canReadEntity = async (
+    entity: AnyCompiledEntity<TCtx>,
+    ctx: TCtx,
+  ): Promise<boolean> => {
+    if (entity.authorizeRead === undefined) {
+      return true;
+    }
+    try {
+      return (await entity.authorizeRead(ctx)) === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const assertCanReadEntity = async (
+    entity: AnyCompiledEntity<TCtx>,
+    ctx: TCtx,
+  ): Promise<void> => {
+    if (!(await canReadEntity(entity, ctx))) {
+      throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
+    }
+  };
+
+  const getReadableEntityNames = async (ctx: TCtx): Promise<readonly string[]> => {
+    const readable: string[] = [];
+    for (const entity of orderedEntities) {
+      if (await canReadEntity(entity, ctx)) {
+        readable.push(entity.name);
+      }
+    }
+    return readable;
+  };
+
+  const getAllowedEntitiesForDescribe = async (
+    ctx: TCtx,
+    entities: readonly AnyCompiledEntity<TCtx>[],
+  ): Promise<ReadonlySet<string>> => {
+    const allowed = new Set<string>(await getReadableEntityNames(ctx));
+    for (const entity of entities) {
+      for (const rel of Object.values(entity.relationMeta)) {
+        if (
+          rel.manyToMany !== true ||
+          rel.targetEntity === undefined ||
+          entityMap.has(rel.targetEntity) ||
+          allowed.has(rel.targetEntity)
+        ) {
+          continue;
+        }
+        if (rel.targetAuthorizeRead === undefined) {
+          allowed.add(rel.targetEntity);
+        } else {
+          try {
+            if ((await rel.targetAuthorizeRead(ctx)) === true) {
+              allowed.add(rel.targetEntity);
+            }
+          } catch {
+            // Fail closed when target authorizeRead throws.
+          }
+        }
+      }
+    }
+    return allowed;
+  };
+
+  const requireEntity = async (
+    entityName: string,
+    ctx: TCtx,
+  ): Promise<AnyCompiledEntity<TCtx>> => {
     const entity = entityMap.get(entityName);
     if (entity === undefined) {
-      const available = [...entityMap.keys()].join(", ");
+      const available = (await getReadableEntityNames(ctx)).join(", ");
       throw new TalvyError("INVALID_ENTITY", `Unknown entity "${entityName}"`, {
         ...(available.length > 0 ? { hint: `Registered entities: ${available}.` } : {}),
       });
@@ -740,6 +848,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return buildToolDescriptors(
       orderedEntities.filter((entity) => allowed.has(entity.name)),
       allowed.has(STANDALONE_ENTITY) ? [...standaloneActions.values()] : [],
+      allowed,
     );
   };
 
@@ -849,14 +958,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     readonly wireObjectRows: readonly Readonly<Record<string, unknown>>[];
   }> => {
     const { ctx } = request;
-    const entity = requireEntity(entityName);
-
-    if (entity.authorizeRead !== undefined) {
-      const allowed = await entity.authorizeRead(ctx);
-      if (!allowed) {
-        throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
-      }
-    }
+    const entity = await requireEntity(entityName, ctx);
+    await assertCanReadEntity(entity, ctx);
 
     const parsedQuery = entity.parseFilter(rawParams);
     // An empty page skips expansion, but must still deny a forbidden include.
@@ -889,13 +992,42 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           const keys = groupBy.map((path) => {
             const field = entity.fields[path];
             if (!field) throw new TalvyError("INVALID_ENTITY", "Missing group key");
-            const schema = field.nullable ? field.schema.nullable() : field.schema;
-            return [path, schema.parse(row[path])];
+            const allowNull = field.nullable === true || field.relationName !== null;
+            const schema = allowNull ? field.schema.nullable() : field.schema;
+            const rawVal = allowNull && row[path] === undefined ? null : row[path];
+            const parsedKey = schema.safeParse(rawVal);
+            if (!parsedKey.success) {
+              throw new TalvyError(
+                "INVALID_INPUT",
+                `Invalid grouped value for "${path}" on entity "${entity.name}"`,
+                { details: parsedKey.error.issues },
+              );
+            }
+            return [path, parsedKey.data];
           });
+          const parsedCount = z.number().int().positive().safeParse(row["count"]);
+          if (!parsedCount.success) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Invalid group count for entity "${entity.name}"`,
+              { details: parsedCount.error.issues },
+            );
+          }
+          if (aggregateName === "count") {
+            return { ...Object.fromEntries(keys), count: parsedCount.data };
+          }
+          const parsedAgg = z.number().nullable().safeParse(row[aggregateName]);
+          if (!parsedAgg.success) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Invalid group aggregate "${aggregateName}" for entity "${entity.name}"`,
+              { details: parsedAgg.error.issues },
+            );
+          }
           return {
             ...Object.fromEntries(keys),
-            count: z.number().int().positive().parse(row["count"]),
-            ...(aggregateName === "count" ? {} : { [aggregateName]: z.number().nullable().parse(row[aggregateName]) }),
+            count: parsedCount.data,
+            [aggregateName]: parsedAgg.data,
           };
         })
       : requestedFields !== undefined
@@ -1079,7 +1211,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     readonly writeSelectionLedger: (deliveredOutput: BatchSelectItem | SelectToolResult) => Promise<void>;
   }> => {
     const { ctx } = request;
-    const entity = requireEntity(entityName);
+    const entity = await requireEntity(entityName, ctx);
     const maxResponseTokens =
       entity.optimization?.maxResponseTokens ?? runtimeOptimization?.maxResponseTokens;
     const deduplicate =
@@ -1232,14 +1364,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     input: ExpandInput,
   ): Promise<ExpandToolResult> => {
     const request = createScopeRequest(ctx);
-    const entity = requireEntity(entityName);
-
-    if (entity.authorizeRead !== undefined) {
-      const allowed = await entity.authorizeRead(ctx);
-      if (!allowed) {
-        throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
-      }
-    }
+    const entity = await requireEntity(entityName, ctx);
+    await assertCanReadEntity(entity, ctx);
 
     if (entity.lazyRelationNames.length === 0) {
       throw new TalvyError(
@@ -1573,14 +1699,22 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     return consumed.record;
   };
 
-  const requireStandaloneAction = (actionName: string): ExternalRuntimeAction<TCtx> => {
+  const requireStandaloneAction = async (
+    actionName: string,
+    ctx: TCtx,
+  ): Promise<ExternalRuntimeAction<TCtx>> => {
     const action = standaloneActions.get(actionName);
     if (action === undefined) {
-      const owners = orderedEntities.filter((entity) => entity.actionNames.includes(actionName));
+      const owners: string[] = [];
+      for (const entity of orderedEntities) {
+        if (entity.actionNames.includes(actionName) && (await canReadEntity(entity, ctx))) {
+          owners.push(entity.name);
+        }
+      }
       throw new TalvyError("INVALID_INPUT", `Unknown action "${actionName}" without an entity`, {
         hint:
           owners.length > 0
-            ? `Set entity to run it: ${owners.map((entity) => entity.name).join(", ")}.`
+            ? `Set entity to run it: ${owners.join(", ")}.`
             : `Actions without an entity: ${[...standaloneActions.keys()].join(", ") || "none"}.`,
       });
     }
@@ -1605,12 +1739,13 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     { params: rawParams, ...target }: ExecuteActionInput,
     options?: ExecuteActionOptions,
   ): Promise<ActionExecutionResult> => {
-    const action = requireStandaloneAction(actionName);
+    const action = await requireStandaloneAction(actionName, ctx);
     if (Object.values(target).some((value) => value !== undefined)) {
       throw new TalvyError("INVALID_INPUT", `Action "${actionName}" takes only "params", because it acts on no records`);
     }
 
     const key = toSessionKey(ctx);
+    const rawInput = extractConfirmationRawParams(action.paramSchema, rawParams);
     const params = parseCallParams(action, rawParams);
     const input = { ctx, rows: [], params };
     const rejection = await checkStandaloneAction(action, input);
@@ -1622,6 +1757,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     if (action.risk === "irreversible") {
       const confirmation = await stageConfirmation(key, {
         ...call,
+        params: packConfirmationParams(params, rawInput),
         payloadHash: await computePayloadHash(call),
         summary: action.summarize?.(input) ?? describeCall(call),
       });
@@ -1642,12 +1778,20 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     pending: PendingConfirmationRecord,
   ): Promise<ActionExecutionResult> => {
     const { confirmationId } = pending;
-    const action = requireStandaloneAction(pending.action);
-    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: pending.params };
-    if (
-      !acceptStoredParams(action.paramSchema, pending.params) ||
-      (await computePayloadHash(call)) !== pending.payloadHash
-    ) {
+    const action = await requireStandaloneAction(pending.action, ctx);
+    const unpacked = unpackConfirmationParams(pending.params);
+    const restoredParams = unpacked.isRaw
+      ? restoreStoredRawParams(action.paramSchema, unpacked.params)
+      : acceptStoredParams(action.paramSchema, unpacked.params);
+    if (restoredParams === null) {
+      throw new TalvyError(
+        "CONFIRMATION_INVALID",
+        `Confirmation "${confirmationId}" no longer matches the parameters a person was shown`,
+        { hint: "Stage a fresh confirmation by running the action again." },
+      );
+    }
+    const call = { entity: STANDALONE_ENTITY, action: action.name, ids: [], params: restoredParams };
+    if ((await computePayloadHash(call)) !== pending.payloadHash) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Confirmation "${confirmationId}" no longer matches the parameters a person was shown`,
@@ -1683,7 +1827,8 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     }
 
     const request = createScopeRequest(ctx);
-    const entity = requireEntity(entityName);
+    const entity = await requireEntity(entityName, ctx);
+    await assertCanReadEntity(entity, ctx);
     const compiledAction = getOwnAction(entity, actionName);
     const key = toSessionKey(ctx);
 
@@ -1764,13 +1909,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
       }
 
-      if (entity.authorizeRead !== undefined) {
-        const canRead = await entity.authorizeRead(ctx);
-        if (!canRead) {
-          throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
-        }
-      }
-
       // Bad parameters fail before the filter costs a query.
       parseCallParams(compiledAction, input.params);
 
@@ -1822,6 +1960,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       );
     }
 
+    const rawInput = extractConfirmationRawParams(compiledAction.paramSchema, input.params);
     const params = parseCallParams(compiledAction, input.params);
 
     const rows = await loadAndValidateRows(entity, request, ids);
@@ -1863,7 +2002,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         entity: entity.name,
         action: compiledAction.name,
         ids,
-        params: packConfirmationParams(params, rawUniqueWhere),
+        params: packConfirmationParams(params, rawInput, rawUniqueWhere),
         payloadHash: await computePayloadHash({
           entity: entity.name,
           action: compiledAction.name,
@@ -1878,7 +2017,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       });
 
       // Who may ask for the action but not read the entity gets the confirmation without the rows.
-      const canRead = entity.authorizeRead === undefined || (await entity.authorizeRead(ctx));
+      const canRead = await canReadEntity(entity, ctx);
       const shownRows = canRead ? attachRowActions(rows, await resolveRowActions(entity, ctx, rows)) : [];
       const card: CardDescriptor = {
         kind: "talvy_card",
@@ -2036,15 +2175,18 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     // A new request, so the scope answers again now that the person has approved. Access can end while they decide.
     const request = createScopeRequest(ctx);
-    const entity = requireEntity(existing.entity);
+    const entity = await requireEntity(existing.entity, ctx);
+    await assertCanReadEntity(entity, ctx);
     const compiledAction = getOwnAction(entity, existing.action);
     const ids = parseValidatedIds(entity, existing.ids);
     const unpacked = unpackConfirmationParams(existing.params);
     const uniqueWhereConditions =
       unpacked.uniqueWhere !== undefined ? entity.parseWhere(unpacked.uniqueWhere) : undefined;
 
-    const { params } = unpacked;
-    if (!acceptStoredParams(compiledAction.paramSchema, params)) {
+    const params = unpacked.isRaw
+      ? restoreStoredRawParams(compiledAction.paramSchema, unpacked.params)
+      : acceptStoredParams(compiledAction.paramSchema, unpacked.params);
+    if (params === null) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
         `Stored parameters for confirmation "${confirmationId}" are invalid`,
@@ -2141,6 +2283,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
     const txOutcome = await entity.adapter.transaction<TxExecutionOutcome>(
       async (tx) => {
+        await assertCanReadEntity(entity, ctx);
         if (uniqueWhereConditions !== undefined) {
           const txMatched = await entity.adapter.select({
             ctx,
@@ -2263,6 +2406,13 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
       }
       const itemData = parsedItem.data;
+      if (itemData.ref !== undefined) {
+        throw new TalvyError(
+          "INVALID_INPUT",
+          `Sub-query at batch[${i}] does not support "ref"`,
+          { hint: 'Use "as" to label a batch item, or expand "ref" outside "batch".' },
+        );
+      }
       const resolvedEntity = fixedEntityName ?? itemData.entity ?? fallbackEntityName;
       if (resolvedEntity === undefined) {
         throw new TalvyError(
@@ -2277,15 +2427,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           `Sub-query at batch[${i}] cannot target entity "${itemData.entity}" inside "${fixedEntityName}_select"`,
         );
       }
-      const entity = requireEntity(resolvedEntity);
-      if (entity.authorizeRead !== undefined) {
-        const allowed = await entity.authorizeRead(ctx);
-        if (!allowed) {
-          throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${entity.name}"`);
-        }
-      }
-      const { entity: _ignoredEntity, as: rawAs, ref: rawLabelRef, ...queryParams } = itemData;
-      const label = rawAs ?? rawLabelRef;
+      const entity = await requireEntity(resolvedEntity, ctx);
+      await assertCanReadEntity(entity, ctx);
+      const { entity: _ignoredEntity, as: rawAs, ref: _ignoredRef, ...queryParams } = itemData;
+      const label = rawAs;
       // Validate query filter/fields/include up front before running any query.
       entity.parseFilter(queryParams);
       validatedItems.push({
@@ -2321,7 +2466,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     };
 
     const entityCaps = validatedItems
-      .map((item) => requireEntity(item.entityName).optimization?.maxResponseTokens)
+      .map((item) => entityMap.get(item.entityName)?.optimization?.maxResponseTokens)
       .filter((cap): cap is number => cap !== undefined);
     const maxResponseTokens =
       runtimeOptimization?.maxResponseTokens ??
@@ -2374,10 +2519,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const entityName =
       fixedEntityName ?? (typeof rawData["entity"] === "string" ? rawData["entity"] : undefined);
     if (entityName === undefined) {
+      const available = (await getReadableEntityNames(ctx)).join(", ");
       throw new TalvyError(
         "INVALID_INPUT",
         `Query requires either "entity" or "batch"`,
-        { hint: `Registered entities: ${[...entityMap.keys()].join(", ")}.` },
+        ...(available.length > 0 ? [{ hint: `Registered entities: ${available}.` }] : []),
       );
     }
 
@@ -2406,6 +2552,63 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
 
   const executeForTool: typeof executeAction = async (...args) => toSerializableResult(await executeAction(...args));
 
+  const sanitizeToolValidationError = async (
+    ctx: TCtx,
+    descriptor: TalvyToolDescriptor,
+    error: z.ZodError,
+  ): Promise<{ readonly details: readonly unknown[]; readonly hint: string }> => {
+    const hasRestrictedEntities =
+      descriptor.entity === "*" &&
+      orderedEntities.some((entity) => entity.authorizeRead !== undefined);
+    const isEntityEnumIssue = (issue: z.ZodError["issues"][number]): boolean =>
+      (issue.path[0] === "entity" || issue.path[0] === "entities") &&
+      (issue.code === "invalid_value" || issue.code === "invalid_union" || "values" in issue);
+
+    if (!hasRestrictedEntities || !error.issues.some(isEntityEnumIssue)) {
+      return {
+        details: error.issues,
+        hint: describeIssues(error),
+      };
+    }
+
+    const readableNames = await getReadableEntityNames(ctx);
+    const allowedForTool =
+      descriptor.kind === "act"
+        ? [
+            ...readableNames.filter((name) => (entityMap.get(name)?.actionNames.length ?? 0) > 0),
+            ...(standaloneActions.size > 0 ? [STANDALONE_ENTITY] : []),
+          ]
+        : readableNames;
+
+    const sanitizedDetails: Record<string, unknown>[] = [];
+    const hintParts: string[] = [];
+
+    for (const issue of error.issues) {
+      const pathStr = issue.path.join(".");
+      if (isEntityEnumIssue(issue)) {
+        const message =
+          allowedForTool.length > 0
+            ? `Invalid entity. Expected one of: ${allowedForTool.join(", ")}`
+            : "No accessible entities for this operation";
+        sanitizedDetails.push({
+          code: issue.code,
+          path: issue.path,
+          message,
+          ...(allowedForTool.length > 0 ? { values: allowedForTool } : {}),
+        });
+        hintParts.push(pathStr.length > 0 ? `${pathStr}: ${message}.` : `${message}.`);
+      } else {
+        sanitizedDetails.push({ ...issue });
+        hintParts.push(pathStr.length > 0 ? `${pathStr}: ${issue.message}.` : `${issue.message}.`);
+      }
+    }
+
+    return {
+      details: sanitizedDetails,
+      hint: hintParts.join(" "),
+    };
+  };
+
   const callTool = async (
     ctx: TCtx,
     toolName: string,
@@ -2416,12 +2619,20 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       throw new TalvyError("INVALID_INPUT", `Unknown tool "${toolName}"`);
     }
 
+    if (descriptor.entity !== "*" && descriptor.entity !== STANDALONE_ENTITY) {
+      const targetEntity = entityMap.get(descriptor.entity);
+      if (targetEntity !== undefined) {
+        await assertCanReadEntity(targetEntity, ctx);
+      }
+    }
+
     const parsed = descriptor.inputSchema.safeParse(parseJsonString(rawArgs ?? {}));
     if (!parsed.success) {
+      const { details, hint } = await sanitizeToolValidationError(ctx, descriptor, parsed.error);
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid arguments for tool "${toolName}"`,
-        { details: parsed.error.issues, hint: describeIssues(parsed.error) },
+        { details, hint },
       );
     }
 
@@ -2432,7 +2643,16 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         return handleQueryOrSelect(ctx, parsed.data, descriptor.entity);
       case "describe": {
         const args = describeArgsSchema.parse(parsed.data);
-        const details = args.entities.map((name) => formatEntityDescribeDetail(requireEntity(name)));
+        const requestedEntities: AnyCompiledEntity<TCtx>[] = [];
+        for (const name of args.entities) {
+          const entity = await requireEntity(name, ctx);
+          await assertCanReadEntity(entity, ctx);
+          requestedEntities.push(entity);
+        }
+        const allowedEntities = await getAllowedEntitiesForDescribe(ctx, requestedEntities);
+        const details = requestedEntities.map((entity) =>
+          formatEntityDescribeDetail(entity, allowedEntities),
+        );
         return { entities: details };
       }
       case "expand": {

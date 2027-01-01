@@ -5,7 +5,12 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
-import { buildWwwAuthenticateHeader, hasSession, readBodyText } from "@talvy/core/http";
+import {
+  buildWwwAuthenticateHeader,
+  hasSession,
+  readBodyText,
+  validateOrigin,
+} from "@talvy/core/http";
 import {
   clientSupportsMcpApps,
   createTalvyMcpServer,
@@ -63,6 +68,13 @@ export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly runtime: TalvyRuntime<TCtx>;
   readonly getContext: (req: Request) => Promise<TCtx | null> | TCtx | null;
   readonly appEndpoint?: string;
+  /**
+   * Origins that may call this MCP endpoint besides the server's own. The own origin comes from the URL and the `Host`
+   * header, so behind a proxy that ends TLS and forwards plain HTTP, list the public origin here.
+   */
+  readonly allowedOrigins?: readonly string[];
+  /** Rejects non-GET requests without an `Origin` header too. Defaults to `false` so non-browser MCP clients work. */
+  readonly requireOrigin?: boolean;
   /** @deprecated Only supplies a fallback approval URL. */
   readonly elicitation?: boolean;
   readonly enableJsonResponse?: boolean;
@@ -122,6 +134,27 @@ async function limitRequest(req: Request, maxBodyBytes: number | undefined): Pro
   return calls.length > 0 ? rebuild(JSON.stringify(calls)) : rebuild(text);
 }
 
+function isAllowedMcpOrigin(
+  req: Request,
+  allowedOrigins: readonly string[] | undefined,
+  requireOrigin: boolean | undefined,
+): boolean {
+  const method = req.method.toUpperCase();
+  // validateOrigin allows GET/HEAD/OPTIONS without checking headers; Streamable HTTP GET opens an SSE stream,
+  // so reject untrusted Origin, Referer, or cross-site Sec-Fetch-Site headers on GET as well.
+  const checkRequest =
+    method === "GET"
+      ? new Request(req.url, { method: "POST", headers: req.headers })
+      : req;
+  const options =
+    method === "GET"
+      ? { requireOrigin: false }
+      : requireOrigin !== undefined
+        ? { requireOrigin }
+        : undefined;
+  return validateOrigin(checkRequest, allowedOrigins, options);
+}
+
 function toErrorResponse(error: unknown, wwwAuthenticate: string | undefined): Response {
   const publicError = toPublicError(error);
   const headers = new Headers({ "content-type": "application/json; charset=utf-8" });
@@ -170,6 +203,15 @@ export function createTalvyMcpHttpHandler<
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), challenge);
     }
 
+    if (!isAllowedMcpOrigin(req, config.allowedOrigins, config.requireOrigin)) {
+      return toErrorResponse(
+        new TalvyError("FORBIDDEN", "Cross-origin request rejected", {
+          hint: "Send requests from a same-origin page or add the origin to allowedOrigins in the handler config.",
+        }),
+        undefined,
+      );
+    }
+
     let request: Request;
     try {
       request = await limitRequest(req, config.maxBodyBytes);
@@ -205,22 +247,59 @@ export function createTalvyMcpHttpHandler<
       }
 
       const contentType = response.headers.get("content-type") ?? "";
-      if (contentType.includes("text/event-stream")) {
+      if (contentType.includes("text/event-stream") && response.body !== null) {
         if (req.signal.aborted) {
           await server.close();
-        } else {
-          req.signal.addEventListener(
-            "abort",
-            () => {
-              void server.close();
-            },
-            { once: true },
-          );
+          return response;
         }
-      } else {
-        await server.close();
+
+        let closed = false;
+        const closeServer = () => {
+          if (closed) {
+            return;
+          }
+          closed = true;
+          req.signal.removeEventListener("abort", onAbort);
+          void server.close().catch(() => undefined);
+        };
+        const onAbort = () => {
+          closeServer();
+        };
+        req.signal.addEventListener("abort", onAbort, { once: true });
+
+        const reader = response.body.getReader();
+        const wrappedBody = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            try {
+              const chunk = await reader.read();
+              if (chunk.done) {
+                controller.close();
+                closeServer();
+                return;
+              }
+              controller.enqueue(chunk.value);
+            } catch (error) {
+              closeServer();
+              controller.error(error);
+            }
+          },
+          async cancel(reason) {
+            try {
+              await reader.cancel(reason);
+            } finally {
+              closeServer();
+            }
+          },
+        });
+
+        return new Response(wrappedBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
       }
 
+      await server.close();
       return response;
     } catch (error) {
       await server.close();

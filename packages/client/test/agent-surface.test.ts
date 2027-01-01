@@ -1039,4 +1039,221 @@ describe("agent surface boundaries", () => {
     expect(operatorsOnly).not.toContain("amountCents_gte");
     expect(operatorsOnly).not.toContain("sum_*");
   });
+
+  it("reads document.body safely against DOM clobbering", async () => {
+    const clobbered = document.createElement("img");
+    Object.defineProperty(document, "body", {
+      value: clobbered,
+      configurable: true,
+    });
+    try {
+      const reg = track(await registerTalvyAgentSurface({ manifest: fiveEntityManifest }));
+      expect(reg.state.kind).toBe("surface-active");
+      // Mounted inside the real <body>, not inside the clobbered <img>.
+      const realBody = Object.getOwnPropertyDescriptor(Document.prototype, "body")?.get?.call(
+        document,
+      ) as HTMLElement;
+      expect(realBody.querySelector('[data-talvy-agent-surface="js-pure"]')).not.toBeNull();
+      expect(clobbered.children).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(document, "body");
+    }
+  });
+
+  it("waits for DOMContentLoaded when mode is surface and document.body is initially null", async () => {
+    const originalBody = document.body;
+    originalBody.remove();
+    Object.defineProperty(document, "readyState", {
+      value: "loading",
+      configurable: true,
+    });
+
+    try {
+      const pending = registerTalvyAgentSurface({
+        mode: "surface",
+        manifest: fiveEntityManifest,
+      });
+
+      // Give microtasks time to confirm it waits instead of downgrading to api-only.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(Reflect.get(window, "talvy")).toBeUndefined();
+
+      const nextBody = document.createElement("body");
+      nextBody.innerHTML = "<main>App</main>";
+      document.documentElement.appendChild(nextBody);
+      Object.defineProperty(document, "readyState", {
+        value: "interactive",
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("DOMContentLoaded"));
+
+      const reg = track(await pending);
+      expect(reg.state.kind).toBe("surface-active");
+      expect(nextBody.querySelector('[data-talvy-agent-surface="js-pure"]')).not.toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, "readyState");
+      if (!document.body) {
+        document.documentElement.appendChild(originalBody);
+      }
+    }
+  });
+
+  it("resolves relative endpoints.rpc against fetched manifest source and enforces inline manifest origin checks", async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === "https://api.example/tenant/.well-known/talvy.json") {
+        return jsonResponse({
+          ...fiveEntityManifest,
+          endpoints: { rpc: "../api/talvy" },
+        });
+      }
+      return jsonResponse({ status: "waiting" });
+    });
+
+    const reg = track(
+      await registerTalvyAgentSurface({
+        mode: "api-only",
+        manifestUrl: "https://api.example/tenant/.well-known/talvy.json",
+        fetch: fetchMock,
+      }),
+    );
+    expect(reg.state.kind).toBe("api-only");
+    await reg.api!.check("conf_1");
+    expect(calls).toEqual([
+      "https://api.example/tenant/.well-known/talvy.json",
+      "https://api.example/tenant/api/talvy/confirmations",
+    ]);
+
+    // When getManifest is provided and returns undefined, do NOT fall back to fetching manifestUrl.
+    const spyFetch = vi.fn(async () => jsonResponse(fiveEntityManifest));
+    const badInline = track(
+      await registerTalvyAgentSurface({
+        mode: "api-only",
+        getManifest: () => undefined as unknown as TalvyDiscoveryManifest,
+        fetch: spyFetch,
+      }),
+    );
+    expect(badInline.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+    expect(spyFetch).not.toHaveBeenCalled();
+  });
+
+  it("accepts undefined optional properties on plain objects and enforces MAX_DEPTH = 64 in isJsonSafe", async () => {
+    const bodies: unknown[] = [];
+    const reg = track(
+      await registerTalvyAgentSurface({
+        mode: "api-only",
+        manifest: fiveEntityManifest,
+        fetch: async (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return jsonResponse({ cols: ["id"], rows: [[1]] });
+        },
+      }),
+    );
+
+    // Optional undefined properties on plain objects are skipped like JSON.stringify.
+    await reg.api!.query({ entity: "orders", where: { status: "pending", extra: undefined }, limit: undefined });
+    expect(bodies[0]).toEqual({ entity: "orders", where: { status: "pending" } });
+
+    // Objects deeper than 64 levels are rejected fail-closed without RangeError.
+    let deep: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 70; i += 1) {
+      deep = { child: deep };
+    }
+    await expect(
+      reg.api!.query({ entity: "orders", where: deep }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("does not let a standalone action shadow a same-named entity action when ids or where are supplied", async () => {
+    const manifestWithShadowedName: TalvyDiscoveryManifest = {
+      ...fiveEntityManifest,
+      actions: [
+        {
+          name: "refundOrder",
+          description: "Global standalone refund trigger",
+          risk: "reversible",
+          paramsSchema: { type: "object", properties: { note: { type: "string" } } },
+        },
+      ],
+    };
+
+    const bodies: unknown[] = [];
+    const reg = track(
+      await registerTalvyAgentSurface({
+        mode: "api-only",
+        manifest: manifestWithShadowedName,
+        fetch: async (_url, init) => {
+          bodies.push(JSON.parse(String(init?.body)));
+          return jsonResponse({
+            result: {
+              status: "executed",
+              done: true,
+              receiptId: "rcpt_1",
+              entity: "orders",
+              action: "refundOrder",
+              ids: ["ORD-1"],
+            },
+          });
+        },
+      }),
+    );
+
+    await reg.api!.act({ action: "refundOrder", ids: ["ORD-1"], params: { reason: "damaged" } });
+    await reg.api!.act({
+      action: "refundOrder",
+      where: { status: "paid" },
+      expect: "unique",
+      params: { reason: "damaged" },
+    });
+    await reg.api!.act({ action: "refundOrder", params: { note: "global" } });
+
+    expect(bodies).toEqual([
+      { entity: "orders", action: "refundOrder", ids: ["ORD-1"], params: { reason: "damaged" } },
+      {
+        entity: "orders",
+        action: "refundOrder",
+        where: { status: "paid" },
+        expect: "unique",
+        params: { reason: "damaged" },
+      },
+      { action: "refundOrder", params: { note: "global" } },
+    ]);
+  });
+
+  it("surfaces [destructive] marker in formatAgentSurfaceGuide for destructive client actions", () => {
+    const clientManifest: TalvyDiscoveryManifest = {
+      ...fiveEntityManifest,
+      transport: "client",
+      entities: [],
+      actions: [
+        {
+          name: "clearCart",
+          description: "Clear all cart items",
+          risk: "reversible",
+          readOnly: false,
+          destructive: true,
+          paramsSchema: {
+            type: "object",
+            properties: { reason: { type: "string" } },
+          },
+        },
+        {
+          name: "readCart",
+          description: "Read cart",
+          risk: "reversible",
+          readOnly: true,
+          destructive: false,
+          paramsSchema: { type: "object", properties: {} },
+        },
+      ],
+    };
+
+    const guide = formatAgentSurfaceGuide(clientManifest);
+    expect(guide.split("\n")[0]).toBe(
+      "window.talvy | Client actions: clearCart(reason?)[destructive], readCart()",
+    );
+  });
 });

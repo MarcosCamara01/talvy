@@ -68,7 +68,24 @@ export interface TalvyActionInput {
   readonly action: string;
   readonly ids?: readonly EntityId[];
   readonly ref?: string;
+  readonly where?: Readonly<Record<string, unknown>>;
+  readonly expect?: "unique";
   readonly params?: Readonly<Record<string, unknown>>;
+}
+
+export interface TalvyClientInternals {
+  readonly fetch: typeof globalThis.fetch | undefined;
+  readonly headers: Readonly<Record<string, string>> | undefined;
+  readonly transport: TalvyClientTransport | undefined;
+}
+
+const clientInternalsRegistry = new WeakMap<TalvyClient, TalvyClientInternals>();
+
+/** Internal lookup so @talvy/client compact WebMCP mode can honor a TalvyClient's fetch/headers/transport. */
+export function getTalvyClientInternals(
+  client: TalvyClient,
+): TalvyClientInternals | undefined {
+  return clientInternalsRegistry.get(client);
 }
 
 export interface TalvyExpandInput {
@@ -247,11 +264,29 @@ function createHttpTransport(
     body?: unknown,
     requestOptions?: TalvyRequestOptions,
   ): Promise<T> {
-    const requestHeaders: Record<string, string> = {
-      Accept: "application/json",
-      ...headers,
-      ...requestOptions?.headers,
+    const requestHeaders: Record<string, string> = {};
+    const keyByLower = new Map<string, string>();
+    const setHeader = (key: string, value: string): void => {
+      const lower = key.toLowerCase();
+      const previousKey = keyByLower.get(lower);
+      if (previousKey !== undefined && previousKey !== key) {
+        delete requestHeaders[previousKey];
+      }
+      keyByLower.set(lower, key);
+      requestHeaders[key] = value;
     };
+
+    setHeader("Accept", "application/json");
+    if (headers !== undefined) {
+      for (const [key, value] of Object.entries(headers)) {
+        setHeader(key, value);
+      }
+    }
+    if (requestOptions?.headers !== undefined) {
+      for (const [key, value] of Object.entries(requestOptions.headers)) {
+        setHeader(key, value);
+      }
+    }
 
     const init: RequestInit = {
       method,
@@ -259,7 +294,7 @@ function createHttpTransport(
     };
 
     if (method === "POST") {
-      requestHeaders["Content-Type"] = "application/json";
+      setHeader("Content-Type", "application/json");
       init.body = JSON.stringify(body);
     }
     if (route === TALVY_ROUTES.uiState) {
@@ -372,6 +407,8 @@ function normalizeActionRequest(input: TalvyActionInput): TalvyActionRequest {
     action: input.action,
     ...(input.ids !== undefined ? { ids: [...input.ids] } : {}),
     ...(input.ref !== undefined ? { ref: input.ref } : {}),
+    ...(input.where !== undefined ? { where: { ...input.where } } : {}),
+    ...(input.expect !== undefined ? { expect: input.expect } : {}),
     ...(input.params !== undefined ? { params: { ...input.params } } : {}),
   };
 }
@@ -613,7 +650,7 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     return initialSnapshot;
   }
 
-  return {
+  const client: TalvyClient = {
     endpoint,
     query,
     expand,
@@ -629,4 +666,12 @@ export function createTalvyClient(options?: TalvyClientOptions): TalvyClient {
     getSnapshot,
     getServerSnapshot,
   };
+
+  clientInternalsRegistry.set(client, {
+    fetch: options?.fetch,
+    headers: options?.headers,
+    transport: options?.transport,
+  });
+
+  return client;
 }

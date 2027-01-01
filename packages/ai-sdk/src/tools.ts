@@ -57,6 +57,8 @@ function aborted(): DOMException {
 
 /** Cancellation stops waiting. A write already accepted by the runtime may still finish. */
 async function waitForCall(call: Promise<ToolCallOutput>, signal: AbortSignal): Promise<ToolCallOutput> {
+  // Prevent unhandled rejections if the in-flight call rejects after cancellation wins the race.
+  call.catch(() => undefined);
   let onAbort = () => {};
   const cancelled = new Promise<never>((_, reject) => {
     onAbort = () => reject(aborted());
@@ -70,16 +72,76 @@ async function waitForCall(call: Promise<ToolCallOutput>, signal: AbortSignal): 
   }
 }
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  );
+}
+
+/** Fail-closed synchronous read check for `talvyToAiTools` (async callbacks fail closed without leaking rejections). */
+function canReadEntitySync<TCtx extends TalvyContext>(
+  entity: ReturnType<TalvyRuntime<TCtx>["getEntity"]>,
+  ctx: TCtx,
+): boolean {
+  if (entity === undefined) {
+    return false;
+  }
+  if (entity.authorizeRead === undefined) {
+    return true;
+  }
+  try {
+    const decision = entity.authorizeRead(ctx);
+    if (decision === true) {
+      return true;
+    }
+    if (isPromiseLike(decision)) {
+      void Promise.resolve(decision).catch(() => undefined);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   input: TalvyToAiToolsInput<TCtx>,
 ): TalvyAiToolSet {
   const { runtime, ctx } = input;
-  const allowedEntities =
-    input.entities !== undefined ? new Set(input.entities) : undefined;
+  const candidateEntityNames =
+    input.entities !== undefined
+      ? input.entities.filter((name) => name !== STANDALONE_ENTITY)
+      : [...runtime.entities.keys()];
+  const includeStandalone =
+    input.entities !== undefined
+      ? input.entities.includes(STANDALONE_ENTITY)
+      : runtime.actions.size > 0;
+
+  const readableEntities: string[] = [];
+  let filteredByAuth = false;
+  for (const name of candidateEntityNames) {
+    const entity = runtime.getEntity(name);
+    if (entity === undefined) {
+      continue;
+    }
+    if (canReadEntitySync(entity, ctx)) {
+      readableEntities.push(entity.name);
+    } else {
+      filteredByAuth = true;
+    }
+  }
+
+  const effectiveEntities = includeStandalone
+    ? [...readableEntities, STANDALONE_ENTITY]
+    : readableEntities;
+  const applyEntityFilter = input.entities !== undefined || filteredByAuth;
+  const allowedEntities = applyEntityFilter ? new Set(effectiveEntities) : undefined;
   const tools: TalvyAiToolSet = {};
 
   for (const descriptor of runtime.getToolDescriptors(
-    input.entities !== undefined ? { entities: input.entities } : undefined,
+    applyEntityFilter ? { entities: effectiveEntities } : undefined,
   )) {
     if (
       allowedEntities !== undefined &&

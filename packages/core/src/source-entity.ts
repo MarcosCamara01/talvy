@@ -171,12 +171,24 @@ interface LoadedRow {
 
 type Comparable = string | number | bigint | boolean;
 
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+function parseIsoTimestamp(value: string): number | null {
+  if (!ISO_TIMESTAMP_PATTERN.test(value)) {
+    return null;
+  }
+  const ts = Date.parse(value);
+  return Number.isFinite(ts) ? ts : null;
+}
+
 function toComparable(value: unknown): Comparable | null {
   if (value === undefined || value === null) {
     return null;
   }
   if (value instanceof Date) {
-    return value.getTime();
+    const time = value.getTime();
+    return Number.isFinite(time) ? time : null;
   }
   switch (typeof value) {
     case "string":
@@ -187,6 +199,41 @@ function toComparable(value: unknown): Comparable | null {
     default:
       return String(value);
   }
+}
+
+function alignComparablePair(
+  rawLeft: unknown,
+  rawRight: unknown,
+  foldCase = false,
+): readonly [Comparable, Comparable] | null {
+  if (rawLeft === undefined || rawLeft === null || rawRight === undefined || rawRight === null) {
+    return null;
+  }
+  if (rawLeft instanceof Date && rawRight instanceof Date) {
+    const a = rawLeft.getTime();
+    const b = rawRight.getTime();
+    return Number.isFinite(a) && Number.isFinite(b) ? [a, b] : null;
+  }
+  if (rawLeft instanceof Date && typeof rawRight === "string") {
+    const a = rawLeft.getTime();
+    const b = parseIsoTimestamp(rawRight);
+    return Number.isFinite(a) && b !== null ? [a, b] : null;
+  }
+  if (typeof rawLeft === "string" && rawRight instanceof Date) {
+    const a = parseIsoTimestamp(rawLeft);
+    const b = rawRight.getTime();
+    return a !== null && Number.isFinite(b) ? [a, b] : null;
+  }
+  const normalize = (raw: unknown): Comparable | null => {
+    const comparable = toComparable(raw);
+    return foldCase && typeof comparable === "string" ? comparable.toLowerCase() : comparable;
+  };
+  const a = normalize(rawLeft);
+  const b = normalize(rawRight);
+  if (a === null || b === null) {
+    return null;
+  }
+  return [a, b];
 }
 
 function readPath(row: SourceRow, path: string): unknown {
@@ -201,29 +248,44 @@ function readPath(row: SourceRow, path: string): unknown {
 }
 
 function satisfies(row: SourceRow, { field, operator, value }: SourceCondition, foldCase = false): boolean {
-  const normalize = (raw: unknown): Comparable | null => {
-    const comparable = toComparable(raw);
-    return foldCase && typeof comparable === "string" ? comparable.toLowerCase() : comparable;
-  };
-  const actual = normalize(readPath(row, field));
+  const actualRaw = readPath(row, field);
   if (operator === "isNull") {
-    return (actual === null) === (value === true);
+    return (actualRaw === undefined || actualRaw === null) === (value === true);
   }
-  if (actual === null) {
+  if (actualRaw === undefined || actualRaw === null) {
     return false;
   }
   if (operator === "in") {
-    return Array.isArray(value) && value.some((item) => normalize(item) === actual);
+    return (
+      Array.isArray(value) &&
+      value.some((item) => {
+        const pair = alignComparablePair(actualRaw, item, foldCase);
+        return pair !== null && pair[0] === pair[1];
+      })
+    );
   }
-  const expected = normalize(value);
-  if (expected === null) {
+  if (operator === "contains") {
+    const actualText =
+      actualRaw instanceof Date
+        ? (Number.isFinite(actualRaw.getTime()) ? actualRaw.toISOString() : null)
+        : toComparable(actualRaw);
+    const expectedText =
+      value instanceof Date
+        ? (Number.isFinite(value.getTime()) ? value.toISOString() : null)
+        : toComparable(value);
+    if (actualText === null || expectedText === null) {
+      return false;
+    }
+    return String(actualText).toLowerCase().includes(String(expectedText).toLowerCase());
+  }
+  const pair = alignComparablePair(actualRaw, value, foldCase);
+  if (pair === null) {
     return false;
   }
+  const [actual, expected] = pair;
   switch (operator) {
     case "eq":
       return actual === expected;
-    case "contains":
-      return String(actual).toLowerCase().includes(String(expected).toLowerCase());
     case "gt":
       return actual > expected;
     case "gte":
@@ -242,11 +304,18 @@ function satisfies(row: SourceRow, { field, operator, value }: SourceCondition, 
 /** Rows without a value go last in both directions. */
 function compareBy(field: string, direction: OrderBySpec["direction"]) {
   return (left: LoadedRow, right: LoadedRow): number => {
-    const a = toComparable(readPath(left.comparable, field));
-    const b = toComparable(readPath(right.comparable, field));
-    if (a === null || b === null) {
-      return Number(a === null) - Number(b === null);
+    const rawA = readPath(left.comparable, field);
+    const rawB = readPath(right.comparable, field);
+    const aNull = rawA === undefined || rawA === null;
+    const bNull = rawB === undefined || rawB === null;
+    if (aNull || bNull) {
+      return Number(aNull) - Number(bNull);
     }
+    const pair = alignComparablePair(rawA, rawB);
+    if (pair === null) {
+      return 0;
+    }
+    const [a, b] = pair;
     const ascending = Number(a > b) - Number(a < b);
     return direction === "desc" ? -ascending : ascending;
   };
@@ -491,6 +560,17 @@ export function createSourceEntity<
     if (page.totalCount === undefined && page.hasMore === undefined) {
       throw invalidRows('a page without "totalCount" or "hasMore"');
     }
+    if (
+      page.totalCount !== undefined &&
+      (typeof page.totalCount !== "number" ||
+        !Number.isSafeInteger(page.totalCount) ||
+        page.totalCount < 0)
+    ) {
+      throw invalidRows('a page with an invalid "totalCount"');
+    }
+    if (page.hasMore !== undefined && typeof page.hasMore !== "boolean") {
+      throw invalidRows('a page with an invalid "hasMore"');
+    }
     const rows = loadRows(page.rows);
     if (rows.length > limit) {
       throw invalidRows(`${rows.length} rows for a page of ${limit}`);
@@ -546,10 +626,18 @@ export function createSourceEntity<
           limit,
           offset,
         };
+        const sourceQuery: SourceQuery = input.groupBy
+          ? {
+              where,
+              orderBy: toSourceOrder(entity.defaultOrderBy),
+              limit: Number.MAX_SAFE_INTEGER,
+              offset: 0,
+            }
+          : query;
         const readInput = await toReadInput(request, tx);
         const answer =
           source.query !== undefined
-            ? await source.query({ ...readInput, ...query })
+            ? await source.query({ ...readInput, ...sourceQuery })
             : await source.list(readInput);
         if (isSourcePage(answer) && collectionFilters.size) {
           throw new TalvyError("INVALID_INPUT", "Many-to-many filtering requires a complete source array");
@@ -567,7 +655,7 @@ export function createSourceEntity<
               (aggregate.kind !== "count" && isOnDemand(aggregate.field))) {
             throw new TalvyError("INVALID_INPUT", "Grouping requires a complete source array and loaded fields");
           }
-          const matches = applyQuery(candidates, { ...query, offset: 0, limit: answer.length });
+          const matches = applyQuery(candidates, { ...sourceQuery, offset: 0, limit: candidates.length });
           const groups = new Map<string, { keys: SourceRow; members: SourceRow[] }>();
           for (const { row } of matches.rows) {
             const keys = Object.fromEntries(groupBy.map((path) => [path, readPath(row, path) ?? null]));

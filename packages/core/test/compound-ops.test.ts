@@ -929,10 +929,10 @@ describe("talvy_describe automatic threshold at scale", () => {
     expect(out.cols).toEqual(["title", "customer.id", "customer.name"]);
     expect(out.rows).toEqual([["Webhook 502", 10, "Cedar"]]);
 
-    // 3. Batch sub-query labels via `ref` and `as` succeed and echo `as` without overwriting session `ref`.
+    // 3. Batch sub-query labels via `as` succeed without overwriting session `ref`; unsupported `ref` inside batch is rejected.
     const batchOut = await runtime.callTool(buyerCtx, "talvy_query", {
       batch: [
-        { ref: "cedar", entity: "tickets", where: { "customer.name": "Cedar" }, fields: ["title"] },
+        { as: "cedar", entity: "tickets", where: { "customer.name": "Cedar" }, fields: ["title"] },
         { as: "birch", entity: "tickets", where: { "customer.name": "Birch" }, fields: ["title"] },
       ],
     });
@@ -942,6 +942,15 @@ describe("talvy_describe automatic threshold at scale", () => {
     expect(batchOut.results[1]).toMatchObject({ as: "birch", rows: [["Billing sync"]] });
     expect(batchOut.results[0]?.ref).toBe("r2");
     expect(batchOut.results[1]?.ref).toBe("r3");
+
+    await expectErrorCode(
+      runtime.callTool(buyerCtx, "talvy_query", {
+        batch: [
+          { ref: "r2", entity: "tickets", include: ["customer"] },
+        ],
+      }),
+      "INVALID_INPUT",
+    );
 
     // 4. Entity mode also clamps limit > maxRows cleanly without throwing.
     const entityRuntime = createTalvyRuntime({

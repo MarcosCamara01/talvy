@@ -148,7 +148,48 @@ async function requireContext<TCtx extends TalvyContext, TRequest extends Reques
   return ctx;
 }
 
+function assertJsonContentType(req: Request): void {
+  const raw = req.headers.get("content-type");
+  if (raw === null) {
+    throw new TalvyError("INVALID_INPUT", "Content-Type must be application/json", {
+      httpStatus: 415,
+    });
+  }
+  const parts = raw.split(";").map((part) => part.trim());
+  const mediaType = parts[0]?.toLowerCase() ?? "";
+  if (mediaType !== "application/json") {
+    throw new TalvyError("INVALID_INPUT", "Content-Type must be application/json", {
+      httpStatus: 415,
+    });
+  }
+  for (const param of parts.slice(1)) {
+    if (param === "") {
+      continue;
+    }
+    const eqIndex = param.indexOf("=");
+    if (eqIndex === -1) {
+      continue;
+    }
+    const key = param.slice(0, eqIndex).trim().toLowerCase();
+    if (key !== "charset") {
+      continue;
+    }
+    const rawValue = param.slice(eqIndex + 1).trim();
+    const unquoted =
+      rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"')
+        ? rawValue.slice(1, -1)
+        : rawValue;
+    const charset = unquoted.trim().toLowerCase();
+    if (charset !== "utf-8" && charset !== "utf8") {
+      throw new TalvyError("INVALID_INPUT", "Content-Type charset must be utf-8", {
+        httpStatus: 415,
+      });
+    }
+  }
+}
+
 async function readJsonBody(req: Request, maxBodyBytes: number | undefined): Promise<unknown> {
+  assertJsonContentType(req);
   const text = await readBodyText(req, maxBodyBytes);
   try {
     return JSON.parse(text);
@@ -223,12 +264,14 @@ async function answerRead<TCtx extends TalvyContext, TRequest extends Request>(
   config: TalvyFetchHandlerConfig<TCtx, TRequest>,
   ctx: TCtx,
   route: TalvyRoutePath | null,
+  isHead: boolean,
 ): Promise<Response> {
   if (route === TALVY_ROUTES.uiState) {
     const payload: TalvyUiStateResponse = {
       uiState: await config.runtime.store.getUiState(ctx),
     };
-    return Response.json(payload);
+    const res = Response.json(payload);
+    return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
   }
   if (route !== TALVY_ROUTES.state) {
     throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
@@ -242,7 +285,8 @@ async function answerRead<TCtx extends TalvyContext, TRequest extends Request>(
     state: { ...state },
     ledger: toLedgerRecord(ledgerSnapshot),
   };
-  return Response.json(payload);
+  const res = Response.json(payload);
+  return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
 }
 
 async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
@@ -427,10 +471,12 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
     config.resourceMetadataUrl,
     config.discoveryLinkHeader,
   );
+  const isHead = req.method.toUpperCase() === "HEAD";
   try {
     const ctx = await requireContext(config, req);
-    if (req.method === "GET" || req.method === "HEAD") {
-      return await answerRead(config, ctx, toRoute(segment));
+    const method = req.method.toUpperCase();
+    if (method === "GET" || method === "HEAD") {
+      return await answerRead(config, ctx, toRoute(segment), isHead);
     }
 
     if (!validateOrigin(req, config.allowedOrigins, config)) {
@@ -439,7 +485,7 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
       });
     }
     const route = toRoute(segment);
-    if (req.method !== "POST" || route === null) {
+    if (method !== "POST" || route === null) {
       throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
     }
     return await answerPost(config, ctx, route, req);
@@ -451,10 +497,17 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
         headers.set(key, value);
       }
       headers.set("cache-control", "no-store");
-      return new Response(response.body, {
+      return new Response(isHead ? null : response.body, {
         status: response.status,
         statusText: response.statusText,
         headers,
+      });
+    }
+    if (isHead) {
+      return new Response(null, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
       });
     }
     return response;

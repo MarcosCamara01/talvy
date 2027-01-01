@@ -142,58 +142,80 @@ function hasForbiddenOwnKeys(obj: object): boolean {
   return false;
 }
 
-function validateJsonSafeValue(value: unknown, ancestors: Set<object>): boolean {
+const MAX_JSON_DEPTH = 64;
+
+function cloneJsonSafeInput(
+  value: unknown,
+  ancestors: Set<object>,
+  depth: number,
+  message: string,
+): unknown {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
-    return true;
+    return value;
   }
   if (typeof value === "number") {
-    return Number.isFinite(value);
+    if (!Number.isFinite(value)) {
+      throw new TalvyError("INVALID_INPUT", message);
+    }
+    return value;
   }
-  if (typeof value !== "object") {
-    return false;
-  }
-  if (ancestors.has(value)) {
-    return false;
+  if (typeof value !== "object" || depth >= MAX_JSON_DEPTH || ancestors.has(value)) {
+    throw new TalvyError("INVALID_INPUT", message);
   }
   ancestors.add(value);
-  let valid = false;
-  if (Array.isArray(value)) {
-    if (Object.getOwnPropertySymbols(value).length === 0) {
-      valid = true;
+  try {
+    if (Array.isArray(value)) {
+      if (hasForbiddenOwnKeys(value)) {
+        throw new TalvyError("INVALID_INPUT", message);
+      }
+      const cloned: unknown[] = new Array(value.length);
       for (let i = 0; i < value.length; i += 1) {
-        if (!validateJsonSafeValue(value[i], ancestors)) {
-          valid = false;
-          break;
+        if (!(i in value)) {
+          throw new TalvyError("INVALID_INPUT", message);
         }
+        cloned[i] = cloneJsonSafeInput(value[i], ancestors, depth + 1, message);
       }
+      return cloned;
     }
-  } else if (isPlainObject(value) && !hasForbiddenOwnKeys(value)) {
-    valid = true;
+    if (!isPlainObject(value) || hasForbiddenOwnKeys(value)) {
+      throw new TalvyError("INVALID_INPUT", message);
+    }
+    const cloned: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
-      if (!validateJsonSafeValue(value[key], ancestors)) {
-        valid = false;
-        break;
-      }
+      cloned[key] = cloneJsonSafeInput(value[key], ancestors, depth + 1, message);
     }
+    return cloned;
+  } finally {
+    ancestors.delete(value);
   }
-  ancestors.delete(value);
-  return valid;
 }
 
 export function assertJsonSafePlainObject(
   value: unknown,
   message: string,
 ): Readonly<Record<string, unknown>> {
-  if (!isPlainObject(value) || !validateJsonSafeValue(value, new Set<object>())) {
+  if (!isPlainObject(value)) {
     throw new TalvyError("INVALID_INPUT", message);
   }
-  return value;
+  try {
+    const cloned = cloneJsonSafeInput(value, new Set<object>(), 0, message);
+    if (!isPlainObject(cloned)) {
+      throw new TalvyError("INVALID_INPUT", message);
+    }
+    return cloned;
+  } catch (error) {
+    if (isTalvyError(error)) {
+      throw error;
+    }
+    throw new TalvyError("INVALID_INPUT", message);
+  }
 }
 
 function cloneAndValidatePureJson(
   value: unknown,
   ancestors: Set<object>,
   actionName: string,
+  depth = 0,
 ): unknown {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
     return value;
@@ -207,13 +229,7 @@ function cloneAndValidatePureJson(
     }
     return value;
   }
-  if (typeof value !== "object") {
-    throw new TalvyError(
-      "INTERNAL_ERROR",
-      `Client action "${actionName}" returned non-JSON output`,
-    );
-  }
-  if (ancestors.has(value)) {
+  if (typeof value !== "object" || depth >= MAX_JSON_DEPTH || ancestors.has(value)) {
     throw new TalvyError(
       "INTERNAL_ERROR",
       `Client action "${actionName}" returned non-JSON output`,
@@ -222,7 +238,7 @@ function cloneAndValidatePureJson(
   ancestors.add(value);
   try {
     if (Array.isArray(value)) {
-      if (Object.getOwnPropertySymbols(value).length > 0) {
+      if (hasForbiddenOwnKeys(value)) {
         throw new TalvyError(
           "INTERNAL_ERROR",
           `Client action "${actionName}" returned non-JSON output`,
@@ -236,7 +252,7 @@ function cloneAndValidatePureJson(
             `Client action "${actionName}" returned non-JSON output`,
           );
         }
-        cloned[i] = cloneAndValidatePureJson(value[i], ancestors, actionName);
+        cloned[i] = cloneAndValidatePureJson(value[i], ancestors, actionName, depth + 1);
       }
       return cloned;
     }
@@ -254,7 +270,7 @@ function cloneAndValidatePureJson(
       if (entry === undefined) {
         continue;
       }
-      cloned[key] = cloneAndValidatePureJson(entry, ancestors, actionName);
+      cloned[key] = cloneAndValidatePureJson(entry, ancestors, actionName, depth + 1);
     }
     return cloned;
   } finally {
@@ -286,7 +302,34 @@ function preserveDescription<T extends z.ZodType>(original: z.ZodType, cloned: T
   return original.description !== undefined ? (cloned.describe(original.description) as T) : cloned;
 }
 
-function strictifyZodSchema(schema: z.core.$ZodType, actionName: string): z.core.$ZodType {
+function strictifyZodSchema(
+  schema: z.core.$ZodType,
+  actionName: string,
+  visited = new WeakMap<z.core.$ZodType, z.core.$ZodType>(),
+): z.core.$ZodType {
+  const cached = visited.get(schema);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  if (schema instanceof z.ZodLazy) {
+    let resolvedInner: z.core.$ZodType | undefined;
+    const cloned = schema.clone({
+      ...schema.def,
+      getter: () => {
+        if (resolvedInner === undefined) {
+          resolvedInner = strictifyZodSchema(schema.def.getter(), actionName, visited);
+        }
+        return resolvedInner;
+      },
+    });
+    const result = preserveDescription(schema, cloned);
+    visited.set(schema, result);
+    return result;
+  }
+
+  let result: z.core.$ZodType = schema;
+
   if (schema instanceof z.ZodObject) {
     const rawShape = schema.shape as Record<string, z.core.$ZodType>;
     if (Object.getOwnPropertySymbols(rawShape).length > 0) {
@@ -305,7 +348,7 @@ function strictifyZodSchema(schema: z.core.$ZodType, actionName: string): z.core
       }
       const fieldSchema = rawShape[key];
       if (fieldSchema !== undefined) {
-        strictShape[key] = strictifyZodSchema(fieldSchema, actionName);
+        strictShape[key] = strictifyZodSchema(fieldSchema, actionName, visited);
       }
     }
     const cloned = schema.clone({
@@ -313,142 +356,109 @@ function strictifyZodSchema(schema: z.core.$ZodType, actionName: string): z.core
       shape: strictShape,
       catchall: z.never(),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodOptional) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodOptional) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodNullable) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodNullable) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodDefault) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodDefault) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodPrefault) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodPrefault) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodCatch) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodCatch) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodReadonly) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodReadonly) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodNonOptional) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodNonOptional) {
     const cloned = schema.clone({
       ...schema.def,
-      innerType: strictifyZodSchema(schema.def.innerType, actionName),
+      innerType: strictifyZodSchema(schema.def.innerType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodArray) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodArray) {
     const cloned = schema.clone({
       ...schema.def,
-      element: strictifyZodSchema(schema.def.element, actionName),
+      element: strictifyZodSchema(schema.def.element, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodDiscriminatedUnion) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodDiscriminatedUnion) {
     const strictOptions = schema.def.options.map((option) =>
-      strictifyZodSchema(option, actionName),
+      strictifyZodSchema(option, actionName, visited),
     );
     const cloned = schema.clone({
       ...schema.def,
       options: strictOptions,
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodUnion) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodUnion) {
     const strictOptions = schema.def.options.map((option) =>
-      strictifyZodSchema(option, actionName),
+      strictifyZodSchema(option, actionName, visited),
     );
     const cloned = schema.clone({
       ...schema.def,
       options: strictOptions,
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodTuple) {
-    const strictItems = schema.def.items.map((item) => strictifyZodSchema(item, actionName));
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodTuple) {
+    const strictItems = schema.def.items.map((item) =>
+      strictifyZodSchema(item, actionName, visited),
+    );
     const strictRest =
-      schema.def.rest !== null ? strictifyZodSchema(schema.def.rest, actionName) : null;
+      schema.def.rest !== null ? strictifyZodSchema(schema.def.rest, actionName, visited) : null;
     const cloned = schema.clone({
       ...schema.def,
       items: strictItems,
       rest: strictRest,
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodRecord) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodRecord) {
     const cloned = schema.clone({
       ...schema.def,
-      valueType: strictifyZodSchema(schema.def.valueType, actionName),
+      valueType: strictifyZodSchema(schema.def.valueType, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodIntersection) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodIntersection) {
     const cloned = schema.clone({
       ...schema.def,
-      left: strictifyZodSchema(schema.def.left, actionName),
-      right: strictifyZodSchema(schema.def.right, actionName),
+      left: strictifyZodSchema(schema.def.left, actionName, visited),
+      right: strictifyZodSchema(schema.def.right, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
-  }
-
-  if (schema instanceof z.ZodPipe) {
+    result = preserveDescription(schema, cloned);
+  } else if (schema instanceof z.ZodPipe) {
     const cloned = schema.clone({
       ...schema.def,
-      in: strictifyZodSchema(schema.def.in, actionName),
-      out: strictifyZodSchema(schema.def.out, actionName),
+      in: strictifyZodSchema(schema.def.in, actionName, visited),
+      out: strictifyZodSchema(schema.def.out, actionName, visited),
     });
-    return preserveDescription(schema, cloned);
+    result = preserveDescription(schema, cloned);
   }
 
-  if (schema instanceof z.ZodLazy) {
-    const cloned = schema.clone({
-      ...schema.def,
-      getter: () => strictifyZodSchema(schema.def.getter(), actionName),
-    });
-    return preserveDescription(schema, cloned);
-  }
-
-  return schema;
+  visited.set(schema, result);
+  return result;
 }
 
 function validateClientActionName(name: unknown): string {
@@ -508,20 +518,14 @@ function compileClientActionInputSchema(
     );
   }
 
-  if (!isPlainObject(rawJsonSchema) || !validateJsonSafeValue(rawJsonSchema, new Set<object>())) {
-    throw new TalvyError(
-      "INVALID_INPUT",
-      `Client action "${name}" paramsSchema must be a plain JSON object`,
-    );
-  }
+  const paramsSchema = assertJsonSafePlainObject(
+    rawJsonSchema,
+    `Client action "${name}" paramsSchema must be a plain JSON object`,
+  );
 
   return {
     strictSchema,
-    paramsSchema: cloneAndValidatePureJson(
-      rawJsonSchema,
-      new Set<object>(),
-      name,
-    ) as Readonly<Record<string, unknown>>,
+    paramsSchema,
   };
 }
 
@@ -958,11 +962,14 @@ export function createClientActionsFetch(
   const confirmationsPath = `${rpcPrefix}/${TALVY_ROUTES.confirmations}`;
   const confirmPath = `${rpcPrefix}/${TALVY_ROUTES.confirm}`;
 
-  const fallbackBase =
+  const configuredBaseUrl =
     options.baseUrl !== undefined && options.baseUrl.trim() !== ""
       ? checkedUrl(options.baseUrl)
-      : (globalThis.location?.href ?? "https://talvy.invalid/");
-  const resolvedBaseUrl = new URL(fallbackBase, "https://talvy.invalid/");
+      : undefined;
+  if (configuredBaseUrl !== undefined) {
+    // Eagerly validate baseUrl syntax at creation time.
+    new URL(configuredBaseUrl, globalThis.location?.href ?? "https://talvy.invalid/");
+  }
 
   const getBaseFetch = (): typeof globalThis.fetch => {
     const fn = options.fetch ?? globalThis.fetch;
@@ -980,14 +987,15 @@ export function createClientActionsFetch(
     init?: Parameters<typeof globalThis.fetch>[1],
   ): Promise<Response> => {
     const { rawUrl, method, signal } = extractRequestInfo(input, init);
-    const currentOrigin =
-      options.baseUrl !== undefined && options.baseUrl.trim() !== ""
-        ? resolvedBaseUrl.origin
-        : new URL(globalThis.location?.href ?? resolvedBaseUrl.href).origin;
-    const resolveBase =
-      options.baseUrl !== undefined && options.baseUrl.trim() !== ""
-        ? resolvedBaseUrl.href
-        : (globalThis.location?.href ?? resolvedBaseUrl.href);
+    const runtimeBase = globalThis.location?.href ?? "https://talvy.invalid/";
+    const resolvedBase =
+      configuredBaseUrl !== undefined
+        ? new URL(configuredBaseUrl, runtimeBase)
+        : new URL(runtimeBase);
+    const currentOrigin = resolvedBase.origin;
+    const resolveBase = resolvedBase.href;
+    const basePath =
+      configuredBaseUrl !== undefined ? resolvedBase.pathname.replace(/\/+$/, "") : "";
 
     let requestUrl: URL;
     try {
@@ -1000,7 +1008,11 @@ export function createClientActionsFetch(
       return getBaseFetch()(input, init);
     }
 
-    if (requestUrl.pathname === queryPath) {
+    const matchesRoute = (routePath: string): boolean =>
+      requestUrl.pathname === routePath ||
+      (basePath !== "" && requestUrl.pathname === `${basePath}${routePath}`);
+
+    if (matchesRoute(queryPath)) {
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
@@ -1015,7 +1027,7 @@ export function createClientActionsFetch(
       );
     }
 
-    if (requestUrl.pathname === confirmationsPath || requestUrl.pathname === confirmPath) {
+    if (matchesRoute(confirmationsPath) || matchesRoute(confirmPath)) {
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
@@ -1030,7 +1042,7 @@ export function createClientActionsFetch(
       );
     }
 
-    if (requestUrl.pathname !== actionPath) {
+    if (!matchesRoute(actionPath)) {
       return getBaseFetch()(input, init);
     }
 
@@ -1064,9 +1076,11 @@ export function createClientActionsFetch(
 }
 
 export interface RegistrySurfaceHost<TSurfaceRegistration = unknown> {
-  readonly kind: "client-standalone" | "static-combined";
-  readonly surfacePromise: Promise<TSurfaceRegistration>;
+  kind: "client-standalone" | "static-combined";
+  surfacePromise: Promise<TSurfaceRegistration>;
   readonly activeTokens: Set<symbol>;
+  currentRegistration: TSurfaceRegistration | null;
+  readonly handle: TSurfaceRegistration;
   name?: string;
   description?: string;
   disposeSurface(): void;

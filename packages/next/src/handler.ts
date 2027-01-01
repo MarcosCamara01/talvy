@@ -175,6 +175,18 @@ function buildForwardedPostRequest(req: Request, bodyText: string): Request {
     method: req.method,
     headers,
     body: bodyText,
+    ...(req.signal !== undefined ? { signal: req.signal } : {}),
+  });
+}
+
+function stripResponseBodyForHead(response: Response): Response {
+  if (response.body !== null) {
+    void response.body.cancel().catch(() => undefined);
+  }
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
   });
 }
 
@@ -223,7 +235,10 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const method = req.method.toUpperCase();
       if (method === "GET" || method === "HEAD") {
         const response = await answerTalvyRequest(resolvedConfig, req, segment);
-        return toNextResponse(response, { noStore: true });
+        return toNextResponse(
+          method === "HEAD" ? stripResponseBodyForHead(response) : response,
+          { noStore: true },
+        );
       }
 
       if (
@@ -255,6 +270,9 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
         if (discoveryLink !== undefined) {
           response.headers.set("link", discoveryLink);
         }
+      }
+      if (req.method.toUpperCase() === "HEAD") {
+        return toNextResponse(stripResponseBodyForHead(response), { noStore: true });
       }
       return response;
     }

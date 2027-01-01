@@ -947,12 +947,17 @@ export function createPrismaEntity<
         orderField.relationName !== null &&
         scopedRelations.some(({ rel }) => rel.name === orderField.relationName);
 
+      const literalBaseFields = literalContainsChecks
+        .filter((check) => check.relationName === null)
+        .map((check) => check.field);
+      for (const field of literalBaseFields) {
+        extraBaseCols.add(field);
+      }
+
       if (isProjected) {
         for (const check of literalContainsChecks) {
           if (check.relationName !== null) {
             addRelColumn(check.relationName, check.field);
-          } else {
-            extraBaseCols.add(check.field);
           }
         }
         if (sortingOnScopedRelation && orderField !== undefined && orderField.relationName !== null) {
@@ -1097,7 +1102,9 @@ export function createPrismaEntity<
         rawRows,
         baseFields: isProjected
           ? [...new Set([...requestedBaseCols, ...extraBaseCols])]
-          : config.expose,
+          : literalBaseFields.length > 0
+            ? [...new Set([...config.expose, ...literalBaseFields])]
+            : config.expose,
         computedNames: isProjected ? requestedComputedNames : allComputedNames,
         inlineRelations,
         scopedRelations,
@@ -1492,15 +1499,21 @@ export function createPrismaEntity<
             ? Math.min(limitPerParent ?? rel.maxItemsPerParent, rel.maxItemsPerParent)
             : 1;
 
+        const batchTake =
+          lookupKeys.length === 1
+            ? effectiveLimit
+            : Math.min(MAX_ROWS_IN_MEMORY, lookupKeys.length * effectiveLimit) + 1;
+
         const rawRows = await invokeFindMany(relDelegate, {
           where: mergeWhereConditions(relConditions) ?? {},
           select: relSelect,
           ...(rel.cardinality === "many" && rel.orderByField !== undefined
             ? { orderBy: { [rel.orderByField]: "asc" } }
             : {}),
-          ...(lookupKeys.length === 1 ? { take: effectiveLimit } : {}),
+          take: batchTake,
         });
         sqlQueries += 1;
+        const batchTruncated = lookupKeys.length > 1 && rawRows.length >= batchTake;
 
         switch (rel.cardinality) {
           case "one": {
@@ -1513,6 +1526,28 @@ export function createPrismaEntity<
               const fkKey = String(fkVal);
               if (!rowByTargetKey.has(fkKey)) {
                 rowByTargetKey.set(fkKey, extractExposedFields(rawRow, effectiveExpose));
+              }
+            }
+            if (batchTruncated) {
+              for (const lookupKey of lookupKeys) {
+                const fkKey = String(lookupKey);
+                if (rowByTargetKey.has(fkKey)) {
+                  continue;
+                }
+                const perKeyConditions: PrismaWhereInput[] = [
+                  { [rel.targetKey]: lookupKey },
+                  ...(scope !== undefined ? [scope] : []),
+                ];
+                const singleRows = await invokeFindMany(relDelegate, {
+                  where: mergeWhereConditions(perKeyConditions) ?? {},
+                  select: relSelect,
+                  take: 1,
+                });
+                sqlQueries += 1;
+                const firstRow = singleRows[0];
+                if (firstRow !== undefined) {
+                  rowByTargetKey.set(fkKey, extractExposedFields(firstRow, effectiveExpose));
+                }
               }
             }
             for (const parentId of parentIds) {
@@ -1528,10 +1563,6 @@ export function createPrismaEntity<
             break;
           }
           case "many": {
-            const effectiveLimit = Math.min(
-              limitPerParent ?? rel.maxItemsPerParent,
-              rel.maxItemsPerParent,
-            );
             const rowsByTargetKey = new Map<string, Record<string, unknown>[]>();
             for (const rawRow of rawRows) {
               const fkVal = rawRow[rel.targetKey];
@@ -1548,6 +1579,31 @@ export function createPrismaEntity<
                 continue;
               }
               list.push(extractExposedFields(rawRow, effectiveExpose));
+            }
+            if (batchTruncated) {
+              for (const lookupKey of lookupKeys) {
+                const fkKey = String(lookupKey);
+                if ((rowsByTargetKey.get(fkKey)?.length ?? 0) >= effectiveLimit) {
+                  continue;
+                }
+                const perKeyConditions: PrismaWhereInput[] = [
+                  { [rel.targetKey]: lookupKey },
+                  ...(scope !== undefined ? [scope] : []),
+                ];
+                const perKeyRows = await invokeFindMany(relDelegate, {
+                  where: mergeWhereConditions(perKeyConditions) ?? {},
+                  select: relSelect,
+                  ...(rel.orderByField !== undefined
+                    ? { orderBy: { [rel.orderByField]: "asc" } }
+                    : {}),
+                  take: effectiveLimit,
+                });
+                sqlQueries += 1;
+                rowsByTargetKey.set(
+                  fkKey,
+                  perKeyRows.slice(0, effectiveLimit).map((row) => extractExposedFields(row, effectiveExpose)),
+                );
+              }
             }
             for (const parentId of parentIds) {
               const lookupKey = getParentLookupKey(rel, parentId);

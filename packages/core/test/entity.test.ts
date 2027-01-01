@@ -820,8 +820,14 @@ describe("lazy relations, cardinality one/many, parseExpandedRelation, and expan
     });
 
     // "one" relation remains filterable/sortable; "many" relation must NOT enter flat filter/order/aggregate specs.
+    // Projecting a lazy "one" relation dot-path auto-includes the lazy relation instead of returning null.
     expect(entity.fields["supplier.name"]).toBeDefined();
     expect(entity.filterRules["supplier_name"]).toBeDefined();
+    expect(entity.parseFilter({ fields: ["id", "supplier.name"] })).toMatchObject({
+      fields: ["id"],
+      include: ["supplier"],
+      relationFields: { supplier: ["name"] },
+    });
     expect(entity.fields["reviews.rating"]).toBeUndefined();
     expect(entity.filterRules["reviews_rating"]).toBeUndefined();
     expect(entity.aggregateSpecs["sum_reviews.rating"]).toBeUndefined();

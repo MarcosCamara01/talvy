@@ -25,10 +25,18 @@ export function modelValue(output: unknown): JSONValue {
       if (parsed.data.error.code === "INTERNAL_ERROR") return internalError();
       return { isError: true, error: parsed.data.error };
     }
-    return JSON.parse(JSON.stringify(omitCard(output), (key, value: unknown) => {
+    const cleaned = omitCard(output);
+    if (cleaned === undefined) {
+      return null;
+    }
+    const serialized = JSON.stringify(cleaned, (key: string, value: unknown): unknown => {
       if (key === "_talvyCard" || key === "stack" || isCardDescriptor(value)) return undefined;
       return value;
-    }));
+    });
+    if (serialized === undefined) {
+      return null;
+    }
+    return JSON.parse(serialized);
   } catch {
     return internalError();
   }

@@ -29,7 +29,10 @@ function openItems() {
 it.each([
   { where: { stock: { gt: 5 } } },
   { where: { stock: { lt: 5 } } },
+  { where: { stock: "9" } },
   { where: { name: { in: ["Desk"] } } },
+  { where: { note: null } },
+  { where: { note: { eq: null } } },
   { where: { note: { isNull: true } } },
   { where: { missing: { gte: 5 } } },
   { stock_gte: 1, where: { stock: { gte: 5 } } },
@@ -44,6 +47,27 @@ it.each([
 
   expect(repeated.card.ids).toEqual(card.ids);
   expect((await runtime.query(ana, "items", last?.filters)).card.ids).toEqual(card.ids);
+});
+
+it("round-trips where:{note:null} even when filters only allow eq (without isNull)", async () => {
+  const items = createSourceEntity({
+    name: "items",
+    schema: z.object({ id: z.number().int(), note: z.string().nullable() }),
+    expose: ["id", "note"],
+    filters: { note: ["eq"] },
+    source: {
+      list: async () => [
+        { id: 1, note: null },
+        { id: 2, note: "Fragile" },
+      ],
+    },
+  });
+  const runtime = createTalvyRuntime({ entities: [items], store: createMemorySessionStore() });
+  const { card } = await runtime.query(ana, "items", { where: { note: null } });
+  expect(card.ids).toEqual([1]);
+  expect(card.query).not.toHaveProperty("note");
+  const repeated = await runtime.query(ana, "items", card.query);
+  expect(repeated.card.ids).toEqual([1]);
 });
 
 it("lets a page replace the filters that have a flat name", async () => {

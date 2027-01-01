@@ -1,4 +1,7 @@
 import {
+  STANDALONE_ENTITY,
+  TalvyError,
+  TalvyPostCommitError,
   createMemorySessionStore,
   createSourceEntity,
   createTalvyRuntime,
@@ -663,5 +666,125 @@ describe("@talvy/next createNextTalvyClient concurrency and cancellation", () =>
     expect(secondResult.result.status).toBe("executed");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(onMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("fires onMutation even when TalvyPostCommitError is thrown", async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json(new TalvyPostCommitError("rcpt_post_commit").toPublicJson(), { status: 500 }),
+    );
+    const onMutation = vi.fn();
+    const client = createNextTalvyClient({ fetch: fetchMock, onMutation });
+
+    await expect(
+      client.act({ entity: "invoices", action: "flag", ids: ["inv-1"], params: { note: "x" } }),
+    ).rejects.toBeInstanceOf(TalvyPostCommitError);
+    expect(onMutation).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws TalvyError instead of TypeError when underlying fetch is unavailable", async () => {
+    vi.stubGlobal("fetch", undefined);
+    try {
+      const client = createNextTalvyClient();
+      await expect(client.query("invoices")).rejects.toSatisfy(
+        (error: unknown) => error instanceof TalvyError && error.code === "INTERNAL_ERROR",
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("normalizes standalone entity ($app) before deduplicating concurrent act calls", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fetchMock = vi.fn(async () => {
+      await gate;
+      return Response.json({
+        result: {
+          status: "executed",
+          done: true,
+          receiptId: "rcpt_standalone",
+          entity: STANDALONE_ENTITY,
+          action: "sendDigest",
+          ids: [],
+        },
+      });
+    });
+    const onMutation = vi.fn();
+    const client = createNextTalvyClient({ fetch: fetchMock, onMutation });
+
+    const implicitStandalone = client.act({ action: "sendDigest", params: { channel: "email" } });
+    const explicitStandalone = client.act({
+      entity: STANDALONE_ENTITY,
+      action: "sendDigest",
+      params: { channel: "email" },
+    });
+    release();
+
+    const [r1, r2] = await Promise.all([implicitStandalone, explicitStandalone]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onMutation).toHaveBeenCalledTimes(1);
+    expect(r1.result.status).toBe("executed");
+    expect(r2.result.status).toBe("executed");
+  });
+
+  it("returns null body for HEAD /state and HEAD /ui-state and forwards req.signal on POST", async () => {
+    const { handler } = createFixture();
+
+    for (const segment of ["state", "ui-state"]) {
+      const headRes = await handler.GET(
+        makeRequest(`http://localhost:3000/api/talvy/${segment}`, { method: "HEAD" }),
+        routeCtx(segment),
+      );
+      expect(headRes.status).toBe(200);
+      expect(headRes.body).toBeNull();
+      expect(await headRes.text()).toBe("");
+      expect(headRes.headers.get("cache-control")).toBe("no-store");
+      expect(headRes.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+
+    // Unauthenticated HEAD request also returns null body with 401.
+    const unauth = createFixture({ getContext: () => null });
+    const headUnauth = await unauth.handler.GET(
+      makeRequest("http://localhost:3000/api/talvy/state", { method: "HEAD" }),
+      routeCtx("state"),
+    );
+    expect(headUnauth.status).toBe(401);
+    expect(headUnauth.body).toBeNull();
+    expect(await headUnauth.text()).toBe("");
+
+    // POST forwards req.signal to the forwarded Request passed into answerTalvyRequest.
+    const seenSignals: AbortSignal[] = [];
+    const originalRequest = globalThis.Request;
+    const abortController = new AbortController();
+    const requestSpy = vi.spyOn(globalThis, "Request").mockImplementation(function (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) {
+      if (init?.signal !== undefined && init.signal !== null) {
+        seenSignals.push(init.signal);
+      }
+      return new originalRequest(input, init);
+    } as unknown as typeof globalThis.Request);
+
+    try {
+      const postReq = makeRequest("http://localhost:3000/api/talvy/query", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ entity: "invoices" }),
+        signal: abortController.signal,
+      });
+      const postRes = await handler.POST(postReq, routeCtx("query"));
+      expect(postRes.status).toBe(200);
+      expect(seenSignals.length).toBeGreaterThanOrEqual(1);
+      abortController.abort();
+      expect(seenSignals.some((sig) => sig.aborted)).toBe(true);
+    } finally {
+      requestSpy.mockRestore();
+    }
   });
 });

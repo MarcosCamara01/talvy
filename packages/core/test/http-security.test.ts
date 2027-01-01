@@ -186,4 +186,49 @@ describe("@talvy/core validateOrigin hardening", () => {
       expect(res.status).toBe(403);
     }
   });
+
+  it("enforces Content-Type: application/json on JSON POST routes with 415 and returns null body on HEAD reads", async () => {
+    const { runtime } = openShop();
+    const handler = createTalvyFetchHandler({
+      runtime,
+      getContext: () => ana,
+    });
+
+    for (const contentType of [
+      "text/plain",
+      "text/plain; charset=utf-8",
+      "application/x-www-form-urlencoded",
+      "application/json; charset=latin1",
+    ]) {
+      const res = await handler(
+        new Request("http://localhost:3000/api/talvy/query", {
+          method: "POST",
+          headers: { "content-type": contentType, origin: "http://localhost:3000" },
+          body: JSON.stringify({ entity: "orders" }),
+        }),
+      );
+      expect(res.status, `expected ${contentType} to return 415`).toBe(415);
+    }
+
+    const validCharsetRes = await handler(
+      new Request("http://localhost:3000/api/talvy/query", {
+        method: "POST",
+        headers: {
+          "content-type": "Application/JSON; Charset=UTF-8",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({ entity: "orders" }),
+      }),
+    );
+    expect(validCharsetRes.status).toBe(200);
+
+    for (const route of ["state", "ui-state"]) {
+      const headRes = await handler(
+        new Request(`http://localhost:3000/api/talvy/${route}`, { method: "HEAD" }),
+      );
+      expect(headRes.status).toBe(200);
+      expect(headRes.body).toBeNull();
+      expect(await headRes.text()).toBe("");
+    }
+  });
 });

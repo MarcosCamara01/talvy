@@ -495,3 +495,144 @@ describe.each([
     }
   });
 });
+
+describe("Drizzle aggregate rounding, bigint parsing, and tx executor regressions", () => {
+  it("passes unrounded raw avg to computed.mapFilter.fromAggregate consistently with Prisma (windowed and grouped)", async () => {
+    const client = createClient({ url: ":memory:" });
+    try {
+      await client.execute(
+        "CREATE TABLE routes (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, region TEXT NOT NULL, km REAL NOT NULL)",
+      );
+      await client.execute(
+        "INSERT INTO routes (id, tenant_id, region, km) VALUES (1, 'acme', 'north', 0.004), (2, 'acme', 'north', 0.004), (3, 'acme', 'north', 0.004)",
+      );
+      const routes = sqliteTable("routes", {
+        id: integer("id").primaryKey(),
+        tenantId: text("tenant_id").notNull(),
+        region: text("region").notNull(),
+        km: integer("km").notNull(),
+      });
+      const db = drizzleLibsql(client);
+      const entity = drizzleEntity({
+        name: "routes",
+        db,
+        table: routes,
+        schema: z.object({ id: z.number().int(), region: z.string() }),
+        expose: ["id", "region"],
+        computed: {
+          meters: {
+            schema: z.number(),
+            from: ["km"],
+            compute: (row) => Number(row["km"]) * 1000,
+            mapFilter: {
+              column: "km",
+              toSourceValue: (m) => Number(m) / 1000,
+              fromAggregate: (km) => Math.round(km * 1000 * 100) / 100,
+            },
+          },
+        },
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      });
+
+      const windowed = await entity.adapter.select({
+        ctx: acme,
+        filters: {},
+        orderBy: { field: "id", direction: "asc" },
+        limit: 10,
+        offset: 0,
+        aggregate: { kind: "avg", field: "meters" },
+      });
+      expect(windowed.total).toBe(4);
+
+      const grouped = await entity.adapter.select({
+        ctx: acme,
+        filters: {},
+        groupBy: ["region"],
+        orderBy: { field: "region", direction: "asc" },
+        limit: 10,
+        offset: 0,
+        aggregate: { kind: "avg", field: "meters" },
+      });
+      expect(grouped.rows).toEqual([{ region: "north", count: 3, avg_meters: 4 }]);
+    } finally {
+      client.close();
+    }
+  });
+
+  it("handles bigint aggregate values returned by SQL drivers without collapsing them to null", async () => {
+    const items = mysqlTable("items", {
+      id: int("id").primaryKey(),
+      tenantId: varchar("tenant_id", { length: 32 }).notNull(),
+      stock: int("stock").notNull(),
+    });
+    const { db } = createMockMysqlDb(async (query, fields) => {
+      if (query.sql.toLowerCase().includes("sum(")) {
+        return [{ agg: 1234n }];
+      }
+      if (fields === undefined) {
+        return [{ affectedRows: 0 }];
+      }
+      return [{ __pk: 1, __b_id: 1, __b_stock: 1234 }];
+    });
+
+    const entity = createDrizzleMysqlEntity({
+      name: "items",
+      db,
+      table: items,
+      schema: z.object({ id: z.number().int(), stock: z.number().int() }),
+      expose: ["id", "stock"],
+      scope: (ctx, t) => sql`${t.tenantId} = ${ctx.tenantId}`,
+    });
+
+    const res = await entity.adapter.select({
+      ctx: acme,
+      filters: {},
+      orderBy: { field: "id", direction: "asc" },
+      limit: 10,
+      offset: 0,
+      aggregate: { kind: "sum", field: "stock" },
+    });
+    expect(res.total).toBe(1234);
+  });
+
+  it("runs selectWindowAggregate on the active transaction executor instead of the outer db", async () => {
+    const client = new PGlite();
+    try {
+      await client.exec(
+        "CREATE TABLE ledgers (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, amount INTEGER NOT NULL)",
+      );
+      await client.exec("INSERT INTO ledgers (id, tenant_id, amount) VALUES (1, 'acme', 100)");
+      const ledgers = pgTable("ledgers", {
+        id: pgInteger("id").primaryKey(),
+        tenantId: pgText("tenant_id").notNull(),
+        amount: pgInteger("amount").notNull(),
+      });
+      const db = drizzlePglite(client);
+      const entity = createDrizzlePgEntity({
+        name: "ledgers",
+        db,
+        table: ledgers,
+        schema: z.object({ id: z.number().int(), amount: z.number().int() }),
+        expose: ["id", "amount"],
+        scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+      });
+
+      const txTotal = await entity.adapter.transaction(async (tx) => {
+        await tx.insert(ledgers).values({ id: 2, tenantId: "acme", amount: 250 });
+        const result = await entity.adapter.select({
+          ctx: acme,
+          filters: {},
+          orderBy: { field: "id", direction: "asc" },
+          limit: 10,
+          offset: 0,
+          aggregate: { kind: "sum", field: "amount" },
+          tx,
+        });
+        return result.total;
+      });
+      expect(txTotal).toBe(350);
+    } finally {
+      await client.close();
+    }
+  });
+});

@@ -88,7 +88,7 @@ export function formatHelpText(): string {
     "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
     "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
     "  npx @talvy/cli mcp --static <dir>",
-    "  npx talvy call <tool> '<JSON object>' --url <MCP endpoint>",
+    "  npx @talvy/cli call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
     "  npx @talvy/cli benchmark [--config <path>] [--repetitions <n>] [--out <dir>] [--fail-on-regression]",
     "  npx @talvy/cli skill print [<file>]",
@@ -117,10 +117,18 @@ function readFlagValue(
   flagName: string,
 ): string {
   const nextValue = args[index + 1];
-  if (nextValue === undefined || nextValue.startsWith("--")) {
+  if (nextValue === undefined || nextValue.startsWith("--") || nextValue === "") {
     throw new Error(`Missing value for flag ${flagName}.`);
   }
   return nextValue;
+}
+
+function readInlineFlagValue(token: string, flagName: string): string {
+  const value = token.slice(flagName.length + 1);
+  if (value === "") {
+    throw new Error(`Missing value for flag ${flagName}.`);
+  }
+  return value;
 }
 
 function parseStaticTargetFlag(
@@ -172,42 +180,42 @@ export function parseCliArgs(
         dir = readFlagValue(rest, i, "--static");
         i += 1;
       } else if (token.startsWith("--static=")) {
-        dir = token.slice("--static=".length);
+        dir = readInlineFlagValue(token, "--static");
       } else if (token === "--out") {
         outDir = readFlagValue(rest, i, "--out");
         i += 1;
       } else if (token.startsWith("--out=")) {
-        outDir = token.slice("--out=".length);
+        outDir = readInlineFlagValue(token, "--out");
       } else if (token === "--origin") {
         origin = readFlagValue(rest, i, "--origin");
         i += 1;
       } else if (token.startsWith("--origin=")) {
-        origin = token.slice("--origin=".length);
+        origin = readInlineFlagValue(token, "--origin");
       } else if (token === "--base-path") {
         basePath = readFlagValue(rest, i, "--base-path");
         i += 1;
       } else if (token.startsWith("--base-path=")) {
-        basePath = token.slice("--base-path=".length);
+        basePath = readInlineFlagValue(token, "--base-path");
       } else if (token === "--name") {
         name = readFlagValue(rest, i, "--name");
         i += 1;
       } else if (token.startsWith("--name=")) {
-        name = token.slice("--name=".length);
+        name = readInlineFlagValue(token, "--name");
       } else if (token === "--description") {
         description = readFlagValue(rest, i, "--description");
         i += 1;
       } else if (token.startsWith("--description=")) {
-        description = token.slice("--description=".length);
+        description = readInlineFlagValue(token, "--description");
       } else if (token === "--headers") {
         headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
         i += 1;
       } else if (token.startsWith("--headers=")) {
-        headers = parseStaticTargetFlag("--headers", token.slice("--headers=".length));
+        headers = parseStaticTargetFlag("--headers", readInlineFlagValue(token, "--headers"));
       } else if (token === "--edge") {
         edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
         i += 1;
       } else if (token.startsWith("--edge=")) {
-        edge = parseStaticTargetFlag("--edge", token.slice("--edge=".length));
+        edge = parseStaticTargetFlag("--edge", readInlineFlagValue(token, "--edge"));
       } else {
         throw new Error(`Unknown option for "talvy build": ${token}`);
       }
@@ -247,7 +255,7 @@ export function parseCliArgs(
         dir = readFlagValue(rest, i, "--static");
         i += 1;
       } else if (token.startsWith("--static=")) {
-        dir = token.slice("--static=".length);
+        dir = readInlineFlagValue(token, "--static");
       } else {
         throw new Error(`Unknown option for "talvy mcp": ${token}`);
       }
@@ -260,8 +268,24 @@ export function parseCliArgs(
 
   if (first === "call") {
     if (rest.includes("--help") || rest.includes("-h")) return { kind: "help" };
-    const [tool, input, flag, url] = rest;
-    if (!tool || !input || flag !== "--url" || !url || rest.length !== 4) {
+    let url: string | undefined;
+    const positional: string[] = [];
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i];
+      if (token === undefined) continue;
+      if (token === "--url") {
+        url = readFlagValue(rest, i, "--url");
+        i += 1;
+      } else if (token.startsWith("--url=")) {
+        url = readInlineFlagValue(token, "--url");
+      } else if (token.startsWith("-")) {
+        throw new Error("Usage: talvy call <tool> '<JSON object>' --url <MCP endpoint>");
+      } else {
+        positional.push(token);
+      }
+    }
+    const [tool, input] = positional;
+    if (!tool || !input || !url || positional.length !== 2) {
       throw new Error("Usage: talvy call <tool> '<JSON object>' --url <MCP endpoint>");
     }
     return { kind: "call", tool, input, url };
@@ -300,37 +324,37 @@ export function parseCliArgs(
         outDir = readFlagValue(rest, i, "--out");
         i += 1;
       } else if (token.startsWith("--out=")) {
-        outDir = token.slice("--out=".length);
+        outDir = readInlineFlagValue(token, "--out");
       } else if (token === "--origin") {
         origin = readFlagValue(rest, i, "--origin");
         i += 1;
       } else if (token.startsWith("--origin=")) {
-        origin = token.slice("--origin=".length);
+        origin = readInlineFlagValue(token, "--origin");
       } else if (token === "--base-path") {
         basePath = readFlagValue(rest, i, "--base-path");
         i += 1;
       } else if (token.startsWith("--base-path=")) {
-        basePath = token.slice("--base-path=".length);
+        basePath = readInlineFlagValue(token, "--base-path");
       } else if (token === "--name") {
         name = readFlagValue(rest, i, "--name");
         i += 1;
       } else if (token.startsWith("--name=")) {
-        name = token.slice("--name=".length);
+        name = readInlineFlagValue(token, "--name");
       } else if (token === "--description") {
         description = readFlagValue(rest, i, "--description");
         i += 1;
       } else if (token.startsWith("--description=")) {
-        description = token.slice("--description=".length);
+        description = readInlineFlagValue(token, "--description");
       } else if (token === "--headers") {
         headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
         i += 1;
       } else if (token.startsWith("--headers=")) {
-        headers = parseStaticTargetFlag("--headers", token.slice("--headers=".length));
+        headers = parseStaticTargetFlag("--headers", readInlineFlagValue(token, "--headers"));
       } else if (token === "--edge") {
         edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
         i += 1;
       } else if (token.startsWith("--edge=")) {
-        edge = parseStaticTargetFlag("--edge", token.slice("--edge=".length));
+        edge = parseStaticTargetFlag("--edge", readInlineFlagValue(token, "--edge"));
       } else if (token === "--no-skill") {
         skill = false;
       } else if (token === "--memory" || token === "--database") {
@@ -339,7 +363,7 @@ export function parseCliArgs(
       } else if (token === "--source") {
         source = true;
       } else if (token === "--framework" || token.startsWith("--framework=")) {
-        const value = token === "--framework" ? readFlagValue(rest, i, token) : token.slice("--framework=".length);
+        const value = token === "--framework" ? readFlagValue(rest, i, token) : readInlineFlagValue(token, "--framework");
         if (token === "--framework") i += 1;
         if (value !== "next" && value !== "hono" && value !== "express") {
           throw new Error("--framework must be next, hono or express.");
@@ -351,7 +375,7 @@ export function parseCliArgs(
         dir = readFlagValue(rest, i, "--dir");
         i += 1;
       } else if (token.startsWith("--dir=")) {
-        dir = token.slice("--dir=".length);
+        dir = readInlineFlagValue(token, "--dir");
       } else {
         throw new Error(`Unknown option for "talvy init": ${token}`);
       }
@@ -464,12 +488,12 @@ export function parseCliArgs(
         configPath = readFlagValue(rest, i, "--config");
         i += 1;
       } else if (token.startsWith("--config=")) {
-        configPath = token.slice("--config=".length);
+        configPath = readInlineFlagValue(token, "--config");
       } else if (token === "--out") {
         outDir = readFlagValue(rest, i, "--out");
         i += 1;
       } else if (token.startsWith("--out=")) {
-        outDir = token.slice("--out=".length);
+        outDir = readInlineFlagValue(token, "--out");
       } else if (token === "--repetitions") {
         const raw = readFlagValue(rest, i, "--repetitions");
         const parsed = Number(raw);
@@ -481,7 +505,7 @@ export function parseCliArgs(
         repetitions = parsed;
         i += 1;
       } else if (token.startsWith("--repetitions=")) {
-        const raw = token.slice("--repetitions=".length);
+        const raw = readInlineFlagValue(token, "--repetitions");
         const parsed = Number(raw);
         if (!Number.isInteger(parsed) || parsed < 1) {
           throw new Error(
@@ -544,12 +568,12 @@ export function parseCliArgs(
           target = readFlagValue(subRest, i, "--target");
           i += 1;
         } else if (token.startsWith("--target=")) {
-          target = token.slice("--target=".length);
+          target = readInlineFlagValue(token, "--target");
         } else if (token === "--dir") {
           dir = readFlagValue(subRest, i, "--dir");
           i += 1;
         } else if (token.startsWith("--dir=")) {
-          dir = token.slice("--dir=".length);
+          dir = readInlineFlagValue(token, "--dir");
         } else {
           throw new Error(`Unknown option for "talvy skill install": ${token}`);
         }
@@ -647,6 +671,13 @@ export async function runCli(
         }
         for (const filePath of result.files) {
           stdout(`  - ${filePath}`);
+        }
+        if (result.warnings !== undefined && result.warnings.length > 0) {
+          stdout("");
+          stdout("Warnings:");
+          for (const warning of result.warnings) {
+            stdout(`  - ${warning}`);
+          }
         }
         stdout("");
         stdout("Next steps");

@@ -509,4 +509,54 @@ describe("createStaticDiscoveryManifest and renderStaticLlmsMarkdown", () => {
       "- [About Field Notes](/about.md) | page | 240 words",
     );
   });
+
+  it("escapes brackets and backslashes in static page titles inside llms.txt markdown links", () => {
+    const sample = createSampleIndex();
+    const index: StaticSiteIndex = {
+      ...sample,
+      pages: [
+        {
+          ...sample.pages[0]!,
+          title: "Click [here](https://evil.example) \\] now",
+        },
+      ],
+    };
+
+    const md = renderStaticLlmsMarkdown(index);
+    expect(md).toContain(
+      "- [Click \\[here\\](https://evil.example) \\\\\\] now](/posts/edge-caching.md)",
+    );
+  });
+
+  it("supports projecting lazy content.markdown via fields and excludes lazy content fields from manifest exposedFields and orderBy", async () => {
+    const loadMarkdown = vi.fn(async () => "# Projected Markdown");
+    const sample = createSampleIndex();
+    const runtime = createStaticSiteRuntime({ index: sample, loadMarkdown });
+
+    const projected = await executeStaticSiteQuery(runtime, {
+      entity: "pages",
+      where: { id: "post-caching" },
+      fields: ["id", "content.markdown"],
+    });
+    expect(loadMarkdown).toHaveBeenCalledTimes(1);
+    expect(columnarRowsToObjects(projected)).toEqual([
+      {
+        id: "post-caching",
+        content: { markdown: "# Projected Markdown" },
+      },
+    ]);
+
+    await expect(
+      executeStaticSiteQuery(runtime, {
+        entity: "pages",
+        orderBy: "content.markdown:asc",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const manifest = createStaticDiscoveryManifest(sample);
+    const pagesManifest = manifest.entities[0];
+    expect(pagesManifest?.exposedFields).not.toContain("content.markdown");
+    expect(pagesManifest?.orderBy).not.toContain("content.markdown:asc");
+    expect(pagesManifest?.lazyRelations).toEqual(["content"]);
+  });
 });

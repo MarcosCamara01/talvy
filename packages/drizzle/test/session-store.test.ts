@@ -445,4 +445,47 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
     });
     expect(mutations).toHaveLength(1);
   });
+
+  it("prunes idle sessions whose refs and confirmations expire at the exact cutoff boundary", async () => {
+    const { db } = await createSharedDb();
+    let currentTime = 1_700_000_000_000;
+    const store = createDrizzleSessionStore(db, { now: () => currentTime });
+
+    await store.getOrCreateSession(sessionACtx);
+    await store.updateSession(sessionACtx, { currentTurn: 5 });
+    const ref = await store.saveRef(sessionACtx, {
+      entity: "orders",
+      ids: [101],
+      query: {},
+      createdTurn: 5,
+      ttlMs: 1_000,
+    });
+    const conf = await store.createConfirmation(sessionACtx, {
+      entity: "orders",
+      action: "cancelOrders",
+      ids: [101],
+      params: { reason: "boundary" },
+      payloadHash: "hash",
+      summary: "Cancel 101",
+      ttlMs: 1_000,
+    });
+
+    // Advance exactly to the expiry boundary: expiresAt === cutoff, updatedAt < cutoff.
+    currentTime += 1_000;
+    await store.pruneExpired({ olderThanMs: 0 });
+
+    expect(await store.getRef(sessionACtx, ref.refId)).toBeNull();
+    expect(await store.getConfirmation(sessionACtx, conf.confirmationId)).toBeNull();
+    // Session was pruned rather than kept alive by the scrubbed ref tombstone at expiresAt === cutoff.
+    expect((await store.getOrCreateSession(sessionACtx)).currentTurn).toBe(0);
+    // Ref sequence is still preserved so r1 is never recycled.
+    const nextRef = await store.saveRef(sessionACtx, {
+      entity: "orders",
+      ids: [102],
+      query: {},
+      createdTurn: 0,
+      ttlMs: 1_000,
+    });
+    expect(nextRef.refId).toBe("r2");
+  });
 });

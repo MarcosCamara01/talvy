@@ -209,8 +209,8 @@ function parseRelationAttribute(attributes: string): {
 
   const body = match[1];
   const explicitNameMatch =
-    /(?:name\s*:\s*)?"([^"]+)"/.exec(body);
-  const relationName = explicitNameMatch?.[1];
+    /(?:^|,)\s*name\s*:\s*"([^"]+)"|^\s*"([^"]+)"/.exec(body);
+  const relationName = explicitNameMatch?.[1] ?? explicitNameMatch?.[2];
   const relationFields = parseListAttribute(body, "fields");
   const relationReferences = parseListAttribute(body, "references");
 
@@ -240,8 +240,26 @@ function parsePrismaModels(sourceFile: string, cleaned: string): readonly Parsed
     const sqlName = extractModelMapAttribute(body) ?? modelName;
     const fields: ParsedPrismaField[] = [];
 
+    // Join multi-line attribute continuations (e.g. wrapped @relation(...)) onto their field line.
+    const logicalLines: string[] = [];
+    let parenDepth = 0;
     for (const rawLine of body.split(/\r?\n/)) {
-      const line = rawLine.trim();
+      const trimmed = rawLine.trim();
+      if (trimmed.length === 0) {
+        continue;
+      }
+      if (parenDepth > 0 && logicalLines.length > 0) {
+        logicalLines[logicalLines.length - 1] = `${logicalLines[logicalLines.length - 1]} ${trimmed}`;
+      } else {
+        logicalLines.push(trimmed);
+      }
+      for (const ch of trimmed) {
+        if (ch === "(") parenDepth += 1;
+        else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+      }
+    }
+
+    for (const line of logicalLines) {
       if (line.length === 0 || line.startsWith("@@")) {
         continue;
       }

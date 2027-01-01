@@ -46,8 +46,8 @@ export function loadStaticSiteFromDir(dir: string): LoadedStaticSite {
   }
   const rootReal = realpathSync(resolved);
 
-  const indexPath = resolveContainedPath(rootReal, "talvy/index.json", false);
-  if (!statSync(indexPath).isFile()) {
+  const indexPath = resolveContainedPath(rootReal, "talvy/index.json", true);
+  if (!existsSync(indexPath) || !statSync(indexPath).isFile()) {
     throw new TalvyError(
       "INVALID_INPUT",
       `Expected a file at "${dir}/talvy/index.json". Run "talvy build --static ${dir}" first.`,

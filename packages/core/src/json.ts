@@ -6,6 +6,9 @@ export function canonicalizeJson(value: unknown): string {
   if (value === null) {
     return "null";
   }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? "null" : JSON.stringify(value.toISOString());
+  }
   if (typeof value === "string" || typeof value === "boolean") {
     return JSON.stringify(value);
   }
