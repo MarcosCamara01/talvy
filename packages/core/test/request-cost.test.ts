@@ -4,7 +4,14 @@ import { ana, openShop } from "./helpers/shop.js";
 
 const handler = createTalvyFetchHandler({ runtime: openShop().runtime, getContext: () => ana });
 const send = (route: string, body: BodyInit, init: RequestInit = {}) =>
-  handler(new Request(`https://shop.test/api/talvy/${route}`, { method: "POST", body, ...init }));
+  handler(
+    new Request(`https://shop.test/api/talvy/${route}`, {
+      method: "POST",
+      body,
+      ...init,
+      headers: { "content-type": "application/json", ...init.headers },
+    }),
+  );
 
 describe("one expensive request", () => {
   it.each([
@@ -45,7 +52,17 @@ describe("one expensive request", () => {
       maxBodyBytes: 3 * 1024 ** 2,
     });
     const body = JSON.stringify({ entity: "orders", params: {} }) + " ".repeat(2 * 1024 ** 2);
-    expect((await roomy(new Request("https://shop.test/api/talvy/query", { method: "POST", body }))).status).toBe(200);
+    expect(
+      (
+        await roomy(
+          new Request("https://shop.test/api/talvy/query", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body,
+          }),
+        )
+      ).status,
+    ).toBe(200);
   });
 
   it("keeps text whose characters are split between two chunks", async () => {

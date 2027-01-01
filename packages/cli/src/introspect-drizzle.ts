@@ -161,7 +161,10 @@ function readColumnType(
   dialect: DrizzleDialect,
   { base, steps }: ColumnCall,
 ): Pick<IntrospectedColumn, "kind" | "values"> {
-  const maker = index.exportedName(base.expression)?.name ?? "";
+  const baseCallee = unwrapExpression(base.expression);
+  const maker =
+    index.exportedName(baseCallee)?.name ??
+    (ts.isIdentifier(baseCallee) ? baseCallee.text : ts.isPropertyAccessExpression(baseCallee) ? baseCallee.name.text : "");
   const declared = index.resolve(base.expression);
   const enumCall =
     maker === "mysqlEnum"
@@ -186,7 +189,8 @@ function readColumnType(
   const modeOption = config?.properties.get("mode");
   const mode = index.readString(modeOption);
   const isUnreadable = (second !== undefined && config === null) || (modeOption !== undefined && mode === null);
-  return { kind: isUnreadable ? "opaque" : readColumnKind(maker, mode, dialect) };
+  const kind = isUnreadable ? "opaque" : readColumnKind(maker, mode, dialect);
+  return { kind };
 }
 
 /** Reads `users.id`. The table is null when it is the parameter of a callback. */

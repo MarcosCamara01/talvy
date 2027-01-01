@@ -601,11 +601,11 @@ function createDrizzleSqliteSessionStore(
       if (!sessions.length) return;
       const refs = await db.select({
         tenantId: talvyRefs.tenantId, userId: talvyRefs.userId, sessionId: talvyRefs.sessionId,
-      }).from(talvyRefs).where(gte(talvyRefs.expiresAt, cutoff))
+      }).from(talvyRefs).where(gt(talvyRefs.expiresAt, cutoff))
         .groupBy(talvyRefs.tenantId, talvyRefs.userId, talvyRefs.sessionId);
       const confirmations = await db.select({
         tenantId: talvyConfirmations.tenantId, userId: talvyConfirmations.userId, sessionId: talvyConfirmations.sessionId,
-      }).from(talvyConfirmations).where(gte(talvyConfirmations.expiresAt, cutoff))
+      }).from(talvyConfirmations).where(gt(talvyConfirmations.expiresAt, cutoff))
         .groupBy(talvyConfirmations.tenantId, talvyConfirmations.userId, talvyConfirmations.sessionId);
       const ledgerEntries = await db.select({
         tenantId: talvyLedgerEntries.tenantId, userId: talvyLedgerEntries.userId, sessionId: talvyLedgerEntries.sessionId,
@@ -1143,11 +1143,11 @@ export function createDrizzlePgSessionStore(
       if (!sessions.length) return;
       const refs = await db.select({
         tenantId: refsTable.tenantId, userId: refsTable.userId, sessionId: refsTable.sessionId,
-      }).from(refsTable).where(gte(refsTable.expiresAt, cutoff))
+      }).from(refsTable).where(gt(refsTable.expiresAt, cutoff))
         .groupBy(refsTable.tenantId, refsTable.userId, refsTable.sessionId);
       const confirmations = await db.select({
         tenantId: confirmationsTable.tenantId, userId: confirmationsTable.userId, sessionId: confirmationsTable.sessionId,
-      }).from(confirmationsTable).where(gte(confirmationsTable.expiresAt, cutoff))
+      }).from(confirmationsTable).where(gt(confirmationsTable.expiresAt, cutoff))
         .groupBy(confirmationsTable.tenantId, confirmationsTable.userId, confirmationsTable.sessionId);
       const ledgerEntries = await db.select({
         tenantId: ledgerEntriesTable.tenantId, userId: ledgerEntriesTable.userId, sessionId: ledgerEntriesTable.sessionId,
@@ -1683,11 +1683,11 @@ export function createDrizzleMysqlSessionStore(
       if (!sessions.length) return;
       const refs = await db.select({
         tenantId: talvyMysqlRefs.tenantId, userId: talvyMysqlRefs.userId, sessionId: talvyMysqlRefs.sessionId,
-      }).from(talvyMysqlRefs).where(gte(talvyMysqlRefs.expiresAt, cutoff))
+      }).from(talvyMysqlRefs).where(gt(talvyMysqlRefs.expiresAt, cutoff))
         .groupBy(talvyMysqlRefs.tenantId, talvyMysqlRefs.userId, talvyMysqlRefs.sessionId);
       const confirmations = await db.select({
         tenantId: talvyMysqlConfirmations.tenantId, userId: talvyMysqlConfirmations.userId, sessionId: talvyMysqlConfirmations.sessionId,
-      }).from(talvyMysqlConfirmations).where(gte(talvyMysqlConfirmations.expiresAt, cutoff))
+      }).from(talvyMysqlConfirmations).where(gt(talvyMysqlConfirmations.expiresAt, cutoff))
         .groupBy(talvyMysqlConfirmations.tenantId, talvyMysqlConfirmations.userId, talvyMysqlConfirmations.sessionId);
       const ledgerEntries = await db.select({
         tenantId: talvyMysqlLedgerEntries.tenantId, userId: talvyMysqlLedgerEntries.userId, sessionId: talvyMysqlLedgerEntries.sessionId,

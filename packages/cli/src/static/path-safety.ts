@@ -1,10 +1,10 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { TalvyError } from "@talvy/core";
 
 export function isPathInsideRoot(rootReal: string, targetPath: string): boolean {
   const rel = relative(rootReal, targetPath);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function lstatIfExists(filePath: string): ReturnType<typeof lstatSync> | null {

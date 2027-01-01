@@ -316,4 +316,45 @@ describe("enum propagation, computed fields, structured where, and projection", 
       kind: "count",
     });
   });
+
+  it("rejects computed.mapFilter.column overlapping privateColumns with INVALID_ENTITY", () => {
+    expect(() =>
+      defineEntity({
+        name: "secret_prices",
+        schema: productSchema,
+        expose: ["id", "name"],
+        privateColumns: ["priceCents"],
+        computed: {
+          priceUsd: {
+            schema: z.number(),
+            from: ["priceCents"],
+            compute: (row) => Number(row["priceCents"]) / 100,
+            mapFilter: {
+              column: "priceCents",
+              toSourceValue: (usd) => Math.round(Number(usd) * 100),
+            },
+          },
+        },
+        adapter: stubAdapter,
+      }),
+    ).toThrowError(expect.objectContaining({ code: "INVALID_ENTITY" }));
+
+    // Read-only computed field without mapFilter may still derive from a private column.
+    expect(() =>
+      defineEntity({
+        name: "redacted_prices",
+        schema: productSchema,
+        expose: ["id", "name"],
+        privateColumns: ["priceCents"],
+        computed: {
+          tier: {
+            schema: z.string(),
+            from: ["priceCents"],
+            compute: (row) => (Number(row["priceCents"]) > 5000 ? "high" : "low"),
+          },
+        },
+        adapter: stubAdapter,
+      }),
+    ).not.toThrow();
+  });
 });

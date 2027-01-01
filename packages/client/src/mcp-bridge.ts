@@ -93,7 +93,8 @@ function parseRpcResult<T>(
 export function createMcpAppTransport(
   options?: McpAppTransportOptions,
 ): TalvyClientTransport {
-  const targetOrigin = options?.targetOrigin ?? globalThis.location?.origin;
+  const explicitTargetOrigin = options?.targetOrigin;
+  const targetOrigin = explicitTargetOrigin ?? globalThis.location?.origin;
   const signal = options?.signal;
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pending = new Map<string, PendingRpcCall>();
@@ -184,8 +185,24 @@ export function createMcpAppTransport(
     }
 
     if (signal?.aborted) return Promise.reject(signal.reason);
+    if (
+      explicitTargetOrigin === undefined &&
+      (!targetOrigin || targetOrigin === "null")
+    ) {
+      return Promise.reject(
+        new TalvyError(
+          "INVALID_INPUT",
+          'MCP Apps bridge cannot infer targetOrigin from an opaque/sandboxed origin ("null"); pass an explicit targetOrigin option (or target-origin attribute on <talvy-card>)',
+        ),
+      );
+    }
     if (!targetOrigin || targetOrigin === "*" || targetOrigin === "null") {
-      return Promise.reject(new TalvyError("INVALID_INPUT", "MCP Apps requires a specific target origin"));
+      return Promise.reject(
+        new TalvyError(
+          "INVALID_INPUT",
+          'MCP Apps requires a specific http/https targetOrigin (cannot be "*" or "null")',
+        ),
+      );
     }
     const target = resolveTargetWindow();
     const id = `talvy-mcp-${crypto.randomUUID()}`;

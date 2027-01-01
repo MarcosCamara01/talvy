@@ -9,6 +9,7 @@ import {
 export interface ExtractStaticPageInput {
   readonly html: string;
   readonly relativeHtmlPath: string;
+  readonly id?: string;
   readonly basePath?: string;
   readonly siteName?: string;
 }
@@ -55,10 +56,79 @@ const RAW_TEXT_TAGS = new Set([
   "script",
   "style",
   "noscript",
-  "template",
+  "iframe",
   "title",
   "textarea",
 ]);
+
+const P_CLOSING_TAGS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "details",
+  "dialog",
+  "dir",
+  "div",
+  "dl",
+  "fieldset",
+  "figcaption",
+  "figure",
+  "footer",
+  "form",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "header",
+  "hgroup",
+  "hr",
+  "main",
+  "menu",
+  "nav",
+  "ol",
+  "p",
+  "pre",
+  "search",
+  "section",
+  "table",
+  "ul",
+]);
+
+const P_SCOPE_BARRIERS = new Set([
+  "address",
+  "article",
+  "aside",
+  "blockquote",
+  "button",
+  "caption",
+  "dd",
+  "details",
+  "dialog",
+  "div",
+  "dt",
+  "figure",
+  "footer",
+  "header",
+  "hgroup",
+  "li",
+  "main",
+  "nav",
+  "search",
+  "section",
+  "table",
+  "td",
+  "template",
+  "th",
+]);
+
+const LIST_SCOPE_BARRIERS = new Set(["ul", "ol", "menu", "table", "td", "th", "template"]);
+const DL_SCOPE_BARRIERS = new Set(["dl", "table", "td", "th", "template"]);
+const CELL_SCOPE_BARRIERS = new Set(["tr", "thead", "tbody", "tfoot", "table", "template"]);
+const ROW_SCOPE_BARRIERS = new Set(["thead", "tbody", "tfoot", "table", "template"]);
+const SECTION_SCOPE_BARRIERS = new Set(["table", "template"]);
 
 const ALWAYS_STRIP_TAGS = new Set([
   "script",
@@ -103,10 +173,20 @@ const HIDDEN_CLASSES = new Set(["sr-only", "visually-hidden"]);
 
 const HIDDEN_STYLE_PATTERNS = [
   /(?:^|;)\s*display\s*:\s*none(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*visibility\s*:\s*hidden(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*font-size\s*:\s*0(?:px|em|rem|%|pt)?(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*content-visibility\s*:\s*hidden(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*opacity\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*font-size\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*clip-path\s*:\s*(?:inset\(\s*(?:100%(?:\s+[^)]*)?|50%\s*)\)|circle\(\s*0(?:[a-z%]+)?(?:\s+[^)]*)?\))(?:\s*!important)?(?:\s*;|\s*$)/i,
+  /(?:^|;)\s*clip\s*:\s*rect\(\s*0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?\s*\)(?:\s*!important)?(?:\s*;|\s*$)/i,
 ];
+
+const ZERO_WIDTH_STYLE_PATTERN =
+  /(?:^|;)\s*(?:max-)?width\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i;
+const ZERO_HEIGHT_STYLE_PATTERN =
+  /(?:^|;)\s*(?:max-)?height\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i;
+const OVERFLOW_HIDDEN_STYLE_PATTERN =
+  /(?:^|;)\s*overflow(?:-[xy])?\s*:\s*(?:hidden|clip)(?:\s*!important)?(?:\s*;|\s*$)/i;
 
 const ISO_DATE_PREFIX = /^(\d{4}-\d{2}-\d{2})/;
 
@@ -147,8 +227,144 @@ export function decodeHtmlEntities(input: string): string {
   });
 }
 
-function stripHtmlComments(html: string): string {
-  return html.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+function decodeCssEscapes(css: string): string {
+  return css.replace(
+    /\\(?:([0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|([^\r\n\f]))/g,
+    (_match, hex: string | undefined, literal: string | undefined) => {
+      if (hex !== undefined) {
+        const codePoint = Number.parseInt(hex, 16);
+        if (
+          Number.isFinite(codePoint) &&
+          codePoint > 0 &&
+          codePoint <= 0x10ffff &&
+          !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return String.fromCodePoint(codePoint);
+        }
+        return "\uFFFD";
+      }
+      return literal ?? "";
+    },
+  );
+}
+
+function findHtmlCommentEnd(html: string, lt: number): number {
+  const len = html.length;
+  const bodyStart = lt + 4;
+  // HTML5 abrupt comment closing: <!--> and <!--->
+  if (html[bodyStart] === ">") {
+    return bodyStart + 1;
+  }
+  if (html[bodyStart] === "-" && html[bodyStart + 1] === ">") {
+    return bodyStart + 2;
+  }
+
+  let searchPos = bodyStart;
+  while (searchPos < len) {
+    const dashDash = html.indexOf("--", searchPos);
+    if (dashDash === -1) {
+      return len;
+    }
+    const after = html[dashDash + 2];
+    if (after === ">") {
+      return dashDash + 3;
+    }
+    if (after === "!" && html[dashDash + 3] === ">") {
+      return dashDash + 4;
+    }
+    searchPos = dashDash + 1;
+  }
+  return len;
+}
+
+function findRawTextClose(
+  html: string,
+  tag: string,
+  fromIndex: number,
+): { readonly start: number; readonly end: number } | null {
+  const needle = `</${tag}`;
+  const needleLen = needle.length;
+  const len = html.length;
+  let pos = fromIndex;
+
+  while (pos < len) {
+    const idx = html.indexOf("</", pos);
+    if (idx === -1) {
+      return null;
+    }
+    const afterTag = idx + needleLen;
+    if (afterTag <= len && html.slice(idx, afterTag).toLowerCase() === needle) {
+      const delim = html[afterTag];
+      if (
+        delim === ">" ||
+        delim === "/" ||
+        delim === " " ||
+        delim === "\t" ||
+        delim === "\n" ||
+        delim === "\r" ||
+        delim === "\f"
+      ) {
+        const closeGt = html.indexOf(">", afterTag);
+        if (closeGt !== -1) {
+          return { start: idx, end: closeGt + 1 };
+        }
+        return null;
+      }
+    }
+    pos = idx + 2;
+  }
+  return null;
+}
+
+function autoCloseMatchingTag(
+  stack: ElementNode[],
+  targets: ReadonlySet<string>,
+  barriers: ReadonlySet<string>,
+): boolean {
+  for (let i = stack.length - 1; i >= 1; i -= 1) {
+    const openTag = stack[i]?.tag;
+    if (openTag === undefined) {
+      break;
+    }
+    if (targets.has(openTag)) {
+      stack.length = i;
+      return true;
+    }
+    if (barriers.has(openTag)) {
+      break;
+    }
+  }
+  return false;
+}
+
+const TAG_P_SET = new Set(["p"]);
+const TAG_LI_SET = new Set(["li"]);
+const TAG_DT_DD_SET = new Set(["dt", "dd"]);
+const TAG_TD_TH_SET = new Set(["td", "th"]);
+const TAG_TR_SET = new Set(["tr"]);
+const TAG_TABLE_SECTION_SET = new Set(["thead", "tbody", "tfoot"]);
+const TAG_HEAD_SET = new Set(["head"]);
+const TAG_HTML_SET = new Set(["html"]);
+
+function autoCloseOptionalTags(stack: ElementNode[], nextTag: string): void {
+  if (P_CLOSING_TAGS.has(nextTag)) {
+    autoCloseMatchingTag(stack, TAG_P_SET, P_SCOPE_BARRIERS);
+  }
+  if (nextTag === "li") {
+    autoCloseMatchingTag(stack, TAG_LI_SET, LIST_SCOPE_BARRIERS);
+  } else if (nextTag === "dt" || nextTag === "dd") {
+    autoCloseMatchingTag(stack, TAG_DT_DD_SET, DL_SCOPE_BARRIERS);
+  } else if (nextTag === "td" || nextTag === "th") {
+    autoCloseMatchingTag(stack, TAG_TD_TH_SET, CELL_SCOPE_BARRIERS);
+  } else if (nextTag === "tr") {
+    if (!autoCloseMatchingTag(stack, TAG_TR_SET, ROW_SCOPE_BARRIERS)) {
+      autoCloseMatchingTag(stack, TAG_TD_TH_SET, ROW_SCOPE_BARRIERS);
+    }
+  } else if (nextTag === "thead" || nextTag === "tbody" || nextTag === "tfoot") {
+    autoCloseMatchingTag(stack, TAG_TABLE_SECTION_SET, SECTION_SCOPE_BARRIERS);
+  } else if (nextTag === "body") {
+    autoCloseMatchingTag(stack, TAG_HEAD_SET, TAG_HTML_SET);
+  }
 }
 
 function parseAttributes(rawAttrs: string): Record<string, string> {
@@ -233,8 +449,7 @@ function findTagEnd(html: string, start: number): number {
   return -1;
 }
 
-function parseHtmlDocument(rawHtml: string): ElementNode {
-  const html = stripHtmlComments(rawHtml);
+function parseHtmlDocument(html: string): ElementNode {
   const root: ElementNode = { kind: "element", tag: "#document", attrs: {}, children: [] };
   const stack: ElementNode[] = [root];
   let cursor = 0;
@@ -259,6 +474,12 @@ function parseHtmlDocument(rawHtml: string): ElementNode {
 
     if (lt > cursor) {
       pushText(html.slice(cursor, lt));
+    }
+
+    // HTML5 comments (handles <!-->, <!--->, -->, and --!>)
+    if (html.startsWith("<!--", lt)) {
+      cursor = findHtmlCommentEnd(html, lt);
+      continue;
     }
 
     // Declarations like <!DOCTYPE html> or processing instructions <?...?>
@@ -314,15 +535,14 @@ function parseHtmlDocument(rawHtml: string): ElementNode {
 
     const tag = nameMatch[1].toLowerCase();
     const rawAttrPart = inside.slice(nameMatch[1].length);
-    const selfClosing = /\/\s*$/.test(rawAttrPart);
-    const attrs = parseAttributes(selfClosing ? rawAttrPart.replace(/\/\s*$/, "") : rawAttrPart);
+    const attrs = parseAttributes(rawAttrPart);
 
-    // Handle raw-text elements (script, style, noscript, template, title, textarea)
-    if (!selfClosing && RAW_TEXT_TAGS.has(tag)) {
-      const closeRegex = new RegExp(`</${tag}\\b[^>]*>`, "i");
-      const rest = html.slice(gt + 1);
-      const closeMatch = closeRegex.exec(rest);
-      const rawBody = closeMatch === null ? rest : rest.slice(0, closeMatch.index);
+    // Handle raw-text elements (script, style, noscript, iframe, title, textarea).
+    // In HTML5, "/>" NEVER self-closes raw-text elements.
+    if (RAW_TEXT_TAGS.has(tag)) {
+      const closeMatch = findRawTextClose(html, tag, gt + 1);
+      const rawBody =
+        closeMatch === null ? html.slice(gt + 1) : html.slice(gt + 1, closeMatch.start);
       const node: ElementNode = {
         kind: "element",
         tag,
@@ -330,9 +550,11 @@ function parseHtmlDocument(rawHtml: string): ElementNode {
         children: rawBody === "" ? [] : [{ kind: "text", text: rawBody }],
       };
       stack[stack.length - 1]?.children.push(node);
-      cursor = closeMatch === null ? len : gt + 1 + closeMatch.index + closeMatch[0].length;
+      cursor = closeMatch === null ? len : closeMatch.end;
       continue;
     }
+
+    autoCloseOptionalTags(stack, tag);
 
     const node: ElementNode = {
       kind: "element",
@@ -342,7 +564,8 @@ function parseHtmlDocument(rawHtml: string): ElementNode {
     };
     stack[stack.length - 1]?.children.push(node);
 
-    if (!selfClosing && !VOID_TAGS.has(tag)) {
+    // Only void elements are self-closing in HTML5; non-void tags with "/>" remain open.
+    if (!VOID_TAGS.has(tag)) {
       stack.push(node);
     }
     cursor = gt + 1;
@@ -369,11 +592,18 @@ function isHiddenElement(node: ElementNode): boolean {
   }
   const style = node.attrs["style"];
   if (style !== undefined) {
-    const cleanedStyle = style.replace(/\/\*[\s\S]*?\*\//g, "");
+    const cleanedStyle = decodeCssEscapes(style.replace(/\/\*[\s\S]*?\*\//g, ""));
     for (const pattern of HIDDEN_STYLE_PATTERNS) {
       if (pattern.test(cleanedStyle)) {
         return true;
       }
+    }
+    if (
+      ZERO_WIDTH_STYLE_PATTERN.test(cleanedStyle) &&
+      ZERO_HEIGHT_STYLE_PATTERN.test(cleanedStyle) &&
+      OVERFLOW_HIDDEN_STYLE_PATTERN.test(cleanedStyle)
+    ) {
+      return true;
     }
   }
   return false;
@@ -478,38 +708,47 @@ function extractPlainText(node: HtmlNode): string {
   }
   const inner = node.children.map(extractPlainText).join("");
   if (
-    node.tag === "p" ||
-    node.tag === "div" ||
-    node.tag === "section" ||
-    node.tag === "article" ||
+    isBlockTag(node.tag) ||
     node.tag === "li" ||
     node.tag === "tr" ||
     node.tag === "dt" ||
     node.tag === "dd" ||
-    node.tag === "blockquote" ||
-    node.tag === "pre" ||
-    /^h[1-6]$/.test(node.tag)
+    node.tag === "td" ||
+    node.tag === "th"
   ) {
-    return ` ${inner} `;
-  }
-  if (node.tag === "td" || node.tag === "th") {
     return ` ${inner} `;
   }
   return inner;
 }
 
+function extractPlainTextExcluding(node: HtmlNode, excluded: ElementNode): string {
+  if (node === excluded) {
+    return "";
+  }
+  if (node.kind === "text") {
+    return decodeHtmlEntities(node.text);
+  }
+  if (node.tag === "br") {
+    return " ";
+  }
+  const inner = node.children
+    .map((child) => extractPlainTextExcluding(child, excluded))
+    .join("");
+  return isBlockTag(node.tag) ? ` ${inner} ` : inner;
+}
+
 function sanitizeHref(rawHref: string | undefined): string | null {
-  if (rawHref === undefined) {
+  if (rawHref === undefined || rawHref.includes("\\")) {
     return null;
   }
-  const cleaned = sanitizeStaticInlineText(rawHref);
-  if (cleaned === "") {
+  const cleaned = sanitizeStaticInlineText(rawHref).replace(/\p{Cf}/gu, "").trim();
+  if (cleaned === "" || cleaned.includes("\\")) {
     return null;
   }
-  if (cleaned.startsWith("//")) {
+  const compacted = cleaned.replace(/[\s\u0000-\u001f\u007f-\u009f\p{Cf}]+/gu, "");
+  if (cleaned.startsWith("//") || compacted.startsWith("//")) {
     return null;
   }
-  const compacted = cleaned.replace(/[\s\u0000-\u001f]+/g, "");
   const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compacted);
   if (schemeMatch !== null) {
     const scheme = schemeMatch[1]?.toLowerCase();
@@ -518,6 +757,20 @@ function sanitizeHref(rawHref: string | undefined): string | null {
     }
   }
   return cleaned;
+}
+
+function escapeMarkdownLinkLabel(label: string): string {
+  return label.replace(/[\\[\]]/g, "\\$&");
+}
+
+function wrapInlineEmphasis(raw: string, marker: "**" | "*"): string {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return raw === "" ? "" : " ";
+  }
+  const lead = /^\s/.test(raw) ? " " : "";
+  const trail = /\s$/.test(raw) ? " " : "";
+  return `${lead}${marker}${trimmed}${marker}${trail}`;
 }
 
 function formatInlineCode(rawText: string): string {
@@ -577,25 +830,32 @@ function renderInlineNode(node: HtmlNode): string {
       return formatInlineCode(extractRawText(node));
     case "strong":
     case "b": {
-      const inner = renderInlineNodes(node.children).trim();
-      return inner === "" ? "" : `**${inner}**`;
+      return wrapInlineEmphasis(renderInlineNodes(node.children), "**");
     }
     case "em":
     case "i": {
-      const inner = renderInlineNodes(node.children).trim();
-      return inner === "" ? "" : `*${inner}*`;
+      return wrapInlineEmphasis(renderInlineNodes(node.children), "*");
     }
     case "a": {
-      const label = sanitizeStaticInlineText(renderInlineNodes(node.children));
+      const rawLabel = renderInlineNodes(node.children);
+      const label = sanitizeStaticInlineText(rawLabel);
       const safeHref = sanitizeHref(node.attrs["href"]);
       if (label === "") {
-        return "";
+        return rawLabel === "" ? "" : " ";
       }
+      const lead = /^\s/.test(rawLabel) ? " " : "";
+      const trail = /\s$/.test(rawLabel) ? " " : "";
       if (safeHref === null) {
-        return label;
+        return `${lead}${label}${trail}`;
       }
-      const escapedHref = safeHref.replace(/\)/g, "%29").replace(/\s/g, "%20");
-      return `[${label}](${escapedHref})`;
+      const escapedLabel = escapeMarkdownLinkLabel(label);
+      const escapedHref = safeHref
+        .replace(/\(/g, "%28")
+        .replace(/\)/g, "%29")
+        .replace(/</g, "%3C")
+        .replace(/>/g, "%3E")
+        .replace(/\s/g, "%20");
+      return `${lead}[${escapedLabel}](${escapedHref})${trail}`;
     }
     case "img": {
       const alt = sanitizeStaticInlineText(node.attrs["alt"] ?? "");
@@ -671,6 +931,14 @@ interface RenderContext {
   firstParagraph: string | null;
 }
 
+function isListContainer(node: ElementNode): boolean {
+  return (
+    node.tag === "ul" ||
+    node.tag === "ol" ||
+    (node.tag === "menu" && node.children.some((c) => c.kind === "element" && c.tag === "li"))
+  );
+}
+
 function renderList(node: ElementNode, ctx: RenderContext, depth: number): string {
   const ordered = node.tag === "ol";
   const indent = "  ".repeat(depth);
@@ -682,28 +950,67 @@ function renderList(node: ElementNode, ctx: RenderContext, depth: number): strin
       continue;
     }
 
-    const nestedLists: ElementNode[] = [];
-    const inlineParts: HtmlNode[] = [];
+    const prefix = ordered ? `${itemNumber}. ` : "- ";
+    const continuationIndent = " ".repeat(indent.length + prefix.length);
+    itemNumber += 1;
+
+    const segments: Array<
+      { readonly kind: "nested_list"; readonly text: string } | { readonly kind: "block"; readonly text: string }
+    > = [];
+    let inlineParts: HtmlNode[] = [];
+
+    const flushInline = (): void => {
+      if (inlineParts.length === 0) {
+        return;
+      }
+      const rendered = sanitizeStaticInlineText(renderInlineNodes(inlineParts));
+      inlineParts = [];
+      if (rendered !== "") {
+        segments.push({ kind: "block", text: rendered });
+      }
+    };
+
     for (const liChild of child.children) {
-      if (liChild.kind === "element" && (liChild.tag === "ul" || liChild.tag === "ol")) {
-        nestedLists.push(liChild);
+      if (liChild.kind === "element" && isListContainer(liChild)) {
+        flushInline();
+        const renderedNested = renderList(liChild, ctx, depth + 1).trimEnd();
+        if (renderedNested !== "") {
+          segments.push({ kind: "nested_list", text: renderedNested });
+        }
+      } else if (liChild.kind === "element" && isBlockTag(liChild.tag)) {
+        flushInline();
+        const renderedBlock = renderBlockNode(liChild, ctx)
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+        if (renderedBlock !== "") {
+          segments.push({ kind: "block", text: renderedBlock });
+        }
       } else {
         inlineParts.push(liChild);
       }
     }
+    flushInline();
 
-    const text = sanitizeStaticInlineText(renderInlineNodes(inlineParts));
-    const prefix = ordered ? `${itemNumber}. ` : "- ";
-    itemNumber += 1;
+    let emittedMarker = false;
+    for (const segment of segments) {
+      if (segment.kind === "nested_list") {
+        lines.push(segment.text);
+        continue;
+      }
 
-    if (text !== "") {
-      lines.push(`${indent}${prefix}${text}`);
-    }
-
-    for (const nested of nestedLists) {
-      const renderedNested = renderList(nested, ctx, depth + 1).trimEnd();
-      if (renderedNested !== "") {
-        lines.push(renderedNested);
+      const blockLines = segment.text.split("\n");
+      if (!emittedMarker) {
+        emittedMarker = true;
+        const [firstLine = "", ...restLines] = blockLines;
+        lines.push(`${indent}${prefix}${firstLine}`);
+        for (const restLine of restLines) {
+          lines.push(restLine === "" ? "" : `${continuationIndent}${restLine}`);
+        }
+      } else {
+        lines.push("");
+        for (const blockLine of blockLines) {
+          lines.push(blockLine === "" ? "" : `${continuationIndent}${blockLine}`);
+        }
       }
     }
   }
@@ -758,6 +1065,14 @@ function isBlockTag(tag: string): boolean {
     tag === "hr" ||
     tag === "figure" ||
     tag === "figcaption" ||
+    tag === "details" ||
+    tag === "summary" ||
+    tag === "address" ||
+    tag === "dialog" ||
+    tag === "hgroup" ||
+    tag === "search" ||
+    tag === "menu" ||
+    tag.includes("-") ||
     /^h[1-6]$/.test(tag)
   );
 }
@@ -820,6 +1135,10 @@ function renderBlockNode(node: ElementNode, ctx: RenderContext): string {
     case "ul":
     case "ol":
       return renderList(node, ctx, 0);
+    case "menu":
+      return isListContainer(node)
+        ? renderList(node, ctx, 0)
+        : renderBlockChildren(node.children, ctx);
     case "dl":
       return renderDefinitionList(node);
     case "blockquote": {
@@ -857,8 +1176,17 @@ function renderBlockNode(node: ElementNode, ctx: RenderContext): string {
     case "header":
     case "figure":
     case "figcaption":
+    case "details":
+    case "summary":
+    case "address":
+    case "dialog":
+    case "hgroup":
+    case "search":
       return renderBlockChildren(node.children, ctx);
     default: {
+      if (node.tag.includes("-")) {
+        return renderBlockChildren(node.children, ctx);
+      }
       const text = sanitizeStaticInlineText(renderInlineNodes([node]));
       return text === "" ? "" : `\n\n${text}\n\n`;
     }
@@ -922,7 +1250,7 @@ export function extractStaticPageFromHtml(
   input: ExtractStaticPageInput,
 ): ExtractedStaticPage {
   const relPath = normalizeRelativeHtmlPath(input.relativeHtmlPath);
-  const id = relPath.replace(/\.html?$/i, "");
+  const id = input.id ?? relPath.replace(/\.html?$/i, "");
   const normalizedBasePath = normalizeBasePath(input.basePath);
 
   const rawUrl = relPath.toLowerCase() === "index.html" || relPath.toLowerCase() === "index.htm"
@@ -1000,18 +1328,38 @@ export function extractStaticPageFromHtml(
   // Prune always-stripped & hidden elements before selecting content root
   const body = findFirstElement(doc, "body") ?? doc;
   const sanitizedBody = pruneTree(body, new Set());
-  const topLevelArticles = findTopLevelElements(sanitizedBody, "article");
   const mainNode = findFirstElement(sanitizedBody, "main");
 
   let contentRoot: ElementNode;
   let isSingleArticle = false;
-  if (topLevelArticles.length === 1 && topLevelArticles[0] !== undefined) {
-    isSingleArticle = true;
-    contentRoot = pruneTree(topLevelArticles[0], CHROME_STRIP_TAGS);
-  } else if (mainNode !== null) {
-    contentRoot = pruneTree(mainNode, CHROME_STRIP_TAGS);
+  if (mainNode !== null) {
+    const prunedMain = pruneTree(mainNode, CHROME_STRIP_TAGS);
+    const mainArticles = findTopLevelElements(prunedMain, "article");
+    const onlyArticle = mainArticles.length === 1 ? mainArticles[0] : undefined;
+    const siblingText =
+      onlyArticle === undefined
+        ? ""
+        : sanitizeStaticInlineText(extractPlainTextExcluding(prunedMain, onlyArticle));
+    if (onlyArticle !== undefined && siblingText === "") {
+      isSingleArticle = true;
+      contentRoot = onlyArticle;
+    } else {
+      contentRoot = prunedMain;
+    }
   } else {
-    contentRoot = pruneTree(sanitizedBody, BODY_FALLBACK_STRIP_TAGS);
+    const prunedBody = pruneTree(sanitizedBody, BODY_FALLBACK_STRIP_TAGS);
+    const bodyArticles = findTopLevelElements(prunedBody, "article");
+    const onlyArticle = bodyArticles.length === 1 ? bodyArticles[0] : undefined;
+    const siblingText =
+      onlyArticle === undefined
+        ? ""
+        : sanitizeStaticInlineText(extractPlainTextExcluding(prunedBody, onlyArticle));
+    if (onlyArticle !== undefined && siblingText === "") {
+      isSingleArticle = true;
+      contentRoot = onlyArticle;
+    } else {
+      contentRoot = prunedBody;
+    }
   }
 
   // Only fall back to <time datetime="..."> inside a single <article> root so listing/about

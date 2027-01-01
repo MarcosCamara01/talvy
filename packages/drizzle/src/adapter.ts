@@ -471,7 +471,7 @@ interface DialectDriver<
     table: TTable,
   ): DynamicSelect<TTable, TColumn>;
   selectWindowAggregate(args: {
-    readonly db: TDb;
+    readonly executor: TExecutor;
     readonly table: TTable;
     readonly aggColumn: TColumn;
     readonly joins: readonly ResolvedJoin<TTable>[];
@@ -682,17 +682,20 @@ function roundAverage(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function parseNumericAggregate(
-  rawAgg: unknown,
-  kind: Exclude<AggregateSpec["kind"], "count">,
-): number | null {
+function parseNumericAggregate(rawAgg: unknown): number | null {
   if (typeof rawAgg === "number" && Number.isFinite(rawAgg)) {
-    return kind === "avg" ? roundAverage(rawAgg) : rawAgg;
+    return rawAgg;
+  }
+  if (typeof rawAgg === "bigint") {
+    const parsed = Number(rawAgg);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
   }
   if (typeof rawAgg === "string" && rawAgg.trim().length > 0) {
     const parsed = Number(rawAgg);
     if (Number.isFinite(parsed)) {
-      return kind === "avg" ? roundAverage(parsed) : parsed;
+      return parsed;
     }
   }
   return null;
@@ -743,7 +746,7 @@ const sqliteDriver: DialectDriver<
     return tx.select(projection).from(table).$dynamic();
   },
   async selectWindowAggregate({
-    db,
+    executor,
     table,
     aggColumn,
     joins,
@@ -754,7 +757,7 @@ const sqliteDriver: DialectDriver<
     kind,
   }) {
     let windowQuery: DynamicSqliteWindowSelect = applyJoins(
-      db
+      executor
         .select({
           __v: sql<number | null>`${aggColumn}`.as("__v"),
         })
@@ -775,8 +778,8 @@ const sqliteDriver: DialectDriver<
     const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null);
   },
   async selectBoundedExpand({
     db,
@@ -848,7 +851,7 @@ const pgDriver: DialectDriver<
     return is(table, PgTable) ? query.for("no key update", { of: pgAlias(table, getTableName(table)) }) : query;
   },
   async selectWindowAggregate({
-    db,
+    executor,
     table,
     aggColumn,
     joins,
@@ -859,7 +862,7 @@ const pgDriver: DialectDriver<
     kind,
   }) {
     let windowQuery: DynamicPgWindowSelect = applyJoins(
-      db
+      executor
         .select({
           __v: sql<number | null>`${aggColumn}`.as("__v"),
         })
@@ -880,8 +883,8 @@ const pgDriver: DialectDriver<
     const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null);
   },
   async selectBoundedExpand({
     db,
@@ -955,7 +958,7 @@ const mysqlDriver: DialectDriver<
     return tx.select(projection).from(table).$dynamic().for("update");
   },
   async selectWindowAggregate({
-    db,
+    executor,
     table,
     aggColumn,
     joins,
@@ -966,7 +969,7 @@ const mysqlDriver: DialectDriver<
     kind,
   }) {
     let windowQuery: DynamicMysqlWindowSelect = applyJoins(
-      db
+      executor
         .select({
           __v: sql<number | null>`${aggColumn}`.as("__v"),
         })
@@ -987,8 +990,8 @@ const mysqlDriver: DialectDriver<
     const windowSubquery = windowQuery.as("__talvy_window");
 
     const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await db.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null, kind);
+    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
+    return parseNumericAggregate(aggRows[0]?.agg ?? null);
   },
   async selectBoundedExpand({
     db,
@@ -1726,8 +1729,15 @@ function compileDrizzleEntityWithDriver<
           row["count"] = Number(row["count"]);
           if (aggregate.kind !== "count") {
             const name = (aggregate.kind + "_" + aggregate.field);
-            const value = parseNumericAggregate(row[name], aggregate.kind);
-            row[name] = value !== null && mapping?.fromAggregate ? mapping.fromAggregate(value, aggregate.kind) : value;
+            const value = parseNumericAggregate(row[name]);
+            row[name] =
+              value === null
+                ? null
+                : mapping?.fromAggregate !== undefined
+                  ? mapping.fromAggregate(value, aggregate.kind)
+                  : aggregate.kind === "avg"
+                    ? roundAverage(value)
+                    : value;
           }
           return row;
         });
@@ -1820,7 +1830,7 @@ function compileDrizzleEntityWithDriver<
           : aggregate.kind;
 
       const rawTotal = await driver.selectWindowAggregate({
-        db: config.db,
+        executor,
         table: config.table,
         aggColumn,
         joins,
@@ -1832,9 +1842,13 @@ function compileDrizzleEntityWithDriver<
       });
 
       const total =
-        rawTotal !== null && aggComputed?.mapFilter?.fromAggregate !== undefined
-          ? aggComputed.mapFilter.fromAggregate(rawTotal, aggregate.kind)
-          : rawTotal;
+        rawTotal === null
+          ? null
+          : aggComputed?.mapFilter?.fromAggregate !== undefined
+            ? aggComputed.mapFilter.fromAggregate(rawTotal, aggregate.kind)
+            : aggregate.kind === "avg"
+              ? roundAverage(rawTotal)
+              : rawTotal;
 
       return {
         rows,

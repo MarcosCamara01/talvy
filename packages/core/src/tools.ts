@@ -48,6 +48,7 @@ export interface TalvyToolDescriptor {
 
 export interface BuildToolDescriptorOptions {
   readonly compose?: boolean;
+  readonly allowedEntities?: ReadonlySet<string>;
 }
 
 export interface StandaloneActionSummary {
@@ -60,6 +61,36 @@ export interface StandaloneActionSummary {
 export interface BuildCompactToolDescriptorOptions {
   readonly describeThreshold?: number;
   readonly standaloneActions?: readonly StandaloneActionSummary[];
+  readonly allowedEntities?: ReadonlySet<string>;
+}
+
+function isRelationVisibleInTools<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  relName: string,
+  allowedEntities?: ReadonlySet<string>,
+): boolean {
+  const meta = entity.relationMeta[relName];
+  if (meta?.manyToMany !== true || allowedEntities === undefined) {
+    return true;
+  }
+  return meta.targetEntity !== undefined && allowedEntities.has(meta.targetEntity);
+}
+
+function getVisibleLazyRelationNames<
+  TRow extends Readonly<Record<string, unknown>>,
+  TCtx extends TalvyContext,
+  TTx,
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  allowedEntities?: ReadonlySet<string>,
+): readonly string[] {
+  return entity.lazyRelationNames.filter((relName) =>
+    isRelationVisibleInTools(entity, relName, allowedEntities),
+  );
 }
 
 function toCleanJsonSchema(schema: z.ZodObject<z.ZodRawShape>): Record<string, unknown> {
@@ -125,11 +156,16 @@ function formatLazyRelationsDsl<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
->(entity: CompiledEntity<TRow, TCtx, TTx>, includeFields = false): string {
-  if (entity.lazyRelationNames.length === 0) {
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  includeFields = false,
+  allowedEntities?: ReadonlySet<string>,
+): string {
+  const visibleLazy = getVisibleLazyRelationNames(entity, allowedEntities);
+  if (visibleLazy.length === 0) {
     return "";
   }
-  const relParts = entity.lazyRelationNames.map((relName) => {
+  const relParts = visibleLazy.map((relName) => {
     const meta = entity.relationMeta[relName];
     if (meta?.manyToMany) {
       const fields = meta.expose.map((field) =>
@@ -182,7 +218,7 @@ function formatActionSignature(
   if (!includeParams) {
     return `${name}${riskTag}`;
   }
-  const json = z.toJSONSchema(paramSchema);
+  const json = z.toJSONSchema(paramSchema, { io: "input", unrepresentable: "any" });
   const props = isPlainObject(json["properties"]) ? json["properties"] : {};
   const required = new Set(
     Array.isArray(json["required"])
@@ -205,9 +241,12 @@ export function formatEntityCatalogLine<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
->(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  allowedEntities?: ReadonlySet<string>,
+): string {
   const fieldsDsl = formatEntityFieldsDsl(entity);
-  const lazyDsl = formatLazyRelationsDsl(entity);
+  const lazyDsl = formatLazyRelationsDsl(entity, false, allowedEntities);
   const desc = entity.description?.trim();
   const descPart = desc !== undefined && desc.length > 0 ? ` ${desc} |` : "";
   return `- ${entity.name}(max:${entity.maxRows}):${descPart} ${fieldsDsl}${lazyDsl}`;
@@ -218,9 +257,13 @@ export function formatEntitySummaryLine<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
->(entity: CompiledEntity<TRow, TCtx, TTx>): string {
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  allowedEntities?: ReadonlySet<string>,
+): string {
   const desc = entity.description ?? entity.expose.slice(0, 4).join(",");
-  const lazy = entity.lazyRelationNames.length > 0 ? ` [lazy:${entity.lazyRelationNames.join(",")}]` : "";
+  const visibleLazy = getVisibleLazyRelationNames(entity, allowedEntities);
+  const lazy = visibleLazy.length > 0 ? ` [lazy:${visibleLazy.join(",")}]` : "";
   const acts = entity.actionNames.length > 0 ? ` [act:${entity.actionNames.join(",")}]` : "";
   return `- ${entity.name}: ${desc}${lazy}${acts}`;
 }
@@ -255,9 +298,12 @@ export function formatEntityDescribeDetail<
   TRow extends Readonly<Record<string, unknown>>,
   TCtx extends TalvyContext,
   TTx,
->(entity: CompiledEntity<TRow, TCtx, TTx>): Record<string, unknown> {
+>(
+  entity: CompiledEntity<TRow, TCtx, TTx>,
+  allowedEntities?: ReadonlySet<string>,
+): Record<string, unknown> {
   const fieldsDsl = formatEntityFieldsDsl(entity);
-  const lazyDsl = formatLazyRelationsDsl(entity, true);
+  const lazyDsl = formatLazyRelationsDsl(entity, true, allowedEntities);
   const line = `- ${entity.name}(max:${entity.maxRows}): ${fieldsDsl}${lazyDsl}`;
   const actions = entity.actionNames.length > 0 ? formatEntityActionLine(entity, true) : undefined;
   return {
@@ -371,7 +417,8 @@ export function buildCompactToolDescriptors<
 
   const entityNames = toNonEmptyTuple(entities.map((e) => e.name));
   const entityEnum = z.enum(entityNames);
-  const hasAnyLazy = entities.some((e) => e.lazyRelationNames.length > 0);
+  const allowedEntities = options?.allowedEntities;
+  const hasAnyLazy = entities.some((e) => getVisibleLazyRelationNames(e, allowedEntities).length > 0);
   const hasAnyRowActions = entities.some((e) => reportsRowActions(e));
 
   const queryShape = { entity: optionalNormalized((v) => v, entityEnum), ...queryOptions(hasAnyLazy) };
@@ -381,8 +428,8 @@ export function buildCompactToolDescriptors<
     ? ` ${ROW_ACTIONS_KEY} lists allowed actions when restricted.`
     : "";
   const catalogLines = needsDescribe
-    ? entities.map((e) => formatEntitySummaryLine(e)).join("\n")
-    : entities.map((e) => formatEntityCatalogLine(e)).join("\n");
+    ? entities.map((e) => formatEntitySummaryLine(e, allowedEntities)).join("\n")
+    : entities.map((e) => formatEntityCatalogLine(e, allowedEntities)).join("\n");
   const describeNote = needsDescribe
     ? " Call talvy_describe first for exact fields, enums, and action params."
     : "";
@@ -475,10 +522,11 @@ export function buildEntityToolDescriptors<
   TTx,
 >(
   entity: CompiledEntity<TRow, TCtx, TTx>,
-  _options?: BuildToolDescriptorOptions,
+  options?: BuildToolDescriptorOptions,
 ): readonly TalvyToolDescriptor[] {
   const descriptors: TalvyToolDescriptor[] = [];
-  const hasLazy = entity.lazyRelationNames.length > 0;
+  const allowedEntities = options?.allowedEntities;
+  const hasLazy = getVisibleLazyRelationNames(entity, allowedEntities).length > 0;
   const rowActionsNote = reportsRowActions(entity)
     ? ` ${ROW_ACTIONS_KEY} lists allowed actions when restricted.`
     : "";
@@ -487,7 +535,7 @@ export function buildEntityToolDescriptors<
   const selectDescription = [
     `Query "${entity.name}" or batch:[{...}]. Combine where, orderBy, limit, fields${hasLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.${rowActionsNote}`,
     `where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (add groupBy:[f,...] to group in SQL). Returns {cols,rows}.`,
-    formatEntityCatalogLine(entity),
+    formatEntityCatalogLine(entity, allowedEntities),
   ].join("\n");
 
   descriptors.push({

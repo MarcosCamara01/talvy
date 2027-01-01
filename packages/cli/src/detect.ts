@@ -63,8 +63,16 @@ export function findSourceFolder(rootDir: string, framework: DetectedFramework):
 export function needsImportExtensions(rootDir: string): boolean {
   const { config } = ts.readConfigFile(join(rootDir, "tsconfig.json"), (path) => ts.sys.readFile(path));
   const host = { ...ts.sys, readDirectory: () => [] };
-  const { module = ts.ModuleKind.None } = ts.parseJsonConfigFileContent(config ?? {}, host, rootDir).options;
-  return module >= ts.ModuleKind.Node16 && module <= ts.ModuleKind.NodeNext;
+  const { module = ts.ModuleKind.None, moduleResolution } = ts.parseJsonConfigFileContent(
+    config ?? {},
+    host,
+    rootDir,
+  ).options;
+  return (
+    (module >= ts.ModuleKind.Node16 && module <= ts.ModuleKind.NodeNext) ||
+    moduleResolution === ts.ModuleResolutionKind.Node16 ||
+    moduleResolution === ts.ModuleResolutionKind.NodeNext
+  );
 }
 
 const LOCKFILES: ReadonlyArray<readonly [file: string, install: string]> = [

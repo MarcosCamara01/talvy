@@ -75,6 +75,9 @@ function matchesWhere(
       if ("gt" in opObj && typeof opObj["gt"] === "number") {
         if (typeof actual !== "number" || actual <= opObj["gt"]) return false;
       }
+      if ("lt" in opObj && typeof opObj["lt"] === "number") {
+        if (typeof actual !== "number" || actual >= opObj["lt"]) return false;
+      }
       if ("contains" in opObj && typeof opObj["contains"] === "string") {
         if (typeof actual !== "string") return false;
         const insensitive = opObj["mode"] === "insensitive";
@@ -719,5 +722,159 @@ describe("@talvy/prisma", () => {
       expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain(model);
     }
     expect(TALVY_PRISMA_MYSQL_SESSION_SCHEMA).toContain("@db.MediumText");
+  });
+
+  it("bounds multi-parent expand with take and refills underfilled parents when one parent is heavily skewed", async () => {
+    const { prisma, calls, tables } = createInMemoryPrismaMock();
+    // Add many reviews on product 1 (ids 20..29) and 2 reviews on product 2 (ids 30..31).
+    for (let id = 20; id < 30; id += 1) {
+      tables["review"]?.push({
+        id,
+        tenantId: "tenant_acme",
+        productId: 1,
+        authorName: `Reviewer ${id}`,
+        rating: 5,
+        reviewerEmail: `r${id}@private.example`,
+      });
+    }
+    tables["review"]?.push(
+      {
+        id: 30,
+        tenantId: "tenant_acme",
+        productId: 2,
+        authorName: "Product2A",
+        rating: 4,
+        reviewerEmail: "p2a@private.example",
+      },
+      {
+        id: 31,
+        tenantId: "tenant_acme",
+        productId: 2,
+        authorName: "Product2B",
+        rating: 5,
+        reviewerEmail: "p2b@private.example",
+      },
+    );
+
+    const products = createPrismaEntity({
+      name: "products",
+      prisma,
+      model: "product",
+      schema: productSchema,
+      expose: ["id", "name", "priceCents", "stock"],
+      scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      relations: {
+        reviews: {
+          model: "review",
+          localKey: "id",
+          targetKey: "productId",
+          cardinality: "many",
+          lazy: true,
+          maxItemsPerParent: 2,
+          expose: ["id", "authorName", "rating"],
+          scope: (ctx) => ({ tenantId: ctx.tenantId }),
+        },
+      },
+    });
+
+    calls.length = 0;
+    const expanded = await products.adapter.expand?.({
+      ctx: acmeCtx,
+      parentIds: [1, 2],
+      relations: ["reviews"],
+      limitPerParent: 2,
+    });
+
+    const reviewCalls = calls.filter((c) => c.model === "review" && c.op === "findMany");
+    expect(reviewCalls.length).toBeGreaterThanOrEqual(1);
+    for (const call of reviewCalls) {
+      const take = (call.args as PrismaFindManyArgs).take;
+      expect(typeof take).toBe("number");
+      expect(take).toBeLessThanOrEqual(5);
+    }
+
+    expect(expanded?.expandedByParentId["1"]?.["reviews"]).toEqual([
+      { id: 10, authorName: "Alice", rating: 5 },
+      { id: 11, authorName: "Bob", rating: 4 },
+    ]);
+    expect(expanded?.expandedByParentId["2"]?.["reviews"]).toEqual([
+      { id: 30, authorName: "Product2A", rating: 4 },
+      { id: 31, authorName: "Product2B", rating: 5 },
+    ]);
+  });
+
+  it("caches saveRef sequence per session and handles pruneExpired without talvyUiState (pre-v0.4 schema)", async () => {
+    const { prisma, calls, tables } = createInMemoryPrismaMock();
+    let currentTime = 1_700_000_000_000;
+    // Simulate a pre-v0.4 Prisma client without talvyUiState, plus findMany/deleteMany support on mock delegates.
+    const withPruneOps = (modelName: string, delegate: Record<string, unknown>) => ({
+      ...delegate,
+      async findMany(args?: PrismaFindManyArgs) {
+        calls.push({ model: modelName, op: "findMany", args });
+        const rows = tables[modelName] ?? [];
+        let matched = rows.filter((row) => matchesWhere(row, args?.where));
+        matched = applyOrderBy(matched, args?.orderBy);
+        const skip = args?.skip ?? 0;
+        matched = matched.slice(skip, args?.take !== undefined ? skip + args.take : undefined);
+        return matched.map((row) => projectRow(row, args?.select));
+      },
+      async deleteMany(args?: { where?: PrismaWhereInput }) {
+        calls.push({ model: modelName, op: "deleteMany", args });
+        const rows = tables[modelName] ?? [];
+        const kept = rows.filter((row) => !matchesWhere(row, args?.where));
+        const removed = rows.length - kept.length;
+        tables[modelName] = kept;
+        return { count: removed };
+      },
+    });
+    const preV04Prisma = {
+      ...prisma,
+      talvySession: withPruneOps("talvySession", prisma.talvySession as unknown as Record<string, unknown>),
+      talvyRef: withPruneOps("talvyRef", prisma.talvyRef as unknown as Record<string, unknown>),
+      talvyLedgerEntry: withPruneOps("talvyLedgerEntry", prisma.talvyLedgerEntry as unknown as Record<string, unknown>),
+      talvyUiEvent: withPruneOps("talvyUiEvent", prisma.talvyUiEvent as unknown as Record<string, unknown>),
+      talvyConfirmation: withPruneOps("talvyConfirmation", prisma.talvyConfirmation as unknown as Record<string, unknown>),
+      talvyUiState: undefined as unknown as typeof prisma.talvyUiState,
+    };
+
+    const store = createPrismaSessionStore(preV04Prisma as unknown as typeof prisma, {
+      now: () => currentTime,
+    });
+
+    await store.getOrCreateSession(acmeCtx);
+    await store.updateSession(acmeCtx, { currentTurn: 3 });
+
+    calls.length = 0;
+    const r1 = await store.saveRef(acmeCtx, {
+      entity: "products",
+      ids: [1],
+      query: {},
+      createdTurn: 3,
+      ttlMs: 1_000,
+    });
+    const r2 = await store.saveRef(acmeCtx, {
+      entity: "products",
+      ids: [2],
+      query: {},
+      createdTurn: 3,
+      ttlMs: 1_000,
+    });
+    const r3 = await store.saveRef(acmeCtx, {
+      entity: "products",
+      ids: [1, 2],
+      query: {},
+      createdTurn: 3,
+      ttlMs: 1_000,
+    });
+    expect([r1.refId, r2.refId, r3.refId]).toEqual(["r1", "r2", "r3"]);
+    // Only the first saveRef queries findMany; subsequent saves use the cached sequence.
+    const refFindManyCalls = calls.filter((c) => c.model === "talvyRef" && c.op === "findMany");
+    expect(refFindManyCalls).toHaveLength(1);
+
+    // Advance to exact expiry cutoff and prune without crashing on missing talvyUiState.
+    currentTime += 1_000;
+    await expect(store.pruneExpired({ olderThanMs: 0 })).resolves.toBeUndefined();
+    expect(await store.getRef(acmeCtx, "r3")).toBeNull();
+    expect((await store.getOrCreateSession(acmeCtx)).currentTurn).toBe(0);
   });
 });

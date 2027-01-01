@@ -7,10 +7,14 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   STATIC_TALVY_RPC_PREFIX,
+  createClientActionRegistry,
   createStaticTalvyFetch,
+  defineClientAction,
   formatAgentSurfaceGuide,
+  registerClientAction,
   registerStaticTalvyBrowser,
   registerTalvyAgentSurface,
   registerTalvyWebMcp,
@@ -719,5 +723,143 @@ describe("@talvy/client static browser integration", () => {
     expect(tools.has("talvy_query")).toBe(true);
     expect(tools.has("talvy_act")).toBe(false);
     expect(tools.has("talvy_check")).toBe(false);
+  });
+
+  it("enforces same-origin on manifestUrl and options.indexUrl unless explicit baseUrl allows it", async () => {
+    setWebdriver(true);
+    const sameOriginManifest = createStaticDiscoveryManifest(sampleIndex, {
+      origin: location.origin,
+    });
+    const fetchSpy = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname === "/.well-known/talvy.json") {
+        return jsonResponse(sameOriginManifest);
+      }
+      if (url.pathname === "/talvy/index.json") {
+        return jsonResponse(sampleIndex);
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Cross-origin manifestUrl without explicit baseUrl fails closed without fetching.
+    const badManifestReg = track(
+      await registerStaticTalvyBrowser({
+        manifestUrl: "https://evil.example/.well-known/talvy.json",
+        fetch: fetchSpy,
+      }),
+    );
+    expect(badManifestReg).toMatchObject({ kind: "inactive", reason: "unauthenticated" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Cross-origin options.indexUrl without explicit baseUrl fails closed.
+    const badIndexReg = track(
+      await registerStaticTalvyBrowser({
+        indexUrl: "https://evil.example/talvy/index.json",
+        fetch: fetchSpy,
+      }),
+    );
+    expect(badIndexReg).toMatchObject({ kind: "inactive", reason: "unauthenticated" });
+
+    // Cross-origin options.indexUrl that does not match explicit baseUrl also fails closed.
+    const { fetchMock } = createStaticSiteFetchMock();
+    const mismatchedBaseReg = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        indexUrl: "https://evil.example/talvy/index.json",
+        fetch: fetchMock,
+      }),
+    );
+    expect(mismatchedBaseReg).toMatchObject({ kind: "inactive", reason: "unauthenticated" });
+  });
+
+  it("rethrows Duplicate tool / INVALID_INPUT errors on WebMCP instead of mapping them to unauthenticated", async () => {
+    const { context, tools } = createMockModelContext();
+    setModelContext(context);
+    const { fetchMock } = createStaticSiteFetchMock();
+
+    const first = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        fetch: fetchMock,
+      }),
+    );
+    expect(first.kind).toBe("webmcp");
+    expect(tools.has("talvy_query")).toBe(true);
+
+    // Calling registerStaticTalvyBrowser a second time on the same modelContext must reject with INVALID_INPUT.
+    await expect(
+      registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        fetch: fetchMock,
+      }),
+    ).rejects.toMatchObject({
+      code: "INVALID_INPUT",
+      message: expect.stringContaining('Duplicate tool "talvy_query"'),
+    });
+  });
+
+  it("reserves mounted registry actions before awaiting and rolls back on manifest failure", async () => {
+    const { context, tools } = createMockModelContext();
+    setModelContext(context);
+
+    const action = defineClientAction({
+      name: "bookmarkPage",
+      description: "Bookmark current page",
+      inputSchema: z.object({}),
+      execute: () => ({ ok: true }),
+    });
+    const registry = createClientActionRegistry([action]);
+
+    // First call fails manifest fetch (404) after locking bookmarkPage; rollback must release the lock.
+    const failingFetch = vi.fn<typeof globalThis.fetch>(
+      async () => new Response("Not Found", { status: 404 }),
+    );
+    const failedReg = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        fetch: failingFetch,
+        clientActions: registry,
+      }),
+    );
+    expect(failedReg).toMatchObject({ kind: "inactive", reason: "unauthenticated" });
+    expect(tools.size).toBe(0);
+
+    // Concurrent calls: static browser starts with a slow manifest fetch while registerClientAction runs for a second action.
+    let releaseManifest!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseManifest = resolve;
+    });
+    const slowFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = new URL(String(input), ORIGIN);
+      if (url.pathname === "/.well-known/talvy.json") {
+        await gate;
+        return jsonResponse(sampleStaticManifest);
+      }
+      if (url.pathname === "/talvy/index.json") {
+        return jsonResponse(sampleIndex);
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const otherAction = defineClientAction({
+      name: "toggleSidebar",
+      description: "Toggle sidebar",
+      inputSchema: z.object({}),
+      execute: () => ({ open: true }),
+    });
+
+    const staticPromise = registerStaticTalvyBrowser({
+      baseUrl: ORIGIN,
+      fetch: slowFetch,
+      clientActions: registry,
+    });
+    // Runs while staticPromise is awaiting manifest fetch; bookmarkPage is already reserved so no collision occurs.
+    const clientReg = track(await registerClientAction(otherAction, { registry }));
+    releaseManifest();
+    const staticReg = track(await staticPromise);
+
+    expect(staticReg.kind).toBe("webmcp");
+    expect(clientReg.kind).toBe("webmcp");
+    expect([...tools.keys()].sort()).toEqual(["bookmarkPage", "talvy_query", "toggleSidebar"]);
   });
 });

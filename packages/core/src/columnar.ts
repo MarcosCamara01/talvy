@@ -48,6 +48,30 @@ function inferDefaultColumns(
   rows: readonly Readonly<Record<string, unknown>>[],
   includeSet: ReadonlySet<string>,
 ): readonly string[] {
+  const recordSubKeys = new Map<string, string[]>();
+  const recordSubKeySets = new Map<string, Set<string>>();
+  for (const row of rows) {
+    for (const [key, value] of Object.entries(row)) {
+      if (key === ROW_ACTIONS_KEY || includeSet.has(key) || !isPlainRecord(value)) {
+        continue;
+      }
+      let list = recordSubKeys.get(key);
+      let set = recordSubKeySets.get(key);
+      if (list === undefined || set === undefined) {
+        list = [];
+        set = new Set<string>();
+        recordSubKeys.set(key, list);
+        recordSubKeySets.set(key, set);
+      }
+      for (const subKey of Object.keys(value)) {
+        if (!set.has(subKey)) {
+          set.add(subKey);
+          list.push(subKey);
+        }
+      }
+    }
+  }
+
   const cols: string[] = [];
   const seen = new Set<string>();
   const add = (col: string): void => {
@@ -58,13 +82,18 @@ function inferDefaultColumns(
   };
 
   for (const row of rows) {
-    for (const [key, value] of Object.entries(row)) {
+    for (const [key] of Object.entries(row)) {
       if (key === ROW_ACTIONS_KEY || includeSet.has(key)) {
         continue;
       }
-      if (isPlainRecord(value)) {
-        for (const subKey of Object.keys(value)) {
-          add(`${key}.${subKey}`);
+      const subKeys = recordSubKeys.get(key);
+      if (subKeys !== undefined) {
+        if (subKeys.length === 0) {
+          add(key);
+        } else {
+          for (const subKey of subKeys) {
+            add(`${key}.${subKey}`);
+          }
         }
       } else {
         add(key);
@@ -191,6 +220,7 @@ export function encodeColumnarRows(
 export function decodeColumnarRows(table: ColumnarTable): Record<string, unknown>[] {
   return table.rows.map((tuple) => {
     const out: Record<string, unknown> = {};
+    const nestedBuckets = new Map<string, Record<string, unknown>>();
     for (let i = 0; i < table.cols.length; i += 1) {
       const col = table.cols[i];
       if (col === undefined) {
@@ -208,12 +238,20 @@ export function decodeColumnarRows(table: ColumnarTable): Record<string, unknown
       if (dot > 0) {
         const head = col.slice(0, dot);
         const tail = col.slice(dot + 1);
-        const existing = out[head];
-        const bucket = isPlainRecord(existing) ? { ...existing } : {};
+        let bucket = nestedBuckets.get(head);
+        if (bucket === undefined) {
+          bucket = {};
+          nestedBuckets.set(head, bucket);
+          out[head] = bucket;
+        }
         bucket[tail] = decodedVal;
-        out[head] = bucket;
       } else {
         out[col] = decodedVal;
+      }
+    }
+    for (const [head, bucket] of nestedBuckets) {
+      if (Object.values(bucket).every((val) => val === null || val === undefined)) {
+        out[head] = null;
       }
     }
     return out;

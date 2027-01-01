@@ -96,6 +96,14 @@ export function readProjectFiles(rootDir: string, maxCodeFiles = MAX_CODE_FILES)
         staticManifest = path;
         continue;
       }
+      if (
+        path === "talvy/browser.js" ||
+        path === "talvy/runtime.js" ||
+        path.endsWith("/talvy/browser.js") ||
+        path.endsWith("/talvy/runtime.js")
+      ) {
+        continue;
+      }
       const isPrisma = entry.name.endsWith(".prisma");
       const isCode = CODE_FILE_PATTERN.test(entry.name) && !IGNORED_FILE_PATTERN.test(entry.name);
       if (!isPrisma && !isCode) {
@@ -744,6 +752,26 @@ export class CodeIndex {
       return value;
     }
     return declared === null || ts.isFunctionDeclaration(declared) ? declared : this.resolve(declared, depth + 1);
+  }
+
+  /** Follows aliases as far as possible, keeping the furthest expression instead of dropping to null. */
+  resolveExpression(expr: ts.Expression, depth = 0): ts.Expression {
+    const value = unwrapReference(expr);
+    if (depth > MAX_REFERENCE_DEPTH) {
+      return value;
+    }
+    let declared: Declaration | null;
+    if (ts.isPropertyAccessExpression(value)) {
+      declared = this.#followProperty(value, depth);
+    } else if (ts.isIdentifier(value) && value.text !== "undefined") {
+      declared = this.#followIdentifier(value);
+    } else {
+      return value;
+    }
+    if (declared === null || ts.isFunctionDeclaration(declared)) {
+      return value;
+    }
+    return this.resolveExpression(declared, depth + 1);
   }
 
   /** Whether some code depends on what a function receives. */

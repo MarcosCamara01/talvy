@@ -1,5 +1,12 @@
 import { TalvyError } from "@talvy/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import {
+  createClientActionDiscoveryManifest,
+  createClientActionRegistry,
+  createClientActionsFetch,
+  defineClientAction,
+} from "../src/client-actions.js";
 import { createTalvyClient, type TalvyClientTransport } from "../src/rpc.js";
 import {
   STANDALONE_ENTITY,
@@ -991,5 +998,341 @@ describe("@talvy/client/webmcp", () => {
     });
     expect(reg.registeredTools).toEqual(ALL_TOOL_NAMES);
     reg.dispose();
+  });
+
+  it("sends redirect:'error' and credentials:'same-origin', validates response.url origin, and rejects credentials/?/# on endpoints.rpc", async () => {
+    const fetchCalls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      fetchCalls.push({ url, init });
+      if (url.endsWith("/.well-known/talvy.json")) {
+        return Response.json(sampleManifest);
+      }
+      return Response.json({ cols: ["id"], rows: [[1]] });
+    });
+
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "compact",
+      baseUrl: "https://store.example",
+      fetch: fetchMock,
+      modelContext: page.context,
+    });
+    await page.tools.get("talvy_query")?.execute({ entity: "products" });
+    reg.dispose();
+
+    expect(fetchCalls[0]?.init).toMatchObject({
+      redirect: "error",
+      credentials: "same-origin",
+    });
+    expect(fetchCalls[1]?.init).toMatchObject({
+      redirect: "error",
+      credentials: "same-origin",
+    });
+
+    // Reject redirected manifest response with cross-origin response.url.
+    const redirectedManifestResponse = Response.json(sampleManifest);
+    Object.defineProperty(redirectedManifestResponse, "url", {
+      value: "https://evil.example/.well-known/talvy.json",
+    });
+    await expect(
+      registerTalvyWebMcp({
+        mode: "compact",
+        baseUrl: "https://store.example",
+        fetch: async () => redirectedManifestResponse,
+        modelContext: createChromeModelContext().context,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    // Reject credentials, query strings, and fragments on endpoints.rpc.
+    for (const badRpc of [
+      "https://user:pass@store.example/api/talvy",
+      "/api/talvy?foo=bar",
+      "/api/talvy#frag",
+    ]) {
+      await expect(
+        registerTalvyWebMcp({
+          mode: "compact",
+          manifest: { ...sampleManifest, endpoints: { rpc: badRpc } },
+          fetch: fetchMock,
+          modelContext: createChromeModelContext().context,
+        }),
+      ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+
+  it("throws TalvyError('UNAUTHORIZED') on HTTP 401 and 403 manifest responses", async () => {
+    for (const status of [401, 403]) {
+      await expect(
+        registerTalvyWebMcp({
+          mode: "compact",
+          baseUrl: "https://store.example",
+          fetch: async () => new Response("Denied", { status }),
+          modelContext: createChromeModelContext().context,
+        }),
+      ).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+        httpStatus: status,
+      });
+    }
+  });
+
+  it("resolves relative endpoints.rpc against manifest source URL instead of location.href", async () => {
+    vi.stubGlobal("location", new URL("https://page.example/dashboard"));
+    const seenUrls: string[] = [];
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url === "https://api.example/tenant/.well-known/talvy.json") {
+        return Response.json({
+          ...sampleManifest,
+          endpoints: { rpc: "../api/talvy" },
+        });
+      }
+      return Response.json({ cols: ["id"], rows: [[1]] });
+    });
+
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "compact",
+      manifestUrl: "https://api.example/tenant/.well-known/talvy.json",
+      fetch: fetchMock,
+      modelContext: page.context,
+    });
+    await page.tools.get("talvy_query")?.execute({ entity: "products" });
+    reg.dispose();
+
+    expect(seenUrls).toEqual([
+      "https://api.example/tenant/.well-known/talvy.json",
+      "https://api.example/tenant/api/talvy/query",
+    ]);
+  });
+
+  it("verifies root-relative approvalUrl against document.baseURI in sanitizeOriginSafeApprovalUrl", async () => {
+    vi.stubGlobal("location", new URL("https://store.example/app"));
+    vi.stubGlobal("document", { baseURI: "https://evil.example/" });
+
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "compact",
+      manifest: sampleManifest,
+      fetch: async () =>
+        Response.json({
+          approvalUrl: "/approvals/conf_1",
+          result: {
+            status: "awaiting_human_confirmation",
+            done: false,
+            confirmation: {
+              confirmationId: "conf_1",
+              entity: "products",
+              action: "deleteProduct",
+              summary: "Delete 1 product",
+              ids: [1],
+              total: null,
+              expiresAt: "2099-01-01T00:00:00.000Z",
+            },
+          },
+        }),
+      modelContext: page.context,
+    });
+
+    const out = await page.tools.get("talvy_act")?.execute({
+      entity: "products",
+      action: "deleteProduct",
+      ids: [1],
+      params: { reason: "cleanup" },
+    });
+    expect(out).not.toHaveProperty("approvalUrl");
+    reg.dispose();
+  });
+
+  it("skips talvy_query when entities is empty, skips talvy_check without irreversible actions, caches schemas, and wraps invalid JSON schemas", async () => {
+    let schemaReads = 0;
+    const trackedSchema: Record<string, unknown> = {
+      type: "object",
+      required: ["message"],
+    };
+    Object.defineProperty(trackedSchema, "properties", {
+      enumerable: true,
+      get() {
+        schemaReads += 1;
+        return { message: { type: "string" } };
+      },
+    });
+
+    const reversibleOnlyManifest: TalvyDiscoveryManifest = {
+      ...sampleManifest,
+      entities: [],
+      actions: [
+        {
+          name: "ping",
+          description: "Ping backend",
+          risk: "reversible",
+          paramsSchema: trackedSchema,
+        },
+      ],
+    };
+
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "compact",
+      manifest: reversibleOnlyManifest,
+      fetch: async () =>
+        Response.json({
+          result: {
+            status: "executed",
+            done: true,
+            receiptId: "rcpt_ping",
+            entity: STANDALONE_ENTITY,
+            action: "ping",
+            ids: [],
+          },
+        }),
+      modelContext: page.context,
+    });
+
+    expect(reg.registeredTools).toEqual(["talvy_act"]);
+    expect(page.tools.has("talvy_query")).toBe(false);
+    expect(page.tools.has("talvy_check")).toBe(false);
+
+    const readsAfterRegister = schemaReads;
+    expect(readsAfterRegister).toBeGreaterThan(0);
+    await page.tools.get("talvy_act")?.execute({ action: "ping", params: { message: "one" } });
+    await page.tools.get("talvy_act")?.execute({ action: "ping", params: { message: "two" } });
+    // Cached per action: paramsSchema is not recompiled on execute.
+    expect(schemaReads).toBe(readsAfterRegister);
+    reg.dispose();
+
+    // Wrap z.fromJSONSchema failures into TalvyError("INVALID_INPUT").
+    const invalidSchemaManifest: TalvyDiscoveryManifest = {
+      ...sampleManifest,
+      entities: [],
+      actions: [
+        {
+          name: "brokenSchema",
+          description: "Action with unsupported JSON Schema ref",
+          risk: "reversible",
+          paramsSchema: {
+            type: "object",
+            properties: {
+              value: { $ref: "#/definitions/doesNotExist" },
+            },
+          },
+        },
+      ],
+    };
+    await expect(
+      registerTalvyWebMcp({
+        mode: "compact",
+        manifest: invalidSchemaManifest,
+        fetch: async () => Response.json({}),
+        modelContext: createChromeModelContext().context,
+      }),
+    ).rejects.toMatchObject({
+      name: "TalvyError",
+      code: "INVALID_INPUT",
+    });
+  });
+
+  it("rejects client-transport manifests in entity mode unless routed through a custom client fetch", async () => {
+    const registry = createClientActionRegistry([
+      defineClientAction({
+        name: "setFilter",
+        description: "Set filter",
+        inputSchema: z.object({ value: z.string() }),
+        execute: ({ value }) => ({ value }),
+      }),
+    ]);
+    const clientManifest = createClientActionDiscoveryManifest(registry);
+
+    await expect(
+      registerTalvyWebMcp({
+        mode: "entity",
+        manifest: clientManifest,
+        modelContext: createChromeModelContext().context,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    // Providing a client fetch allows entity mode to execute locally without real HTTP requests.
+    const page = createChromeModelContext();
+    const reg = await registerTalvyWebMcp({
+      mode: "entity",
+      manifest: clientManifest,
+      fetch: createClientActionsFetch({ registry }),
+      modelContext: page.context,
+    });
+    expect(reg.registeredTools).toEqual(["setFilter"]);
+    const out = await page.tools.get("setFilter")?.execute({ value: "active" });
+    expect(out).toMatchObject({
+      result: { status: "executed", data: { value: "active" } },
+    });
+    reg.dispose();
+  });
+
+  it("respects options.client custom fetch, headers, and transport in compact mode", async () => {
+    // 1. Custom fetch + headers on TalvyClient.
+    const seenHeaders: Array<{ url: string; auth: string | null; source: string | null }> = [];
+    const customFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      seenHeaders.push({
+        url: String(input),
+        auth: headers.get("authorization"),
+        source: headers.get(TALVY_SOURCE_HEADER),
+      });
+      return Response.json({ cols: ["id"], rows: [[1]] });
+    });
+    const httpClient = createTalvyClient({
+      endpoint: "https://custom.example/api/talvy",
+      fetch: customFetch,
+      headers: { Authorization: "Bearer secret-token" },
+    });
+    const page1 = createChromeModelContext();
+    const reg1 = await registerTalvyWebMcp({
+      mode: "compact",
+      manifest: sampleManifest,
+      client: httpClient,
+      modelContext: page1.context,
+    });
+    await page1.tools.get("talvy_query")?.execute({ entity: "products" });
+    reg1.dispose();
+
+    expect(seenHeaders).toEqual([
+      {
+        url: "https://custom.example/api/talvy/query",
+        auth: "Bearer secret-token",
+        source: TALVY_WEBMCP_SOURCE,
+      },
+    ]);
+
+    // 2. Custom transport on TalvyClient (without global fetch).
+    const { transport, queryCalls, actCalls } = createStubTransport();
+    const transportClient = createTalvyClient({ transport });
+    const page2 = createChromeModelContext();
+    const reg2 = await registerTalvyWebMcp({
+      mode: "compact",
+      manifest: sampleManifest,
+      client: transportClient,
+      modelContext: page2.context,
+    });
+
+    await page2.tools.get("talvy_query")?.execute({ entity: "products", where: { category: "audio" } });
+    await page2.tools.get("talvy_act")?.execute({
+      entity: "products",
+      action: "addToCart",
+      where: { id: 1 },
+      expect: "unique",
+      params: { quantity: 2 },
+    });
+    reg2.dispose();
+
+    expect(queryCalls).toHaveLength(1);
+    expect(actCalls).toHaveLength(1);
+    expect(actCalls[0]?.req).toMatchObject({
+      entity: "products",
+      action: "addToCart",
+      where: { id: 1 },
+      expect: "unique",
+      params: { quantity: 2 },
+    });
   });
 });

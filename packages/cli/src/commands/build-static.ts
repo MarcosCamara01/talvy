@@ -33,7 +33,21 @@ import {
 import { extractStaticPageFromHtml } from "../static/html-to-markdown.js";
 import { isPathInsideRoot, resolveContainedPath } from "../static/path-safety.js";
 
-const IGNORED_DIRECTORIES = new Set(["node_modules", ".git", "talvy", ".well-known"]);
+const IGNORED_DIRECTORIES = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".vercel",
+  ".astro",
+  ".svelte-kit",
+  "coverage",
+  "playwright-report",
+  "talvy",
+  ".well-known",
+]);
+const EXCLUDED_ERROR_HTML_PATTERN = /(?:^|\/)(?:404\.html?|_not-found\.html?|_not-found\/index\.html?)$/i;
+const SPA_MOUNT_PATTERN = /<div\b[^>]*\bid\s*=\s*["'](?:root|app|__next|__nuxt)["'][^>]*>/i;
+const SCRIPT_TAG_PATTERN = /<script\b/i;
 const HEAD_START_MARKER = "<!-- talvy:static:start -->";
 const HEAD_END_MARKER = "<!-- talvy:static:end -->";
 const EXISTING_HEAD_BLOCK_PATTERN =
@@ -63,6 +77,7 @@ export interface BuildStaticResult {
   readonly articlesCount: number;
   readonly written: boolean;
   readonly files: readonly string[];
+  readonly warnings?: readonly string[];
 }
 
 function escapeHtmlAttribute(value: string): string {
@@ -170,6 +185,26 @@ function walkStaticSourceDir(
   return { htmlFiles, assetFiles };
 }
 
+/** Finds the first regex match in HTML outside `<script>` and `<style>` raw-text elements. */
+function findOutsideRawText(html: string, pattern: RegExp): number {
+  const tokenPattern = /<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
+  let cursor = 0;
+  for (;;) {
+    tokenPattern.lastIndex = cursor;
+    const rawMatch = tokenPattern.exec(html);
+    const sliceEnd = rawMatch !== null ? rawMatch.index : html.length;
+    const segment = html.slice(cursor, sliceEnd);
+    const hit = pattern.exec(segment);
+    if (hit !== null) {
+      return cursor + hit.index;
+    }
+    if (rawMatch === null) {
+      return -1;
+    }
+    cursor = rawMatch.index + rawMatch[0].length;
+  }
+}
+
 function injectTalvyHeadBlock(html: string, block: string): string {
   if (EXISTING_HEAD_BLOCK_PATTERN.test(html)) {
     EXISTING_HEAD_BLOCK_PATTERN.lastIndex = 0;
@@ -183,19 +218,17 @@ function injectTalvyHeadBlock(html: string, block: string): string {
     });
   }
 
-  const headCloseMatch = /<\/head\s*>/i.exec(html);
-  if (headCloseMatch !== null) {
-    const idx = headCloseMatch.index;
-    const prefix = html.slice(0, idx);
-    const suffix = html.slice(idx);
+  const headCloseIdx = findOutsideRawText(html, /<\/head\s*>/i);
+  if (headCloseIdx !== -1) {
+    const prefix = html.slice(0, headCloseIdx);
+    const suffix = html.slice(headCloseIdx);
     const separator = prefix.endsWith("\n") ? "" : "\n";
     return `${prefix}${separator}${block}\n${suffix}`;
   }
 
-  const bodyOpenMatch = /<body\b[^>]*>/i.exec(html);
-  if (bodyOpenMatch !== null) {
-    const idx = bodyOpenMatch.index;
-    return `${html.slice(0, idx)}<head>\n${block}\n</head>\n${html.slice(idx)}`;
+  const bodyOpenIdx = findOutsideRawText(html, /<body\b[^>]*>/i);
+  if (bodyOpenIdx !== -1) {
+    return `${html.slice(0, bodyOpenIdx)}<head>\n${block}\n</head>\n${html.slice(bodyOpenIdx)}`;
   }
 
   return `${block}\n${html}`;
@@ -203,7 +236,10 @@ function injectTalvyHeadBlock(html: string, block: string): string {
 
 function renderCloudflareHeaders(linkHeader: string, basePath: string): string {
   const prefix = basePath;
+  const rootRules =
+    prefix !== "" ? [prefix, `  Link: ${linkHeader}`] : [];
   return [
+    ...rootRules,
     `${prefix}/*`,
     `  Link: ${linkHeader}`,
     `${prefix}/*.md`,
@@ -220,8 +256,18 @@ function renderCloudflareHeaders(linkHeader: string, basePath: string): string {
 
 function renderVercelHeadersJson(linkHeader: string, basePath: string): string {
   const prefix = basePath;
+  const rootHeaders =
+    prefix !== ""
+      ? [
+          {
+            source: prefix,
+            headers: [{ key: "Link", value: linkHeader }],
+          },
+        ]
+      : [];
   const config = {
     headers: [
+      ...rootHeaders,
       {
         source: `${prefix}/(.*)`,
         headers: [{ key: "Link", value: linkHeader }],
@@ -308,7 +354,9 @@ export async function runBuildStaticCommand(
       ? new URL(options.origin).origin
       : undefined;
 
-  const { htmlFiles, assetFiles } = walkStaticSourceDir(sourceRoot, skipOutDuringWalk);
+  const { htmlFiles: allHtmlFiles, assetFiles } = walkStaticSourceDir(sourceRoot, skipOutDuringWalk);
+  const errorHtmlFiles = allHtmlFiles.filter((rel) => EXCLUDED_ERROR_HTML_PATTERN.test(rel));
+  const htmlFiles = allHtmlFiles.filter((rel) => !EXCLUDED_ERROR_HTML_PATTERN.test(rel));
   if (htmlFiles.length === 0) {
     throw new TalvyError(
       "INVALID_INPUT",
@@ -352,6 +400,9 @@ export async function runBuildStaticCommand(
     readonly page: StaticPageRecord;
     readonly markdown: string;
   }[] = [];
+  const warnings: string[] = [];
+  const seenPageIds = new Map<string, string>();
+  const seenMdPaths = new Map<string, string>();
 
   for (const relHtmlPath of htmlFiles) {
     const rawHtml = htmlContents.get(relHtmlPath) ?? "";
@@ -362,6 +413,31 @@ export async function runBuildStaticCommand(
       siteName,
     });
     const relMdPath = `${relHtmlPath.replace(/\.html?$/i, "")}.md`;
+    const previousIdSource = seenPageIds.get(extracted.page.id);
+    if (previousIdSource !== undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Duplicate static page id "${extracted.page.id}" produced by "${previousIdSource}" and "${relHtmlPath}"`,
+      );
+    }
+    const previousMdSource = seenMdPaths.get(relMdPath.toLowerCase());
+    if (previousMdSource !== undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Duplicate static Markdown output "${relMdPath}" produced by "${previousMdSource}" and "${relHtmlPath}"`,
+      );
+    }
+    seenPageIds.set(extracted.page.id, relHtmlPath);
+    seenMdPaths.set(relMdPath.toLowerCase(), relHtmlPath);
+    if (
+      extracted.page.wordCount === 0 &&
+      SPA_MOUNT_PATTERN.test(rawHtml) &&
+      SCRIPT_TAG_PATTERN.test(rawHtml)
+    ) {
+      warnings.push(
+        `"${relHtmlPath}" looks like an empty client-rendered SPA shell (0 words). Prerender HTML or wire registerClientActions from "@talvy/client".`,
+      );
+    }
     extractedPages.push({
       relHtmlPath,
       relMdPath,
@@ -425,16 +501,20 @@ export async function runBuildStaticCommand(
   const generatedMdSet = new Set(extractedPages.map((entry) => entry.relMdPath));
   const plannedFiles: string[] = [];
 
-  // Copy non-HTML static assets when building into a separate output directory
+  // Copy non-HTML static assets (and non-indexed error HTML pages) when building into a separate output directory
   if (!inPlace) {
+    const skipCloudflareHeaders =
+      options.headers === "cloudflare" || options.headers === "both";
+    const skipVercelHeaders =
+      options.headers === "vercel" || options.headers === "both";
     const skipCloudflareEdge = options.edge === "cloudflare" || options.edge === "both";
     const skipVercelEdge = options.edge === "vercel" || options.edge === "both";
-    for (const relAssetPath of assetFiles) {
+    for (const relAssetPath of [...assetFiles, ...errorHtmlFiles]) {
       if (
         generatedMdSet.has(relAssetPath) ||
         relAssetPath === "llms.txt" ||
-        (options.headers !== undefined &&
-          (relAssetPath === "_headers" || relAssetPath === "vercel.json")) ||
+        (skipCloudflareHeaders && relAssetPath === "_headers") ||
+        (skipVercelHeaders && relAssetPath === "vercel.json") ||
         (skipCloudflareEdge && relAssetPath === "functions/_middleware.js") ||
         (skipVercelEdge && relAssetPath === "middleware.js")
       ) {
@@ -570,5 +650,6 @@ export async function runBuildStaticCommand(
     articlesCount,
     written: !dryRun,
     files: plannedFiles.sort((a, b) => a.localeCompare(b)),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
