@@ -27,6 +27,7 @@ import {
 } from "@talvy/core";
 import {
   renderCloudflareEdgeMiddleware,
+  renderNetlifyEdgeMiddleware,
   renderVercelEdgeMiddleware,
   type StaticEdgeTarget,
 } from "../static/edge-middleware.js";
@@ -57,7 +58,7 @@ const HEAD_END_MARKER = "<!-- talvy:static:end -->";
 const EXISTING_HEAD_BLOCK_PATTERN =
   /<!-- talvy:static:start -->[\s\S]*?<!-- talvy:static:end -->/g;
 
-export type StaticHeadersTarget = "cloudflare" | "vercel" | "both";
+export type StaticHeadersTarget = "cloudflare" | "vercel" | "netlify" | "both" | "all";
 
 export interface BuildStaticOptions {
   readonly dir: string;
@@ -499,20 +500,27 @@ export async function runBuildStaticCommand(
 
   // Copy non-HTML static assets (and non-indexed error HTML pages) when building into a separate output directory
   if (!inPlace) {
-    const skipCloudflareHeaders =
-      options.headers === "cloudflare" || options.headers === "both";
+    const skipHeadersFile =
+      options.headers === "cloudflare" ||
+      options.headers === "netlify" ||
+      options.headers === "both" ||
+      options.headers === "all";
     const skipVercelHeaders =
-      options.headers === "vercel" || options.headers === "both";
-    const skipCloudflareEdge = options.edge === "cloudflare" || options.edge === "both";
-    const skipVercelEdge = options.edge === "vercel" || options.edge === "both";
+      options.headers === "vercel" || options.headers === "both" || options.headers === "all";
+    const skipCloudflareEdge =
+      options.edge === "cloudflare" || options.edge === "both" || options.edge === "all";
+    const skipVercelEdge =
+      options.edge === "vercel" || options.edge === "both" || options.edge === "all";
+    const skipNetlifyEdge = options.edge === "netlify" || options.edge === "all";
     for (const relAssetPath of [...assetFiles, ...errorHtmlFiles]) {
       if (
         generatedMdSet.has(relAssetPath) ||
         relAssetPath === "llms.txt" ||
-        (skipCloudflareHeaders && relAssetPath === "_headers") ||
+        (skipHeadersFile && relAssetPath === "_headers") ||
         (skipVercelHeaders && relAssetPath === "vercel.json") ||
         (skipCloudflareEdge && relAssetPath === "functions/_middleware.js") ||
-        (skipVercelEdge && relAssetPath === "middleware.js")
+        (skipVercelEdge && relAssetPath === "middleware.js") ||
+        (skipNetlifyEdge && relAssetPath === "netlify/edge-functions/talvy-markdown.js")
       ) {
         continue;
       }
@@ -580,7 +588,12 @@ export async function runBuildStaticCommand(
 
   // Optional edge/hosting header files
   if (options.headers !== undefined && linkHeader !== undefined) {
-    if (options.headers === "cloudflare" || options.headers === "both") {
+    if (
+      options.headers === "cloudflare" ||
+      options.headers === "netlify" ||
+      options.headers === "both" ||
+      options.headers === "all"
+    ) {
       plannedFiles.push("_headers");
       if (!dryRun) {
         writeContainedTextFile(
@@ -591,7 +604,7 @@ export async function runBuildStaticCommand(
       }
     }
 
-    if (options.headers === "vercel" || options.headers === "both") {
+    if (options.headers === "vercel" || options.headers === "both" || options.headers === "all") {
       plannedFiles.push("vercel.json");
       if (!dryRun) {
         writeContainedTextFile(
@@ -611,7 +624,7 @@ export async function runBuildStaticCommand(
       linkHeader,
     };
 
-    if (options.edge === "cloudflare" || options.edge === "both") {
+    if (options.edge === "cloudflare" || options.edge === "both" || options.edge === "all") {
       plannedFiles.push("functions/_middleware.js");
       if (!dryRun) {
         writeContainedTextFile(
@@ -622,13 +635,24 @@ export async function runBuildStaticCommand(
       }
     }
 
-    if (options.edge === "vercel" || options.edge === "both") {
+    if (options.edge === "vercel" || options.edge === "both" || options.edge === "all") {
       plannedFiles.push("middleware.js");
       if (!dryRun) {
         writeContainedTextFile(
           outRoot,
           "middleware.js",
           renderVercelEdgeMiddleware(edgeInput),
+        );
+      }
+    }
+
+    if (options.edge === "netlify" || options.edge === "all") {
+      plannedFiles.push("netlify/edge-functions/talvy-markdown.js");
+      if (!dryRun) {
+        writeContainedTextFile(
+          outRoot,
+          "netlify/edge-functions/talvy-markdown.js",
+          renderNetlifyEdgeMiddleware(edgeInput),
         );
       }
     }

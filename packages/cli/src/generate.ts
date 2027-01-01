@@ -1070,3 +1070,44 @@ export function planSourceFiles(input: PlanSourceFilesInput): readonly Generated
     }),
   ];
 }
+
+function renderClientActionsFile(appName: string): string {
+  return `import { defineClientAction, registerClientActions } from "@talvy/client";
+import { z } from "zod";
+
+const inspectStateInputSchema = z.object({
+  query: z.string().trim().min(1).describe("Item or topic to inspect in client state"),
+});
+
+export const inspectStateAction = defineClientAction({
+  name: "inspect_state",
+  description: "Read current client-side state for a query without modifying the page.",
+  readOnly: true,
+  inputSchema: inspectStateInputSchema,
+  execute: ({ query }) => ({
+    query,
+    summary: \`Replace this starter handler for "\${query}" with your client-side logic.\`,
+  }),
+});
+
+export const clientActions = [inspectStateAction] as const;
+
+/** Call once in your browser entry point to expose typed actions via WebMCP and window.talvy. */
+export function startTalvyClientActions() {
+  return registerClientActions({
+    name: ${quote(appName)},
+    actions: clientActions,
+  });
+}
+`;
+}
+
+/** Plans a minimal browser-only client-actions starter with no backend or database. */
+export function planClientFiles(input: PlanSourceFilesInput): readonly GeneratedFile[] {
+  return [
+    {
+      relativePath: `${input.sourceFolder}talvy/actions.ts`,
+      content: renderClientActionsFile(input.appName),
+    },
+  ];
+}

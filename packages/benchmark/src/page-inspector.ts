@@ -2,13 +2,27 @@ import type { Browser } from "playwright";
 import { z } from "zod";
 import { loadPlaywright } from "./playwright.js";
 
+export interface PageManifestEndpoints {
+  readonly mcp?: string;
+  readonly index?: string;
+  readonly llms?: string;
+}
+
+export interface PageManifestAction {
+  readonly name: string;
+  readonly description?: string;
+}
+
 export interface PageManifest {
   readonly name: string;
+  readonly transport?: "rpc" | "static" | "client";
   readonly mcpEndpoint: string | null;
+  readonly endpoints?: PageManifestEndpoints;
   readonly entities: ReadonlyArray<{
     readonly name: string;
     readonly exposedFields: readonly string[];
   }>;
+  readonly actions?: readonly PageManifestAction[];
 }
 
 export interface PageInspection {
@@ -22,6 +36,8 @@ export interface PageInspection {
   readonly interactiveControls: number;
   /** The tools this page offers to agents, or null when the installed browser has no WebMCP to ask. */
   readonly webMcpTools: readonly string[] | null;
+  /** True when the page exposes a `window.talvy` browser agent surface. */
+  readonly hasTalvySurface?: boolean;
   readonly manifest: PageManifest | null;
 }
 
@@ -45,8 +61,21 @@ const INTERACTIVE_ROLE_PATTERN =
 
 const manifestSchema = z.object({
   name: z.string(),
-  endpoints: z.object({ mcp: z.string().optional() }),
+  transport: z.enum(["rpc", "static", "client"]).optional(),
+  endpoints: z.object({
+    mcp: z.string().optional(),
+    index: z.string().optional(),
+    llms: z.string().optional(),
+  }),
   entities: z.array(z.object({ name: z.string(), exposedFields: z.array(z.string()) })),
+  actions: z
+    .array(
+      z.object({
+        name: z.string(),
+        description: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 export function parsePageUrl(raw: string): URL {
@@ -78,27 +107,80 @@ async function readPage(browser: Browser, url: URL): Promise<PageInspection> {
 
   const finalUrl = new URL(page.url());
   const snapshot = await page.locator("body").ariaSnapshot();
-  const webMcpTools = await page.evaluate(async (): Promise<string[] | null> => {
-    if (!window.isSecureContext) {
-      return [];
-    }
-    const context: unknown = Reflect.get(document, "modelContext");
-    if (
-      typeof context !== "object" ||
-      context === null ||
-      !("getTools" in context) ||
-      typeof context.getTools !== "function"
-    ) {
-      return null;
-    }
-    const tools: unknown = await context.getTools();
-    return Array.isArray(tools) ? tools.map((tool) => String(tool.name)).sort() : null;
-  });
+  const { webMcpTools, hasTalvySurface } = await page.evaluate(
+    async (): Promise<{ readonly webMcpTools: string[] | null; readonly hasTalvySurface: boolean }> => {
+      const surface: unknown = Reflect.get(window, "talvy");
+      const detectedSurface = typeof surface === "object" && surface !== null;
+
+      if (!window.isSecureContext) {
+        return { webMcpTools: [], hasTalvySurface: detectedSurface };
+      }
+
+      const navContext: unknown = Reflect.get(navigator, "modelContext");
+      const docContext: unknown = Reflect.get(document, "modelContext");
+      const hasGetTools = (
+        candidate: unknown,
+      ): candidate is { readonly getTools: () => Promise<unknown> | unknown } =>
+        typeof candidate === "object" &&
+        candidate !== null &&
+        "getTools" in candidate &&
+        typeof candidate.getTools === "function";
+
+      const context = hasGetTools(navContext)
+        ? navContext
+        : hasGetTools(docContext)
+          ? docContext
+          : null;
+      if (context === null) {
+        return { webMcpTools: null, hasTalvySurface: detectedSurface };
+      }
+      const tools: unknown = await context.getTools();
+      const names = Array.isArray(tools)
+        ? tools
+            .map((tool: unknown) =>
+              typeof tool === "object" && tool !== null && "name" in tool
+                ? String(tool.name)
+                : String(tool),
+            )
+            .sort()
+        : null;
+      return { webMcpTools: names, hasTalvySurface: detectedSurface };
+    },
+  );
 
   const manifest = await page.request
     .get(new URL(MANIFEST_PATH, finalUrl).href, { timeout: MANIFEST_TIMEOUT_MS })
     .then(async (answer) => (answer.ok() ? manifestSchema.safeParse(await answer.json()) : null))
     .catch(() => null);
+
+  let parsedManifest: PageManifest | null = null;
+  if (manifest?.success === true) {
+    const { name, transport, endpoints, entities, actions } = manifest.data;
+    const hasStaticEndpoints = endpoints.index !== undefined || endpoints.llms !== undefined;
+    parsedManifest = {
+      name,
+      mcpEndpoint: endpoints.mcp ?? null,
+      entities,
+      ...(transport !== undefined ? { transport } : {}),
+      ...(hasStaticEndpoints
+        ? {
+            endpoints: {
+              ...(endpoints.mcp !== undefined ? { mcp: endpoints.mcp } : {}),
+              ...(endpoints.index !== undefined ? { index: endpoints.index } : {}),
+              ...(endpoints.llms !== undefined ? { llms: endpoints.llms } : {}),
+            },
+          }
+        : {}),
+      ...(actions !== undefined
+        ? {
+            actions: actions.map((action) => ({
+              name: action.name,
+              ...(action.description !== undefined ? { description: action.description } : {}),
+            })),
+          }
+        : {}),
+    };
+  }
 
   return {
     url: toPublicAddress(finalUrl),
@@ -107,14 +189,8 @@ async function readPage(browser: Browser, url: URL): Promise<PageInspection> {
     snapshotChars: snapshot.length,
     interactiveControls: snapshot.match(INTERACTIVE_ROLE_PATTERN)?.length ?? 0,
     webMcpTools,
-    manifest:
-      manifest?.success === true
-        ? {
-            name: manifest.data.name,
-            mcpEndpoint: manifest.data.endpoints.mcp ?? null,
-            entities: manifest.data.entities,
-          }
-        : null,
+    hasTalvySurface,
+    manifest: parsedManifest,
   };
 }
 

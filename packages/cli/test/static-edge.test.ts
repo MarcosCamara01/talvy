@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { formatHelpText, parseCliArgs, runCli } from "../src/cli.js";
 import {
   renderCloudflareEdgeMiddleware,
+  renderNetlifyEdgeMiddleware,
   renderVercelEdgeMiddleware,
   runBuildStaticCommand,
 } from "../src/index.js";
@@ -76,6 +77,15 @@ interface VercelMiddlewareModule {
   readonly default: (request: RequestLike) => Response;
 }
 
+interface NetlifyContextLike {
+  next(input?: Request): Promise<Response>;
+}
+
+interface NetlifyMiddlewareModule {
+  readonly config: { readonly path: string };
+  readonly default: (request: RequestLike, context: NetlifyContextLike) => Promise<Response>;
+}
+
 async function importCloudflareMiddleware(
   outDir: string,
 ): Promise<CloudflareMiddlewareModule> {
@@ -88,6 +98,13 @@ async function importVercelMiddleware(
 ): Promise<VercelMiddlewareModule> {
   const modulePath = join(outDir, "middleware.js");
   return (await import(pathToFileURL(modulePath).href)) as VercelMiddlewareModule;
+}
+
+async function importNetlifyMiddleware(
+  outDir: string,
+): Promise<NetlifyMiddlewareModule> {
+  const modulePath = join(outDir, "netlify", "edge-functions", "talvy-markdown.js");
+  return (await import(pathToFileURL(modulePath).href)) as NetlifyMiddlewareModule;
 }
 
 function contentTypeForPath(filePath: string): string {
@@ -297,8 +314,8 @@ const MALICIOUS_RAW_URLS: readonly { readonly label: string; readonly url: strin
 ];
 
 describe("CLI --edge argument parsing and help output", () => {
-  it("parses build --static with --edge cloudflare|vercel|both and --edge=...", () => {
-    for (const target of ["cloudflare", "vercel", "both"] as const) {
+  it("parses build --static with --edge cloudflare|vercel|netlify|both|all and --headers", () => {
+    for (const target of ["cloudflare", "vercel", "netlify", "both", "all"] as const) {
       expect(
         parseCliArgs(["build", "--static", "./site", "--edge", target]),
       ).toEqual({
@@ -308,23 +325,24 @@ describe("CLI --edge argument parsing and help output", () => {
       });
 
       expect(
-        parseCliArgs(["build", "--static=./site", `--edge=${target}`]),
+        parseCliArgs(["build", "--static=./site", `--edge=${target}`, `--headers=${target}`]),
       ).toEqual({
         kind: "build_static",
         dir: "./site",
         edge: target,
+        headers: target,
       });
     }
   });
 
-  it("plans functions/_middleware.js and middleware.js on init --static --edge both --dry-run without writing", async () => {
+  it("plans functions/_middleware.js, middleware.js, and netlify edge on init --static --edge all --dry-run without writing", async () => {
     const workDir = await createTempDir("talvy-edge-dry-run-");
     await cp(staticBlogDir, workDir, { recursive: true });
 
     const stdout: string[] = [];
     const stderr: string[] = [];
     const exitCode = await runCli(
-      ["init", "--static", "--dir", workDir, "--edge", "both", "--dry-run"],
+      ["init", "--static", "--dir", workDir, "--edge", "all", "--headers", "all", "--dry-run"],
       {
         stdout: (line) => stdout.push(line),
         stderr: (line) => stderr.push(line),
@@ -335,29 +353,35 @@ describe("CLI --edge argument parsing and help output", () => {
     expect(stderr).toEqual([]);
     const combinedOutput = stdout.join("\n");
     expect(combinedOutput).toContain("nothing written");
+    expect(combinedOutput).toContain("  - _headers");
+    expect(combinedOutput).toContain("  - vercel.json");
     expect(combinedOutput).toContain("  - functions/_middleware.js");
     expect(combinedOutput).toContain("  - middleware.js");
+    expect(combinedOutput).toContain("  - netlify/edge-functions/talvy-markdown.js");
     expect(existsSync(join(workDir, "functions", "_middleware.js"))).toBe(false);
     expect(existsSync(join(workDir, "middleware.js"))).toBe(false);
+    expect(existsSync(join(workDir, "netlify", "edge-functions", "talvy-markdown.js"))).toBe(false);
     expect(existsSync(join(workDir, "llms.txt"))).toBe(false);
   });
 
   it("rejects invalid --edge values with a clear error", async () => {
     expect(() =>
-      parseCliArgs(["build", "--static", "./site", "--edge", "netlify"]),
-    ).toThrow(/--edge must be "cloudflare", "vercel", or "both"/);
+      parseCliArgs(["build", "--static", "./site", "--edge", "fastly"]),
+    ).toThrow(/--edge must be "cloudflare", "vercel", "netlify", "both", or "all"/);
 
     expect(() =>
-      parseCliArgs(["init", "--static", "--edge=netlify"]),
-    ).toThrow(/--edge must be "cloudflare", "vercel", or "both"/);
+      parseCliArgs(["init", "--static", "--edge=fastly"]),
+    ).toThrow(/--edge must be "cloudflare", "vercel", "netlify", "both", or "all"/);
 
     const stderr: string[] = [];
     const exitCode = await runCli(
-      ["build", "--static", staticBlogDir, "--edge", "netlify"],
+      ["build", "--static", staticBlogDir, "--edge", "fastly"],
       { stderr: (line) => stderr.push(line) },
     );
     expect(exitCode).toBe(1);
-    expect(stderr.join("\n")).toContain('--edge must be "cloudflare", "vercel", or "both"');
+    expect(stderr.join("\n")).toContain(
+      '--edge must be "cloudflare", "vercel", "netlify", "both", or "all"',
+    );
   });
 
   it("rejects init --edge cloudflare without --static", async () => {
@@ -374,11 +398,12 @@ describe("CLI --edge argument parsing and help output", () => {
     expect(stderr.join("\n")).toContain("--edge require --static");
   });
 
-  it("documents --edge cloudflare|vercel|both in formatHelpText()", () => {
+  it("documents --edge and --headers cloudflare|vercel|netlify|both|all in formatHelpText()", () => {
     const help = formatHelpText();
     expect(help).toContain("init --static");
     expect(help).toContain("build --static");
-    expect(help).toContain("--edge cloudflare|vercel|both");
+    expect(help).toContain("--headers cloudflare|vercel|netlify|both|all");
+    expect(help).toContain("--edge cloudflare|vercel|netlify|both|all");
   });
 });
 
@@ -1255,5 +1280,200 @@ describe("local HTTP server integration with generated Cloudflare middleware", (
       req.end();
     });
     expect(traversalStatus).toBe(400);
+  });
+});
+
+describe("Netlify headers and Edge Function runtime integration", () => {
+  it("emits _headers for --headers netlify, both files for --headers all, and zero-dependency netlify/edge-functions/talvy-markdown.js", async () => {
+    const netlifyOnlyDir = await createTempDir("talvy-netlify-only-");
+    const netlifyResult = await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir: netlifyOnlyDir,
+      headers: "netlify",
+      edge: "netlify",
+    });
+
+    expect(netlifyResult.files).toContain("_headers");
+    expect(netlifyResult.files).not.toContain("vercel.json");
+    expect(netlifyResult.files).toContain("netlify/edge-functions/talvy-markdown.js");
+    expect(netlifyResult.files).not.toContain("functions/_middleware.js");
+    expect(netlifyResult.files).not.toContain("middleware.js");
+
+    const headersContent = await readFile(join(netlifyOnlyDir, "_headers"), "utf8");
+    expect(headersContent).toContain("Link: </.well-known/talvy.json>");
+    expect(headersContent).toContain("Content-Type: text/markdown; charset=utf-8");
+
+    const edgeSource = await readFile(
+      join(netlifyOnlyDir, "netlify", "edge-functions", "talvy-markdown.js"),
+      "utf8",
+    );
+    expect(edgeSource).not.toMatch(/^\s*import\s/m);
+    expect(edgeSource).not.toMatch(/\bimport\s*\(/);
+    expect(edgeSource).not.toMatch(/\brequire\s*\(/);
+
+    const allOutDir = await createTempDir("talvy-edge-all-");
+    const allResult = await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir: allOutDir,
+      headers: "all",
+      edge: "all",
+    });
+    expect(allResult.files).toContain("_headers");
+    expect(allResult.files).toContain("vercel.json");
+    expect(allResult.files).toContain("functions/_middleware.js");
+    expect(allResult.files).toContain("middleware.js");
+    expect(allResult.files).toContain("netlify/edge-functions/talvy-markdown.js");
+    expect(new Set(allResult.files).size).toBe(allResult.files.length);
+
+    // Rebuild from the built directory to ensure no duplicate netlify edge file entries
+    const rebuiltOutDir = await createTempDir("talvy-edge-all-rebuilt-");
+    const rebuilt = await runBuildStaticCommand({
+      dir: allOutDir,
+      outDir: rebuiltOutDir,
+      headers: "all",
+      edge: "all",
+    });
+    expect(
+      rebuilt.files.filter((file) => file === "netlify/edge-functions/talvy-markdown.js"),
+    ).toHaveLength(1);
+  });
+
+  it("negotiates HTML, Markdown, HEAD, Vary preservation, SPA HTML guard, traversal rejection, and basePath on Netlify Edge", async () => {
+    const outDir = await createTempDir("talvy-netlify-runtime-");
+    await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir,
+      edge: "netlify",
+    });
+
+    const { config, default: handler } = await importNetlifyMiddleware(outDir);
+    expect(config).toEqual({ path: "/*" });
+
+    const host = createDiskStaticHost(outDir, { defaultVary: "Accept-Encoding" });
+    const expectedIndexHtml = await readFile(join(outDir, "index.html"), "utf8");
+    const expectedLlmsTxt = await readFile(join(outDir, "llms.txt"), "utf8");
+    const expectedArticleMd = await readFile(
+      join(outDir, "posts", "postgres-autovacuum-tuning.md"),
+      "utf8",
+    );
+
+    const htmlRes = await handler(
+      new Request("https://blog.example.com/", { headers: { accept: "text/html" } }),
+      { next: (req) => host.createContext(req ?? new Request("https://blog.example.com/")).next(req) },
+    );
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get("content-type")).toContain("text/html");
+    expect(htmlRes.headers.get("vary")).toBe("Accept-Encoding, Accept");
+    expect(htmlRes.headers.get("link")).toContain("/.well-known/talvy.json");
+    expect(await htmlRes.text()).toBe(expectedIndexHtml);
+
+    const mdRootRes = await handler(
+      new Request("https://blog.example.com/", { headers: { accept: "text/markdown" } }),
+      { next: (req) => host.createContext(req ?? new Request("https://blog.example.com/")).next(req) },
+    );
+    expect(mdRootRes.status).toBe(200);
+    expect(mdRootRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(mdRootRes.headers.get("vary")).toBe("Accept-Encoding, Accept");
+    expect(mdRootRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await mdRootRes.text()).toBe(expectedLlmsTxt);
+
+    for (const articlePath of [
+      "/posts/postgres-autovacuum-tuning",
+      "/posts/postgres-autovacuum-tuning/",
+      "/posts/postgres-autovacuum-tuning.html",
+    ]) {
+      const req = new Request(`https://blog.example.com${articlePath}`, {
+        headers: { accept: "text/markdown" },
+      });
+      const res = await handler(req, { next: (nextReq) => host.createContext(req).next(nextReq) });
+      expect(res.status, articlePath).toBe(200);
+      expect(res.headers.get("content-type"), articlePath).toBe("text/markdown; charset=utf-8");
+      expect(await res.text()).toBe(expectedArticleMd);
+    }
+
+    // Quality-weight matrix without UA cloaking
+    for (const testCase of QUALITY_NEGOTIATION_CASES) {
+      const headers = new Headers();
+      if (testCase.accept !== undefined) headers.set("accept", testCase.accept);
+      if (testCase.userAgent !== undefined) headers.set("user-agent", testCase.userAgent);
+      const req = new Request("https://blog.example.com/posts/postgres-autovacuum-tuning", {
+        headers,
+      });
+      const res = await handler(req, { next: (nextReq) => host.createContext(req).next(nextReq) });
+      if (testCase.expectMarkdown) {
+        expect(res.headers.get("content-type"), testCase.label).toBe("text/markdown; charset=utf-8");
+      } else {
+        expect(res.headers.get("content-type"), testCase.label).toContain("text/html");
+      }
+    }
+
+    // SPA HTML fallback content-type guard: must not relabel text/html as text/markdown
+    const spaGuardRes = await handler(
+      new Request("https://blog.example.com/", { headers: { accept: "text/markdown" } }),
+      {
+        async next(nextReq) {
+          if (nextReq !== undefined) {
+            return new Response("<html>SPA fallback</html>", {
+              status: 200,
+              headers: { "content-type": "text/html; charset=utf-8" },
+            });
+          }
+          return new Response("<html>Origin HTML</html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        },
+      },
+    );
+    expect(spaGuardRes.headers.get("content-type")).toContain("text/html");
+    expect(spaGuardRes.headers.get("vary")).toBe("Accept");
+
+    // Fail-closed 400 on malicious raw URLs
+    for (const vector of MALICIOUS_RAW_URLS) {
+      let nextInvoked = false;
+      const res = await handler(
+        createRawRequest(vector.url, { headers: { accept: "text/markdown" } }),
+        {
+          async next() {
+            nextInvoked = true;
+            return new Response("unexpected", { status: 200 });
+          },
+        },
+      );
+      expect(res.status, `Netlify ${vector.label}`).toBe(400);
+      expect(res.headers.get("x-content-type-options"), `Netlify ${vector.label}`).toBe("nosniff");
+      expect(nextInvoked, `Netlify next() ${vector.label}`).toBe(false);
+    }
+
+    // CRLF injection rejected at build time
+    expect(() =>
+      renderNetlifyEdgeMiddleware({
+        pages: [],
+        linkHeader: '</llms.txt>; rel="alternate"\r\nX-Injected: evil',
+      }),
+    ).toThrow(TalvyError);
+
+    // basePath scoping
+    const baseOutDir = await createTempDir("talvy-netlify-basepath-");
+    await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir: baseOutDir,
+      origin: "https://blog.example.com",
+      basePath: "/blog",
+      edge: "netlify",
+    });
+    const { default: baseHandler } = await importNetlifyMiddleware(baseOutDir);
+    const baseHost = createDiskStaticHost(baseOutDir, { basePath: "/blog" });
+    const baseReq = new Request("https://blog.example.com/blog/posts/postgres-autovacuum-tuning", {
+      headers: { accept: "text/markdown" },
+    });
+    const baseRes = await baseHandler(baseReq, {
+      next: (nextReq) => baseHost.createContext(baseReq).next(nextReq),
+    });
+    expect(baseRes.status).toBe(200);
+    expect(baseRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(baseRes.headers.get("link")).toContain(
+      "<https://blog.example.com/blog/.well-known/talvy.json>",
+    );
   });
 });

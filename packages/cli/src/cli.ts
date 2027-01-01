@@ -39,6 +39,7 @@ export type ParsedCliCommand =
       readonly yes: boolean;
       readonly memory?: boolean;
       readonly source?: true;
+      readonly client?: true;
       readonly skill?: false;
     })
   | (BuildStaticOptions & {
@@ -84,9 +85,9 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source] [--no-skill] [--dry-run] [--yes]",
-    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
-    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source | --client] [--no-skill] [--dry-run] [--yes]",
+    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
+    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
     "  npx @talvy/cli mcp --static <dir>",
     "  npx @talvy/cli call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
@@ -100,6 +101,7 @@ export function formatHelpText(): string {
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
     "             --memory (default) needs no migrations. Use --database for shared, durable approvals.",
     "             --source starts from an entity that reads from your own API or service, for apps without tables.",
+    "             --client scaffolds browser-only client actions with @talvy/client and Zod, with no backend or database.",
     "             --static indexes a static HTML site into Markdown, llms.txt, /.well-known/talvy.json, and /talvy/browser.js.",
     "             --no-skill skips the project skill in .agents/skills/talvy.",
     "  build      Build static site agent artifacts (--static <dir>) with clean Markdown, discovery files, and browser bundle.",
@@ -135,8 +137,14 @@ function parseStaticTargetFlag(
   flagName: "--headers" | "--edge",
   value: string,
 ): StaticHeadersTarget & StaticEdgeTarget {
-  if (value !== "cloudflare" && value !== "vercel" && value !== "both") {
-    throw new Error(`${flagName} must be "cloudflare", "vercel", or "both".`);
+  if (
+    value !== "cloudflare" &&
+    value !== "vercel" &&
+    value !== "netlify" &&
+    value !== "both" &&
+    value !== "all"
+  ) {
+    throw new Error(`${flagName} must be "cloudflare", "vercel", "netlify", "both", or "all".`);
   }
   return value;
 }
@@ -249,7 +257,7 @@ export function parseCliArgs(
 
     if (dir === undefined || dir === "") {
       throw new Error(
-        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
+        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
       );
     }
 
@@ -317,6 +325,7 @@ export function parseCliArgs(
     let yes = false;
     let memory: boolean | undefined;
     let source = false;
+    let client = false;
     let staticMode = false;
     const staticOpts: StaticSharedFlags = {};
 
@@ -348,6 +357,8 @@ export function parseCliArgs(
         memory = token === "--memory";
       } else if (token === "--source") {
         source = true;
+      } else if (token === "--client") {
+        client = true;
       } else if (token === "--yes" || token === "-y") {
         yes = true;
       } else {
@@ -371,8 +382,10 @@ export function parseCliArgs(
     }
 
     if (staticMode) {
-      if (framework !== undefined || memory !== undefined || source) {
-        throw new Error("--static cannot be combined with --framework, --memory, --database, or --source.");
+      if (framework !== undefined || memory !== undefined || source || client) {
+        throw new Error(
+          "--static cannot be combined with --framework, --memory, --database, --source, or --client.",
+        );
       }
       return {
         kind: "init_static",
@@ -386,6 +399,10 @@ export function parseCliArgs(
       throw new Error("--out, --origin, --base-path, --name, --description, --headers, and --edge require --static.");
     }
 
+    if (client && (source || memory !== undefined)) {
+      throw new Error("--client cannot be combined with --static, --memory, --database, or --source.");
+    }
+
     if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
     return {
       kind: "init",
@@ -396,6 +413,7 @@ export function parseCliArgs(
       ...(!skill ? { skill } : {}),
       ...(memory === undefined ? {} : { memory }),
       ...(source ? { source } : {}),
+      ...(client ? { client } : {}),
     };
   }
 
@@ -679,7 +697,9 @@ export async function runCli(
         const { kind: _kind, ...options } = command;
         const result = await runInitCommand(options);
 
-        if (result.stack.orm === null) {
+        if (options.client === true) {
+          stdout("Scaffolding browser client actions with @talvy/client (no backend or database required).");
+        } else if (result.stack.orm === null) {
           stdout("Starting from sample rows, for an app that reads from an API or a service.");
         } else {
           stdout(`Found ${result.tables.length} table(s) in ${result.stack.schemaFiles.join(", ")}`);

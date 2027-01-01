@@ -5,7 +5,7 @@ import {
 } from "@talvy/core";
 import { normalizeBasePath } from "./path-safety.js";
 
-export type StaticEdgeTarget = "cloudflare" | "vercel" | "both";
+export type StaticEdgeTarget = "cloudflare" | "vercel" | "netlify" | "both" | "all";
 
 export interface StaticEdgeMiddlewareInput {
   readonly pages: readonly StaticPageRecord[];
@@ -276,21 +276,8 @@ function buildVercelMatcher(normalizedBasePath: string): readonly string[] {
   return [escaped, `${escaped}/(${negativeLookahead})`];
 }
 
-/**
- * Renders a zero-dependency Cloudflare Pages `functions/_middleware.js` module that negotiates
- * `Accept: text/markdown` against the closed build-time route allowlist.
- */
-export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput): string {
-  const linkHeader = assertSafeLinkHeader(input.linkHeader);
-  const routeTable = buildStaticEdgeRouteTable({
-    pages: input.pages,
-    ...(input.basePath !== undefined ? { basePath: input.basePath } : {}),
-  });
-
-  const preamble = renderSharedRuntimePreamble(routeTable, linkHeader);
+function renderEdgeResponseHelpers(): string {
   return [
-    preamble,
-    "",
     "function sanitizeHeaderValue(value) {",
     '  return String(value).replace(/[\\r\\n\\u0000-\\u001f\\u007f]/g, "");',
     "}",
@@ -366,6 +353,25 @@ export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput)
     "    headers,",
     "  });",
     "}",
+  ].join("\n");
+}
+
+/**
+ * Renders a zero-dependency Cloudflare Pages `functions/_middleware.js` module that negotiates
+ * `Accept: text/markdown` against the closed build-time route allowlist.
+ */
+export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput): string {
+  const linkHeader = assertSafeLinkHeader(input.linkHeader);
+  const routeTable = buildStaticEdgeRouteTable({
+    pages: input.pages,
+    ...(input.basePath !== undefined ? { basePath: input.basePath } : {}),
+  });
+
+  const preamble = renderSharedRuntimePreamble(routeTable, linkHeader);
+  return [
+    preamble,
+    "",
+    renderEdgeResponseHelpers(),
     "",
     "export async function onRequest(context) {",
     "  const { request } = context;",
@@ -501,6 +507,92 @@ export function renderVercelEdgeMiddleware(input: StaticEdgeMiddlewareInput): st
     "      link: LINK_HEADER,",
     "    },",
     "  });",
+    "}",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Renders a zero-dependency Netlify Edge Function `netlify/edge-functions/talvy-markdown.js`
+ * module that negotiates `Accept: text/markdown` against the closed build-time route allowlist.
+ */
+export function renderNetlifyEdgeMiddleware(input: StaticEdgeMiddlewareInput): string {
+  const linkHeader = assertSafeLinkHeader(input.linkHeader);
+  const routeTable = buildStaticEdgeRouteTable({
+    pages: input.pages,
+    ...(input.basePath !== undefined ? { basePath: input.basePath } : {}),
+  });
+
+  const preamble = renderSharedRuntimePreamble(routeTable, linkHeader);
+  return [
+    preamble,
+    "",
+    renderEdgeResponseHelpers(),
+    "",
+    'export const config = { path: "/*" };',
+    "",
+    "export default async function handler(request, context) {",
+    '  const method = (request.method || "GET").toUpperCase();',
+    '  if (method !== "GET" && method !== "HEAD") {',
+    "    return context.next();",
+    "  }",
+    "  if (hasUnsafeRawPath(request.url)) {",
+    "    return badRequestResponse(method);",
+    "  }",
+    "  let url;",
+    "  try {",
+    "    url = new URL(request.url);",
+    "  } catch {",
+    "    return badRequestResponse(method);",
+    "  }",
+    '  if (url.protocol !== "http:" && url.protocol !== "https:") {',
+    "    return badRequestResponse(method);",
+    "  }",
+    "",
+    "  const markdownPath = MARKDOWN_ROUTES.get(url.pathname);",
+    "  if (markdownPath === undefined) {",
+    "    return context.next();",
+    "  }",
+    "",
+    '  if (prefersMarkdown(request.headers.get("accept"))) {',
+    "    const assetUrl = new URL(markdownPath, url.origin);",
+    "    const assetRequest = new Request(assetUrl.toString(), {",
+    "      method,",
+    '      headers: { accept: "text/markdown" },',
+    "    });",
+    "    try {",
+    "      const assetResponse = await context.next(assetRequest);",
+    '      const assetContentType = (assetResponse.headers.get("content-type") || "").toLowerCase();',
+    '      if (assetResponse.ok && !assetContentType.includes("text/html")) {',
+    "        const headers = new Headers(assetResponse.headers);",
+    '        headers.set("content-type", "text/markdown; charset=utf-8");',
+    "        appendLinkHeader(headers);",
+    '        headers.set("x-content-type-options", "nosniff");',
+    "        appendVaryAccept(headers);",
+    '        const omitBody = method === "HEAD" || isNullBodyStatus(assetResponse.status);',
+    "        if (omitBody) {",
+    "          assetResponse.body?.cancel?.().catch(() => {});",
+    "        }",
+    "        return new Response(omitBody ? null : assetResponse.body, {",
+    "          status: assetResponse.status,",
+    "          statusText: assetResponse.statusText,",
+    "          headers,",
+    "        });",
+    "      }",
+    "      assetResponse.body?.cancel?.().catch(() => {});",
+    "    } catch {",
+    "      // Fall through to origin response when asset fetch fails.",
+    "    }",
+    "    try {",
+    "      const fallbackResponse = await context.next();",
+    "      return withDiscoveryHeaders(fallbackResponse, method);",
+    "    } catch {",
+    "      return notFoundResponse(method);",
+    "    }",
+    "  }",
+    "",
+    "  const response = await context.next();",
+    "  return withDiscoveryHeaders(response, method);",
     "}",
     "",
   ].join("\n");
