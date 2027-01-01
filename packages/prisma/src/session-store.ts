@@ -467,41 +467,67 @@ export function createPrismaSessionStore(
     }
   }
 
+  const PRUNE_BATCH_SIZE = 500;
+
   return {
     async pruneExpired({ olderThanMs }) {
       const cutoff = pruneCutoff(now(), olderThanMs);
       const old = { lt: cutoff };
       const recent = { gte: cutoff };
       const select = { tenantId: true, userId: true, sessionId: true } as const;
-      const keys = async (model: object, where: Record<string, unknown>) =>
-        z.array(storedSessionRowSchema.pick(select)).parse(await invokeFindMany(model, { select, where }));
+      const keys = async (model: object, where: Record<string, unknown>, take?: number) =>
+        z.array(storedSessionRowSchema.pick(select)).parse(
+          await invokeFindMany(model, take !== undefined ? { select, where, take } : { select, where }),
+        );
       await invokeDeleteMany(prisma.talvyConfirmation, { where: { expiresAt: { lte: cutoff } } });
-      const refs = await invokeFindMany(prisma.talvyRef, { where: { expiresAt: { lte: cutoff } }, select: { refId: true } });
-      await pruneStoredRefs(
-        refs.map((row) => z.string().parse(row["refId"])),
-        (ids) => invokeUpdateMany(prisma.talvyRef, {
-          where: { refId: { in: ids } }, data: { stale: true, entity: "", idsJson: "[]", queryJson: "{}" },
-        }),
-        (ids) => invokeDeleteMany(prisma.talvyRef, { where: { refId: { in: ids } } }),
-      );
-      const candidates = await keys(prisma.talvySession, { updatedAt: old });
-      if (!candidates.length) return;
+      while (true) {
+        const refs = await invokeFindMany(prisma.talvyRef, {
+          where: { expiresAt: { lte: cutoff } },
+          select: { refId: true },
+          take: PRUNE_BATCH_SIZE,
+        });
+        if (refs.length === 0) break;
+        await pruneStoredRefs(
+          refs.map((row) => z.string().parse(row["refId"])),
+          (ids) => invokeUpdateMany(prisma.talvyRef, {
+            where: { refId: { in: ids } }, data: { stale: true, entity: "", idsJson: "[]", queryJson: "{}" },
+          }),
+          (ids) => invokeDeleteMany(prisma.talvyRef, { where: { refId: { in: ids } } }),
+        );
+        if (refs.length < PRUNE_BATCH_SIZE) break;
+      }
       const uiStateModel: PrismaUiStateModelDelegate | undefined = prisma.talvyUiState;
       const liveExpiry = { gt: cutoff };
-      const active = [
-        ...await keys(prisma.talvyConfirmation, { expiresAt: liveExpiry }),
-        ...await keys(prisma.talvyRef, { expiresAt: liveExpiry }),
-        ...await keys(prisma.talvyLedgerEntry, { createdAt: recent }),
-        ...await keys(prisma.talvyUiEvent, { createdAt: recent }),
-        ...(uiStateModel !== undefined ? await keys(uiStateModel, { updatedAt: recent }) : []),
-      ];
-      for (const key of idleSessions(candidates, active)) {
-        await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
-        await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
-        if (uiStateModel !== undefined) {
-          await invokeDeleteMany(uiStateModel, { where: { ...key, updatedAt: old } });
+      const seenActiveKeys = new Set<string>();
+      while (true) {
+        const batch = await keys(prisma.talvySession, { updatedAt: old }, PRUNE_BATCH_SIZE);
+        const candidates = batch.filter(
+          (k) => !seenActiveKeys.has(`${k.tenantId}\0${k.userId}\0${k.sessionId}`),
+        );
+        if (candidates.length === 0) break;
+        const scopeFilter = { OR: candidates };
+        const active = [
+          ...await keys(prisma.talvyConfirmation, { AND: [scopeFilter, { expiresAt: liveExpiry }] }),
+          ...await keys(prisma.talvyRef, { AND: [scopeFilter, { expiresAt: liveExpiry }] }),
+          ...await keys(prisma.talvyLedgerEntry, { AND: [scopeFilter, { createdAt: recent }] }),
+          ...await keys(prisma.talvyUiEvent, { AND: [scopeFilter, { createdAt: recent }] }),
+          ...(uiStateModel !== undefined
+            ? await keys(uiStateModel, { AND: [scopeFilter, { updatedAt: recent }] })
+            : []),
+        ];
+        const toDelete = idleSessions(candidates, active);
+        for (const k of active) {
+          seenActiveKeys.add(`${k.tenantId}\0${k.userId}\0${k.sessionId}`);
         }
-        await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
+        for (const key of toDelete) {
+          await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
+          await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
+          if (uiStateModel !== undefined) {
+            await invokeDeleteMany(uiStateModel, { where: { ...key, updatedAt: old } });
+          }
+          await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
+        }
+        if (batch.length < PRUNE_BATCH_SIZE || toDelete.length === 0) break;
       }
     },
     ...createUiStateMethods({

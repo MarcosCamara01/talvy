@@ -505,4 +505,169 @@ describe("Unified browser composition host", () => {
     pClient.dispose();
     expect(latestProvided).toEqual([]);
   });
+
+  it("restores human DOM when the last surface slice detaches while an api-only slice stays active", async () => {
+    const app = document.getElementById("app") as HTMLElement;
+    const apiOnlyClient = track(
+      await registerClientActions(
+        [
+          defineClientAction({
+            name: "ping",
+            description: "Ping",
+            readOnly: true,
+            inputSchema: z.object({}),
+            execute: () => ({ ok: true }),
+          }),
+        ],
+        {
+          registry: createClientActionRegistry(),
+          mode: "api-only",
+          detectAutomatedBrowser: () => true,
+        },
+      ),
+    );
+    expect(apiOnlyClient.kind).toBe("agent-surface");
+    expect(document.documentElement.dataset.talvySurface).toBe("api-only");
+    expect(app.hidden).toBe(false);
+
+    const backendSurface = track(
+      await registerTalvyAgentSurface({
+        manifest: publicBackendManifest,
+        baseUrl: ORIGIN,
+        fetch: createBackendFetchMock(() => publicBackendManifest),
+        mode: "surface",
+        detectAutomatedBrowser: () => true,
+      }),
+    );
+    expect(backendSurface.state.kind).toBe("surface-active");
+    expect(document.documentElement.dataset.talvySurface).toBe("surface");
+    expect(app.hidden).toBe(true);
+
+    // Detaching the surface slice while api-only client actions remain must restore human UI.
+    backendSurface.dispose();
+    expect(document.documentElement.dataset.talvySurface).toBe("api-only");
+    expect(app.hidden).toBe(false);
+    expect(document.querySelector('[data-talvy-agent-surface="js-pure"]')).toBeNull();
+    apiOnlyClient.dispose();
+  });
+
+  it("aligns colliding standalone action precedence between describe() and act()", async () => {
+    const backendManifestWithAction: TalvyDiscoveryManifest = {
+      ...publicBackendManifest,
+      actions: [
+        {
+          name: "quote",
+          risk: "reversible",
+          description: "Backend quote action",
+          paramsSchema: { type: "object", properties: {}, additionalProperties: false },
+        },
+      ],
+    };
+    const backendFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/api/talvy/action")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            result: {
+              status: "executed",
+              done: true,
+              receiptId: "rcpt_quote_1",
+              entity: "$standalone",
+              action: body["action"],
+              ids: [],
+              data: { source: "backend", action: body["action"] },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const backend = track(
+      await registerTalvyAgentSurface({
+        manifest: backendManifestWithAction,
+        baseUrl: ORIGIN,
+        fetch: backendFetch,
+        mode: "api-only",
+        detectAutomatedBrowser: () => true,
+      }),
+    );
+    const client = track(
+      await registerClientActions(
+        [
+          defineClientAction({
+            name: "quote",
+            description: "Client quote action",
+            readOnly: true,
+            inputSchema: z.object({}),
+            execute: () => ({ source: "client" }),
+          }),
+        ],
+        {
+          registry: createClientActionRegistry(),
+          mode: "api-only",
+          detectAutomatedBrowser: () => true,
+        },
+      ),
+    );
+
+    const described = (await backend.api!.describe()).actions?.find((a) => a.name === "quote");
+    expect(described?.description).toBe("Backend quote action");
+    const result = await backend.api!.act({ action: "quote" });
+    expect(result).toMatchObject({ result: { status: "executed", data: { source: "backend", action: "quote" } } });
+
+    backend.dispose();
+    client.dispose();
+  });
+
+  it("activates after initial 401 on refresh() and clears identity badge on sign-out", async () => {
+    let signedIn = false;
+    const authFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/talvy.json")) {
+        if (!signedIn) {
+          return new Response(JSON.stringify({ error: { code: "UNAUTHORIZED", message: "Sign in" } }), {
+            status: 401,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify(fullBackendManifest), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const reg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        identity: "alice@example.com",
+        fetch: authFetch,
+        mode: "surface",
+        detectAutomatedBrowser: () => true,
+      }),
+    );
+    expect(reg.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+    expect(reg.api).toBeNull();
+
+    // SPA sign-in followed by refresh() activates the live surface.
+    signedIn = true;
+    await reg.refresh();
+    expect(reg.state.kind).toBe("surface-active");
+    expect((await reg.api!.describe()).entities.map((e) => e.name)).toEqual(["products", "orders"]);
+    const badge = document.querySelector('[data-talvy-agent-surface="js-pure"] header span') as HTMLElement | null;
+    expect(badge?.textContent).toBe("alice@example.com");
+    expect(badge?.hidden).toBe(false);
+
+    // SPA sign-out followed by refresh() fails closed and hides the identity badge.
+    signedIn = false;
+    await reg.refresh();
+    expect((await reg.api!.describe()).entities).toEqual([]);
+    expect(badge?.textContent).toBe("");
+    expect(badge?.hidden).toBe(true);
+    reg.dispose();
+  });
 });

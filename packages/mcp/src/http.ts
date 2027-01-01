@@ -198,7 +198,7 @@ export function createTalvyMcpHttpHandler<
     }
 
     const hasValidSession = hasSession(ctx);
-    if (!hasValidSession && !config.runtime.hasPublicSurface) {
+    if (!hasValidSession && (hasBearerAttempt || !config.runtime.hasPublicSurface)) {
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), challenge);
     }
 

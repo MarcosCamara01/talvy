@@ -44,7 +44,7 @@ Entities, relations, and actions default to `access: "authenticated"` and reject
 
 ### Coarse read gate with `authorizeRead`
 
-Every entity accepts an optional `authorizeRead(ctx)` callback (sync or async). Talvy calls it before `query`, `expand`, inline `include`, `batch`, and action resolution. If it returns `false`, the runtime throws `FORBIDDEN` without running a query. Use `authorizeRead` for role checks such as restricting billing or audit entities to admins.
+Every entity accepts an optional `authorizeRead(ctx)` callback (sync or async). Talvy calls it before `query`, `expand`, inline `include`, `batch`, and action resolution. If it returns `false`, the runtime throws `FORBIDDEN` without running a query. Use `authorizeRead` for role checks such as restricting billing or audit entities to admins. Because `talvyToAiTools` builds tool definitions synchronously, return a synchronous boolean from `authorizeRead` when passing that runtime to `talvyToAiTools` (an async `authorizeRead` fails closed there).
 
 ### Fail-closed row-level `scope` on entities and relations
 

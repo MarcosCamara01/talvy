@@ -67,7 +67,7 @@ export interface BackendSurfaceSliceInput {
   readonly fetch: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
   readonly title?: string;
-  readonly identity?: string;
+  identity?: string | undefined;
   readonly mode: TalvyAgentSurfaceMode;
   readonly target: HTMLElement | null;
   readonly humanQueryParam: string;
@@ -121,7 +121,7 @@ interface InternalBackendSlice {
   readonly fetch: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
   readonly title?: string;
-  readonly identity?: string;
+  identity?: string | undefined;
   readonly mode: TalvyAgentSurfaceMode;
   readonly target: HTMLElement | null;
   readonly humanQueryParam: string;
@@ -1236,7 +1236,10 @@ export class SharedBrowserSurfaceHost {
 
         const isStandalone = wireBody["entity"] === undefined;
         const actionName = typeof wireBody["action"] === "string" ? wireBody["action"] : "";
-        if (isStandalone && actionName.length > 0) {
+        const hasBackendStandaloneAction =
+          this.backend !== null &&
+          (this.backend.manifest.actions ?? []).some((action) => action.name === actionName);
+        if (isStandalone && actionName.length > 0 && !hasBackendStandaloneAction) {
           const localRegistry = this.findClientActionRegistry(actionName);
           if (localRegistry !== null) {
             const response = await executeClientActionHttpBody(localRegistry, wireBody);
@@ -1421,17 +1424,14 @@ export class SharedBrowserSurfaceHost {
     this.headingElement = heading;
     headingGroup.appendChild(heading);
 
+    const badge = doc.createElement("span");
+    badge.style.cssText = "font-size:12px;color:#4b5563;";
     const identity = this.getEffectiveIdentity();
-    if (typeof identity === "string") {
-      const cleanIdentity = sanitizeDisplayText(identity);
-      if (cleanIdentity.length > 0) {
-        const badge = doc.createElement("span");
-        badge.style.cssText = "font-size:12px;color:#4b5563;";
-        badge.textContent = cleanIdentity;
-        this.identityElement = badge;
-        headingGroup.appendChild(badge);
-      }
-    }
+    const cleanIdentity = typeof identity === "string" ? sanitizeDisplayText(identity) : "";
+    badge.textContent = cleanIdentity;
+    badge.hidden = cleanIdentity.length === 0;
+    this.identityElement = badge;
+    headingGroup.appendChild(badge);
 
     const button = doc.createElement("button");
     button.type = "button";
@@ -1482,18 +1482,26 @@ export class SharedBrowserSurfaceHost {
     const manifest = this.buildMergedManifest();
     this.currentManifest = manifest;
 
-    if (!this.switchedToHuman && this.surfaceElement === null) {
+    if (!this.switchedToHuman) {
       const target = this.getPreferredTarget();
-      if (target !== null) {
+      if (this.surfaceElement === null && target !== null) {
         const mounted = this.mountDom(manifest, target, attachingSignal);
         if (!mounted) {
           return false;
         }
+      } else if (this.surfaceElement !== null && target === null) {
+        this.restoreDom();
       }
     }
 
     if (this.headingElement !== null) {
       this.headingElement.textContent = sanitizeDisplayText(this.getEffectiveTitle(manifest)) || "Talvy";
+    }
+    if (this.identityElement !== null) {
+      const identity = this.getEffectiveIdentity();
+      const cleanIdentity = typeof identity === "string" ? sanitizeDisplayText(identity) : "";
+      this.identityElement.textContent = cleanIdentity;
+      this.identityElement.hidden = cleanIdentity.length === 0;
     }
     if (this.guideElement !== null) {
       this.guideElement.textContent = formatAgentSurfaceGuide(manifest, `window.${this.globalName}`);
@@ -1630,6 +1638,7 @@ export class SharedBrowserSurfaceHost {
         this.backend.manifest = fetched;
       } else {
         // Fail closed when a refresh indicates the caller lost access (e.g. sign-out).
+        this.backend.identity = undefined;
         this.backend.manifest = {
           ...this.backend.manifest,
           entities: [],

@@ -190,6 +190,55 @@ function createInactiveRegistration(
   };
 }
 
+function createRefreshableUnauthenticatedRegistration(
+  options: RegisterTalvyAgentSurfaceOptions,
+): TalvyAgentSurfaceRegistration {
+  let active: TalvyAgentSurfaceRegistration | null = null;
+  let disposed = false;
+  const inactiveState: TalvyAgentSurfaceState = Object.freeze({
+    kind: "inactive",
+    reason: "unauthenticated",
+  });
+  const disposedState: TalvyAgentSurfaceState = Object.freeze({
+    kind: "inactive",
+    reason: "disposed",
+  });
+
+  return {
+    get state() {
+      if (active !== null) return active.state;
+      return disposed ? disposedState : inactiveState;
+    },
+    get api() {
+      return active !== null ? active.api : null;
+    },
+    switchToStandardUi() {
+      active?.switchToStandardUi();
+    },
+    async refresh() {
+      if (disposed) return;
+      if (active !== null) {
+        await active.refresh();
+        return;
+      }
+      const next = await registerTalvyAgentSurface(options);
+      if (disposed) {
+        next.dispose();
+        return;
+      }
+      if (next.state.kind !== "inactive") {
+        active = next;
+      }
+    },
+    dispose() {
+      disposed = true;
+      const current = active;
+      active = null;
+      current?.dispose();
+    },
+  };
+}
+
 export async function registerTalvyAgentSurface(
   options: RegisterTalvyAgentSurfaceOptions = {},
 ): Promise<TalvyAgentSurfaceRegistration> {
@@ -239,6 +288,13 @@ export async function registerTalvyAgentSurface(
     const result = await resolveManifestFailClosed(options, controller.signal);
     if (!result.ok) {
       cleanupListener();
+      if (
+        result.reason === "unauthenticated" &&
+        options.manifest === undefined &&
+        options.getManifest === undefined
+      ) {
+        return createRefreshableUnauthenticatedRegistration(options);
+      }
       return createInactiveRegistration(result.reason);
     }
     if (disposed || controller.signal.aborted) {

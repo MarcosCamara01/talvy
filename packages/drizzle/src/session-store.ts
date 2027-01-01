@@ -50,6 +50,8 @@ import {
 } from "@talvy/core";
 import {
   detectDbDialect,
+  isMysqlDb,
+  isPgDb,
   type DrizzleDb,
   type DrizzleMysqlDb,
   type DrizzlePgDb,
@@ -1233,14 +1235,6 @@ export function createDrizzleMysqlSessionStore(
       });
     },
   });
-}
-
-function isPgDb(db: DrizzleDb): db is DrizzlePgDb {
-  return "execute" in db && typeof db.execute === "function";
-}
-
-function isMysqlDb(db: DrizzleDb): db is DrizzleMysqlDb {
-  return "execute" in db && typeof db.execute === "function";
 }
 
 export function createDrizzleSessionStore(

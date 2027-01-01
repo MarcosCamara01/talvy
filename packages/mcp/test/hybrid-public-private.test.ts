@@ -37,7 +37,11 @@ async function rpc(url: string | URL, method: string, params: Record<string, unk
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
-  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  return {
+    status: res.status,
+    wwwAuthenticate: res.headers.get("www-authenticate"),
+    body: (await res.json()) as Record<string, unknown>,
+  };
 }
 
 describe("MCP HTTP hybrid public and private entities", () => {
@@ -78,6 +82,7 @@ describe("MCP HTTP hybrid public and private entities", () => {
       version: "1.0.0",
       runtime,
       enableJsonResponse: true,
+      bearerChallenge: true,
       getContext: createBearerContext((token) => (token === "alice" ? aliceCtx : null)),
     });
     const { url } = await listen(handler);
@@ -122,5 +127,10 @@ describe("MCP HTTP hybrid public and private entities", () => {
     );
     expect(JSON.stringify(authOrders.body)).toContain("12000");
     expect(JSON.stringify(authOrders.body)).not.toContain("99999");
+
+    // Expired or invalid Bearer token receives RFC 6750 401 instead of silent anonymous downgrade.
+    const invalidBearer = await rpc(url, "tools/list", {}, "expired-token");
+    expect(invalidBearer.status).toBe(401);
+    expect(invalidBearer.wwwAuthenticate).toContain('error="invalid_token"');
   });
 });

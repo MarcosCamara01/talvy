@@ -488,4 +488,18 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
     });
     expect(nextRef.refId).toBe("r2");
   });
+
+  it("rejects mismatched Drizzle dialect instances when dialect is passed explicitly", async () => {
+    const { db } = await createSharedDb();
+    expect(() =>
+      createDrizzleSessionStore(db as unknown as Parameters<typeof createDrizzleSessionStore>[0], {
+        dialect: "postgresql",
+      }),
+    ).toThrow(/PostgreSQL session store requires a Drizzle PostgreSQL database instance/);
+    expect(() =>
+      createDrizzleSessionStore(db as unknown as Parameters<typeof createDrizzleSessionStore>[0], {
+        dialect: "mysql",
+      }),
+    ).toThrow(/MySQL session store requires a Drizzle MySQL database instance/);
+  });
 });
