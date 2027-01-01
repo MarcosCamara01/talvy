@@ -1,5 +1,6 @@
 import { omitCard } from "./card.js";
 import { canonicalizeJson } from "./json.js";
+import { isNonArrayObject } from "./plain-object.js";
 import {
   actionExecutionResultSchema,
   type EntityId,
@@ -66,10 +67,6 @@ export interface PayloadHashInput {
   readonly uniqueWhere?: Readonly<Record<string, unknown>>;
 }
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function extractErrorReason(result: unknown): string {
   if (typeof result === "string" && result.trim().length > 0) {
     return result;
@@ -77,13 +74,13 @@ function extractErrorReason(result: unknown): string {
   if (result instanceof Error && result.message.trim().length > 0) {
     return result.message;
   }
-  if (isPlainRecord(result)) {
+  if (isNonArrayObject(result)) {
     const directMessage = result["message"];
     if (typeof directMessage === "string" && directMessage.trim().length > 0) {
       return directMessage;
     }
     const nestedError = result["error"];
-    if (isPlainRecord(nestedError)) {
+    if (isNonArrayObject(nestedError)) {
       const nestedMessage = nestedError["message"];
       if (typeof nestedMessage === "string" && nestedMessage.trim().length > 0) {
         return nestedMessage;

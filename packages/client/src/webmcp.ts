@@ -20,6 +20,13 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { z } from "zod";
+import {
+  TALVY_CONFIRMATION_REQUIRED_EVENT,
+  emitConfirmationRequired,
+  isPlainRecord,
+  joinUrl,
+  sanitizeOriginSafeApprovalUrl,
+} from "./browser-utils.js";
 import { checkedUrl, isReservedKey } from "./input.js";
 import {
   createClientReceiptId,
@@ -43,8 +50,7 @@ import {
   resolveStaticUrl,
 } from "./static-fetch.js";
 
-export const TALVY_CONFIRMATION_REQUIRED_EVENT =
-  "talvy:confirmation-required" as const;
+export { TALVY_CONFIRMATION_REQUIRED_EVENT };
 
 export type WebMcpRegistrationMode = "compact" | "entity";
 
@@ -110,7 +116,6 @@ export interface TalvyWebMcpRegistration {
 }
 
 const DEFAULT_MANIFEST_URL = "/.well-known/talvy.json";
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const COMPACT_QUERY_OPERATOR_NOTE =
   "Operators vary by field. Prefer eq/in for IDs and enums. Match in values to field types.";
 
@@ -161,10 +166,6 @@ const compactActToolInputSchema = strictArguments({
 const compactCheckToolInputSchema = strictArguments({
   confirmationId: z.string().min(1),
 });
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isBrowserModelContext(candidate: unknown): candidate is BrowserModelContext {
   if (typeof candidate !== "object" || candidate === null) {
@@ -237,15 +238,6 @@ function removeTools(modelContext: BrowserModelContext, names: readonly string[]
   }
 }
 
-function joinUrl(baseUrl: string | undefined, path: string): string {
-  if (baseUrl === undefined || baseUrl.trim() === "" || /^https?:\/\//i.test(path)) {
-    return path;
-  }
-  const trimmedBase = baseUrl.replace(/\/+$/, "");
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  return `${trimmedBase}${normalizedPath}`;
-}
-
 function mergeHeaders(
   base: Readonly<Record<string, string>> | undefined,
   override: Readonly<Record<string, string>> | undefined,
@@ -299,74 +291,6 @@ function compileJsonSchema(
     return z.fromJSONSchema(schema);
   } catch (cause) {
     throw new TalvyError("INVALID_INPUT", `Invalid JSON schema for ${label}`, { cause });
-  }
-}
-
-function sanitizeOriginSafeApprovalUrl(
-  candidate: unknown,
-  rpcEndpoint: string,
-): string | undefined {
-  if (typeof candidate !== "string") {
-    return undefined;
-  }
-  const trimmed = candidate.trim();
-  if (trimmed === "" || CONTROL_CHAR_PATTERN.test(trimmed) || trimmed.includes("\\")) {
-    return undefined;
-  }
-  try {
-    const base = globalThis.location?.href ?? "https://talvy.invalid/";
-    const rpcOrigin = new URL(rpcEndpoint, base).origin;
-    if (trimmed.startsWith("/")) {
-      if (trimmed.startsWith("//")) {
-        return undefined;
-      }
-      const docBase =
-        typeof globalThis.document === "object" &&
-        globalThis.document !== null &&
-        typeof globalThis.document.baseURI === "string" &&
-        globalThis.document.baseURI !== ""
-          ? globalThis.document.baseURI
-          : rpcOrigin;
-      const resolved = new URL(trimmed, docBase);
-      if (
-        (resolved.protocol !== "http:" && resolved.protocol !== "https:") ||
-        resolved.username !== "" ||
-        resolved.password !== "" ||
-        resolved.origin !== rpcOrigin
-      ) {
-        return undefined;
-      }
-      return trimmed;
-    }
-    const parsed = new URL(trimmed);
-    if (
-      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
-      parsed.username !== "" ||
-      parsed.password !== "" ||
-      parsed.origin !== rpcOrigin
-    ) {
-      return undefined;
-    }
-    return parsed.href;
-  } catch {
-    return undefined;
-  }
-}
-
-function emitConfirmationRequired(
-  confirmation: PendingConfirmationView,
-  callback: ((confirmation: PendingConfirmationView) => void) | undefined,
-): void {
-  callback?.(confirmation);
-  if (
-    typeof globalThis.dispatchEvent === "function" &&
-    typeof globalThis.CustomEvent === "function"
-  ) {
-    globalThis.dispatchEvent(
-      new globalThis.CustomEvent(TALVY_CONFIRMATION_REQUIRED_EVENT, {
-        detail: confirmation,
-      }),
-    );
   }
 }
 
@@ -1123,6 +1047,7 @@ function buildToolsForManifest(
   return tools.map((tool) => answerErrors(tool, signal));
 }
 
+/** @internal */
 export async function registerWebMcpClientActionTools(options: {
   readonly actions: readonly AnyClientActionDefinition[];
   readonly registry: ClientActionRegistry;

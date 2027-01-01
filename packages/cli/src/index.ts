@@ -1,3 +1,4 @@
+export { runCli } from "./cli.js";
 export * from "./commands/call.js";
 export * from "./audit/report-markdown.js";
 export * from "./audit/report-html.js";

@@ -5,7 +5,6 @@ import { findClosestTable } from "../source.js";
 export const CHARS_PER_TOKEN = 4;
 export const ESTIMATED_ROWS = 20;
 export const ESTIMATED_CHILDREN_PER_ROW = 5;
-export const PREVIEW_ROWS = ESTIMATED_ROWS;
 
 /**
  * Compact columnar envelope without column headers or row tuples:

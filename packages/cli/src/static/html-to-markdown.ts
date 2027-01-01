@@ -5,6 +5,7 @@ import {
   type StaticPageKind,
   type StaticPageRecord,
 } from "@talvy/core";
+import { normalizeBasePath } from "./path-safety.js";
 
 export interface ExtractStaticPageInput {
   readonly html: string;
@@ -1191,14 +1192,6 @@ function renderBlockNode(node: ElementNode, ctx: RenderContext): string {
       return text === "" ? "" : `\n\n${text}\n\n`;
     }
   }
-}
-
-function normalizeBasePath(basePath: string | undefined): string {
-  if (basePath === undefined || basePath === "" || basePath === "/") {
-    return "";
-  }
-  const withLeading = basePath.startsWith("/") ? basePath : `/${basePath}`;
-  return withLeading.replace(/\/+$/, "");
 }
 
 function normalizeRelativeHtmlPath(relativeHtmlPath: string): string {

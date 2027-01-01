@@ -4,14 +4,13 @@ import { toSnakeCase } from "./ownership.js";
 
 /** Values that open a door and that `talvy init` does not know by name. Matched against snake_case names. */
 const CREDENTIAL_PATTERN =
-  /(?:^|_)(?:credentials?|headers|encrypted|otps?|totps?|cookies?|ciphertext|pass_?phrase|connection_(?:string|uri|url)|database_ur[il]|dsn|webhook_url|env|env_vars?|build_args|(?:invite|invitation|access|backup|recovery|verification|authorization|auth|pairing|one_time|sms|login)_codes?|(?:signing|encryption|license|ssh|service|client|webhook)_key|(?:access|recovery|backup)_codes?)(?:_|$)/;
+  /(?:^|_)(?:credentials?|headers|encrypted|otps?|totps?|cookies?|ciphertext|pass_?phrase|connection_(?:string|uri|url)|database_ur[il]|dsn|webhook_url|env|env_vars?|build_args|(?:invite|invitation|access|backup|recovery|verification|authorization|auth|pairing|one_time|sms|login)_codes?|(?:signing|encryption|license|ssh|service|client|webhook)_key)(?:_|$)/;
 
 const PERSONAL_PATTERN = /(?:^|_)(?:emails?|phones?|latitude|longitude|passport(?:_number)?|national_id|signature|iban)(?:_|$)/;
 
 /** `tokenType` and `apiKeyId` say something about a secret without being one. */
 const ABOUT_A_VALUE_PATTERN =
   /_(?:id|ids|type|expires?_in|expires|expiry|domains?|provider|count|limit|status|enabled|length|prefix|version|format|method|last_(?:four|4|used)|at|on|verified|required|template|subject|algorithm|scopes?|budget|usage|settings|preferences|quota|limits|reports|level|name|wildcard)$/;
-/** These end like the ones above and are private all the same. */
 /** Settings of a connection to another service. They usually hold its keys. */
 const CONNECTION_CONFIG_PATTERN = /(?:^|_)(?:oidc|saml|sso|oauth|auth|smtp|agent|transport)_config$/;
 const CONNECTION_TABLE_PATTERN =

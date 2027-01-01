@@ -13,6 +13,16 @@ import {
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
+import {
+  DEFAULT_HUMAN_QUERY_PARAM,
+  emitConfirmationRequired,
+  isAutomatedBrowser,
+  isHumanUiOverride,
+  isPlainRecord,
+  joinUrl,
+  sanitizeDisplayText,
+  sanitizeOriginSafeApprovalUrl,
+} from "./browser-utils.js";
 import { checkedUrl, isReservedKey } from "./input.js";
 import { CLIENT_TALVY_RPC_PREFIX } from "./client-action-core.js";
 import { parseErrorResponse } from "./rpc.js";
@@ -21,7 +31,7 @@ import {
   createStaticTalvyFetch,
   isStaticDiscoveryManifest,
 } from "./static-fetch.js";
-import { TALVY_CONFIRMATION_REQUIRED_EVENT, getModelContext } from "./webmcp.js";
+import { getModelContext } from "./webmcp.js";
 
 export type TalvyAgentSurfaceMode = "surface" | "api-only";
 
@@ -90,18 +100,8 @@ interface ActionCatalogEntry {
 
 const DEFAULT_MANIFEST_URL = "/.well-known/talvy.json";
 const DEFAULT_GLOBAL_NAME = "talvy";
-const DEFAULT_HUMAN_QUERY_PARAM = "talvy_ui";
 const VALID_JS_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const SKIP_HIDE_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
-  );
-}
 
 const MAX_JSON_DEPTH = 64;
 
@@ -212,14 +212,6 @@ async function waitForDocumentBody(
   return getSafeDocumentBody(doc);
 }
 
-function sanitizeInlineText(value: string): string {
-  return value
-    .replace(/\p{Bidi_Control}/gu, "")
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function validateGlobalName(name: string): string {
   if (
     typeof name !== "string" ||
@@ -233,15 +225,6 @@ function validateGlobalName(name: string): string {
   return name;
 }
 
-function joinUrl(baseUrl: string | undefined, path: string): string {
-  if (baseUrl === undefined || baseUrl.trim() === "" || /^https?:\/\//i.test(path)) {
-    return path;
-  }
-  const trimmedBase = baseUrl.replace(/\/+$/, "");
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  return `${trimmedBase}${normalizedPath}`;
-}
-
 function resolveUrl(value: string, base?: string | URL): URL {
   const path = checkedUrl(value);
   const url = new URL(path, base ?? globalThis.location?.href ?? "https://talvy.invalid/");
@@ -249,66 +232,6 @@ function resolveUrl(value: string, base?: string | URL): URL {
     throw new TalvyError("INVALID_INPUT", "Invalid Talvy endpoint");
   }
   return url;
-}
-
-function sanitizeOriginSafeApprovalUrl(
-  candidate: unknown,
-  rpcEndpoint: string,
-): string | undefined {
-  if (typeof candidate !== "string" || /[\u0000-\u001f\u007f]/.test(candidate)) {
-    return undefined;
-  }
-  try {
-    const path = checkedUrl(candidate);
-    const origin = new URL(rpcEndpoint).origin;
-    const parsed = path.startsWith("/") ? new URL(path, origin) : new URL(path);
-    if (parsed.username || parsed.password || parsed.origin !== origin) {
-      return undefined;
-    }
-    if (path.startsWith("/") && new URL(path, globalThis.document?.baseURI ?? origin).origin === origin) {
-      return path;
-    }
-    return parsed.href;
-  } catch {
-    return undefined;
-  }
-}
-
-function emitConfirmationRequired(
-  confirmation: PendingConfirmationView,
-  callback: ((confirmation: PendingConfirmationView) => void) | undefined,
-): void {
-  callback?.(confirmation);
-  if (
-    typeof globalThis.dispatchEvent === "function" &&
-    typeof globalThis.CustomEvent === "function"
-  ) {
-    globalThis.dispatchEvent(
-      new globalThis.CustomEvent(TALVY_CONFIRMATION_REQUIRED_EVENT, {
-        detail: confirmation,
-      }),
-    );
-  }
-}
-
-function defaultDetectAutomatedBrowser(): boolean {
-  return (
-    typeof globalThis.navigator === "object" &&
-    globalThis.navigator !== null &&
-    globalThis.navigator.webdriver === true
-  );
-}
-
-function hasHumanOverride(paramName: string): boolean {
-  const search = globalThis.location?.search;
-  if (typeof search !== "string" || search === "") {
-    return false;
-  }
-  try {
-    return new URLSearchParams(search).getAll(paramName).includes("human");
-  } catch {
-    return false;
-  }
 }
 
 function collectManifestActions(manifest: TalvyDiscoveryManifest): readonly ActionCatalogEntry[] {
@@ -329,7 +252,7 @@ function pickSampleFilterValue(entity: TalvyDiscoveryEntity, filterField: string
     const escaped = filterField.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const match = new RegExp(`\\b${escaped}\\s*\\(([A-Za-z0-9_-]+)`).exec(entity.description);
     if (match?.[1] !== undefined) {
-      const cleaned = sanitizeInlineText(match[1]).replace(/\|/g, "");
+      const cleaned = sanitizeDisplayText(match[1]).replace(/\|/g, "");
       if (cleaned.length > 0) {
         return cleaned;
       }
@@ -363,7 +286,7 @@ function isMeaningfulAggregate(agg: string, entityKey: string): boolean {
 }
 
 function formatClientActionSignature(action: TalvyDiscoveryAction): string {
-  const cleanName = sanitizeInlineText(action.name).replace(/\|/g, "") || "action";
+  const cleanName = sanitizeDisplayText(action.name).replace(/\|/g, "") || "action";
   const props = isPlainRecord(action.paramsSchema["properties"])
     ? action.paramsSchema["properties"]
     : {};
@@ -375,7 +298,7 @@ function formatClientActionSignature(action: TalvyDiscoveryAction): string {
   const paramNames = Object.keys(props)
     .filter((key) => !isReservedKey(key))
     .map((key) => {
-      const cleaned = sanitizeInlineText(key).replace(/\|/g, "");
+      const cleaned = sanitizeDisplayText(key).replace(/\|/g, "");
       return cleaned.length > 0 ? `${cleaned}${required.has(key) ? "" : "?"}` : "";
     })
     .filter((key) => key.length > 0);
@@ -391,20 +314,20 @@ function buildSampleActionPayload(entry: ActionCatalogEntry): Record<string, unk
   const sampleParams: Record<string, string> = {};
   for (const key of Object.keys(props).slice(0, 3)) {
     if (!isReservedKey(key)) {
-      const cleanKey = sanitizeInlineText(key);
+      const cleanKey = sanitizeDisplayText(key);
       if (cleanKey.length > 0 && !isReservedKey(cleanKey)) {
         sampleParams[cleanKey] = "...";
       }
     }
   }
-  const actionName = sanitizeInlineText(entry.action.name) || "action";
+  const actionName = sanitizeDisplayText(entry.action.name) || "action";
   return entry.entity === null
     ? {
         action: actionName,
         ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
       }
     : {
-        entity: sanitizeInlineText(entry.entity) || "entity",
+        entity: sanitizeDisplayText(entry.entity) || "entity",
         action: actionName,
         ids: ["..."],
         ...(Object.keys(sampleParams).length > 0 ? { params: sampleParams } : {}),
@@ -415,7 +338,7 @@ export function formatAgentSurfaceGuide(
   manifest: TalvyDiscoveryManifest,
   globalName = "window.talvy",
 ): string {
-  const apiName = sanitizeInlineText(globalName) || "window.talvy";
+  const apiName = sanitizeDisplayText(globalName) || "window.talvy";
   const entities = manifest.entities;
   const actions = collectManifestActions(manifest);
 
@@ -450,7 +373,7 @@ export function formatAgentSurfaceGuide(
   const staticLazyRelations =
     isStatic && primary !== undefined
       ? primary.lazyRelations
-          .map((rel) => sanitizeInlineText(rel))
+          .map((rel) => sanitizeDisplayText(rel))
           .filter((rel) => rel.length > 0)
       : [];
 
@@ -458,8 +381,8 @@ export function formatAgentSurfaceGuide(
     line1 = `${apiName} | Entities: none`;
     line2 = "No entities available to query.";
   } else {
-    const entityNames = entities.map((entity) => sanitizeInlineText(entity.name)).join(",");
-    const primaryName = sanitizeInlineText(primary.name) || "entity";
+    const entityNames = entities.map((entity) => sanitizeDisplayText(entity.name)).join(",");
+    const primaryName = sanitizeDisplayText(primary.name) || "entity";
     const isLazyField = (field: string): boolean =>
       primary.lazyRelations.some((rel) => field.startsWith(`${rel}.`));
     const isUrlLikeField = (field: string): boolean => /(?:^|\.)url$|Url$/i.test(field);
@@ -478,10 +401,10 @@ export function formatAgentSurfaceGuide(
           !field.includes("_") && !isKeyLikeField(field, primary.key) && !isLazyField(field),
       ) ??
       primary.filters.find((field) => nonLazyFields.includes(field));
-    const sampleFilterField = sampleFilterRaw && sanitizeInlineText(sampleFilterRaw);
+    const sampleFilterField = sampleFilterRaw && sanitizeDisplayText(sampleFilterRaw);
 
     const aggregates = primary.aggregates
-      .map((agg) => sanitizeInlineText(agg))
+      .map((agg) => sanitizeDisplayText(agg))
       .filter((agg) => agg.length > 0);
     const primarySumAgg =
       aggregates.find((agg) => agg.startsWith("sum_") && isMeaningfulAggregate(agg, primary.key)) ??
@@ -512,7 +435,7 @@ export function formatAgentSurfaceGuide(
         (field) => field !== primary.key && field !== primaryNumericField,
       ) ??
       nonLazyFields[0];
-    const sampleGroupField = sampleGroupRaw && sanitizeInlineText(sampleGroupRaw);
+    const sampleGroupField = sampleGroupRaw && sanitizeDisplayText(sampleGroupRaw);
 
     const summaryFields: string[] = [];
     for (const candidate of [
@@ -525,7 +448,7 @@ export function formatAgentSurfaceGuide(
       if (candidate === undefined) {
         continue;
       }
-      const cleaned = sanitizeInlineText(candidate);
+      const cleaned = sanitizeDisplayText(candidate);
       if (cleaned.length > 0 && !summaryFields.includes(cleaned)) {
         summaryFields.push(cleaned);
         if (summaryFields.length >= 5) {
@@ -584,8 +507,8 @@ export function formatAgentSurfaceGuide(
       line3Parts.push(`await ${apiName}.check(id)`);
     }
   } else if (isStatic && primary !== undefined && staticLazyRelations[0] !== undefined) {
-    const primaryName = sanitizeInlineText(primary.name) || "entity";
-    const keyField = sanitizeInlineText(primary.key) || "id";
+    const primaryName = sanitizeDisplayText(primary.name) || "entity";
+    const keyField = sanitizeDisplayText(primary.key) || "id";
     const hasExcerptContains =
       primary.filters.includes("excerpt_contains") ||
       primary.filters.includes("excerpt");
@@ -770,8 +693,12 @@ function reportActionResponse(
 
   const { approvalUrl: nestedUrl, ...confirmation } = result.confirmation;
   const safeUrl =
-    sanitizeOriginSafeApprovalUrl(approvalUrl ?? nestedUrl, rpcEndpoint) ??
-    sanitizeOriginSafeApprovalUrl(approvalUrlBuilder?.(confirmation.confirmationId), rpcEndpoint);
+    sanitizeOriginSafeApprovalUrl(approvalUrl ?? nestedUrl, rpcEndpoint, {
+      resolveCrossOriginRelative: true,
+    }) ??
+    sanitizeOriginSafeApprovalUrl(approvalUrlBuilder?.(confirmation.confirmationId), rpcEndpoint, {
+      resolveCrossOriginRelative: true,
+    });
   const review = safeUrl === undefined ? {} : { approvalUrl: safeUrl };
   emitConfirmationRequired({ ...confirmation, ...review }, onConfirmationRequired);
   return { ...payload, ...review, result: { ...result, confirmation } };
@@ -1013,12 +940,12 @@ export async function registerTalvyAgentSurface(
     return createInactiveRegistration("disposed");
   }
 
-  const isAutomated = (options.detectAutomatedBrowser ?? defaultDetectAutomatedBrowser)();
+  const isAutomated = (options.detectAutomatedBrowser ?? isAutomatedBrowser)();
   if (!isAutomated) {
     return createInactiveRegistration("not-webdriver");
   }
 
-  if (hasHumanOverride(humanQueryParam)) {
+  if (isHumanUiOverride(humanQueryParam)) {
     return createInactiveRegistration("human-override");
   }
 
@@ -1155,11 +1082,11 @@ export async function registerTalvyAgentSurface(
 
     const heading = doc.createElement("h1");
     heading.style.cssText = "margin:0;font-size:16px;font-weight:600;";
-    heading.textContent = sanitizeInlineText(options.title ?? manifest.name) || "Talvy";
+    heading.textContent = sanitizeDisplayText(options.title ?? manifest.name) || "Talvy";
     headingGroup.appendChild(heading);
 
     if (typeof options.identity === "string") {
-      const cleanIdentity = sanitizeInlineText(options.identity);
+      const cleanIdentity = sanitizeDisplayText(options.identity);
       if (cleanIdentity.length > 0) {
         const badge = doc.createElement("span");
         badge.style.cssText = "font-size:12px;color:#4b5563;";
@@ -1208,7 +1135,7 @@ export async function registerTalvyAgentSurface(
     const result = await resolveManifestFailClosed(options, controller.signal);
     if (!result.ok) return createInactiveRegistration(result.reason);
     if (controller.signal.aborted) return createInactiveRegistration("disposed");
-    if (hasHumanOverride(humanQueryParam)) return createInactiveRegistration("human-override");
+    if (isHumanUiOverride(humanQueryParam)) return createInactiveRegistration("human-override");
 
     const baseFetchFn = options.fetch ?? globalThis.fetch;
     if (typeof baseFetchFn !== "function") return createInactiveRegistration("unauthenticated");
@@ -1216,7 +1143,7 @@ export async function registerTalvyAgentSurface(
     if (mode === "surface" && options.target === undefined && target === null) {
       target = await waitForDocumentBody(globalThis.document, controller.signal);
       if (controller.signal.aborted) return createInactiveRegistration("disposed");
-      if (hasHumanOverride(humanQueryParam)) return createInactiveRegistration("human-override");
+      if (isHumanUiOverride(humanQueryParam)) return createInactiveRegistration("human-override");
     }
     previousGlobalDescriptor = Object.getOwnPropertyDescriptor(host, globalName);
     if (activeApis.has(previousGlobalDescriptor?.value) || (target && activeTargets.has(target))) {

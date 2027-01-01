@@ -27,6 +27,7 @@ import {
   type UiState,
 } from "@talvy/core/client";
 import type { z } from "zod";
+import { statusToErrorCode } from "./browser-utils.js";
 import { checkedUrl } from "./input.js";
 import { createUiStateSync } from "./ui-state.js";
 
@@ -160,25 +161,6 @@ const INITIAL_TELEMETRY: TalvyTelemetry = Object.freeze({
 
 function isTalvyErrorCode(value: string): value is TalvyErrorCode {
   return Object.prototype.hasOwnProperty.call(DEFAULT_HTTP_STATUS_BY_CODE, value);
-}
-
-function statusToErrorCode(status: number): TalvyErrorCode {
-  switch (status) {
-    case 400:
-      return "INVALID_INPUT";
-    case 401:
-      return "UNAUTHORIZED";
-    case 403:
-      return "FORBIDDEN";
-    case 404:
-      return "NOT_FOUND";
-    case 409:
-      return "CONFLICT";
-    case 410:
-      return "CONFIRMATION_EXPIRED";
-    default:
-      return "INTERNAL_ERROR";
-  }
 }
 
 function normalizeEndpoint(endpoint: string): string {

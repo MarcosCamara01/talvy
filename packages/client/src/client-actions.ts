@@ -3,18 +3,25 @@ import {
   registerTalvyAgentSurface,
   type TalvyAgentSurfaceMode,
   type TalvyAgentSurfaceRegistration,
-  type TalvyAgentSurfaceState,
 } from "./agent-surface.js";
+import {
+  DEFAULT_HUMAN_QUERY_PARAM,
+  isAutomatedBrowser,
+  isHumanUiOverride,
+} from "./browser-utils.js";
 import {
   CLIENT_TALVY_RPC_PREFIX,
   createClientActionDiscoveryManifest,
   createClientActionRegistry,
   createClientActionsFetch,
+  createDelegatedSurfaceHandle,
   defineClientAction,
   deleteRegistrySurfaceHost,
   getDefaultClientActionRegistry,
   getRegistrySurfaceHost,
+  registerClientActionBatch,
   setRegistrySurfaceHost,
+  unregisterClientActionNames,
   validateClientActionDefinition,
   type AnyClientActionDefinition,
   type ClientActionDefinition,
@@ -48,7 +55,6 @@ export {
   type DefineClientActionConfig,
 };
 
-const DEFAULT_HUMAN_QUERY_PARAM = "talvy_ui";
 const DEFAULT_GLOBAL_NAME = "talvy";
 
 export interface RegisterClientActionOptions {
@@ -89,51 +95,8 @@ export type ClientActionsRegistration =
       dispose(): void;
     };
 
-function defaultWebdriverCheck(): boolean {
-  return (
-    typeof globalThis.navigator === "object" &&
-    globalThis.navigator !== null &&
-    globalThis.navigator.webdriver === true
-  );
-}
-
-function hasHumanOverride(paramName: string): boolean {
-  const search = globalThis.location?.search;
-  if (typeof search !== "string" || search === "") {
-    return false;
-  }
-  try {
-    return new URLSearchParams(search).getAll(paramName).includes("human");
-  } catch {
-    return false;
-  }
-}
-
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
-}
-
-function createDelegatedSurfaceHandle(
-  getCurrent: () => TalvyAgentSurfaceRegistration | null,
-): TalvyAgentSurfaceRegistration {
-  const disposedState: TalvyAgentSurfaceState = Object.freeze({
-    kind: "inactive",
-    reason: "disposed",
-  });
-  return {
-    get state() {
-      return getCurrent()?.state ?? disposedState;
-    },
-    get api() {
-      return getCurrent()?.api ?? null;
-    },
-    switchToStandardUi() {
-      getCurrent()?.switchToStandardUi();
-    },
-    dispose() {
-      getCurrent()?.dispose();
-    },
-  };
 }
 
 function createInactiveClientActionsRegistration(
@@ -145,32 +108,6 @@ function createInactiveClientActionsRegistration(
     registeredActions: [],
     dispose() {},
   };
-}
-
-function unregisterNames(registry: ClientActionRegistry, names: readonly string[]): void {
-  for (let i = names.length - 1; i >= 0; i -= 1) {
-    const name = names[i];
-    if (name !== undefined) {
-      registry.unregister(name);
-    }
-  }
-}
-
-function registerBatchInRegistry(
-  registry: ClientActionRegistry,
-  actions: readonly AnyClientActionDefinition[],
-): readonly string[] {
-  const added: string[] = [];
-  try {
-    for (const action of actions) {
-      registry.register(action);
-      added.push(action.name);
-    }
-  } catch (error) {
-    unregisterNames(registry, added);
-    throw error;
-  }
-  return added;
 }
 
 export async function registerClientActions(
@@ -208,14 +145,14 @@ export async function registerClientActions(
   );
 
   const humanQueryParam = options.humanQueryParam ?? DEFAULT_HUMAN_QUERY_PARAM;
-  if (hasHumanOverride(humanQueryParam)) {
+  if (isHumanUiOverride(humanQueryParam)) {
     return createInactiveClientActionsRegistration("human-override");
   }
 
   const modelContext = getModelContext(options.modelContext);
   if (modelContext !== null) {
     const registry = options.registry ?? getDefaultClientActionRegistry();
-    const addedNames = registerBatchInRegistry(registry, validatedActions);
+    const addedNames = registerClientActionBatch(registry, validatedActions);
     let disposed = false;
 
     try {
@@ -231,7 +168,7 @@ export async function registerClientActions(
         disposed = true;
         options.signal?.removeEventListener("abort", dispose);
         registration.dispose();
-        unregisterNames(registry, addedNames);
+        unregisterClientActionNames(registry, addedNames);
       };
 
       if (isAborted(options.signal)) {
@@ -248,19 +185,19 @@ export async function registerClientActions(
         dispose,
       };
     } catch (error) {
-      unregisterNames(registry, addedNames);
+      unregisterClientActionNames(registry, addedNames);
       throw error;
     }
   }
 
-  const isAutomated = (options.detectAutomatedBrowser ?? defaultWebdriverCheck)();
+  const isAutomated = (options.detectAutomatedBrowser ?? isAutomatedBrowser)();
   if (!isAutomated) {
     return createInactiveClientActionsRegistration("not-webdriver");
   }
 
   const registry = options.registry ?? getDefaultClientActionRegistry();
   const globalName = options.globalName ?? DEFAULT_GLOBAL_NAME;
-  const addedNames = registerBatchInRegistry(registry, validatedActions);
+  const addedNames = registerClientActionBatch(registry, validatedActions);
   const token = Symbol("client-action-registration");
 
   let hostEntry = getRegistrySurfaceHost<TalvyAgentSurfaceRegistration>(registry, globalName);
@@ -355,7 +292,7 @@ export async function registerClientActions(
     if (disposed) return;
     disposed = true;
     options.signal?.removeEventListener("abort", dispose);
-    unregisterNames(registry, addedNames);
+    unregisterClientActionNames(registry, addedNames);
     currentHostEntry.activeTokens.delete(token);
     if (
       currentHostEntry.kind === "client-standalone" &&

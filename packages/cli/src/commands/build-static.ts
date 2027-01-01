@@ -31,7 +31,11 @@ import {
   type StaticEdgeTarget,
 } from "../static/edge-middleware.js";
 import { extractStaticPageFromHtml } from "../static/html-to-markdown.js";
-import { isPathInsideRoot, resolveContainedPath } from "../static/path-safety.js";
+import {
+  isPathInsideRoot,
+  normalizeBasePath,
+  resolveContainedPath,
+} from "../static/path-safety.js";
 
 const IGNORED_DIRECTORIES = new Set([
   "node_modules",
@@ -87,14 +91,6 @@ function escapeHtmlAttribute(value: string): string {
     .replace(/'/g, "&#39;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
-}
-
-function normalizeBasePath(basePath: string | undefined): string {
-  if (basePath === undefined || basePath === "" || basePath === "/") {
-    return "";
-  }
-  const withLeading = basePath.startsWith("/") ? basePath : `/${basePath}`;
-  return withLeading.replace(/\/+$/, "");
 }
 
 function loadStaticAssetBundle(fileName: "browser.js" | "runtime.js"): string {

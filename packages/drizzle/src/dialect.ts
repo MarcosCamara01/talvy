@@ -139,16 +139,6 @@ function asPgText(column: DrizzleColumn): SQL {
   return PG_TEXT_COLUMN_TYPES.has(column.columnType) ? sql`${column}` : sql`${column}::text`;
 }
 
-export function buildPgContainsCondition(column: PgColumn, value: string): SQL {
-  const pattern = `%${escapeLikePattern(value)}%`;
-  return sql`${asPgText(column)} ilike ${pattern} escape '\\'`;
-}
-
-export function buildMysqlContainsCondition(column: MySqlColumn, value: string): SQL {
-  const pattern = `%${escapeLikePattern(value)}%`;
-  return sql`lower(${column}) like lower(${pattern}) escape '\\\\'`;
-}
-
 export function buildContainsCondition(
   column: DrizzleColumn,
   value: string,
@@ -169,6 +159,14 @@ export function buildContainsCondition(
       return _exhaustive;
     }
   }
+}
+
+export function buildPgContainsCondition(column: PgColumn, value: string): SQL {
+  return buildContainsCondition(column, value, "postgresql");
+}
+
+export function buildMysqlContainsCondition(column: MySqlColumn, value: string): SQL {
+  return buildContainsCondition(column, value, "mysql");
 }
 
 export function isSqliteTable(table: unknown): table is SQLiteTable {

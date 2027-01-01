@@ -47,180 +47,9 @@ function quotePgIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
-export const talvyPgSessions = pgTable(
-  "talvy_sessions",
-  {
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    currentTurn: integer("current_turn").notNull().default(0),
-    currentEpoch: integer("current_epoch").notNull().default(0),
-    epochStartTurn: integer("epoch_start_turn").notNull().default(0),
-    epochTokensEst: integer("epoch_tokens_est").notNull().default(0),
-    milestoneJson: text("milestone_json"),
-    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.tenantId, table.userId, table.sessionId] }),
-  ],
-);
-
-export const talvyPgRefs = pgTable(
-  "talvy_refs",
-  {
-    refId: text("ref_id").primaryKey(),
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    entity: text("entity").notNull(),
-    idsJson: text("ids_json").notNull(),
-    queryJson: text("query_json").notNull(),
-    stale: boolean("stale").notNull().default(false),
-    createdTurn: integer("created_turn").notNull(),
-    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    index("idx_talvy_refs_session_entity").on(
-      table.tenantId,
-      table.userId,
-      table.sessionId,
-      table.entity,
-    ),
-  ],
-);
-
-export const talvyPgLedgerEntries = pgTable(
-  "talvy_ledger_entries",
-  {
-    seq: serial("seq").primaryKey(),
-    id: text("id").notNull().unique(),
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    epoch: integer("epoch").notNull(),
-    turn: integer("turn").notNull(),
-    kind: text("kind").notNull(),
-    payloadJson: text("payload_json").notNull(),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    index("idx_talvy_ledger_session_epoch_kind").on(
-      table.tenantId,
-      table.userId,
-      table.sessionId,
-      table.epoch,
-      table.kind,
-      table.seq,
-    ),
-  ],
-);
-
-export const talvyPgUiEvents = pgTable(
-  "talvy_ui_events",
-  {
-    seq: serial("seq").primaryKey(),
-    id: text("id").notNull().unique(),
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    entity: text("entity").notNull(),
-    eventType: text("event_type").notNull(),
-    summaryJson: text("summary_json").notNull(),
-    consumedAtTurn: integer("consumed_at_turn"),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    index("idx_talvy_ui_events_session_pending").on(
-      table.tenantId,
-      table.userId,
-      table.sessionId,
-      table.consumedAtTurn,
-      table.seq,
-    ),
-  ],
-);
-
-export const talvyPgConfirmations = pgTable(
-  "talvy_confirmations",
-  {
-    confirmationId: text("confirmation_id").primaryKey(),
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    entity: text("entity").notNull(),
-    action: text("action").notNull(),
-    idsJson: text("ids_json").notNull(),
-    paramsJson: text("params_json").notNull(),
-    payloadHash: text("payload_hash").notNull(),
-    summary: text("summary").notNull(),
-    status: text("status").notNull().default("pending"),
-    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
-    consumedAt: bigint("consumed_at", { mode: "number" }),
-    createdAt: bigint("created_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    index("idx_talvy_confirmations_session_status").on(
-      table.tenantId,
-      table.userId,
-      table.sessionId,
-      table.status,
-    ),
-  ],
-);
-
-export const talvyPgUiState = pgTable(
-  "talvy_ui_state",
-  {
-    tenantId: text("tenant_id").notNull(),
-    userId: text("user_id").notNull(),
-    sessionId: text("session_id").notNull(),
-    stateKey: text("state_key").notNull(),
-    valueJson: text("value_json").notNull(),
-    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.tenantId, table.userId, table.sessionId, table.stateKey] }),
-  ],
-);
-
-/**
- * Builds Drizzle table definitions for the 6 Talvy PostgreSQL session store tables,
- * optionally bound to a custom PostgreSQL schema (for example `pgSchema("app_private")` or `"app_private"`).
- */
-export function createTalvyPgSessionTables(options?: TalvyPgSessionSchemaOptions) {
-  const schemaName = resolvePgSchemaName(options?.schema);
-  const resolvedSchema =
-    options?.schema === undefined
-      ? undefined
-      : typeof options.schema === "string"
-        ? pgSchema(schemaName!)
-        : options.schema;
-  const defineTable: PgTableFn<string | undefined> =
-    resolvedSchema !== undefined ? resolvedSchema.table : pgTable;
-
-  if (resolvedSchema === undefined) {
-    return {
-      sessions: talvyPgSessions as ReturnType<typeof buildSessionsTable>,
-      refs: talvyPgRefs as ReturnType<typeof buildRefsTable>,
-      ledgerEntries: talvyPgLedgerEntries as ReturnType<typeof buildLedgerEntriesTable>,
-      uiEvents: talvyPgUiEvents as ReturnType<typeof buildUiEventsTable>,
-      confirmations: talvyPgConfirmations as ReturnType<typeof buildConfirmationsTable>,
-      uiState: talvyPgUiState as ReturnType<typeof buildUiStateTable>,
-    } as const;
-  }
-
-  return {
-    sessions: buildSessionsTable(defineTable),
-    refs: buildRefsTable(defineTable),
-    ledgerEntries: buildLedgerEntriesTable(defineTable),
-    uiEvents: buildUiEventsTable(defineTable),
-    confirmations: buildConfirmationsTable(defineTable),
-    uiState: buildUiStateTable(defineTable),
-  } as const;
-}
-
-function buildSessionsTable(defineTable: PgTableFn<string | undefined>) {
+function buildSessionsTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_sessions",
     {
@@ -240,7 +69,9 @@ function buildSessionsTable(defineTable: PgTableFn<string | undefined>) {
   );
 }
 
-function buildRefsTable(defineTable: PgTableFn<string | undefined>) {
+function buildRefsTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_refs",
     {
@@ -267,7 +98,9 @@ function buildRefsTable(defineTable: PgTableFn<string | undefined>) {
   );
 }
 
-function buildLedgerEntriesTable(defineTable: PgTableFn<string | undefined>) {
+function buildLedgerEntriesTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_ledger_entries",
     {
@@ -295,7 +128,9 @@ function buildLedgerEntriesTable(defineTable: PgTableFn<string | undefined>) {
   );
 }
 
-function buildUiEventsTable(defineTable: PgTableFn<string | undefined>) {
+function buildUiEventsTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_ui_events",
     {
@@ -322,7 +157,9 @@ function buildUiEventsTable(defineTable: PgTableFn<string | undefined>) {
   );
 }
 
-function buildConfirmationsTable(defineTable: PgTableFn<string | undefined>) {
+function buildConfirmationsTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_confirmations",
     {
@@ -352,7 +189,9 @@ function buildConfirmationsTable(defineTable: PgTableFn<string | undefined>) {
   );
 }
 
-function buildUiStateTable(defineTable: PgTableFn<string | undefined>) {
+function buildUiStateTable<TSchema extends string | undefined>(
+  defineTable: PgTableFn<TSchema>,
+) {
   return defineTable(
     "talvy_ui_state",
     {
@@ -367,6 +206,48 @@ function buildUiStateTable(defineTable: PgTableFn<string | undefined>) {
       primaryKey({ columns: [table.tenantId, table.userId, table.sessionId, table.stateKey] }),
     ],
   );
+}
+
+export const talvyPgSessions = buildSessionsTable(pgTable);
+export const talvyPgRefs = buildRefsTable(pgTable);
+export const talvyPgLedgerEntries = buildLedgerEntriesTable(pgTable);
+export const talvyPgUiEvents = buildUiEventsTable(pgTable);
+export const talvyPgConfirmations = buildConfirmationsTable(pgTable);
+export const talvyPgUiState = buildUiStateTable(pgTable);
+
+/**
+ * Builds Drizzle table definitions for the 6 Talvy PostgreSQL session store tables,
+ * optionally bound to a custom PostgreSQL schema (for example `pgSchema("app_private")` or `"app_private"`).
+ */
+export function createTalvyPgSessionTables(options?: TalvyPgSessionSchemaOptions) {
+  const schemaName = resolvePgSchemaName(options?.schema);
+  const resolvedSchema =
+    options?.schema === undefined
+      ? undefined
+      : typeof options.schema === "string"
+        ? pgSchema(schemaName!)
+        : options.schema;
+
+  if (resolvedSchema === undefined) {
+    return {
+      sessions: talvyPgSessions as ReturnType<typeof buildSessionsTable<string | undefined>>,
+      refs: talvyPgRefs as ReturnType<typeof buildRefsTable<string | undefined>>,
+      ledgerEntries: talvyPgLedgerEntries as ReturnType<typeof buildLedgerEntriesTable<string | undefined>>,
+      uiEvents: talvyPgUiEvents as ReturnType<typeof buildUiEventsTable<string | undefined>>,
+      confirmations: talvyPgConfirmations as ReturnType<typeof buildConfirmationsTable<string | undefined>>,
+      uiState: talvyPgUiState as ReturnType<typeof buildUiStateTable<string | undefined>>,
+    } as const;
+  }
+
+  const defineTable: PgTableFn<string | undefined> = resolvedSchema.table;
+  return {
+    sessions: buildSessionsTable(defineTable),
+    refs: buildRefsTable(defineTable),
+    ledgerEntries: buildLedgerEntriesTable(defineTable),
+    uiEvents: buildUiEventsTable(defineTable),
+    confirmations: buildConfirmationsTable(defineTable),
+    uiState: buildUiStateTable(defineTable),
+  } as const;
 }
 
 export type TalvyPgSessionTables = ReturnType<typeof createTalvyPgSessionTables>;

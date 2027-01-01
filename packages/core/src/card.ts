@@ -1,12 +1,9 @@
+import { isNonArrayObject } from "./plain-object.js";
 import type { CardDescriptor } from "./types.js";
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function isCardDescriptor(value: unknown): value is CardDescriptor {
   return (
-    isRecord(value) &&
+    isNonArrayObject(value) &&
     value["kind"] === "talvy_card" &&
     typeof value["entity"] === "string" &&
     Array.isArray(value["rows"]) &&
@@ -17,7 +14,7 @@ export function isCardDescriptor(value: unknown): value is CardDescriptor {
 
 /** Extracts the UI card descriptor attached to a tool result, if any. */
 export function extractCard(result: unknown): CardDescriptor | undefined {
-  if (!isRecord(result)) {
+  if (!isNonArrayObject(result)) {
     return undefined;
   }
   if (isCardDescriptor(result["_talvyCard"])) {
@@ -34,7 +31,7 @@ export function extractCard(result: unknown): CardDescriptor | undefined {
  * names. Results without a card come back as they are, so another tool can have a `card` field of its own.
  */
 export function omitCard(result: unknown): unknown {
-  if (!isRecord(result)) {
+  if (!isNonArrayObject(result)) {
     return result;
   }
   const entries = Object.entries(result);

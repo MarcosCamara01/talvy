@@ -900,7 +900,8 @@ describe("server-only approvals", () => {
   it.each([{ action: "accept", content: { approve: true } }, { action: "decline" }] as const)("ignores $action from a client", async (answer) => {
     const { runtime, db } = await createSqliteFixture();
     const server = createTalvyMcpServer({
-      name: "shop", version: "1", runtime, resolveContext: () => acmeAdminCtx, elicitation: true,
+      name: "shop", version: "1", runtime, resolveContext: () => acmeAdminCtx,
+      approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}`,
     });
     const [left, right] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" }, {

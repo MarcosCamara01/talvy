@@ -9,6 +9,7 @@ import {
 } from "./discovery-schema.js";
 import { TalvyError } from "./errors.js";
 import { hasSession } from "./http-security.js";
+import { isPlainObject } from "./plain-object.js";
 import type { AnyCompiledEntity, RuntimeAction, TalvyRuntime } from "./runtime.js";
 import { STANDALONE_ENTITY, type TalvyContext } from "./types.js";
 
@@ -274,10 +275,6 @@ function isManyToManyRelationVisible<TCtx extends TalvyContext>(
 
 function escapeMarkdownLinkLabel(label: string): string {
   return label.replace(/[\r\n]+/g, " ").replace(/[\\[\]]/g, "\\$&");
-}
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function hasTraversalSegment(pathname: string): boolean {
@@ -714,7 +711,7 @@ function readActionParamsSummary(
   readonly sampleParams: Record<string, unknown>;
 } {
   const raw = z.toJSONSchema(paramSchema, { io: "input", unrepresentable: "any" });
-  const props = isPlainRecord(raw["properties"]) ? raw["properties"] : {};
+  const props = isPlainObject(raw["properties"]) ? raw["properties"] : {};
   const required = new Set(
     Array.isArray(raw["required"])
       ? raw["required"].filter((entry): entry is string => typeof entry === "string")
@@ -729,7 +726,7 @@ function readActionParamsSummary(
   const sampleParams: Record<string, unknown> = {};
 
   for (const [key, propSchema] of entries) {
-    const schemaObj = isPlainRecord(propSchema) ? propSchema : {};
+    const schemaObj = isPlainObject(propSchema) ? propSchema : {};
     const type = typeof schemaObj["type"] === "string" ? schemaObj["type"] : "unknown";
     parts.push(`${key}${required.has(key) ? "" : "?"}: ${type}`);
 
@@ -1088,6 +1085,107 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
   return lines.join("\n");
 }
 
+const UNAUTHORIZED_CATALOG_BODY = JSON.stringify({
+  error: {
+    code: "UNAUTHORIZED",
+    message: "Authentication required",
+  },
+});
+
+export interface ManifestResponderOptions<TCtx extends TalvyContext> {
+  readonly requireAuthForCatalog: boolean;
+  readonly getContext: ((request: Request) => Promise<TCtx | null> | TCtx | null) | undefined;
+  readonly defaultBody: string;
+  readonly buildFilteredBody: ((ctx: TCtx | null) => Promise<string>) | null;
+  readonly publicCacheControl: string;
+  readonly wwwAuthenticateHeader: string;
+  readonly publicLinkHeader: string | undefined;
+  readonly authLinkHeader: string;
+  readonly varyHeader: string;
+}
+
+/** Shared `/.well-known/talvy.json` response builder used by discovery and standalone well-known handlers. */
+export function createManifestResponder<TCtx extends TalvyContext>(
+  options: ManifestResponderOptions<TCtx>,
+): (request?: Request) => Promise<Response> {
+  const {
+    requireAuthForCatalog,
+    getContext,
+    defaultBody,
+    buildFilteredBody,
+    publicCacheControl,
+    wwwAuthenticateHeader,
+    publicLinkHeader,
+    authLinkHeader,
+    varyHeader,
+  } = options;
+
+  if (!requireAuthForCatalog) {
+    if (buildFilteredBody === null) {
+      const headers: Record<string, string> = {
+        "content-type": "application/json; charset=utf-8",
+        ...(publicLinkHeader !== undefined ? { link: publicLinkHeader } : {}),
+        "cache-control": publicCacheControl,
+        "x-content-type-options": "nosniff",
+      };
+      return async (request) => {
+        const isHead = request?.method.toUpperCase() === "HEAD";
+        return new Response(isHead ? null : defaultBody, { status: 200, headers });
+      };
+    }
+
+    return async (request) => {
+      const isHead = request?.method.toUpperCase() === "HEAD";
+      const ctx = request !== undefined && getContext !== undefined ? await getContext(request) : null;
+      const body = await buildFilteredBody(ctx);
+      return new Response(isHead ? null : body, {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          ...(publicLinkHeader !== undefined ? { link: publicLinkHeader } : {}),
+          ...(getContext !== undefined
+            ? {
+                vary: varyHeader,
+                "cache-control": "private, no-store",
+              }
+            : { "cache-control": publicCacheControl }),
+          "x-content-type-options": "nosniff",
+        },
+      });
+    };
+  }
+
+  return async (request) => {
+    const isHead = request?.method.toUpperCase() === "HEAD";
+    const ctx = request !== undefined && getContext !== undefined ? await getContext(request) : null;
+    if (!hasSession(ctx)) {
+      return new Response(isHead ? null : UNAUTHORIZED_CATALOG_BODY, {
+        status: 401,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "www-authenticate": wwwAuthenticateHeader,
+          link: authLinkHeader,
+          vary: varyHeader,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+        },
+      });
+    }
+
+    const body = buildFilteredBody !== null ? await buildFilteredBody(ctx) : defaultBody;
+    return new Response(isHead ? null : body, {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        link: authLinkHeader,
+        vary: varyHeader,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  };
+}
+
 /**
  * Framework-agnostic Fetch API discovery handler serving `/llms.txt`,
  * `/.well-known/mcp/server-card.json`, optional `/.well-known/oauth-protected-resource`,
@@ -1163,11 +1261,18 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       : null;
 
   const wwwAuthenticateHeader = resourceMetadataUrl ? buildWwwAuthenticateHeader({ resourceMetadataUrl }) : "Bearer";
-  const unauthorizedCatalogBody = JSON.stringify({
-    error: {
-      code: "UNAUTHORIZED",
-      message: "Authentication required",
-    },
+  const respondManifest = createManifestResponder({
+    requireAuthForCatalog,
+    getContext: options.getContext,
+    defaultBody: manifestBody,
+    buildFilteredBody: needsPerCallerAuthz
+      ? async (ctx) => buildManifestBody(await resolveReadableEntities(runtime, ctx))
+      : null,
+    publicCacheControl,
+    wwwAuthenticateHeader,
+    publicLinkHeader: linkHeader,
+    authLinkHeader: linkHeader,
+    varyHeader: "Accept, Cookie, Authorization",
   });
 
   return async function handleDiscoveryRequest(request: Request): Promise<Response | null> {
@@ -1180,64 +1285,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     const isHead = method === "HEAD";
 
     if (pathname === manifestRoutePath) {
-      if (requireAuthForCatalog) {
-        const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-        if (!hasSession(ctx)) {
-          return new Response(isHead ? null : unauthorizedCatalogBody, {
-            status: 401,
-            headers: {
-              "content-type": "application/json; charset=utf-8",
-              "www-authenticate": wwwAuthenticateHeader,
-              link: linkHeader,
-              vary: "Accept, Cookie, Authorization",
-              "cache-control": "no-store",
-              "x-content-type-options": "nosniff",
-            },
-          });
-        }
-        const body = needsPerCallerAuthz
-          ? buildManifestBody(await resolveReadableEntities(runtime, ctx))
-          : manifestBody;
-        return new Response(isHead ? null : body, {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            link: linkHeader,
-            vary: "Accept, Cookie, Authorization",
-            "cache-control": "private, no-store",
-            "x-content-type-options": "nosniff",
-          },
-        });
-      }
-
-      if (!needsPerCallerAuthz) {
-        return new Response(isHead ? null : manifestBody, {
-          status: 200,
-          headers: {
-            "content-type": "application/json; charset=utf-8",
-            link: linkHeader,
-            "cache-control": publicCacheControl,
-            "x-content-type-options": "nosniff",
-          },
-        });
-      }
-
-      const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-      const body = buildManifestBody(await resolveReadableEntities(runtime, ctx));
-      return new Response(isHead ? null : body, {
-        status: 200,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          link: linkHeader,
-          ...(options.getContext !== undefined
-            ? {
-                vary: "Accept, Cookie, Authorization",
-                "cache-control": "private, no-store",
-              }
-            : { "cache-control": publicCacheControl }),
-          "x-content-type-options": "nosniff",
-        },
-      });
+      return respondManifest(request);
     }
 
     if (pathname === llmsRoutePath) {
