@@ -1,6 +1,6 @@
 # Static sites without a backend
 
-Talvy can index pure HTML and CSS sites with zero server runtime and zero database. One CLI pass extracts clean Markdown per page, writes a structured JSON index and static discovery manifest, generates `/llms.txt`, and adds an 866-byte loader script that activates only in automated or WebMCP browsers.
+Talvy can index pure HTML and CSS sites with zero server runtime and zero database. One CLI pass extracts clean Markdown per page, writes a structured JSON index and static discovery manifest, generates `/llms.txt`, and adds an under-2 KB loader script that activates only in automated or WebMCP browsers.
 
 ## Build static artifacts
 
@@ -10,10 +10,10 @@ Run `talvy build --static` against any directory of HTML files (such as `example
 npx @talvy/cli build --static examples/static-blog --out dist-static
 ```
 
-Pass `--headers cloudflare`, `--headers vercel`, or `--headers both` to emit RFC 8288 `Link` headers and `text/markdown` content-type rules for static hosts:
+Pass `--headers cloudflare`, `--headers vercel`, `--headers netlify`, `--headers both`, or `--headers all` to emit RFC 8288 `Link` headers and `text/markdown` content-type rules for static hosts:
 
 ```bash
-npx @talvy/cli build --static examples/static-blog --out dist-static --headers both
+npx @talvy/cli build --static examples/static-blog --out dist-static --headers all
 ```
 
 To preview planned files without writing, pass `--dry-run` (or `npx @talvy/cli init --static --dir examples/static-blog --dry-run`). Running `talvy build --static` against the same directory repeatedly is idempotent: the `<head>` block wrapped in `<!-- talvy:static:start -->` and `<!-- talvy:static:end -->` is replaced in place without duplicating tags.
@@ -26,23 +26,25 @@ To preview planned files without writing, pass `--dry-run` (or `npx @talvy/cli i
 | `/llms.txt` | Compact capability card and page directory generated through `renderLlmsMarkdown` from `@talvy/core`. |
 | `/.well-known/talvy.json` | Static-transport discovery manifest (`transport: "static"`, `endpoints.index`, `endpoints.llms`, `endpoints.manifest`). |
 | `/talvy/index.json` | Validated `StaticSiteIndex` containing `id`, `url`, `markdownUrl`, `kind`, `title`, `date`, `author`, `category`, `tags`, `wordCount`, `readingTimeMin`, `headings`, `excerpt`, and normalized `searchText`. |
-| `/talvy/browser.js` | 866-byte (442 bytes gzipped) loader script injected with `defer` into `<head>`. Exits immediately in standard human browsers without fetching `runtime.js`, `talvy.json`, or `index.json` and without touching the DOM. |
+| `/talvy/browser.js` | Under-2 KB loader script injected with `defer` into `<head>`. Exits immediately in standard human browsers without fetching `runtime.js`, `talvy.json`, or `index.json` and without touching the DOM. |
 | `/talvy/runtime.js` | Self-contained in-memory browser runtime loaded only when `navigator.webdriver === true` or WebMCP (`document.modelContext` / `navigator.modelContext`) is present and `?talvy_ui=human` is absent. |
-| `functions/_middleware.js` | Optional (`--edge cloudflare` or `--edge both`). Zero-dependency Cloudflare Pages Function for `Accept: text/markdown` negotiation. |
-| `middleware.js` | Optional (`--edge vercel` or `--edge both`). Zero-dependency Vercel Routing Middleware for `Accept: text/markdown` negotiation. |
+| `functions/_middleware.js` | Optional (`--edge cloudflare`, `both`, or `all`). Zero-dependency Cloudflare Pages Function for `Accept: text/markdown` negotiation. |
+| `middleware.js` | Optional (`--edge vercel`, `both`, or `all`). Zero-dependency Vercel Routing Middleware for `Accept: text/markdown` negotiation. |
+| `netlify/edge-functions/talvy-markdown.js` | Optional (`--edge netlify` or `all`). Zero-dependency Netlify Edge Function for `Accept: text/markdown` negotiation. |
 
 ## Edge `Accept: text/markdown` negotiation
 
-Static hosts serve HTML by default when an agent requests a page URL. Passing `--edge cloudflare`, `--edge vercel`, or `--edge both` to `talvy build --static` or `talvy init --static` generates edge middleware that serves `/llms.txt` or per-page `.md` files on the same URL when the caller prefers Markdown.
+Static hosts serve HTML by default when an agent requests a page URL. Passing `--edge cloudflare`, `--edge vercel`, `--edge netlify`, `--edge both`, or `--edge all` to `talvy build --static` or `talvy init --static` generates edge middleware that serves `/llms.txt` or per-page `.md` files on the same URL when the caller prefers Markdown.
 
 ```bash
-npx @talvy/cli build --static examples/static-blog --out dist-static --edge both
+npx @talvy/cli build --static examples/static-blog --out dist-static --edge all
 ```
 
 ### Runtime contracts
 
 - **Cloudflare Pages (`functions/_middleware.js`):** Zero-dependency ESM `onRequest(context)` handler. It reads static Markdown assets with `context.env.ASSETS.fetch` and delegates normal requests and fallbacks with `context.next()`.
 - **Vercel (`middleware.js`):** Zero-dependency ESM Routing Middleware exporting `default function middleware(request)` and `export const config = { matcher }`. It uses Vercel's standard `x-middleware-rewrite` and `x-middleware-next` control headers, with no `@vercel/edge` package or Next.js runtime required.
+- **Netlify (`netlify/edge-functions/talvy-markdown.js`):** Zero-dependency ESM Edge Function exporting `default async function handler(request, context)` and `export const config = { path }` for static Markdown negotiation on Netlify Edge.
 
 ### Negotiation and security behavior
 

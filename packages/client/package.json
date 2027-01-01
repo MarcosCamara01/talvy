@@ -1,7 +1,7 @@
 {
   "name": "@talvy/client",
   "version": "0.8.1",
-  "description": "Browser client for Talvy. Queries, actions and confirmations without a model call, the <talvy-card> element, and WebMCP tools.",
+  "description": "Browser runtime for Talvy. Zero-inference RPC client, <talvy-card>, WebMCP, composable window.talvy surface, static-site browser loader, and zero-backend client actions.",
   "keywords": [
     "talvy",
     "webmcp",

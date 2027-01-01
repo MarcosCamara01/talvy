@@ -1,7 +1,7 @@
 {
   "name": "@talvy/next",
   "version": "0.8.1",
-  "description": "Next.js App Router handlers for the Talvy client API and /.well-known/talvy.json.",
+  "description": "Next.js App Router handlers for the Talvy client API, /.well-known/talvy.json, /llms.txt, and RFC 8288/9728 discovery.",
   "keywords": [
     "talvy",
     "nextjs",

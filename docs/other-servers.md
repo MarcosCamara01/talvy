@@ -90,12 +90,12 @@ npx tsx server.ts
 | `/api/mcp` | Claude, Cursor and other MCP clients |
 | `/.well-known/talvy.json` | Signed-in agents that need to know what the app offers. It has the names of entities, fields and actions, and never a row |
 
-Try each one from a second terminal.
+Try each one from a second terminal (pass your session cookie or bearer token once auth is wired):
 
 ```bash
 curl http://localhost:3000/api/talvy/query --json '{"entity":"tasks","params":{"status":"open"}}'
 curl http://localhost:3000/.well-known/talvy.json
-claude mcp add --transport http tasks http://localhost:3000/api/mcp
+claude mcp add --transport http tasks http://localhost:3000/api/mcp --header "Authorization: Bearer $TOKEN"
 claude "Which tasks are open?"
 ```
 
@@ -110,7 +110,6 @@ import { validateOrigin } from "@talvy/core/http";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { getTalvyContext } from "./talvy/context";
-import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 export const approvals = new Hono();
@@ -211,7 +210,6 @@ import { getRequestListener } from "@hono/node-server";
 import { createTalvyFetchHandler } from "@talvy/core/http";
 import express from "express";
 import { getTalvyContext } from "./talvy/context";
-import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 const pages = createTalvyFetchHandler({ runtime: talvyRuntime, getContext: getTalvyContext });

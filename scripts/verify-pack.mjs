@@ -6,6 +6,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -16,7 +17,7 @@ const KEEP = process.argv.includes("--keep");
 const SKIP_BUILD = process.argv.includes("--skip-build");
 const run = promisify(execFile);
 const started = performance.now();
-const work = realpathSync(mkdtempSync("/tmp/talvy-pack-smoke-"));
+const work = realpathSync(mkdtempSync(join(tmpdir(), "talvy-pack-smoke-")));
 
 process.on("exit", () => {
   if (KEEP) console.log(`Kept ${work}`);
@@ -76,6 +77,17 @@ async function checkTarball({ tarball, name }) {
   const manifest = JSON.parse(manifestText);
   for (const file of entryFiles(manifest)) {
     if (!files.includes(file.replace("./", ""))) problems.push(`package.json points to ${file}, which is missing`);
+  }
+  if (name === "@talvy/cli") {
+    for (const requiredAsset of [
+      "dist/static/browser.js",
+      "dist/static/runtime.js",
+      "dist/skills/talvy/SKILL.md",
+    ]) {
+      if (!files.includes(requiredAsset)) {
+        problems.push(`@talvy/cli tarball is missing ${requiredAsset}`);
+      }
+    }
   }
 
   const declared = { ...manifest.dependencies, ...manifest.peerDependencies };

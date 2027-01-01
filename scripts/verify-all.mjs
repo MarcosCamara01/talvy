@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const ROOT = process.cwd();
-const INCLUDE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".md", ".json"]);
+const INCLUDE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".md", ".json", ".html"]);
 const IGNORE_DIRS = new Set([
   "node_modules",
   "dist",
@@ -97,7 +97,12 @@ if (hasPackages) {
     run("node packages/cli/dist/cli.js --version");
     run("node packages/cli/dist/cli.js init --dir examples/next-store --dry-run");
     run("node packages/cli/dist/cli.js audit --dir examples/next-store --fail-under 100");
+    run("node packages/cli/dist/cli.js audit --dir examples/static-blog");
+    run("node packages/cli/dist/cli.js audit --dir examples/static-calculator");
     run("node packages/cli/dist/cli.js skill print >/dev/null");
+  }
+  if (existsSync(join(ROOT, "scripts", "compare-freight.mjs"))) {
+    run("node scripts/compare-freight.mjs --check");
   }
 } else {
   console.log("No packages yet; scaffold check passed.");
@@ -107,6 +112,7 @@ if (process.argv.includes("--e2e")) {
   run("pnpm --filter @talvy/next-store build");
   run("pnpm --filter @talvy/web build");
   run("pnpm test:e2e");
+  run("node examples/static-calculator/e2e.mjs");
 }
 
 console.log("\nAll verification checks passed.");

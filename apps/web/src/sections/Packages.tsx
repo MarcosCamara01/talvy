@@ -36,7 +36,7 @@ export function Packages(): ReactElement {
     <section id="packages" className="section">
       <header className="section-head">
         <h2>Ten packages. Take the ones you need.</h2>
-        <p className="lead">The core depends on zod and nothing else. <code>talvy</code> installs all ten at once.</p>
+        <p className="lead">The core depends on zod and nothing else. <code>talvy</code> installs all nine runtime packages at once.</p>
       </header>
       <div className="row stack-picker" role="group" aria-label="Your stack">
         {STACKS.map((s, i) => (

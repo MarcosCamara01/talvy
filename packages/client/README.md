@@ -93,6 +93,7 @@ In standard human browsers where `navigator.webdriver !== true` and WebMCP is ab
 | `createClientActionRegistry(initialActions)` | Creates an isolated in-memory registry for client actions |
 | `createClientActionsFetch(options)` | In-memory Fetch wrapper executing client actions over `/__talvy_client__/action` |
 | `registerStaticTalvyBrowser(options)` | Zero-overhead static-site loader wiring WebMCP or `window.talvy` to `/talvy/index.json` and optional `actions` only in automated or WebMCP browsers |
+| `registerTalvyAgentSurface(options)` | Automated-browser `window.talvy` API and optional zero-input surface with live `refresh()` on SPA login or logout; composes with `registerStaticTalvyBrowser` and `registerClientActions` on one document host |
 | `createStaticTalvyFetch(options)` | In-memory Fetch wrapper executing static Talvy queries over `/talvy/index.json` and lazy `.md` fetches |
 | `@talvy/client/protocol` | Zod schemas of every request and response |
 | `@talvy/client/webmcp` | `registerTalvyWebMcp` without the element |

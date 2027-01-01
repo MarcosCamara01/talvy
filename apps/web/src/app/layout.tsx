@@ -5,7 +5,7 @@ import type { ReactElement, ReactNode } from "react";
 import "./globals.css";
 
 const title = "Talvy. Audit your app, then give agents typed tools";
-const description = "Run npx talvy audit to catch unscoped tables and exposed columns, then define entities once over Drizzle or Prisma for MCP, the AI SDK, and interactive cards.";
+const description = "Run npx @talvy/cli audit to catch unscoped tables and exposed columns, then define entities once over Drizzle or Prisma for MCP, the AI SDK, and interactive cards.";
 
 const siteUrl = process.env["NEXT_PUBLIC_SITE_URL"];
 

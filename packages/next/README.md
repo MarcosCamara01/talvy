@@ -66,6 +66,8 @@ export const GET = createTalvyWellKnownHandler({
 });
 ```
 
+Use `createNextDiscoveryHandler` and `withTalvyDiscoveryHeaders` from `@talvy/next` to serve `/.well-known/talvy.json`, `/llms.txt`, `/.well-known/mcp/server-card.json`, optional OAuth metadata, and `Accept: text/markdown` negotiation from Next.js `proxy.ts` or middleware.
+
 ## In the browser
 
 `createNextTalvyClient({ onMutation })` from `@talvy/next/client` is the client from `@talvy/client` with a callback for every action that ran. Call `router.refresh()` there to update server components.

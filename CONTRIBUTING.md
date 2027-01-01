@@ -32,7 +32,7 @@ pnpm verify --e2e
 ## Repository layout
 
 - `packages/`: Core runtime (`@talvy/core`), ORM adapters (`@talvy/drizzle`, `@talvy/prisma`), transports and UI (`@talvy/client`, `@talvy/react`, `@talvy/next`, `@talvy/mcp`, `@talvy/ai-sdk`), CLI (`@talvy/cli`), benchmarks (`@talvy/benchmark`), and the umbrella package (`talvy`).
-- `examples/`: Runnable end-to-end apps (`next-store`, `hono-prisma`, `express-drizzle`).
+- `examples/`: Runnable end-to-end apps (`next-store`, `hono-prisma`, `express-drizzle`, `static-blog`, `static-calculator`).
 - `apps/web/`: Product site and interactive audit/benchmark demos.
 - `docs/`: User guides (every file in `docs/` must be linked from `README.md`).
 - `skills/talvy/`: Official coding-agent skill bundled with `@talvy/cli`.

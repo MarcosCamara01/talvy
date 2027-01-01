@@ -1,11 +1,12 @@
-import { createTalvyMcpHttpHandler } from "@talvy/mcp";
-import { getSession, runtime } from "./app";
+import { createBearerContext, createTalvyMcpHttpHandler } from "@talvy/mcp";
+import { runtime, verifyAgentToken } from "./app";
 
 const handler = createTalvyMcpHttpHandler({
   name: "store",
   version: "1.0.0",
   runtime,
-  getContext: getSession,
+  getContext: createBearerContext(verifyAgentToken),
+  approvalUrl: (id) => `https://store.example/approvals/${id}`,
 });
 
-export { handler as GET, handler as POST, handler as DELETE };
+export { handler as POST };

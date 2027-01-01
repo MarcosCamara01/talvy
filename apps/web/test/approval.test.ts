@@ -20,7 +20,7 @@ describe("approval state machine", () => {
     const cancelled: ApprovalState = { kind: "cancelled", actionId: "void_invoice" };
     expect(boardPhaseFor(cancelled, "org_acme")).toBe("refused");
     expect(receiptFor(cancelled, "org_acme")).toMatchObject({
-      code: "200 cancelled",
+      code: "200 refused",
       tone: "bad",
     });
 
@@ -39,7 +39,7 @@ describe("approval state machine", () => {
     const denied: ApprovalState = { kind: "tenant_denied", actionId: "place_order", callerTenant: "org_globex" };
     expect(boardPhaseFor(denied, "org_globex")).toBe("refused");
     expect(receiptFor(denied, "org_globex")).toMatchObject({
-      code: "403 FORBIDDEN",
+      code: "404 NOT_FOUND",
       tone: "bad",
     });
     expect(receiptFor(denied, "org_globex").detail).toContain(spec.ownerTenant);

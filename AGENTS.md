@@ -6,7 +6,7 @@ Instructions for coding agents working in this repository.
 
 - `packages/`: Core runtime (`@talvy/core`), ORM adapters (`@talvy/drizzle`, `@talvy/prisma`), client and UI (`@talvy/client`, `@talvy/react`, `@talvy/next`), agent transports (`@talvy/mcp`, `@talvy/ai-sdk`), CLI (`@talvy/cli`), benchmarks (`@talvy/benchmark`), and the umbrella package (`talvy`).
 - `apps/web/`: Product site, 3D board demo, audit simulator, and Playwright E2E tests.
-- `examples/`: Runnable end-to-end apps (`next-store`, `hono-prisma`, `express-drizzle`).
+- `examples/`: Runnable end-to-end apps (`next-store`, `hono-prisma`, `express-drizzle`, `static-blog`, `static-calculator`).
 - `docs/`: User guides in Markdown.
 - `skills/talvy/`: Official coding-agent skill bundled with `@talvy/cli`.
 - `benchmarks/`: Committed benchmark JSON, HTML, and CSV artifacts.
