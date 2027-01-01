@@ -21,12 +21,15 @@ import {
 } from "@talvy/core/client";
 import { z } from "zod";
 import {
+  DEFAULT_HUMAN_QUERY_PARAM,
   TALVY_CONFIRMATION_REQUIRED_EVENT,
   emitConfirmationRequired,
+  isHumanUiOverride,
   isPlainRecord,
   joinUrl,
   sanitizeOriginSafeApprovalUrl,
 } from "./browser-utils.js";
+import { getDocumentSurfaceDataset, setDocumentSurfaceDataset } from "./browser-host.js";
 import { checkedUrl, isReservedKey } from "./input.js";
 import {
   createClientReceiptId,
@@ -96,6 +99,7 @@ export interface RegisterTalvyWebMcpOptions {
   readonly endpoint?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly humanQueryParam?: string;
   readonly modelContext?: BrowserModelContext | null;
   /** Optional origin-safe approval URL builder used in compact mode when the server omits `approvalUrl`. */
   readonly approvalUrl?: (confirmationId: string) => string;
@@ -199,31 +203,336 @@ export function getModelContext(
   return null;
 }
 
-const activeNames = new WeakMap<BrowserModelContext, Set<string>>();
+const WEBMCP_ACTIVE_NAMES_KEY = Symbol.for("talvy.webMcpActiveNames.v1");
+const WEBMCP_HOSTS_KEY = Symbol.for("talvy.webMcpHost.v1");
+
+function getActiveNamesMap(): WeakMap<BrowserModelContext, Set<string>> {
+  const existing: unknown = Reflect.get(globalThis, WEBMCP_ACTIVE_NAMES_KEY);
+  if (existing instanceof WeakMap) {
+    return existing as WeakMap<BrowserModelContext, Set<string>>;
+  }
+  const created = new WeakMap<BrowserModelContext, Set<string>>();
+  Reflect.set(globalThis, WEBMCP_ACTIVE_NAMES_KEY, created);
+  return created;
+}
+
+interface CompactQuerySlice {
+  readonly kind: "backend" | "static";
+  readonly manifest: TalvyDiscoveryManifest;
+  readonly executor: CompactTransportExecutor;
+  readonly signal: AbortSignal;
+}
+
+interface WebMcpCompositionState {
+  activeRegistrations: number;
+  ownsDataset: boolean;
+  previousDataset: string | undefined;
+  compactBackend: CompactQuerySlice | null;
+  compactStatic: CompactQuerySlice | null;
+  sharedQueryTool: {
+    readonly controller: AbortController;
+    readonly tool: WebMcpToolDefinition;
+  } | null;
+  readonly providedGroups: Map<symbol, readonly WebMcpToolDefinition[]>;
+}
+
+function getCompositionHostsMap(): WeakMap<BrowserModelContext, WebMcpCompositionState> {
+  const existing: unknown = Reflect.get(globalThis, WEBMCP_HOSTS_KEY);
+  if (existing instanceof WeakMap) {
+    return existing as WeakMap<BrowserModelContext, WebMcpCompositionState>;
+  }
+  const created = new WeakMap<BrowserModelContext, WebMcpCompositionState>();
+  Reflect.set(globalThis, WEBMCP_HOSTS_KEY, created);
+  return created;
+}
+
+function getOrCreateCompositionState(modelContext: BrowserModelContext): WebMcpCompositionState {
+  const hosts = getCompositionHostsMap();
+  let state = hosts.get(modelContext);
+  if (state === undefined) {
+    state = {
+      activeRegistrations: 0,
+      ownsDataset: false,
+      previousDataset: undefined,
+      compactBackend: null,
+      compactStatic: null,
+      sharedQueryTool: null,
+      providedGroups: new Map(),
+    };
+    hosts.set(modelContext, state);
+  }
+  return state;
+}
+
+function acquireWebMcpDataset(state: WebMcpCompositionState): void {
+  state.activeRegistrations += 1;
+  if (state.activeRegistrations === 1) {
+    const current = getDocumentSurfaceDataset();
+    if (current === undefined) {
+      state.ownsDataset = true;
+      state.previousDataset = current;
+      setDocumentSurfaceDataset("webmcp");
+    }
+  }
+}
+
+function releaseWebMcpDataset(state: WebMcpCompositionState): void {
+  state.activeRegistrations = Math.max(0, state.activeRegistrations - 1);
+  if (state.activeRegistrations === 0 && state.ownsDataset) {
+    state.ownsDataset = false;
+    if (getDocumentSurfaceDataset() === "webmcp") {
+      setDocumentSurfaceDataset(state.previousDataset);
+    }
+  }
+}
+
+function flushProvideContextTools(
+  modelContext: BrowserModelContext,
+  state: WebMcpCompositionState,
+): void {
+  if (typeof modelContext.registerTool === "function") {
+    return;
+  }
+  const allTools: WebMcpToolDefinition[] = [];
+  if (state.sharedQueryTool !== null) {
+    allTools.push(state.sharedQueryTool.tool);
+  }
+  for (const group of state.providedGroups.values()) {
+    allTools.push(...group);
+  }
+  modelContext.provideContext?.({ tools: allTools });
+}
+
+function buildComposedCompactQueryTool(
+  backend: CompactQuerySlice | null,
+  staticSlice: CompactQuerySlice | null,
+  signal: AbortSignal,
+): WebMcpToolDefinition | null {
+  const entities: TalvyDiscoveryEntity[] = [];
+  const ownerByEntity = new Map<string, CompactQuerySlice>();
+  if (backend !== null) {
+    for (const entity of backend.manifest.entities) {
+      entities.push(entity);
+      ownerByEntity.set(entity.name, backend);
+    }
+  }
+  if (staticSlice !== null) {
+    for (const entity of staticSlice.manifest.entities) {
+      if (!ownerByEntity.has(entity.name)) {
+        entities.push(entity);
+        ownerByEntity.set(entity.name, staticSlice);
+      }
+    }
+  }
+  if (entities.length === 0) {
+    return null;
+  }
+
+  const entityNames = entities.map((entity) => entity.name);
+  const hasAnyLazy = entities.some((entity) => entity.lazyRelations.length > 0);
+  const entityCatalogLines = entities.map((entity) => {
+    const lazySuffix =
+      entity.lazyRelations.length > 0 ? `; include: ${entity.lazyRelations.join(",")}` : "";
+    const aggSuffix =
+      entity.aggregates.length > 0 ? `; agg: ${entity.aggregates.join("|")}` : "";
+    return `- ${entity.name}: ${entity.exposedFields.join(",")}${lazySuffix}${aggSuffix}`;
+  });
+  const queryDescription = [
+    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.`,
+    "where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (single string, never array; use groupBy:[f,...] for all matches).",
+    COMPACT_QUERY_OPERATOR_NOTE,
+    ...entityCatalogLines,
+  ].join("\n");
+
+  const queryProperties: Record<string, unknown> = {
+    entity: { type: "string", enum: entityNames },
+    where: { type: "object", additionalProperties: true },
+    fields: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+    ...(hasAnyLazy
+      ? {
+          include: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+          limitPerParent: { type: "integer", minimum: 1, maximum: 100 },
+          ref: { type: "string", minLength: 1 },
+        }
+      : {}),
+    orderBy: { type: "string" },
+    limit: { type: "integer", minimum: 1 },
+    offset: { type: "integer", minimum: 0, maximum: MAX_QUERY_OFFSET },
+    aggregate: { type: "string" },
+    groupBy: { type: "array", minItems: 1, maxItems: 5, items: { type: "string", minLength: 1 } },
+    batch: {
+      type: "array",
+      minItems: 1,
+      maxItems: 10,
+      items: { type: "object", additionalProperties: true },
+    },
+  };
+
+  return answerErrors(
+    {
+      name: "talvy_query",
+      description: queryDescription,
+      inputSchema: {
+        type: "object",
+        properties: queryProperties,
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      async execute(input) {
+        const parsed = compactQueryToolInputSchema.safeParse(input);
+        if (!parsed.success) {
+          throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_query"', {
+            details: parsed.error.issues,
+            hint: describeIssues(parsed.error),
+          });
+        }
+        const data = parsed.data;
+        if (data.entity === undefined && data.batch === undefined) {
+          throw new TalvyError("INVALID_INPUT", 'Specify either "entity" or "batch" for "talvy_query"');
+        }
+        if (data.batch !== undefined) {
+          const backendIndexed: { readonly index: number; readonly item: Readonly<Record<string, unknown>> }[] = [];
+          const staticIndexed: { readonly index: number; readonly item: Readonly<Record<string, unknown>> }[] = [];
+          for (let i = 0; i < data.batch.length; i += 1) {
+            const item = data.batch[i]!;
+            const name = typeof item["entity"] === "string" ? item["entity"] : "";
+            const owner = ownerByEntity.get(name) ?? backend ?? staticSlice;
+            if (owner === backend) {
+              backendIndexed.push({ index: i, item });
+            } else if (owner === staticSlice) {
+              staticIndexed.push({ index: i, item });
+            } else {
+              throw new TalvyError("INVALID_INPUT", `Unknown entity "${name}"`);
+            }
+          }
+          if (backendIndexed.length > 0 && staticIndexed.length === 0 && backend !== null) {
+            return backend.executor.query(data);
+          }
+          if (staticIndexed.length > 0 && backendIndexed.length === 0 && staticSlice !== null) {
+            return staticSlice.executor.query(data);
+          }
+          if (backend !== null && staticSlice !== null) {
+            const [backendRes, staticRes] = await Promise.all([
+              backend.executor.query({ batch: backendIndexed.map((entry) => entry.item) }),
+              staticSlice.executor.query({ batch: staticIndexed.map((entry) => entry.item) }),
+            ]);
+            const backendResults =
+              isPlainRecord(backendRes) && Array.isArray(backendRes["results"])
+                ? backendRes["results"]
+                : [];
+            const staticResults =
+              isPlainRecord(staticRes) && Array.isArray(staticRes["results"])
+                ? staticRes["results"]
+                : [];
+            const mergedResults: unknown[] = new Array(data.batch.length);
+            for (let i = 0; i < backendIndexed.length; i += 1) {
+              mergedResults[backendIndexed[i]!.index] = backendResults[i];
+            }
+            for (let i = 0; i < staticIndexed.length; i += 1) {
+              mergedResults[staticIndexed[i]!.index] = staticResults[i];
+            }
+            return { results: mergedResults };
+          }
+        }
+        const entityName = data.entity!;
+        const owner = ownerByEntity.get(entityName);
+        if (owner === undefined) {
+          throw new TalvyError("INVALID_INPUT", `Unknown entity "${entityName}"`);
+        }
+        const payload =
+          Object.keys(data).length === 1 && data.entity !== undefined ? { ...data, where: {} } : data;
+        return owner.executor.query(payload);
+      },
+    },
+    signal,
+  );
+}
+
+async function syncSharedCompactQueryTool(
+  modelContext: BrowserModelContext,
+  state: WebMcpCompositionState,
+  active: Set<string>,
+  attachingSignal?: AbortSignal,
+): Promise<boolean> {
+  if (state.sharedQueryTool !== null) {
+    state.sharedQueryTool.controller.abort();
+    if (typeof modelContext.registerTool === "function") {
+      removeTools(modelContext, ["talvy_query"]);
+    }
+    state.sharedQueryTool = null;
+  }
+
+  const nextController = new AbortController();
+  const nextTool = buildComposedCompactQueryTool(
+    state.compactBackend,
+    state.compactStatic,
+    nextController.signal,
+  );
+
+  if (nextTool === null) {
+    active.delete("talvy_query");
+    flushProvideContextTools(modelContext, state);
+    return false;
+  }
+
+  if (typeof modelContext.registerTool === "function") {
+    attachingSignal?.throwIfAborted();
+    const answer = modelContext.registerTool(nextTool, { signal: nextController.signal });
+    if (answer !== undefined) {
+      await answer;
+    }
+    if (attachingSignal?.aborted === true) {
+      nextController.abort();
+      removeTools(modelContext, ["talvy_query"]);
+      attachingSignal.throwIfAborted();
+    }
+    state.sharedQueryTool = { controller: nextController, tool: nextTool };
+    active.add("talvy_query");
+    return true;
+  }
+
+  state.sharedQueryTool = { controller: nextController, tool: nextTool };
+  active.add("talvy_query");
+  flushProvideContextTools(modelContext, state);
+  return true;
+}
+
 async function addTools(
   modelContext: BrowserModelContext,
   tools: readonly WebMcpToolDefinition[],
   names: string[],
   signal: AbortSignal,
+  provideGroupToken?: symbol,
 ): Promise<void> {
   signal.throwIfAborted();
   if (typeof modelContext.registerTool !== "function") {
-    modelContext.provideContext?.({ tools });
+    const state = getOrCreateCompositionState(modelContext);
+    if (provideGroupToken !== undefined) {
+      state.providedGroups.set(provideGroupToken, tools);
+      flushProvideContextTools(modelContext, state);
+    } else {
+      modelContext.provideContext?.({ tools });
+    }
     names.push(...tools.map((tool) => tool.name));
     return;
   }
+  const active = getActiveNamesMap().get(modelContext);
   for (const tool of tools) {
     const answer = modelContext.registerTool(tool, { signal });
     if (answer !== undefined) await answer;
     if (signal.aborted) {
-      if (!activeNames.get(modelContext)?.has(tool.name)) removeTools(modelContext, [tool.name]);
+      if (!active?.has(tool.name)) removeTools(modelContext, [tool.name]);
       signal.throwIfAborted();
     }
     names.push(tool.name);
   }
 }
 
-function removeTools(modelContext: BrowserModelContext, names: readonly string[]): void {
+function removeTools(
+  modelContext: BrowserModelContext,
+  names: readonly string[],
+  provideGroupToken?: symbol,
+): void {
   if (typeof modelContext.unregisterTool === "function") {
     for (const name of names) {
       try {
@@ -232,9 +541,17 @@ function removeTools(modelContext: BrowserModelContext, names: readonly string[]
         // The tool is already gone, and the other tools still have to go.
       }
     }
-  } else if (typeof modelContext.registerTool !== "function" && names.length > 0) {
-    // clearContext() would also drop what other scripts provided.
-    modelContext.provideContext?.({ tools: [] });
+  } else if (typeof modelContext.registerTool !== "function") {
+    if (provideGroupToken !== undefined) {
+      const state = getOrCreateCompositionState(modelContext);
+      const existed = state.providedGroups.delete(provideGroupToken);
+      if (existed || names.length > 0) {
+        flushProvideContextTools(modelContext, state);
+      }
+    } else if (names.length > 0) {
+      // clearContext() would also drop what other scripts provided.
+      modelContext.provideContext?.({ tools: [] });
+    }
   }
 }
 
@@ -1055,11 +1372,15 @@ export async function registerWebMcpClientActionTools(options: {
   readonly signal?: AbortSignal;
 }): Promise<TalvyWebMcpRegistration> {
   const { actions, registry, modelContext } = options;
-  const active = activeNames.get(modelContext) ?? new Set<string>();
-  activeNames.set(modelContext, active);
+  const activeNamesMap = getActiveNamesMap();
+  const active = activeNamesMap.get(modelContext) ?? new Set<string>();
+  activeNamesMap.set(modelContext, active);
+  const compState = getOrCreateCompositionState(modelContext);
+  const provideGroupToken = Symbol("webmcp-client-actions");
   const reserved = new Set<string>();
   const names: string[] = [];
   const registration = new AbortController();
+  let acquiredDataset = false;
 
   const dispose = (): void => {
     if (!registration.signal.aborted) {
@@ -1069,7 +1390,11 @@ export async function registerWebMcpClientActionTools(options: {
         active.delete(name);
       }
       unmarkRegistryActionsMounted(modelContext, registry, [...reserved]);
-      removeTools(modelContext, names);
+      removeTools(modelContext, names, provideGroupToken);
+      if (acquiredDataset) {
+        acquiredDataset = false;
+        releaseWebMcpDataset(compState);
+      }
     }
   };
 
@@ -1110,9 +1435,6 @@ export async function registerWebMcpClientActionTools(options: {
       ),
     );
 
-    if (tools.length > 0 && !modelContext.registerTool && active.size > 0) {
-      throw new TalvyError("INVALID_INPUT", "This model context already provides tools");
-    }
     for (const { name } of tools) {
       if (active.has(name)) {
         throw new TalvyError("INVALID_INPUT", `Duplicate tool "${name}"`);
@@ -1121,8 +1443,12 @@ export async function registerWebMcpClientActionTools(options: {
       reserved.add(name);
     }
     markRegistryActionsMounted(modelContext, registry, [...reserved]);
-    await addTools(modelContext, tools, names, registration.signal);
+    await addTools(modelContext, tools, names, registration.signal, provideGroupToken);
     registration.signal.throwIfAborted();
+    if (names.length > 0) {
+      acquireWebMcpDataset(compState);
+      acquiredDataset = true;
+    }
     return { supported: true, registeredTools: [...names], dispose };
   } catch (error) {
     const wasCancelled = registration.signal.aborted;
@@ -1138,6 +1464,15 @@ export async function registerWebMcpClientActionTools(options: {
 export async function registerTalvyWebMcp(
   options: RegisterTalvyWebMcpOptions = {},
 ): Promise<TalvyWebMcpRegistration> {
+  const humanQueryParam = options.humanQueryParam ?? DEFAULT_HUMAN_QUERY_PARAM;
+  if (isHumanUiOverride(humanQueryParam)) {
+    return {
+      supported: false,
+      registeredTools: [],
+      dispose() {},
+    };
+  }
+
   const modelContext = getModelContext(options.modelContext);
   if (modelContext === null) {
     return {
@@ -1148,17 +1483,38 @@ export async function registerTalvyWebMcp(
   }
 
   const mode: WebMcpRegistrationMode = options.mode ?? "entity";
-  const active = activeNames.get(modelContext) ?? new Set<string>();
-  activeNames.set(modelContext, active);
+  const activeNamesMap = getActiveNamesMap();
+  const active = activeNamesMap.get(modelContext) ?? new Set<string>();
+  activeNamesMap.set(modelContext, active);
+  const compState = getOrCreateCompositionState(modelContext);
+  const provideGroupToken = Symbol("webmcp-registration");
   const reserved = new Set<string>();
   const names: string[] = [];
   const registration = new AbortController();
+  let acquiredDataset = false;
+  let ownedCompactSlice: CompactQuerySlice | null = null;
+  let registeredQueryTool = false;
+
   const dispose = (): void => {
     if (!registration.signal.aborted) {
       options.signal?.removeEventListener("abort", dispose);
       registration.abort();
       for (const name of reserved) active.delete(name);
-      removeTools(modelContext, names);
+      removeTools(modelContext, names, provideGroupToken);
+      if (ownedCompactSlice !== null) {
+        const slice = ownedCompactSlice;
+        ownedCompactSlice = null;
+        if (slice.kind === "backend" && compState.compactBackend === slice) {
+          compState.compactBackend = null;
+        } else if (slice.kind === "static" && compState.compactStatic === slice) {
+          compState.compactStatic = null;
+        }
+        void syncSharedCompactQueryTool(modelContext, compState, active).catch(() => undefined);
+      }
+      if (acquiredDataset) {
+        acquiredDataset = false;
+        releaseWebMcpDataset(compState);
+      }
     }
   };
 
@@ -1195,6 +1551,7 @@ export async function registerTalvyWebMcp(
     };
 
     let tools: readonly WebMcpToolDefinition[];
+    let compactSliceCandidate: CompactQuerySlice | null = null;
     if (mode === "compact") {
       const useCustomClientTransport =
         options.fetch === undefined &&
@@ -1318,7 +1675,7 @@ export async function registerTalvyWebMcp(
         };
       }
 
-      tools = buildCompactToolsForManifest(
+      const builtCompactTools = buildCompactToolsForManifest(
         manifest,
         rpcEndpoint,
         executor,
@@ -1326,6 +1683,26 @@ export async function registerTalvyWebMcp(
         options.onConfirmationRequired,
         options.approvalUrl,
       );
+      if (manifest.entities.length > 0) {
+        const sliceKind: "backend" | "static" = isStaticDiscoveryManifest(manifest)
+          ? "static"
+          : "backend";
+        if (
+          (sliceKind === "backend" && compState.compactBackend !== null) ||
+          (sliceKind === "static" && compState.compactStatic !== null)
+        ) {
+          throw new TalvyError("INVALID_INPUT", 'Duplicate tool "talvy_query"');
+        }
+        compactSliceCandidate = {
+          kind: sliceKind,
+          manifest,
+          executor,
+          signal: registration.signal,
+        };
+        tools = builtCompactTools.filter((tool) => tool.name !== "talvy_query");
+      } else {
+        tools = builtCompactTools;
+      }
     } else {
       if (isStaticDiscoveryManifest(manifest) || manifest.endpoints.rpc === undefined) {
         throw new TalvyError("INVALID_INPUT", 'Static manifests require WebMCP mode "compact"');
@@ -1365,17 +1742,35 @@ export async function registerTalvyWebMcp(
       );
     }
 
-    if (!modelContext.registerTool && active.size > 0) {
-      throw new TalvyError("INVALID_INPUT", "This model context already provides tools");
-    }
     for (const { name } of tools) {
       if (active.has(name)) throw new TalvyError("INVALID_INPUT", `Duplicate tool "${name}"`);
       active.add(name);
       reserved.add(name);
     }
-    await addTools(modelContext, tools, names, registration.signal);
+
+    if (compactSliceCandidate !== null) {
+      if (compactSliceCandidate.kind === "backend") {
+        compState.compactBackend = compactSliceCandidate;
+      } else {
+        compState.compactStatic = compactSliceCandidate;
+      }
+      ownedCompactSlice = compactSliceCandidate;
+      registeredQueryTool = await syncSharedCompactQueryTool(
+        modelContext,
+        compState,
+        active,
+        registration.signal,
+      );
+    }
+
+    await addTools(modelContext, tools, names, registration.signal, provideGroupToken);
     registration.signal.throwIfAborted();
-    return { supported: true, registeredTools: [...names], dispose };
+    const registeredTools = registeredQueryTool ? ["talvy_query", ...names] : [...names];
+    if (registeredTools.length > 0) {
+      acquireWebMcpDataset(compState);
+      acquiredDataset = true;
+    }
+    return { supported: true, registeredTools, dispose };
   } catch (error) {
     const wasCancelled = registration.signal.aborted;
     names.reverse();
