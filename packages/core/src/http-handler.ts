@@ -135,19 +135,6 @@ function toRoute(segment: string | undefined): TalvyRoutePath | null {
   return Object.values(TALVY_ROUTES).find((route) => route === segment) ?? null;
 }
 
-async function requireContext<TCtx extends TalvyContext, TRequest extends Request>(
-  config: TalvyFetchHandlerConfig<TCtx, TRequest>,
-  req: TRequest,
-): Promise<TCtx> {
-  const ctx = await config.getContext(req);
-  if (!hasSession(ctx)) {
-    throw new TalvyError("UNAUTHORIZED", "Authentication required", {
-      hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
-    });
-  }
-  return ctx;
-}
-
 function assertJsonContentType(req: Request): void {
   const raw = req.headers.get("content-type");
   if (raw === null) {
@@ -233,11 +220,12 @@ async function readAfterAction<T>(what: string, read: () => Promise<T> | T): Pro
 
 async function buildActionResponse<TCtx extends TalvyContext, TRequest extends Request>(
   { afterActionCard, approvalUrl, getLiveState }: TalvyFetchHandlerConfig<TCtx, TRequest>,
-  ctx: TCtx,
+  ctx: TCtx | null,
   result: ActionExecutionResult,
 ): Promise<ActionResponsePayload> {
   // The rows can also have changed when nobody knows, and a fresh card lets the person see it.
   const card =
+    ctx !== null &&
     (result.status === "executed" || result.status === "outcome_unknown") &&
     result.entity !== STANDALONE_ENTITY &&
     afterActionCard !== undefined
@@ -245,7 +233,9 @@ async function buildActionResponse<TCtx extends TalvyContext, TRequest extends R
       : undefined;
 
   const liveState =
-    getLiveState !== undefined ? await readAfterAction("getLiveState", () => getLiveState(ctx)) : undefined;
+    ctx !== null && getLiveState !== undefined
+      ? await readAfterAction("getLiveState", () => getLiveState(ctx))
+      : undefined;
 
   const resolvedApprovalUrl =
     result.status === "awaiting_human_confirmation" && approvalUrl !== undefined
@@ -289,20 +279,35 @@ async function answerRead<TCtx extends TalvyContext, TRequest extends Request>(
   return isHead ? new Response(null, { status: res.status, headers: res.headers }) : res;
 }
 
+function withHybridCacheHeaders(response: Response, isHybrid: boolean): Response {
+  if (!isHybrid) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "private, no-store");
+  headers.set("vary", "Cookie, Authorization");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
   config: TalvyFetchHandlerConfig<TCtx, TRequest>,
-  ctx: TCtx,
+  ctx: TCtx | null,
   route: TalvyRoutePath,
   req: TRequest,
 ): Promise<Response> {
   const actor = resolveRequestActor(req);
+  const authenticated = hasSession(ctx);
 
   switch (route) {
     case TALVY_ROUTES.query: {
       const rawBody = await readJsonBody(req, config.maxBodyBytes);
       if (isCompactQueryPayload(rawBody)) {
         const output = await config.runtime.callTool(ctx, "talvy_query", rawBody);
-        return Response.json(omitCard(output));
+        return withHybridCacheHeaders(Response.json(omitCard(output)), config.runtime.hasPublicSurface);
       }
       const body = parseBody(talvyQueryRequestSchema, rawBody, "query");
       const queryResult = await config.runtime.query(
@@ -312,7 +317,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
         { actor },
       );
       const liveState =
-        config.getLiveState !== undefined
+        authenticated && config.getLiveState !== undefined
           ? await config.getLiveState(ctx)
           : undefined;
 
@@ -321,7 +326,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
         sqlQueries: queryResult.sqlQueries,
         ...(liveState !== undefined ? { state: { ...liveState } } : {}),
       };
-      return Response.json(payload);
+      return withHybridCacheHeaders(Response.json(payload), config.runtime.hasPublicSurface);
     }
 
     case TALVY_ROUTES.expand: {
@@ -336,7 +341,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
           : {}),
       });
 
-      if (actor === "human") {
+      if (authenticated && actor === "human") {
         await config.runtime.store.appendUiEvent(
           {
             tenantId: ctx.tenantId,
@@ -357,7 +362,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
       }
 
       const liveState =
-        config.getLiveState !== undefined
+        authenticated && config.getLiveState !== undefined
           ? await config.getLiveState(ctx)
           : undefined;
 
@@ -374,7 +379,7 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
           : {}),
         ...(liveState !== undefined ? { state: { ...liveState } } : {}),
       };
-      return Response.json(payload);
+      return withHybridCacheHeaders(Response.json(payload), config.runtime.hasPublicSurface);
     }
 
     case TALVY_ROUTES.action: {
@@ -398,14 +403,24 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
         actionInput,
         actionOptions,
       );
-      const payload = await buildActionResponse(config, ctx, result);
-      return Response.json(payload);
+      const payload = await buildActionResponse(config, authenticated ? ctx : null, result);
+      return withHybridCacheHeaders(Response.json(payload), config.runtime.hasPublicSurface);
     }
 
     case TALVY_ROUTES.confirm:
+      if (!authenticated) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+          hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+        });
+      }
       throw new TalvyError("FORBIDDEN", "Only the server approval flow can confirm actions");
 
     case TALVY_ROUTES.confirmations: {
+      if (!authenticated) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+          hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+        });
+      }
       const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const body = parseBody(talvyConfirmRequestSchema, rawBody, "confirmations");
       const report = await config.runtime.checkApproval(ctx, body.confirmationId);
@@ -413,6 +428,11 @@ async function answerPost<TCtx extends TalvyContext, TRequest extends Request>(
     }
 
     case TALVY_ROUTES.uiState: {
+      if (!authenticated) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+          hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+        });
+      }
       const rawBody = await readJsonBody(req, config.maxBodyBytes);
       const { key, value } = parseBody(talvyUiStateRequestSchema, rawBody, "ui-state");
       const { store } = config.runtime;
@@ -473,10 +493,31 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
   );
   const isHead = req.method.toUpperCase() === "HEAD";
   try {
-    const ctx = await requireContext(config, req);
     const method = req.method.toUpperCase();
+    const route = toRoute(segment);
+    const rawCtx = await config.getContext(req);
+    const ctx = hasSession(rawCtx) ? rawCtx : null;
+
     if (method === "GET" || method === "HEAD") {
-      return await answerRead(config, ctx, toRoute(segment), isHead);
+      if (ctx === null) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+          hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+        });
+      }
+      return await answerRead(config, ctx, route, isHead);
+    }
+
+    const canServeAnonymous =
+      ctx === null &&
+      config.runtime.hasPublicSurface &&
+      (route === TALVY_ROUTES.query ||
+        route === TALVY_ROUTES.expand ||
+        route === TALVY_ROUTES.action);
+
+    if (ctx === null && !canServeAnonymous) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required", {
+        hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
+      });
     }
 
     if (!validateOrigin(req, config.allowedOrigins, config)) {
@@ -484,7 +525,6 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
         hint: "Send requests from a same-origin page or add the origin to allowedOrigins in the handler config.",
       });
     }
-    const route = toRoute(segment);
     if (method !== "POST" || route === null) {
       throw new TalvyError("NOT_FOUND", "Unknown Talvy route");
     }

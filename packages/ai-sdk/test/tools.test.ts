@@ -264,7 +264,7 @@ describe("talvyToAiTools", () => {
     pending.abort();
     await expect(first).rejects.toMatchObject({ name: "AbortError" });
     await expect(second).resolves.toMatchObject({ count: 2 });
-    expect(dispatch.mock.calls.map(([ctx]) => ctx.sessionId)).toEqual([adminCtx.sessionId, viewerCtx.sessionId]);
+    expect(dispatch.mock.calls.map(([ctx]) => ctx?.sessionId)).toEqual([adminCtx.sessionId, viewerCtx.sessionId]);
   });
 
   it("keeps internal Talvy errors and diagnostic hints out of tool results", async () => {

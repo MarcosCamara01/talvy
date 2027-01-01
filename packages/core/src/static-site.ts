@@ -182,6 +182,7 @@ export function createStaticSiteRuntime(
 
   const pagesEntity = createSourceEntity({
     name: "pages",
+    access: "public",
     description:
       'Site pages and articles filtered by kind (article, page). Filter excerpt with contains for full-text search across page bodies; pass include:["content"] to read clean Markdown.',
     key: "id",
@@ -231,6 +232,7 @@ export function createStaticSiteRuntime(
     },
     relations: {
       content: {
+        access: "public",
         lazy: true,
         cardinality: "one",
         expose: ["markdown", "url", "markdownUrl"],

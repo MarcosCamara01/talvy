@@ -1,7 +1,7 @@
 import { toPublicError } from "./errors.js";
 import type { TalvyContext } from "./types.js";
 
-export function hasSession(ctx: TalvyContext | null): ctx is TalvyContext {
+export function hasSession<TCtx extends TalvyContext>(ctx: TCtx | null): ctx is TCtx {
   return ctx != null &&
     [ctx.tenantId, ctx.userId, ctx.sessionId].every((id) => typeof id === "string" && id.trim() !== "") &&
     Array.isArray(ctx.roles) && ctx.roles.every((role) => typeof role === "string");

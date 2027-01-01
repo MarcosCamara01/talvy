@@ -10,12 +10,13 @@ import {
   type TalvyToolDescriptor,
   type ToolCallOutput,
 } from "@talvy/core";
+import { hasSession } from "@talvy/core/http";
 import { tool, type Tool } from "ai";
 import { internalError, modelValue } from "./output.js";
 
 export interface TalvyToAiToolsInput<TCtx extends TalvyContext = TalvyContext> {
   readonly runtime: TalvyRuntime<TCtx>;
-  readonly ctx: TCtx;
+  readonly ctx: TCtx | null;
   /** Only the tools of these entities. Standalone actions need `STANDALONE_ENTITY` in the list. */
   readonly entities?: readonly string[];
 }
@@ -84,10 +85,13 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 /** Fail-closed synchronous read check for `talvyToAiTools` (async callbacks fail closed without leaking rejections). */
 function canReadEntitySync<TCtx extends TalvyContext>(
   entity: ReturnType<TalvyRuntime<TCtx>["getEntity"]>,
-  ctx: TCtx,
+  ctx: TCtx | null,
 ): boolean {
   if (entity === undefined) {
     return false;
+  }
+  if (!hasSession(ctx)) {
+    return entity.access === "public" && entity.authorizeRead === undefined;
   }
   if (entity.authorizeRead === undefined) {
     return true;
@@ -109,15 +113,20 @@ function canReadEntitySync<TCtx extends TalvyContext>(
 export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   input: TalvyToAiToolsInput<TCtx>,
 ): TalvyAiToolSet {
-  const { runtime, ctx } = input;
+  const { runtime } = input;
+  const authenticated = hasSession(input.ctx);
+  const ctx: TCtx | null = authenticated ? input.ctx : null;
+  const publicOnly = !authenticated;
   const candidateEntityNames =
     input.entities !== undefined
       ? input.entities.filter((name) => name !== STANDALONE_ENTITY)
       : [...runtime.entities.keys()];
+  const hasVisibleStandalone = [...runtime.actions.values()].some(
+    (action) => authenticated || action.access === "public",
+  );
   const includeStandalone =
-    input.entities !== undefined
-      ? input.entities.includes(STANDALONE_ENTITY)
-      : runtime.actions.size > 0;
+    hasVisibleStandalone &&
+    (input.entities === undefined || input.entities.includes(STANDALONE_ENTITY));
 
   const readableEntities: string[] = [];
   let filteredByAuth = false;
@@ -136,12 +145,17 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   const effectiveEntities = includeStandalone
     ? [...readableEntities, STANDALONE_ENTITY]
     : readableEntities;
-  const applyEntityFilter = input.entities !== undefined || filteredByAuth;
+  const applyEntityFilter = input.entities !== undefined || filteredByAuth || publicOnly;
   const allowedEntities = applyEntityFilter ? new Set(effectiveEntities) : undefined;
   const tools: TalvyAiToolSet = {};
 
   for (const descriptor of runtime.getToolDescriptors(
-    applyEntityFilter ? { entities: effectiveEntities } : undefined,
+    applyEntityFilter || publicOnly
+      ? {
+          ...(applyEntityFilter ? { entities: effectiveEntities } : {}),
+          ...(publicOnly ? { publicOnly: true } : {}),
+        }
+      : undefined,
   )) {
     if (
       allowedEntities !== undefined &&
@@ -170,6 +184,9 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
               (name) => !allowedEntities.has(name),
             );
             if (forbidden !== undefined) {
+              if (publicOnly) {
+                throw new TalvyError("UNAUTHORIZED", "Authentication required");
+              }
               throw new TalvyError("FORBIDDEN", `Entity "${forbidden}" is not enabled for this tool set`);
             }
           }
