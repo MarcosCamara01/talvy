@@ -93,7 +93,7 @@ export function receiptFor(state: ApprovalState, tenant: TenantId): ReceiptLog {
 
   if (state.kind === "tenant_denied") {
     return {
-      code: "403 FORBIDDEN",
+      code: "404 NOT_FOUND",
       detail: `Confirmation ${spec.tokenId} belongs to ${spec.ownerTenant}, not ${state.callerTenant}. Fail-closed scope denied execution before any write ran.`,
       tone: "bad",
     };
@@ -128,8 +128,8 @@ export function receiptFor(state: ApprovalState, tenant: TenantId): ReceiptLog {
       };
     case "cancelled":
       return {
-        code: "200 cancelled",
-        detail: `Confirmation ${spec.tokenId} was cancelled. Zero rows were written.`,
+        code: "200 refused",
+        detail: `Confirmation ${spec.tokenId} was refused. Zero rows were written.`,
         tone: "bad",
       };
     case "replay_refused":

@@ -74,7 +74,7 @@ await startTalvyMcpStdio({
 ```
 
 ```bash
-claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -- npx tsx scripts/mcp-stdio.mts
+claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -e TALVY_SESSION_ID=local -- npx tsx scripts/mcp-stdio.mts
 ```
 
 stdout carries the protocol, so log with `console.error`.

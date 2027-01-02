@@ -157,10 +157,10 @@ export const tasksEntity = createSourceEntity({
 
 Reload http://localhost:3000. Two tasks of Acme take the place of the sample rows.
 
-Now connect an agent.
+Now connect an agent with a bearer token recognized by `getMcpContext`:
 
 ```bash
-claude mcp add --transport http tasks http://localhost:3000/api/mcp
+claude mcp add --transport http tasks http://localhost:3000/api/mcp --header "Authorization: Bearer $TOKEN"
 claude "Which tasks are open? Mark the invoice one as done"
 ```
 

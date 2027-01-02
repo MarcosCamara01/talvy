@@ -321,7 +321,7 @@ await startTalvyMcpStdio({
 ```
 
 ```bash
-claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -- npx tsx scripts/mcp-stdio.mts
+claude mcp add acme -e TALVY_TENANT_ID=org_a -e TALVY_USER_ID=alice -e TALVY_SESSION_ID=local -- npx tsx scripts/mcp-stdio.mts
 ```
 
 stdout carries the protocol. Log with `console.error`, or the client drops the connection.
@@ -345,7 +345,7 @@ export const GET = createTalvyWellKnownHandler({
 });
 ```
 
-The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default. Only set `requireAuthForCatalog: false` for a public catalog. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Entities with `authorizeRead` are filtered per caller across `/.well-known/talvy.json`, `/llms.txt`, and Markdown negotiation. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
+The manifest lists entity names, exposed fields, filters and actions, never rows. Both handlers require a session by default, unless the runtime declares `access: "public"` entities or actions (in which case anonymous callers receive only the public subset with `Cache-Control: private, no-store` and `Vary: Accept, Cookie, Authorization`). Only set `requireAuthForCatalog: false` for a public catalog without per-entity access rules. Pass `getContext` and an optional `resourceMetadataUrl` to `createTalvyWellKnownHandler` (or `createTalvyWellKnownFetchHandler`) to fail closed with `401` and RFC 9728 `WWW-Authenticate` when unauthenticated. Entities with `authorizeRead` are filtered per caller across `/.well-known/talvy.json`, `/llms.txt`, and Markdown negotiation. Hide an action with `discoverable: false` in `defineAction`, or with `includeAction`. Leave `endpoints.mcp` out if there is no MCP route.
 
 ### Auth-safe `/llms.txt`, RFC 8288 `Link`, RFC 9728 and Talvy server cards
 

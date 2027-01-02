@@ -170,7 +170,7 @@ export function Hero(): ReactElement {
           <p className="lead">Audit your codebase in one command, then give agents typed tools straight to your database.</p>
           <div className="row hero-actions">
             <div className="hero-command">
-              <CopyCommand command="npx talvy audit" />
+              <CopyCommand command="npx @talvy/cli audit" />
             </div>
             <a className="button quiet" href="#audit">Audit simulator</a>
             <a className="button quiet" href="#held-out">405-run benchmark</a>

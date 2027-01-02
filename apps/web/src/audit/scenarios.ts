@@ -44,7 +44,7 @@ export const AUDIT_SCENARIOS: readonly AuditScenario[] = [
   {
     id: "unscoped-saas",
     tabLabel: "Unscoped SaaS app",
-    command: "npx talvy audit --dir apps/billing --fail-under 80",
+    command: "npx @talvy/cli audit --dir apps/billing --fail-under 80",
     projectSummary: "Express app with 2 Prisma models and 2 Talvy entities",
     coveragePercent: 100,
     coverageRows: [
@@ -110,7 +110,7 @@ Exit code 1`,
   {
     id: "partial-coverage",
     tabLabel: "Coverage below 80%",
-    command: "npx talvy audit --dir apps/portal --fail-under 80",
+    command: "npx @talvy/cli audit --dir apps/portal --fail-under 80",
     projectSummary: "Express app with 1 Prisma model and 2 API routes",
     coveragePercent: 100,
     coverageRows: [
@@ -167,7 +167,7 @@ Exit code 1`,
   {
     id: "missing-orm",
     tabLabel: "Unread ORM",
-    command: "npx talvy audit --dir apps/legacy-api --fail-under 80",
+    command: "npx @talvy/cli audit --dir apps/legacy-api --fail-under 80",
     projectSummary: "Express app with a TypeORM model and no readable tables",
     coveragePercent: null,
     coverageRows: [
@@ -226,7 +226,7 @@ Exit code 1`,
   {
     id: "hardened-talvy",
     tabLabel: "After Talvy",
-    command: "npx talvy audit --dir examples/next-store --fail-under 80",
+    command: "npx @talvy/cli audit --dir examples/next-store --fail-under 80",
     projectSummary: "Next.js app with 8 tables, 3 Talvy entities, and 6 API routes",
     coveragePercent: 100,
     coverageRows: [

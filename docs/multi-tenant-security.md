@@ -26,16 +26,25 @@ Talvy addresses each failure mode in the runtime and ORM adapters rather than in
 
 ### Mandatory `expose` allowlists instead of blocklists
 
-Talvy has no `privateColumns` blocklist. Every entity and every relation must declare an explicit `expose` array. Columns omitted from `expose` never enter the generated SQL `SELECT` or Prisma `select`, and never leave the database. When you add a `passwordHash`, `otp`, `resetCode`, or `apiKey` column to a table later, it stays hidden until someone explicitly adds it to `expose`.
+Every entity and every relation must declare an explicit `expose` allowlist. Columns omitted from `expose` never enter the generated SQL `SELECT` or Prisma `select`, and never leave the database. When you add a `passwordHash`, `otp`, `resetCode`, or `apiKey` column to a table later, it stays hidden until someone explicitly adds it to `expose`. You can also pass an optional `privateColumns` guard list, and `defineEntity` fails fast at startup if any listed column overlaps `expose`.
 
 Two companion safeguards back up `expose`:
 
 - `computed` fields derive read-only values on the server. If you add `mapFilter` to make a computed field filterable, its source column becomes searchable, so never map a private column in `mapFilter`.
 - `npx @talvy/cli init` and `npx @talvy/cli audit` classify column names and table names (`passwordHash`, `otp`, `totp`, `resetCode`, `apiKey`, `secret`, `token`, and sign-in tables like `verifications`, `password_resets`, `otps`, and `api_keys`). Exposing a credential column is a critical finding that caps the audit score at 49.
 
+### Hybrid public and authenticated access
+
+Entities, relations, and actions default to `access: "authenticated"` and reject unauthenticated requests with `401 UNAUTHORIZED`. For storefronts or public portals that combine an anonymous catalog with signed-in user records, opt in only the public pieces with `access: "public"`.
+
+- Public entities still run `scope(ctx, ...)` with `ctx === null` for anonymous callers, so unpublished drafts or soft-deleted rows never leak.
+- Public reads and actions execute statelessly with zero `SessionStore` writes and omit session `ref` handles.
+- `access: "public"` rejects `risk: "irreversible"` actions and `authorizeRead` callbacks at definition time, so destructive writes always require a verified login session and server-bound approval.
+- Anonymous discovery (`/.well-known/talvy.json`, `/llms.txt`), MCP `tools/list`, and `talvyToAiTools({ runtime, ctx: null })` include only `access: "public"` entities and actions, never private entity names or hints.
+
 ### Coarse read gate with `authorizeRead`
 
-Every entity accepts an optional `authorizeRead(ctx)` callback (sync or async). Talvy calls it before `query`, `expand`, inline `include`, `batch`, and action resolution. If it returns `false`, the runtime throws `FORBIDDEN` without running a query. Use `authorizeRead` for role checks such as restricting billing or audit entities to admins.
+Every entity accepts an optional `authorizeRead(ctx)` callback (sync or async). Talvy calls it before `query`, `expand`, inline `include`, `batch`, and action resolution. If it returns `false`, the runtime throws `FORBIDDEN` without running a query. Use `authorizeRead` for role checks such as restricting billing or audit entities to admins. Because `talvyToAiTools` builds tool definitions synchronously, return a synchronous boolean from `authorizeRead` when passing that runtime to `talvyToAiTools` (an async `authorizeRead` fails closed there).
 
 ### Fail-closed row-level `scope` on entities and relations
 
@@ -67,7 +76,7 @@ Only fixed error codes (`CONFIRMATION_INVALID`, `FORBIDDEN`, `NOT_FOUND`, `GUARD
 
 HTTP handlers in `@talvy/core/http` and `@talvy/next` validate the `Origin` header on `POST` requests (`validateOrigin`, with `allowedOrigins` and `requireOrigin` options) and enforce a 1 MiB body cap (`maxBodyBytes`). RPC always rejects direct confirmation, even with no source header. MCP form answers have no authority. Use a separate approval channel if an agent can control the signed-in browser. Browser WebMCP calls sending `x-talvy-source: webmcp` can only downgrade the execution actor to `"agent"`, never elevate an agent to `"human"`.
 
-When an MCP server has at least one irreversible action, `@talvy/mcp` automatically registers `talvy_check`. It is read-only (`readOnlyHint: true`), reads the confirmation and ledger status (`waiting`, `executed`, `outcome_unknown`, `no_receipt`, `expired`, or `cancelled`), and never approves anything.
+When an MCP server has at least one irreversible action, `@talvy/mcp` automatically registers `talvy_check`. It is read-only (`readOnlyHint: true`), reads the confirmation and ledger status (`waiting`, `executed`, `outcome_unknown`, `no_receipt`, `expired`, or `refused`), and never approves anything.
 
 ### Receipt verification with `confirmedAction`
 

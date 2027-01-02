@@ -145,7 +145,7 @@ export function Gate(): ReactElement {
 
   const stateBadge = isCrossTenant
     ? state.kind === "tenant_denied"
-      ? "403 FORBIDDEN"
+      ? "404 NOT_FOUND"
       : "Isolated (0 rows)"
     : state.kind === "idle"
       ? "Ready to stage"

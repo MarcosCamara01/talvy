@@ -34,14 +34,14 @@ async function scrollHero(page: Page, progress: number): Promise<void> {
   await page.evaluate((p) => scrollTo({ top: p * innerHeight, behavior: "instant" }), progress);
 }
 
-test("the hero features npx talvy audit and copies cleanly", async ({ page, context }) => {
+test("the hero features npx @talvy/cli audit and copies cleanly", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
   const hero = page.locator(".hero");
-  await expect(hero.getByText("npx talvy audit")).toBeVisible();
-  await hero.getByRole("button", { name: "Copy: npx talvy audit" }).click();
+  await expect(hero.getByText("npx @talvy/cli audit")).toBeVisible();
+  await hero.getByRole("button", { name: "Copy: npx @talvy/cli audit" }).click();
   await expect(hero.getByText("Copied")).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx talvy audit");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx @talvy/cli audit");
 });
 
 test("the race ends on the measured totals", async ({ page }) => {
@@ -355,7 +355,7 @@ test("approvals can be refused and cross-tenant calls fail closed", async ({ pag
   await expect(gate.getByLabel("Structured approval card")).toContainText("INV-204");
 
   await gate.getByRole("button", { name: "Refuse and cancel" }).click();
-  await expect(gate.getByRole("status")).toContainText("200 cancelled");
+  await expect(gate.getByRole("status")).toContainText("200 refused");
   await gate.getByRole("button", { name: "Replay cancelled token" }).click();
   await expect(gate.getByRole("status")).toContainText("400 CONFIRMATION_INVALID");
 
@@ -367,7 +367,7 @@ test("approvals can be refused and cross-tenant calls fail closed", async ({ pag
   await expect(gate.getByLabel("Structured approval card")).toContainText("redacted");
 
   await gate.getByRole("button", { name: "Try approving as org_globex" }).click();
-  await expect(gate.getByRole("status")).toContainText("403 FORBIDDEN");
+  await expect(gate.getByRole("status")).toContainText("404 NOT_FOUND");
   await expect(gate.getByRole("status")).toContainText("belongs to org_acme, not org_globex");
 
   await gate.getByRole("button", { name: "Switch back to org_acme" }).click();

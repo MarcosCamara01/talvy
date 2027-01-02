@@ -6,7 +6,7 @@ A multi-tenant operations and ticketing API built with Express, Drizzle SQLite (
 
 - Multi-tenant schema (`organizations`, `accounts`, `tickets`) with private columns (`webhookSecret`, `internalApiKey`, `internalNotes`) excluded by explicit `expose` allowlists.
 - Row-level tenant scoping by `orgId` and role-gated reads via `authorizeRead`.
-- Irreversible `closeAccount` and `escalateTicket` actions staged for human approval and executed once via `POST /api/talvy/confirm`. The Refuse button sends a same-origin `POST /approvals/:id/refuse` and consumes the request without running it.
+- Irreversible `closeAccount` and `escalateTicket` actions staged for human approval and executed once via same-origin `POST /approvals/:id/approve` (calling `runtime.confirmAction`). The Refuse button sends a same-origin `POST /approvals/:id/refuse` and consumes the request without running it.
 - MCP accepts only a bearer token issued by `signSessionToken(ctx, "mcp")`. RPC and approval routes require a cookie issued by `signSessionToken(ctx, "browser")`. Sign both for the same tenant, user and session. The signed audience prevents an agent token from authorizing a human decision.
 - Plain HTML `/approvals` and `/approvals/:id` pages rendering the `<talvy-card>` Web Component served from `/assets/talvy-client.js`.
 
