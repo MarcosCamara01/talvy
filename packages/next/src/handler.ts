@@ -220,8 +220,16 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const { talvy } = await routeCtx.params;
       const segment = Array.isArray(talvy) && talvy.length === 1 ? talvy[0] : undefined;
 
-      const ctx = await config.getContext(req);
-      if (!isValidContext<TCtx>(ctx)) {
+      const rawCtx = await config.getContext(req);
+      const ctx = isValidContext<TCtx>(rawCtx) ? rawCtx : null;
+      const method = req.method.toUpperCase();
+      const canServeAnonymous =
+        ctx === null &&
+        config.runtime.hasPublicSurface &&
+        method === "POST" &&
+        (segment === "query" || segment === "expand" || segment === "action");
+
+      if (ctx === null && !canServeAnonymous) {
         throw new TalvyError("UNAUTHORIZED", "Authentication required", {
           hint: "Sign in or establish a valid server session before calling Talvy endpoints.",
         });
@@ -232,7 +240,6 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
         getContext: () => ctx,
       };
 
-      const method = req.method.toUpperCase();
       if (method === "GET" || method === "HEAD") {
         const response = await answerTalvyRequest(resolvedConfig, req, segment);
         return toNextResponse(

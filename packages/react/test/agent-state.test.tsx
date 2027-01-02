@@ -5,7 +5,7 @@ import {
   type TalvyClientTransport,
   type TalvyUiStateRequest,
 } from "@talvy/client";
-import type { UiState } from "@talvy/core/client";
+import { TalvyError, type UiState } from "@talvy/core/client";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useEffect, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
@@ -359,5 +359,35 @@ describe("useAgentState with a stored value from an older version of the page", 
     expect(result.current[0]).toEqual([4]);
     await act(() => client.flushUiState());
     expect(stored).toEqual({ selected: [4] });
+  });
+
+  it("degrades gracefully to local state when ui-state returns UNAUTHORIZED on public pages", async () => {
+    const getUiState = vi.fn(async () => {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    });
+    const setUiState = vi.fn(async () => {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    });
+    const client = createTalvyClient({
+      transport: {
+        query: unused,
+        act: unused,
+        confirm: unused,
+        getState: unused,
+        getUiState,
+        setUiState,
+      },
+    });
+    const { result } = renderAgentState(client, "filters", 0);
+    await waitFor(() => expect(result.current[2]).toEqual({ isLoading: false, error: null }));
+    expect(result.current[0]).toBe(0);
+
+    act(() => {
+      result.current[1]((n) => n + 1);
+      result.current[1]((n) => n + 2);
+    });
+    expect(result.current[0]).toBe(3);
+    expect(result.current[2]).toEqual({ isLoading: false, error: null });
+    expect(setUiState).not.toHaveBeenCalled();
   });
 });

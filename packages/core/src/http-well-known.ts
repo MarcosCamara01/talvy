@@ -13,6 +13,7 @@ import {
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
 import { TalvyError } from "./errors.js";
+import { hasSession } from "./http-security.js";
 import type { TalvyRuntime } from "./runtime.js";
 import type { TalvyContext } from "./types.js";
 
@@ -87,20 +88,29 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
   });
   const runtimeOptions = "runtime" in options ? options : null;
 
+  const hasPublicSurface = runtimeOptions?.runtime.hasPublicSurface === true;
+  const requireAuthForCatalog =
+    options.requireAuthForCatalog ?? !hasPublicSurface;
+  const needsFiltering =
+    runtimeOptions !== null &&
+    (hasEntityAuthorizeRead(runtimeOptions.runtime) || hasPublicSurface);
+
   return createManifestResponder({
-    requireAuthForCatalog: options.requireAuthForCatalog !== false,
+    requireAuthForCatalog,
     getContext: options.getContext,
     defaultBody: JSON.stringify(manifest),
-    buildFilteredBody:
-      runtimeOptions !== null && hasEntityAuthorizeRead(runtimeOptions.runtime)
-        ? async (ctx) =>
-            JSON.stringify(
-              createDiscoveryManifest(runtimeOptions.runtime, {
-                ...runtimeOptions,
-                allowedEntities: await resolveReadableEntities(runtimeOptions.runtime, ctx),
-              }),
-            )
-        : null,
+    buildFilteredBody: needsFiltering
+      ? async (ctx) => {
+          const publicOnly = hasPublicSurface && !hasSession(ctx);
+          return JSON.stringify(
+            createDiscoveryManifest(runtimeOptions.runtime, {
+              ...runtimeOptions,
+              allowedEntities: await resolveReadableEntities(runtimeOptions.runtime, ctx),
+              ...(publicOnly ? { publicOnly: true } : {}),
+            }),
+          );
+        }
+      : null,
     publicCacheControl: options.cacheControl ?? DEFAULT_CACHE_CONTROL,
     wwwAuthenticateHeader,
     publicLinkHeader: linkHeader,
