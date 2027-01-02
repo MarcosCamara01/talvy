@@ -1,8 +1,9 @@
 import { runCallCommand } from "./commands/call.js";
 import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
+import type { TalvyMcpStdioHandle } from "@talvy/mcp";
 import { runAuditCommand } from "./commands/audit.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import {
@@ -399,8 +400,10 @@ export function parseCliArgs(
       throw new Error("--out, --origin, --base-path, --name, --description, --headers, and --edge require --static.");
     }
 
-    if (client && (source || memory !== undefined)) {
-      throw new Error("--client cannot be combined with --static, --memory, --database, or --source.");
+    if (client && (framework !== undefined || source || memory !== undefined)) {
+      throw new Error(
+        "--client cannot be combined with --framework, --static, --memory, --database, or --source.",
+      );
     }
 
     if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
@@ -446,9 +449,15 @@ export function parseCliArgs(
     const jsonPath = values.get("--json");
     const htmlPath = values.get("--html");
     const threshold = values.get("--fail-under");
-    const failUnder = threshold === undefined ? undefined : Number(threshold);
-    if (failUnder !== undefined && !(failUnder >= 0 && failUnder <= 100)) {
-      throw new Error(`Invalid --fail-under value "${threshold}": expected a number from 0 to 100.`);
+    let failUnder: number | undefined;
+    if (threshold !== undefined) {
+      const parsed = threshold.trim() === "" ? Number.NaN : Number(threshold);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+        throw new Error(
+          `Invalid --fail-under value "${threshold}": expected a number from 0 to 100.`,
+        );
+      }
+      failUnder = parsed;
     }
     return {
       kind: "audit",
@@ -596,6 +605,85 @@ function resolveDefaultBenchmarkConfig(cwd: string): string {
   return resolve(cwd, DEFAULT_BENCHMARK_CONFIG_CANDIDATES[0]);
 }
 
+function canonicalizePath(targetPath: string): string {
+  const resolved = resolve(targetPath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    const parent = dirname(resolved);
+    if (parent === resolved) {
+      return resolved;
+    }
+    return join(canonicalizePath(parent), basename(resolved));
+  }
+}
+
+function formatNetlifyEdgeFunctionsPath(cwd: string, outDir: string): string {
+  const canonicalCwd = canonicalizePath(cwd);
+  const canonicalOut = canonicalizePath(outDir);
+  if (canonicalOut === canonicalCwd) {
+    return "netlify/edge-functions";
+  }
+  const rel = relative(canonicalCwd, join(canonicalOut, "netlify", "edge-functions"))
+    .split(sep)
+    .join("/");
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+    ? rel
+    : "netlify/edge-functions";
+}
+
+async function waitForMcpStaticShutdown(handle: TalvyMcpStdioHandle): Promise<void> {
+  await new Promise<void>((resolveShutdown, rejectShutdown) => {
+    let settled = false;
+    const protocolServer = handle.server?.server;
+    const previousOnClose = protocolServer?.onclose;
+
+    const cleanup = (): void => {
+      process.off("SIGINT", onShutdown);
+      process.off("SIGTERM", onShutdown);
+      process.stdin.off("end", onShutdown);
+      process.stdin.off("close", onShutdown);
+      if (protocolServer !== undefined && protocolServer.onclose === onProtocolClose) {
+        if (previousOnClose === undefined) {
+          delete protocolServer.onclose;
+        } else {
+          protocolServer.onclose = previousOnClose;
+        }
+      }
+    };
+
+    const onProtocolClose = (): void => {
+      previousOnClose?.();
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveShutdown();
+    };
+
+    const onShutdown = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      void handle.close().then(
+        () => resolveShutdown(),
+        (error: unknown) => rejectShutdown(error),
+      );
+    };
+
+    if (protocolServer !== undefined) {
+      protocolServer.onclose = onProtocolClose;
+    }
+    process.once("SIGINT", onShutdown);
+    process.once("SIGTERM", onShutdown);
+    process.stdin.once("end", onShutdown);
+    process.stdin.once("close", onShutdown);
+  });
+}
+
 export async function runCli(
   argv: readonly string[],
   io: {
@@ -675,6 +763,12 @@ export async function runCli(
         stdout(`1. Deploy ${result.outDir} to your static host (Cloudflare Pages, Vercel, Netlify, GitHub Pages, or S3).`);
         stdout("2. Verify /llms.txt, /.well-known/talvy.json, /talvy/index.json, and /talvy/browser.js.");
         stdout(`3. Query locally over MCP stdio: npx @talvy/cli mcp --static ${result.outDir}`);
+        if (command.edge === "netlify" || command.edge === "all") {
+          const edgeFunctionsPath = formatNetlifyEdgeFunctionsPath(cwd, result.outDir);
+          stdout(
+            `4. For Netlify, ensure your root netlify.toml includes:\n   [build]\n     edge_functions = "${edgeFunctionsPath}"`,
+          );
+        }
         return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
@@ -684,7 +778,8 @@ export async function runCli(
 
     case "mcp_static": {
       try {
-        await runMcpStaticCommand({ dir: resolve(cwd, command.dir) });
+        const handle = await runMcpStaticCommand({ dir: resolve(cwd, command.dir) });
+        await waitForMcpStaticShutdown(handle);
         return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));

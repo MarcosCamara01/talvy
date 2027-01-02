@@ -1,15 +1,17 @@
+import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import {
   STATIC_PUBLIC_CONTEXT,
   staticSiteIndexSchema,
   talvyDiscoveryManifestSchema,
 } from "@talvy/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import {
   extractStaticPageFromHtml,
@@ -22,6 +24,8 @@ const cliPackageDir = resolve(testDir, "..");
 const repoRoot = resolve(cliPackageDir, "..", "..");
 const staticBlogDir = join(repoRoot, "examples", "static-blog");
 const cliBinPath = resolve(cliPackageDir, "dist", "cli.js");
+const cliIndexPath = resolve(cliPackageDir, "dist", "index.js");
+const execFileAsync = promisify(execFile);
 
 const tempDirs: string[] = [];
 
@@ -614,6 +618,195 @@ describe("static site CLI (build --static, init --static, mcp --static)", () => 
     } finally {
       await client.close();
     }
+  });
+
+  it("rewrites only missing @modelcontextprotocol/sdk ERR_MODULE_NOT_FOUND errors and rethrows unrelated module errors", async () => {
+    expect(existsSync(cliIndexPath)).toBe(true);
+    const builtDir = await createTempDir("talvy-mcp-error-filter-");
+    await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir: builtDir,
+    });
+
+    const cases = [
+      {
+        label: "ESM missing @modelcontextprotocol/sdk package",
+        code: "ERR_MODULE_NOT_FOUND",
+        message:
+          "Cannot find package '@modelcontextprotocol/sdk' imported from /app/packages/mcp/dist/stdio.js",
+        expectRewritten: true,
+      },
+      {
+        label: "CJS missing @modelcontextprotocol/sdk subpath",
+        code: "MODULE_NOT_FOUND",
+        message: "Cannot find module '@modelcontextprotocol/sdk/server/stdio.js'",
+        expectRewritten: true,
+      },
+      {
+        label: "unrelated ERR_MODULE_NOT_FOUND package",
+        code: "ERR_MODULE_NOT_FOUND",
+        message:
+          "Cannot find package 'unrelated-internal-dep' imported from /app/packages/mcp/dist/stdio.js",
+        expectRewritten: false,
+      },
+      {
+        label: "unrelated missing package imported from inside @modelcontextprotocol/sdk",
+        code: "ERR_MODULE_NOT_FOUND",
+        message:
+          "Cannot find package 'zod' imported from /app/node_modules/@modelcontextprotocol/sdk/dist/index.js",
+        expectRewritten: false,
+      },
+    ] as const;
+
+    const probeScript = `
+      import * as nodeModule from "node:module";
+      const cases = ${JSON.stringify(cases)};
+      let current = null;
+      if (typeof nodeModule.registerHooks === "function") {
+        nodeModule.registerHooks({
+          resolve(specifier, ctx, next) {
+            if (specifier === "@talvy/mcp" && current !== null) {
+              throw Object.assign(new Error(current.message), { code: current.code });
+            }
+            return next(specifier, ctx);
+          },
+        });
+      } else {
+        throw new Error("Expected node:module.registerHooks support");
+      }
+      const { runMcpStaticCommand } = await import(${JSON.stringify(pathToFileURL(cliIndexPath).href)});
+      const results = [];
+      for (const item of cases) {
+        current = item;
+        try {
+          await runMcpStaticCommand({ dir: ${JSON.stringify(builtDir)} });
+          results.push({ label: item.label, threw: false });
+        } catch (error) {
+          results.push({
+            label: item.label,
+            threw: true,
+            name: error instanceof Error ? error.name : "",
+            code: error && typeof error === "object" && "code" in error ? String(error.code) : "",
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      process.stdout.write(JSON.stringify(results));
+    `;
+
+    const { stdout } = await execFileAsync(process.execPath, [
+      "--input-type=module",
+      "-e",
+      probeScript,
+    ]);
+    const results = JSON.parse(stdout) as ReadonlyArray<{
+      readonly label: string;
+      readonly threw: boolean;
+      readonly name?: string;
+      readonly code?: string;
+      readonly message?: string;
+    }>;
+
+    expect(results).toHaveLength(cases.length);
+    for (let i = 0; i < cases.length; i += 1) {
+      const testCase = cases[i]!;
+      const result = results[i]!;
+      expect(result.threw, testCase.label).toBe(true);
+      if (testCase.expectRewritten) {
+        expect(result.name, testCase.label).toBe("TalvyError");
+        expect(result.message, testCase.label).toContain("npm install @modelcontextprotocol/sdk");
+      } else {
+        expect(result.code, testCase.label).toBe(testCase.code);
+        expect(result.message, testCase.label).toBe(testCase.message);
+        expect(result.message, testCase.label).not.toContain(
+          "npm install @modelcontextprotocol/sdk",
+        );
+      }
+    }
+  });
+
+  it("shuts down mcp --static cleanly on SIGINT and SIGTERM, calls handle.close(), and removes signal listeners", async () => {
+    const builtDir = await createTempDir("talvy-mcp-signals-");
+    await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir: builtDir,
+    });
+
+    for (const signal of ["SIGINT", "SIGTERM"] as const) {
+      const beforeSigint = process.listenerCount("SIGINT");
+      const beforeSigterm = process.listenerCount("SIGTERM");
+      const close = vi.fn(async () => undefined);
+      let resolveStarted!: () => void;
+      const started = new Promise<void>((resolveReady) => {
+        resolveStarted = resolveReady;
+      });
+
+      vi.resetModules();
+      vi.doMock("@talvy/mcp", () => ({
+        startTalvyMcpStdio: vi.fn(async () => {
+          resolveStarted();
+          return { server: { server: {} }, close };
+        }),
+      }));
+
+      try {
+        const { runCli: isolatedRunCli } = await import("../src/cli.js");
+        const cliPromise = isolatedRunCli(["mcp", "--static", builtDir]);
+        await started;
+        await vi.waitFor(() => {
+          expect(process.listenerCount("SIGINT"), signal).toBe(beforeSigint + 1);
+          expect(process.listenerCount("SIGTERM"), signal).toBe(beforeSigterm + 1);
+        });
+
+        process.emit(signal);
+        const exitCode = await cliPromise;
+
+        expect(exitCode, signal).toBe(0);
+        expect(close, signal).toHaveBeenCalledTimes(1);
+        expect(process.listenerCount("SIGINT"), signal).toBe(beforeSigint);
+        expect(process.listenerCount("SIGTERM"), signal).toBe(beforeSigterm);
+      } finally {
+        vi.doUnmock("@talvy/mcp");
+        vi.resetModules();
+      }
+    }
+
+    // Real subprocess proof: node dist/cli.js mcp --static serves MCP and exits cleanly (code 0) on SIGTERM
+    expect(existsSync(cliBinPath)).toBe(true);
+    const child = spawn(process.execPath, [cliBinPath, "mcp", "--static", builtDir], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const exitResult = await new Promise<{
+      readonly code: number | null;
+      readonly signal: NodeJS.Signals | null;
+    }>((resolveExit, rejectExit) => {
+      let stdoutBuf = "";
+      let sentSigterm = false;
+      child.once("error", rejectExit);
+      child.once("exit", (code, signal) => resolveExit({ code, signal }));
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdoutBuf += chunk;
+        if (!sentSigterm && stdoutBuf.includes('"id":1')) {
+          sentSigterm = true;
+          child.kill("SIGTERM");
+        }
+      });
+      child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "signal-test", version: "1.0.0" },
+          },
+        })}\n`,
+      );
+    });
+    expect(exitResult.code).toBe(0);
+    expect(exitResult.signal).toBeNull();
   });
 
   it("bundles dist/static/browser.js (< 2 KB loader) and dist/static/runtime.js as self-contained IIFEs with zero external imports", () => {

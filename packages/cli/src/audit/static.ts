@@ -52,11 +52,13 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [label: string, pattern: RegExp]> 
 ];
 
 const UNSAFE_MARKDOWN_SCHEME_PATTERN =
-  /(?<!\\)\]\(\s*(?:javascript|data\s*:\s*text\/html|vbscript):/i;
+  /(?<!\\)\]\(\s*(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html)/i;
 const UNSAFE_HTML_HREF_PATTERN =
-  /\b(?:href|src)\s*=\s*["']\s*(?:javascript|data\s*:\s*text\/html|vbscript):/i;
+  /\b(?:href|src)\s*=\s*["']\s*(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html)/i;
 const UNSAFE_SCRIPT_TAG_PATTERN = /<script\b/i;
-const UNSAFE_STRING_SCHEME_PATTERN = /^\s*(?:javascript|data\s*:\s*text\/html|vbscript):/i;
+const UNSAFE_STRING_SCHEME_PATTERN =
+  /^\s*(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html)/i;
+const UNSAFE_RAW_SCHEME_PATTERN = /(?:javascript\s*:|vbscript\s*:|data\s*:\s*text\/html)/i;
 const HIDDEN_MARKDOWN_HTML_PATTERN =
   /<[a-z][a-z0-9-]*\b[^>]*(?:\bhidden\b|aria-hidden\s*=\s*["']true["']|display\s*:\s*none|visibility\s*:\s*hidden)/i;
 
@@ -398,7 +400,24 @@ export function resolveIndexedMarkdownPath(
   if (normalizedBase !== "" && stripped.startsWith(`${normalizedBase}/`)) {
     stripped = stripped.slice(normalizedBase.length);
   }
-  const rel = stripped.replace(/^\/+/, "");
+  const rawRel = stripped.replace(/^\/+/, "");
+  let rel = rawRel;
+  try {
+    const decodedSegments = rawRel.split("/").map((segment) => decodeURIComponent(segment));
+    const hasUnsafeSegment = decodedSegments.some(
+      (segment) =>
+        segment === "." ||
+        segment === ".." ||
+        segment.includes("/") ||
+        segment.includes("\\") ||
+        segment.includes("\0"),
+    );
+    if (!hasUnsafeSegment) {
+      rel = decodedSegments.join("/");
+    }
+  } catch {
+    // Keep raw relative path if percent-decoding fails.
+  }
   return staticPrefix === "" ? rel : `${staticPrefix}/${rel}`;
 }
 
@@ -586,9 +605,10 @@ export function findStaticArtifactIssues(
           issues.push(`${file.path} contains an unsafe URL scheme at "${fieldPath}".`);
           break;
         }
-        const isUrlField = /(?:^|\.)(?:url|markdownUrl|origin|basePath|rpc|index|llms|mcp|manifest)$/i.test(
-          fieldPath,
-        );
+        const isUrlField =
+          /(?:^|\.)(?:url|markdownUrl|origin|basePath|rpc|index|llms|mcp|mcpEndpoint|serverCard|manifest)$/i.test(
+            fieldPath,
+          );
         if (isUrlField && hasUnsafePathString(value)) {
           issues.push(`${file.path} contains an unsafe path at "${fieldPath}".`);
           break;
@@ -596,7 +616,7 @@ export function findStaticArtifactIssues(
       }
     } catch {
       // Invalid JSON is reported by static-markdown / static-discovery; still check raw text for unsafe schemes.
-      if (/(?:javascript|data\s*:\s*text\/html|vbscript):/i.test(file.text)) {
+      if (UNSAFE_RAW_SCHEME_PATTERN.test(file.text)) {
         issues.push(`${file.path} contains an unsafe URL scheme.`);
       }
     }
