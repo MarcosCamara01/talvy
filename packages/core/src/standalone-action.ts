@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseActionParams } from "./action-params.js";
+import { assertValidActionAccess } from "./compile-action.js";
 import type {
   ActionExecuteInput,
   CompiledExternalAction,
@@ -26,7 +27,7 @@ export interface StandaloneActionDefinition<
   /** Whether anonymous callers may execute this action. Defaults to `"authenticated"`. */
   readonly access?: TAccess;
   /** `irreversible` waits for a person to confirm. */
-  readonly risk: ActionRisk;
+  readonly risk: TAccess extends "public" ? "reversible" : ActionRisk;
   /** What the action does. The agent reads it next to the name and the parameters. */
   readonly description?: string;
   /** Whether `/.well-known/talvy.json` lists the action. Defaults to true. */
@@ -104,6 +105,7 @@ export function defineStandaloneAction<
         readonly params: TParams;
       }),
 ): AnyStandaloneActionDefinition<z.ZodRawShape, TCtx> {
+  assertValidActionAccess("standalone action", definition.access, definition.risk);
   const paramSchema = z.strictObject(definition.params);
   const parseTyped = (params: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
     parseActionParams(paramSchema, params);

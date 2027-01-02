@@ -706,7 +706,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
   );
 
   const hasPublicSurface =
-    orderedEntities.some((entity) => entity.access === "public") ||
+    orderedEntities.some((entity) => entity.access === "public" && entity.authorizeRead === undefined) ||
     [...standaloneActions.values()].some((action) => action.access === "public");
 
   const toolDescriptors: TalvyToolDescriptor[] = [];
@@ -797,7 +797,11 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       return;
     }
     if (!hasSession(request.ctx)) {
-      if (meta.access !== "public" || (meta.manyToMany === true && meta.targetAccess !== "public")) {
+      if (
+        meta.access !== "public" ||
+        (meta.manyToMany === true &&
+          (meta.targetAccess !== "public" || meta.targetAuthorizeRead !== undefined))
+      ) {
         throw new TalvyError("UNAUTHORIZED", "Authentication required");
       }
       return;
@@ -1009,9 +1013,20 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const entity = await requireEntity(entityName, ctx);
     await assertCanReadEntity(entity, ctx);
 
-    const parsedQuery = entity.parseFilter(rawParams);
+    const parsedQuery = entity.parseFilter(rawParams, { publicOnly: !authenticated });
     // An empty page skips expansion, but must still deny a forbidden or non-public include/relation reference.
     const referencedRelations = new Set<string>(parsedQuery.include ?? []);
+    for (const cond of parsedQuery.conditions ?? []) {
+      if (cond.relationName !== null) {
+        referencedRelations.add(cond.relationName);
+      }
+    }
+    for (const [paramName] of Object.entries(parsedQuery.filters)) {
+      const relName = entity.filterRules[paramName]?.relationName;
+      if (relName !== null && relName !== undefined) {
+        referencedRelations.add(relName);
+      }
+    }
     if (!authenticated) {
       for (const path of [
         ...(parsedQuery.fields ?? []),
@@ -1023,12 +1038,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         const dot = path.indexOf(".");
         if (dot > 0) {
           referencedRelations.add(path.slice(0, dot));
-        }
-      }
-      for (const [paramName] of Object.entries(parsedQuery.filters)) {
-        const relName = entity.filterRules[paramName]?.relationName;
-        if (relName !== null && relName !== undefined) {
-          referencedRelations.add(relName);
         }
       }
     }
@@ -2034,12 +2043,22 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
       }
 
-      const conditions = entity.parseWhere(input.where);
+      const conditions = entity.parseWhere(input.where, { publicOnly: !authenticated });
       if (conditions.length === 0) {
         throw new TalvyError(
           "INVALID_INPUT",
           `"where" for action "${actionName}" on "${entity.name}" must specify at least one filter condition`,
         );
+      }
+
+      const conditionRelations = new Set<string>();
+      for (const condition of conditions) {
+        if (condition.relationName !== null) {
+          conditionRelations.add(condition.relationName);
+        }
+      }
+      for (const relName of conditionRelations) {
+        await assertRelationAccessible(entity, relName, request);
       }
 
       // Bad parameters fail before the filter costs a query.
@@ -2571,7 +2590,7 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       const { entity: _ignoredEntity, as: rawAs, ref: _ignoredRef, ...queryParams } = itemData;
       const label = rawAs;
       // Validate query filter/fields/include up front before running any query.
-      entity.parseFilter(queryParams);
+      entity.parseFilter(queryParams, { publicOnly: !hasSession(effectiveCtx) });
       validatedItems.push({
         entityName: resolvedEntity,
         queryParams,
@@ -2700,40 +2719,68 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
     const hasRestrictedEntities =
       descriptor.entity === "*" &&
       (!authenticated || orderedEntities.some((entity) => entity.authorizeRead !== undefined));
+    const hasRestrictedActions =
+      !authenticated &&
+      descriptor.kind === "act" &&
+      descriptor.entity !== "*";
     const isEntityEnumIssue = (issue: z.ZodError["issues"][number]): boolean =>
       (issue.path[0] === "entity" || issue.path[0] === "entities") &&
       (issue.code === "invalid_value" || issue.code === "invalid_union" || "values" in issue);
+    const isActionEnumIssue = (issue: z.ZodError["issues"][number]): boolean =>
+      issue.path[0] === "action" &&
+      (issue.code === "invalid_value" || issue.code === "invalid_union" || "values" in issue);
 
-    if (!hasRestrictedEntities || !error.issues.some(isEntityEnumIssue)) {
+    const needsEntitySanitize = hasRestrictedEntities && error.issues.some(isEntityEnumIssue);
+    const needsActionSanitize = hasRestrictedActions && error.issues.some(isActionEnumIssue);
+
+    if (!needsEntitySanitize && !needsActionSanitize) {
       return {
         details: error.issues,
         hint: describeIssues(error),
       };
     }
 
-    const readableNames = await getReadableEntityNames(ctx);
-    const allowedForTool =
-      descriptor.kind === "act"
-        ? [
-            ...readableNames.filter((name) => {
-              const entity = entityMap.get(name);
-              if (entity === undefined) return false;
-              return authenticated
-                ? entity.actionNames.length > 0
-                : Object.values(entity.actions).some((action) => action.access === "public");
-            }),
-            ...([...standaloneActions.values()].some((action) => authenticated || action.access === "public")
-              ? [STANDALONE_ENTITY]
-              : []),
-          ]
-        : readableNames;
+    let allowedForTool: readonly string[] = [];
+    if (needsEntitySanitize) {
+      const readableNames = await getReadableEntityNames(ctx);
+      allowedForTool =
+        descriptor.kind === "act"
+          ? [
+              ...readableNames.filter((name) => {
+                const entity = entityMap.get(name);
+                if (entity === undefined) return false;
+                return authenticated
+                  ? entity.actionNames.length > 0
+                  : Object.values(entity.actions).some((action) => action.access === "public");
+              }),
+              ...([...standaloneActions.values()].some((action) => authenticated || action.access === "public")
+                ? [STANDALONE_ENTITY]
+                : []),
+            ]
+          : readableNames;
+    }
+
+    let allowedActionsForTool: readonly string[] = [];
+    if (needsActionSanitize) {
+      if (descriptor.entity === STANDALONE_ENTITY) {
+        allowedActionsForTool = [...standaloneActions.values()]
+          .filter((action) => action.access === "public")
+          .map((action) => action.name);
+      } else {
+        const entity = entityMap.get(descriptor.entity);
+        allowedActionsForTool =
+          entity !== undefined
+            ? entity.actionNames.filter((name) => entity.actions[name]?.access === "public")
+            : [];
+      }
+    }
 
     const sanitizedDetails: Record<string, unknown>[] = [];
     const hintParts: string[] = [];
 
     for (const issue of error.issues) {
       const pathStr = issue.path.join(".");
-      if (isEntityEnumIssue(issue)) {
+      if (needsEntitySanitize && isEntityEnumIssue(issue)) {
         const message =
           allowedForTool.length > 0
             ? `Invalid entity. Expected one of: ${allowedForTool.join(", ")}`
@@ -2743,6 +2790,18 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
           path: issue.path,
           message,
           ...(allowedForTool.length > 0 ? { values: allowedForTool } : {}),
+        });
+        hintParts.push(pathStr.length > 0 ? `${pathStr}: ${message}.` : `${message}.`);
+      } else if (needsActionSanitize && isActionEnumIssue(issue)) {
+        const message =
+          allowedActionsForTool.length > 0
+            ? `Invalid action. Expected one of: ${allowedActionsForTool.join(", ")}`
+            : "No accessible actions for this operation";
+        sanitizedDetails.push({
+          code: issue.code,
+          path: issue.path,
+          message,
+          ...(allowedActionsForTool.length > 0 ? { values: allowedActionsForTool } : {}),
         });
         hintParts.push(pathStr.length > 0 ? `${pathStr}: ${message}.` : `${message}.`);
       } else {
@@ -2773,6 +2832,25 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       const targetEntity = entityMap.get(descriptor.entity);
       if (targetEntity !== undefined) {
         await assertCanReadEntity(targetEntity, effectiveCtx);
+      }
+    }
+
+    if (!authenticated && descriptor.kind === "act") {
+      if (descriptor.entity === STANDALONE_ENTITY) {
+        const hasPublicStandalone = [...standaloneActions.values()].some(
+          (action) => action.access === "public",
+        );
+        if (!hasPublicStandalone) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+      } else if (descriptor.entity !== "*") {
+        const targetEntity = entityMap.get(descriptor.entity);
+        const hasPublicAction =
+          targetEntity !== undefined &&
+          Object.values(targetEntity.actions).some((action) => action.access === "public");
+        if (!hasPublicAction) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
       }
     }
 

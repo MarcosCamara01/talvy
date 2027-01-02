@@ -74,7 +74,12 @@ function isRelationVisibleInTools<
   if (meta === undefined) {
     return false;
   }
-  if (publicOnly && (meta.access !== "public" || (meta.manyToMany === true && meta.targetAccess !== "public"))) {
+  if (
+    publicOnly &&
+    (meta.access !== "public" ||
+      (meta.manyToMany === true &&
+        (meta.targetAccess !== "public" || meta.targetAuthorizeRead !== undefined)))
+  ) {
     return false;
   }
   if (meta.manyToMany !== true || allowedEntities === undefined) {

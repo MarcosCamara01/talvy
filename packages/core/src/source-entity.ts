@@ -732,13 +732,63 @@ export function createSourceEntity<
     return { field: mapFilter.column, direction: mapFilter.ascending === false ? flipped : direction };
   };
 
+  const assertSourceRelationPublic = (relName: string, request: ScopeRequest<TCtx | null>): void => {
+    if (hasSession(request.ctx)) {
+      return;
+    }
+    const meta = Object.prototype.hasOwnProperty.call(entity.relationMeta, relName)
+      ? entity.relationMeta[relName]
+      : undefined;
+    if (meta === undefined) {
+      return;
+    }
+    if (
+      meta.access !== "public" ||
+      (meta.manyToMany === true &&
+        (meta.targetAccess !== "public" || meta.targetAuthorizeRead !== undefined))
+    ) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+  };
+
+  const assertSourcePathPublic = (path: string, request: ScopeRequest<TCtx | null>): void => {
+    const dot = path.indexOf(".");
+    if (dot > 0) {
+      assertSourceRelationPublic(path.slice(0, dot), request);
+    }
+  };
+
   const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx | null> = {
       async select(input): Promise<EntitySelectResult<Record<string, unknown>>> {
         const { filters, conditions, limit, offset = 0, aggregate, tx } = input;
         const request = getScopeRequest(input);
+        const resolvedConditions = resolveFilterConditions(entity, filters, conditions);
+        if (!hasSession(request.ctx)) {
+          for (const condition of resolvedConditions) {
+            if (condition.relationName !== null) {
+              assertSourceRelationPublic(condition.relationName, request);
+            } else {
+              assertSourcePathPublic(condition.path, request);
+            }
+          }
+          assertSourcePathPublic(input.orderBy.field, request);
+          if (input.groupBy !== undefined) {
+            for (const path of input.groupBy) {
+              assertSourcePathPublic(path, request);
+            }
+          }
+          if (aggregate.kind !== "count") {
+            assertSourcePathPublic(aggregate.field, request);
+          }
+          if (input.fields !== undefined) {
+            for (const path of input.fields) {
+              assertSourcePathPublic(path, request);
+            }
+          }
+        }
         const collectionFilters = new Map<AnySourceManyToManyConfig<TScope, TCtx, TTx>, SourceCondition[]>();
         const where: SourceCondition[] = [];
-        for (const condition of resolveFilterConditions(entity, filters, conditions)) {
+        for (const condition of resolvedConditions) {
           const relation = condition.relationName && collections.get(condition.relationName);
           if (!relation) {
             where.push(toSourceCondition(condition));
@@ -845,6 +895,17 @@ export function createSourceEntity<
       async expand({ parentIds, relations, limitPerParent, ...call }): Promise<EntityExpandResult> {
         const loadRelation = source.expand;
         const request = getScopeRequest(call);
+        if (!hasSession(request.ctx)) {
+          for (const relation of relations) {
+            assertSourceRelationPublic(relation, request);
+          }
+        }
+        for (const relation of relations) {
+          const collection = collections.get(relation);
+          if (collection !== undefined) {
+            await authorizeRelationRead(collection.target, request);
+          }
+        }
         const scope = await resolveSourceScope(request);
         const loaded = await Promise.all(
           relations.map(async (relation) => {

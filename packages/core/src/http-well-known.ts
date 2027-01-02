@@ -9,6 +9,7 @@ import {
   createManifestResponder,
   hasEntityAuthorizeRead,
   resolveReadableEntities,
+  resolveUnauthorizedWwwAuthenticate,
   type CreateDiscoveryManifestOptions,
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
@@ -113,6 +114,11 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
       : null,
     publicCacheControl: options.cacheControl ?? DEFAULT_CACHE_CONTROL,
     wwwAuthenticateHeader,
+    resolveWwwAuthenticate: (authKind) =>
+      resolveUnauthorizedWwwAuthenticate(authKind, {
+        resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
+        bearerChallenge: true,
+      }) ?? wwwAuthenticateHeader,
     publicLinkHeader: linkHeader,
     authLinkHeader: linkHeader ?? defaultLink,
     varyHeader: "Cookie, Authorization",

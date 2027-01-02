@@ -7,8 +7,12 @@ import {
   type TalvyDiscoveryEntity,
   type TalvyDiscoveryManifest,
 } from "./discovery-schema.js";
-import { TalvyError } from "./errors.js";
-import { hasSession } from "./http-security.js";
+import { TalvyError, isTalvyError } from "./errors.js";
+import {
+  hasSession,
+  inspectAuthorizationHeader,
+  type AuthorizationHeaderKind,
+} from "./http-security.js";
 import { isPlainObject } from "./plain-object.js";
 import type { AnyCompiledEntity, RuntimeAction, TalvyRuntime } from "./runtime.js";
 import { STANDALONE_ENTITY, type TalvyContext } from "./types.js";
@@ -268,7 +272,12 @@ function isRelationVisibleInDiscovery<TCtx extends TalvyContext>(
   if (rel === undefined) {
     return false;
   }
-  if (publicOnly && (rel.access !== "public" || (rel.manyToMany === true && rel.targetAccess !== "public"))) {
+  if (
+    publicOnly &&
+    (rel.access !== "public" ||
+      (rel.manyToMany === true &&
+        (rel.targetAccess !== "public" || rel.targetAuthorizeRead !== undefined)))
+  ) {
     return false;
   }
   if (rel.manyToMany !== true) {
@@ -296,6 +305,33 @@ function isRelationVisibleInDiscovery<TCtx extends TalvyContext>(
     return false;
   }
   return false;
+}
+
+function getVisibleAggregateNames<TCtx extends TalvyContext>(
+  entity: AnyCompiledEntity<TCtx>,
+  ctx: TCtx | null,
+  allowedEntities?: ReadonlySet<string>,
+  publicOnly = false,
+): readonly string[] {
+  return entity.aggregateNames.filter((aggName) => {
+    const spec = entity.aggregateSpecs[aggName];
+    if (spec === undefined || spec.kind === "count") {
+      return true;
+    }
+    const field = entity.fields[spec.field];
+    if (field === undefined) {
+      return false;
+    }
+    if (field.relationName === null) {
+      return true;
+    }
+    return isRelationVisibleInDiscovery(
+      entity.relationMeta[field.relationName],
+      ctx,
+      allowedEntities,
+      publicOnly,
+    );
+  });
 }
 
 function escapeMarkdownLinkLabel(label: string): string {
@@ -752,6 +788,36 @@ export function buildWwwAuthenticateHeader(options: BuildWwwAuthenticateOptions)
   return `Bearer ${parts.join(", ")}`;
 }
 
+export interface ResolveAuthChallengeOptions {
+  readonly resourceMetadataUrl?: string;
+  readonly bearerChallenge?: boolean;
+}
+
+/**
+ * Resolves the `WWW-Authenticate` header value for a `401` response based on the caller's
+ * incoming `Authorization` header classification (`"bearer"`, `"other"`, or `"none"`).
+ */
+export function resolveUnauthorizedWwwAuthenticate(
+  authKind: AuthorizationHeaderKind,
+  options?: ResolveAuthChallengeOptions,
+): string | undefined {
+  const resourceMetadataUrl = options?.resourceMetadataUrl;
+  if (authKind === "bearer") {
+    return resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({ resourceMetadataUrl, error: "invalid_token" })
+      : 'Bearer error="invalid_token"';
+  }
+  if (authKind === "other") {
+    return resourceMetadataUrl !== undefined
+      ? buildWwwAuthenticateHeader({ resourceMetadataUrl })
+      : "Bearer";
+  }
+  if (resourceMetadataUrl !== undefined) {
+    return buildWwwAuthenticateHeader({ resourceMetadataUrl });
+  }
+  return options?.bearerChallenge === true ? "Bearer" : undefined;
+}
+
 function formatAuthRequirementLine(schemes: readonly DiscoveryAuthScheme[]): string {
   const methods: string[] = [];
   if (schemes.includes("bearer") || schemes.includes("oauth2")) {
@@ -835,9 +901,11 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   allowedEntities?: ReadonlySet<string>,
   publicOnly = false,
 ): readonly string[] {
+  const visibleAggregatesOf = (entity: AnyCompiledEntity<TCtx>): readonly string[] =>
+    getVisibleAggregateNames(entity, ctx, allowedEntities, publicOnly);
   const primary =
     entities.find((entity) =>
-      entity.aggregateNames.some((agg) => isMeaningfulSumAggregate(agg, entity.key)),
+      visibleAggregatesOf(entity).some((agg) => isMeaningfulSumAggregate(agg, entity.key)),
     ) ?? entities[0];
   const secondary = entities.find((entity) => entity.name !== primary?.name) ?? primary;
   const visibleLazyOf = (entity: AnyCompiledEntity<TCtx>): readonly string[] =>
@@ -850,7 +918,7 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   const examples: string[] = [];
 
   if (primary !== undefined) {
-    const sumAgg = primary.aggregateNames.find((agg) =>
+    const sumAgg = visibleAggregatesOf(primary).find((agg) =>
       isMeaningfulSumAggregate(agg, primary.key),
     );
     const aggName = sumAgg ?? "count";
@@ -949,6 +1017,27 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   return examples;
 }
 
+function renderUnauthorizedMarkdown<TCtx extends TalvyContext>(
+  options: RenderLlmsMarkdownOptions<TCtx>,
+  paths: ResolvedDiscoveryPaths,
+): string {
+  const name = options.name ?? "Talvy API";
+  const schemes: readonly DiscoveryAuthScheme[] =
+    options.authSchemes !== undefined && options.authSchemes.length > 0
+      ? options.authSchemes
+      : ["bearer", "cookie"];
+  const lines = [
+    `# ${name}`,
+    "",
+    ...(options.description !== undefined ? [options.description, ""] : []),
+    formatAuthRequirementLine(schemes),
+    ...(schemes.includes("oauth2") ? [`OAuth Protected Resource Metadata (RFC 9728): ${paths.oauthProtectedResource}`] : []),
+    ...(paths.serverCard !== null ? [`MCP Server Card: ${paths.serverCard}`] : []),
+    "",
+  ];
+  return lines.join("\n");
+}
+
 /**
  * Renders the Markdown v2 capability card for `/llms.txt` and `Accept: text/markdown` responses.
  * When `ctx` is `null`, returns ONLY public auth/discovery metadata and NEVER reads runtime entities or actions.
@@ -969,16 +1058,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
   const publicOnly = !authenticated && runtime.hasPublicSurface;
 
   if (!authenticated && !publicOnly) {
-    const lines = [
-      `# ${name}`,
-      "",
-      ...(options.description !== undefined ? [options.description, ""] : []),
-      formatAuthRequirementLine(schemes),
-      ...(schemes.includes("oauth2") ? [`OAuth Protected Resource Metadata (RFC 9728): ${paths.oauthProtectedResource}`] : []),
-      ...(paths.serverCard !== null ? [`MCP Server Card: ${paths.serverCard}`] : []),
-      "",
-    ];
-    return lines.join("\n");
+    return renderUnauthorizedMarkdown(options, paths);
   }
 
   const descriptors = runtime.getToolDescriptors(publicOnly ? { publicOnly: true } : undefined);
@@ -1060,8 +1140,14 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       })
       .map((path) => `${path}(${entity.filterOperators[path]?.join("|")})`);
     const filterSuffix = filters.length > 0 ? `; filters: ${filters.join(", ")}` : "";
+    const visibleAggregates = getVisibleAggregateNames(
+      entity,
+      ctx,
+      options.allowedEntities,
+      publicOnly,
+    );
     const aggSuffix =
-      entity.aggregateNames.length > 0 ? `; aggregates: ${entity.aggregateNames.join("|")}` : "";
+      visibleAggregates.length > 0 ? `; aggregates: ${visibleAggregates.join("|")}` : "";
     entityLines.push(`- \`${entity.name}\`: ${fields.join(", ")}${relSuffix}${filterSuffix}${aggSuffix}`);
 
     for (const actionName of entity.actionNames) {
@@ -1190,6 +1276,7 @@ export interface ManifestResponderOptions<TCtx extends TalvyContext> {
   readonly buildFilteredBody: ((ctx: TCtx | null) => Promise<string>) | null;
   readonly publicCacheControl: string;
   readonly wwwAuthenticateHeader: string;
+  readonly resolveWwwAuthenticate?: (authKind: AuthorizationHeaderKind) => string;
   readonly publicLinkHeader: string | undefined;
   readonly authLinkHeader: string;
   readonly varyHeader: string;
@@ -1206,29 +1293,46 @@ export function createManifestResponder<TCtx extends TalvyContext>(
     buildFilteredBody,
     publicCacheControl,
     wwwAuthenticateHeader,
+    resolveWwwAuthenticate,
     publicLinkHeader,
     authLinkHeader,
     varyHeader,
   } = options;
 
-  if (!requireAuthForCatalog) {
-    if (buildFilteredBody === null) {
-      const headers: Record<string, string> = {
+  const buildUnauthorized = (isHead: boolean, authKind: AuthorizationHeaderKind): Response =>
+    new Response(isHead ? null : UNAUTHORIZED_CATALOG_BODY, {
+      status: 401,
+      headers: {
         "content-type": "application/json; charset=utf-8",
-        ...(publicLinkHeader !== undefined ? { link: publicLinkHeader } : {}),
-        "cache-control": publicCacheControl,
+        "www-authenticate": resolveWwwAuthenticate?.(authKind) ?? wwwAuthenticateHeader,
+        link: authLinkHeader,
+        vary: varyHeader,
+        "cache-control": "no-store",
         "x-content-type-options": "nosniff",
-      };
-      return async (request) => {
-        const isHead = request?.method.toUpperCase() === "HEAD";
-        return new Response(isHead ? null : defaultBody, { status: 200, headers });
-      };
+      },
+    });
+
+  return async (request) => {
+    const isHead = request?.method.toUpperCase() === "HEAD";
+    const authKind = inspectAuthorizationHeader(request);
+    let ctx: TCtx | null = null;
+    if (request !== undefined && getContext !== undefined) {
+      try {
+        ctx = await getContext(request);
+      } catch (error) {
+        if (isTalvyError(error) && error.code === "UNAUTHORIZED") {
+          return buildUnauthorized(isHead, authKind);
+        }
+        throw error;
+      }
     }
 
-    return async (request) => {
-      const isHead = request?.method.toUpperCase() === "HEAD";
-      const ctx = request !== undefined && getContext !== undefined ? await getContext(request) : null;
-      const body = await buildFilteredBody(ctx);
+    if (!hasSession(ctx) && (requireAuthForCatalog || authKind !== "none")) {
+      return buildUnauthorized(isHead, authKind);
+    }
+
+    if (!requireAuthForCatalog) {
+      const body = buildFilteredBody !== null ? await buildFilteredBody(ctx) : defaultBody;
       return new Response(isHead ? null : body, {
         status: 200,
         headers: {
@@ -1240,24 +1344,6 @@ export function createManifestResponder<TCtx extends TalvyContext>(
                 "cache-control": "private, no-store",
               }
             : { "cache-control": publicCacheControl }),
-          "x-content-type-options": "nosniff",
-        },
-      });
-    };
-  }
-
-  return async (request) => {
-    const isHead = request?.method.toUpperCase() === "HEAD";
-    const ctx = request !== undefined && getContext !== undefined ? await getContext(request) : null;
-    if (!hasSession(ctx)) {
-      return new Response(isHead ? null : UNAUTHORIZED_CATALOG_BODY, {
-        status: 401,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "www-authenticate": wwwAuthenticateHeader,
-          link: authLinkHeader,
-          vary: varyHeader,
-          "cache-control": "no-store",
           "x-content-type-options": "nosniff",
         },
       });
@@ -1359,6 +1445,43 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       : null;
 
   const wwwAuthenticateHeader = resourceMetadataUrl ? buildWwwAuthenticateHeader({ resourceMetadataUrl }) : "Bearer";
+  const resolveWwwAuthenticate = (authKind: AuthorizationHeaderKind): string =>
+    resolveUnauthorizedWwwAuthenticate(authKind, {
+      ...(resourceMetadataUrl !== undefined ? { resourceMetadataUrl } : {}),
+      bearerChallenge: true,
+    }) ?? wwwAuthenticateHeader;
+
+  const resolveDiscoveryContext = async (
+    request: Request,
+  ): Promise<
+    | { readonly ok: true; readonly ctx: TCtx | null; readonly authKind: AuthorizationHeaderKind }
+    | { readonly ok: false; readonly authKind: AuthorizationHeaderKind }
+  > => {
+    const authKind = inspectAuthorizationHeader(request);
+    if (options.getContext === undefined) {
+      if (authKind !== "none") {
+        return { ok: false, authKind };
+      }
+      return { ok: true, ctx: null, authKind };
+    }
+    let ctx: TCtx | null;
+    try {
+      ctx = await options.getContext(request);
+    } catch (error) {
+      if (isTalvyError(error) && error.code === "UNAUTHORIZED") {
+        return { ok: false, authKind };
+      }
+      throw error;
+    }
+    if (!hasSession(ctx)) {
+      if (authKind !== "none") {
+        return { ok: false, authKind };
+      }
+      return { ok: true, ctx: null, authKind };
+    }
+    return { ok: true, ctx, authKind };
+  };
+
   const respondManifest = createManifestResponder({
     requireAuthForCatalog,
     getContext: options.getContext,
@@ -1372,6 +1495,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       : null,
     publicCacheControl,
     wwwAuthenticateHeader,
+    resolveWwwAuthenticate,
     publicLinkHeader: linkHeader,
     authLinkHeader: linkHeader,
     varyHeader: "Accept, Cookie, Authorization",
@@ -1391,9 +1515,24 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     }
 
     if (pathname === llmsRoutePath) {
-      const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
+      const resolved = await resolveDiscoveryContext(request);
+      if (!resolved.ok) {
+        const body = renderUnauthorizedMarkdown(options, paths);
+        return new Response(isHead ? null : body, {
+          status: 401,
+          headers: {
+            "content-type": "text/markdown; charset=utf-8",
+            "www-authenticate": resolveWwwAuthenticate(resolved.authKind),
+            link: linkHeader,
+            vary: "Accept, Cookie, Authorization",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      const { ctx } = resolved;
       const allowedEntities =
-        hasSession(ctx) && needsPerCallerAuthz
+        needsPerCallerAuthz
           ? await resolveReadableEntities(runtime, ctx)
           : undefined;
       const body = renderLlmsMarkdown(
@@ -1437,14 +1576,14 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     }
 
     if (negotiatePathSet.has(pathname) && prefersMarkdown(request)) {
-      const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-      if (!hasSession(ctx) && !hasPublicSurface) {
-        const body = renderLlmsMarkdown(runtime, null, options);
+      const resolved = await resolveDiscoveryContext(request);
+      if (!resolved.ok || (!hasSession(resolved.ctx) && !hasPublicSurface)) {
+        const body = renderUnauthorizedMarkdown(options, paths);
         return new Response(isHead ? null : body, {
           status: 401,
           headers: {
             "content-type": "text/markdown; charset=utf-8",
-            "www-authenticate": wwwAuthenticateHeader,
+            "www-authenticate": resolveWwwAuthenticate(resolved.authKind),
             link: linkHeader,
             vary: "Accept, Cookie, Authorization",
             "cache-control": "no-store",
@@ -1454,11 +1593,11 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       }
 
       const allowedEntities = needsPerCallerAuthz
-        ? await resolveReadableEntities(runtime, ctx)
+        ? await resolveReadableEntities(runtime, resolved.ctx)
         : undefined;
       const body = renderLlmsMarkdown(
         runtime,
-        ctx,
+        resolved.ctx,
         allowedEntities !== undefined ? { ...options, allowedEntities } : options,
       );
       return new Response(isHead ? null : body, {
@@ -1578,7 +1717,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
         `${field.path}:asc`,
         `${field.path}:desc`,
       ]),
-      aggregates: [...entity.aggregateNames],
+      aggregates: [...getVisibleAggregateNames(entity, null, options.allowedEntities, publicOnly)],
       lazyRelations,
       actions,
       ...(views !== undefined && views.length > 0 ? { views: [...views] } : {}),
