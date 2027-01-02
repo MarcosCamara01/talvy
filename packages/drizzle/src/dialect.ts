@@ -197,6 +197,20 @@ export function detectTableDialect(table: DrizzleTable): TalvySqlDialect {
   );
 }
 
+export function isPgDb(db: DrizzleDb): db is DrizzlePgDb {
+  if (is(db, MySqlDatabase) || is(db, BaseSQLiteDatabase)) {
+    return false;
+  }
+  return is(db, PgDatabase) || ("execute" in db && typeof db.execute === "function");
+}
+
+export function isMysqlDb(db: DrizzleDb): db is DrizzleMysqlDb {
+  if (is(db, PgDatabase) || is(db, BaseSQLiteDatabase)) {
+    return false;
+  }
+  return is(db, MySqlDatabase) || ("execute" in db && typeof db.execute === "function");
+}
+
 export function detectDbDialect(db: DrizzleDb): TalvySqlDialect {
   if (is(db, PgDatabase)) {
     return "postgresql";
