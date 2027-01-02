@@ -198,7 +198,8 @@ export function createTalvyMcpHttpHandler<
       return toErrorResponse(error, challenge);
     }
 
-    if (!hasSession(ctx)) {
+    const hasValidSession = hasSession(ctx);
+    if (!hasValidSession && (hasBearerAttempt || !config.runtime.hasPublicSurface)) {
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), challenge);
     }
 
@@ -221,8 +222,8 @@ export function createTalvyMcpHttpHandler<
       return toErrorResponse(error, challenge);
     }
 
-    const boundCtx = ctx;
-    const server = createTalvyMcpServer({
+    const boundCtx: TCtx | null = hasValidSession ? ctx : null;
+    const server = createTalvyMcpServer<TCtx>({
       name: config.name,
       version: config.version,
       runtime: config.runtime,
@@ -232,7 +233,9 @@ export function createTalvyMcpHttpHandler<
         : {}),
       ...(config.approvalUrl !== undefined ? { approvalUrl: config.approvalUrl } : {}),
       ...(config.mcpApps !== undefined ? { mcpApps: config.mcpApps } : {}),
-      resolveMcpAppsSupport: (activeCtx) => lookupMcpAppsSupport(config.runtime, activeCtx),
+      ...(boundCtx !== null
+        ? { resolveMcpAppsSupport: (activeCtx: TCtx) => lookupMcpAppsSupport(config.runtime, activeCtx) }
+        : {}),
     });
 
     const transport = new WebStandardStreamableHTTPServerTransport({
@@ -243,7 +246,7 @@ export function createTalvyMcpHttpHandler<
       await server.connect(transport);
       const response = await transport.handleRequest(request);
       const caps = server.server.getClientCapabilities();
-      if (caps !== undefined) {
+      if (caps !== undefined && boundCtx !== null) {
         rememberMcpAppsSupport(config.runtime, boundCtx, clientSupportsMcpApps(caps));
       }
 

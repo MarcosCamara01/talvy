@@ -9,7 +9,7 @@ export type ScopeCheck<TScope> =
 export type ScopeResult<TScope> = TScope | undefined | Promise<TScope | undefined>;
 
 /** What a scope callback receives besides the caller. It lives as long as one tool call, query, action or approval. */
-export interface ScopeRequest<TCtx extends TalvyContext = TalvyContext> {
+export interface ScopeRequest<TCtx extends TalvyContext | null = TalvyContext> {
   readonly ctx: TCtx;
   /**
    * Asks a question once in this request, and gives its answer to every scope that asks it again. The entities of one
@@ -24,24 +24,20 @@ export interface ScopeRequest<TCtx extends TalvyContext = TalvyContext> {
   readonly once: <T>(question: ScopeQuestion<T, TCtx>) => Promise<T>;
 }
 
-export type ScopeQuestion<T, TCtx extends TalvyContext = TalvyContext> = (
+export type ScopeQuestion<T, TCtx extends TalvyContext | null = TalvyContext> = (
   ctx: TCtx,
   request: ScopeRequest<TCtx>,
 ) => T | Promise<T>;
 
-/**
- * Starts a request. The runtime starts one for every call it receives, and hands it to the adapters.
- *
- * An approval is a call of its own, so it asks again who can access what, however long the person took. The read inside
- * its transaction then reuses that answer. Asking there once more would hold a database connection during a network call
- * and still leave a gap before the commit, because a permission service takes no part in the transaction. The condition
- * itself does run again there, on the rows as they are by then.
- *
- * It keeps what the callback returned and not a verdict, so a denial denies every time it is read. It keeps a failure
- * too, so one outage does not make every scope of the request wait for it.
- */
-export function createScopeRequest<TCtx extends TalvyContext>(ctx: TCtx): ScopeRequest<TCtx> {
-  const answers = new Map<unknown, Promise<unknown>>();
+const scopeRequestAnswers = new WeakMap<
+  ScopeRequest<TalvyContext | null>,
+  Map<unknown, Promise<unknown>>
+>();
+
+function createScopeRequestWithAnswers<TCtx extends TalvyContext | null>(
+  ctx: TCtx,
+  answers: Map<unknown, Promise<unknown>>,
+): ScopeRequest<TCtx> {
   const request: ScopeRequest<TCtx> = {
     ctx,
     once: <T>(question: ScopeQuestion<T, TCtx>): Promise<T> => {
@@ -55,14 +51,46 @@ export function createScopeRequest<TCtx extends TalvyContext>(ctx: TCtx): ScopeR
       return answer;
     },
   };
+  scopeRequestAnswers.set(request, answers);
   return request;
+}
+
+/**
+ * Starts a request. The runtime starts one for every call it receives, and hands it to the adapters.
+ *
+ * An approval is a call of its own, so it asks again who can access what, however long the person took. The read inside
+ * its transaction then reuses that answer. Asking there once more would hold a database connection during a network call
+ * and still leave a gap before the commit, because a permission service takes no part in the transaction. The condition
+ * itself does run again there, on the rows as they are by then.
+ *
+ * It keeps what the callback returned and not a verdict, so a denial denies every time it is read. It keeps a failure
+ * too, so one outage does not make every scope of the request wait for it.
+ */
+export function createScopeRequest<TCtx extends TalvyContext | null>(ctx: TCtx): ScopeRequest<TCtx> {
+  return createScopeRequestWithAnswers(ctx, new Map<unknown, Promise<unknown>>());
+}
+
+/**
+ * Narrows a nullable `ScopeRequest` to a verified non-null `ctx` while preserving its `once()` cache.
+ */
+export function narrowScopeRequest<TCtx extends TalvyContext>(
+  request: ScopeRequest<TCtx | null> | undefined,
+  ctx: TCtx,
+): ScopeRequest<TCtx> {
+  if (request !== undefined && request.ctx === ctx) {
+    const sharedAnswers = scopeRequestAnswers.get(request);
+    if (sharedAnswers !== undefined) {
+      return createScopeRequestWithAnswers(ctx, sharedAnswers);
+    }
+  }
+  return createScopeRequest(ctx);
 }
 
 /**
  * The request that an adapter read belongs to. A read without one is a request of its own, and so is a read whose
  * context was swapped on the way, so no caller gets the answers of another.
  */
-export function getScopeRequest<TCtx extends TalvyContext>(input: {
+export function getScopeRequest<TCtx extends TalvyContext | null>(input: {
   readonly ctx: TCtx;
   readonly request?: ScopeRequest<TCtx>;
 }): ScopeRequest<TCtx> {

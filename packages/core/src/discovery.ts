@@ -69,6 +69,8 @@ export interface RenderLlmsMarkdownOptions<TCtx extends TalvyContext = TalvyCont
   readonly notes?: string;
   /** Optional pre-resolved allowlist of entity names readable by the current caller. */
   readonly allowedEntities?: ReadonlySet<string>;
+  /** When true, emit only `access: "public"` entities, relations, and actions. */
+  readonly publicOnly?: boolean;
 }
 
 export interface BuildMcpServerCardOptions {
@@ -171,6 +173,8 @@ export interface CreateDiscoveryManifestOptions<
   ) => boolean;
   /** Optional pre-resolved allowlist of entity names readable by the current caller. */
   readonly allowedEntities?: ReadonlySet<string>;
+  /** When true, emit only `access: "public"` entities, relations, and actions. */
+  readonly publicOnly?: boolean;
 }
 
 export function hasEntityAuthorizeRead<TCtx extends TalvyContext>(
@@ -195,7 +199,15 @@ export async function resolveReadableEntities<TCtx extends TalvyContext>(
 ): Promise<ReadonlySet<string>> {
   const allowed = new Set<string>();
   const validSession = hasSession(ctx);
+  const publicOnly = !validSession && runtime.hasPublicSurface;
+
   for (const entity of runtime.entities.values()) {
+    if (publicOnly) {
+      if (entity.access === "public" && entity.authorizeRead === undefined) {
+        allowed.add(entity.name);
+      }
+      continue;
+    }
     if (entity.authorizeRead === undefined) {
       allowed.add(entity.name);
       continue;
@@ -211,7 +223,7 @@ export async function resolveReadableEntities<TCtx extends TalvyContext>(
       // Fail closed when authorizeRead throws.
     }
   }
-  // Evaluate unregistered many-to-many targets so relation filtering honors target.authorizeRead.
+  // Evaluate unregistered many-to-many targets so relation filtering honors target.authorizeRead and public access.
   for (const entity of runtime.entities.values()) {
     for (const rel of Object.values(entity.relationMeta)) {
       if (
@@ -220,6 +232,12 @@ export async function resolveReadableEntities<TCtx extends TalvyContext>(
         runtime.entities.has(rel.targetEntity) ||
         allowed.has(rel.targetEntity)
       ) {
+        continue;
+      }
+      if (publicOnly) {
+        if (rel.access === "public" && rel.targetAccess === "public" && rel.targetAuthorizeRead === undefined) {
+          allowed.add(rel.targetEntity);
+        }
         continue;
       }
       if (rel.targetAuthorizeRead === undefined) {
@@ -241,12 +259,19 @@ export async function resolveReadableEntities<TCtx extends TalvyContext>(
   return allowed;
 }
 
-function isManyToManyRelationVisible<TCtx extends TalvyContext>(
+function isRelationVisibleInDiscovery<TCtx extends TalvyContext>(
   rel: AnyCompiledEntity<TCtx>["relationMeta"][string] | undefined,
   ctx: TCtx | null,
   allowedEntities?: ReadonlySet<string>,
+  publicOnly = false,
 ): boolean {
-  if (rel?.manyToMany !== true) {
+  if (rel === undefined) {
+    return false;
+  }
+  if (publicOnly && (rel.access !== "public" || (rel.manyToMany === true && rel.targetAccess !== "public"))) {
+    return false;
+  }
+  if (rel.manyToMany !== true) {
     return true;
   }
   if (allowedEntities !== undefined) {
@@ -808,6 +833,7 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   rpcPath: string,
   ctx: TCtx | null,
   allowedEntities?: ReadonlySet<string>,
+  publicOnly = false,
 ): readonly string[] {
   const primary =
     entities.find((entity) =>
@@ -816,7 +842,7 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
   const secondary = entities.find((entity) => entity.name !== primary?.name) ?? primary;
   const visibleLazyOf = (entity: AnyCompiledEntity<TCtx>): readonly string[] =>
     entity.lazyRelationNames.filter((relName) =>
-      isManyToManyRelationVisible(entity.relationMeta[relName], ctx, allowedEntities),
+      isRelationVisibleInDiscovery(entity.relationMeta[relName], ctx, allowedEntities, publicOnly),
     );
   const lazyEntity = entities.find((entity) => visibleLazyOf(entity).length > 0);
   const firstAction = actions[0];
@@ -939,7 +965,10 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       ? options.authSchemes
       : ["bearer", "cookie"];
 
-  if (!hasSession(ctx)) {
+  const authenticated = hasSession(ctx);
+  const publicOnly = !authenticated && runtime.hasPublicSurface;
+
+  if (!authenticated && !publicOnly) {
     const lines = [
       `# ${name}`,
       "",
@@ -952,7 +981,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     return lines.join("\n");
   }
 
-  const descriptors = runtime.getToolDescriptors();
+  const descriptors = runtime.getToolDescriptors(publicOnly ? { publicOnly: true } : undefined);
   const entitiesWithTools = new Set(descriptors.map((descriptor) => descriptor.entity));
   const hasGlobalTools = entitiesWithTools.has("*");
 
@@ -966,6 +995,9 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
   }> = [];
 
   for (const entity of runtime.entities.values()) {
+    if (publicOnly && (entity.access !== "public" || entity.authorizeRead !== undefined)) {
+      continue;
+    }
     if (!hasGlobalTools && !entitiesWithTools.has(entity.name)) {
       continue;
     }
@@ -973,7 +1005,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       if (!options.allowedEntities.has(entity.name)) {
         continue;
       }
-    } else if (entity.authorizeRead !== undefined) {
+    } else if (authenticated && entity.authorizeRead !== undefined) {
       let readable = false;
       try {
         const verdict = entity.authorizeRead(ctx);
@@ -1004,7 +1036,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
           : field.column,
       );
     const visibleRelations = Object.entries(entity.relationMeta).filter(([, meta]) =>
-      isManyToManyRelationVisible(meta, ctx, options.allowedEntities),
+      isRelationVisibleInDiscovery(meta, ctx, options.allowedEntities, publicOnly),
     );
     const visibleRelationSet = new Set(visibleRelations.map(([relName]) => relName));
     const relations = visibleRelations.map(([relName, meta]) =>
@@ -1020,9 +1052,11 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
           return true;
         }
         const relName = path.slice(0, dot);
-        return (
-          entity.relationMeta[relName]?.manyToMany !== true || visibleRelationSet.has(relName)
-        );
+        const meta = entity.relationMeta[relName];
+        if (publicOnly && meta !== undefined && !visibleRelationSet.has(relName)) {
+          return false;
+        }
+        return meta?.manyToMany !== true || visibleRelationSet.has(relName);
       })
       .map((path) => `${path}(${entity.filterOperators[path]?.join("|")})`);
     const filterSuffix = filters.length > 0 ? `; filters: ${filters.join(", ")}` : "";
@@ -1035,6 +1069,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       if (
         action === undefined ||
         !action.discoverable ||
+        (publicOnly && action.access !== "public") ||
         options.includeAction?.(entity.name, actionName, action) === false
       ) {
         continue;
@@ -1052,6 +1087,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
   for (const [actionName, action] of runtime.actions) {
     if (
       !action.discoverable ||
+      (publicOnly && action.access !== "public") ||
       options.includeAction?.(STANDALONE_ENTITY, actionName, action) === false
     ) {
       continue;
@@ -1072,7 +1108,15 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     paths.rpc,
     ctx,
     options.allowedEntities,
+    publicOnly,
   );
+  const hasHiddenPrivateSurface =
+    publicOnly &&
+    (visibleEntities.length < runtime.entities.size ||
+      [...runtime.entities.values()].some((entity) =>
+        Object.values(entity.actions).some((action) => action.access !== "public"),
+      ) ||
+      [...runtime.actions.values()].some((action) => action.access !== "public"));
 
   const endpointLines = isStatic
     ? [
@@ -1116,6 +1160,16 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     ...(entityLines.length > 0 ? ["", "## Entities", ...entityLines] : []),
     ...(!isStatic && actionLines.length > 0 ? ["", "## Actions", ...actionLines] : []),
     ...(staticPageLines.length > 0 ? ["", "## Pages", ...staticPageLines] : []),
+    ...(hasHiddenPrivateSurface
+      ? [
+          "",
+          "## Authentication",
+          formatAuthRequirementLine(schemes),
+          ...(schemes.includes("oauth2")
+            ? [`OAuth Protected Resource Metadata (RFC 9728): ${paths.oauthProtectedResource}`]
+            : []),
+        ]
+      : []),
     "",
   ];
 
@@ -1245,7 +1299,8 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
   const serverCardRoutePath =
     paths.serverCard !== null ? extractRoutePathname(paths.serverCard) : null;
   const oauthRoutePath = extractRoutePathname(paths.oauthProtectedResource);
-  const requireAuthForCatalog = options.requireAuthForCatalog !== false;
+  const hasPublicSurface = runtime.hasPublicSurface;
+  const requireAuthForCatalog = options.requireAuthForCatalog ?? !hasPublicSurface;
   const negotiatePathSet = new Set(
     (options.negotiatePaths ?? []).map((pathname) => {
       const checked = assertSafeDiscoveryTarget("negotiatePaths", pathname);
@@ -1258,8 +1313,11 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
       ? assertSafeDiscoveryTarget("resourceMetadataUrl", options.resourceMetadataUrl)
       : options.oauth ? paths.oauthProtectedResource : undefined;
 
-  const needsPerCallerAuthz = hasEntityAuthorizeRead(runtime);
-  const buildManifestBody = (allowedEntities?: ReadonlySet<string>): string =>
+  const needsPerCallerAuthz = hasEntityAuthorizeRead(runtime) || hasPublicSurface;
+  const buildManifestBody = (
+    allowedEntities?: ReadonlySet<string>,
+    publicOnly = false,
+  ): string =>
     JSON.stringify(
       createDiscoveryManifest(runtime, {
         name: options.name ?? "Talvy API",
@@ -1268,11 +1326,13 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
           rpc: paths.rpc,
           ...(paths.mcp !== null ? { mcp: paths.mcp } : {}),
           manifest: paths.manifest,
+          llms: paths.llms,
         },
         ...(options.capabilities !== undefined ? { capabilities: options.capabilities } : {}),
         ...(options.viewsByEntity !== undefined ? { viewsByEntity: options.viewsByEntity } : {}),
         ...(options.includeAction !== undefined ? { includeAction: options.includeAction } : {}),
         ...(allowedEntities !== undefined ? { allowedEntities } : {}),
+        ...(publicOnly ? { publicOnly: true } : {}),
       }),
     );
 
@@ -1288,6 +1348,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
             ...(paths.mcp !== null ? { endpoint: paths.mcp } : {}),
             ...(options.authSchemes !== undefined ? { authSchemes: options.authSchemes } : {}),
             ...(resourceMetadataUrl ? { resourceMetadataUrl } : {}),
+            authRequired: !hasPublicSurface,
           }),
         )
       : null;
@@ -1303,7 +1364,11 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
     getContext: options.getContext,
     defaultBody: manifestBody,
     buildFilteredBody: needsPerCallerAuthz
-      ? async (ctx) => buildManifestBody(await resolveReadableEntities(runtime, ctx))
+      ? async (ctx) =>
+          buildManifestBody(
+            await resolveReadableEntities(runtime, ctx),
+            hasPublicSurface && !hasSession(ctx),
+          )
       : null,
     publicCacheControl,
     wwwAuthenticateHeader,
@@ -1373,7 +1438,7 @@ export function createDiscoveryHandler<TCtx extends TalvyContext>(
 
     if (negotiatePathSet.has(pathname) && prefersMarkdown(request)) {
       const ctx = options.getContext !== undefined ? await options.getContext(request) : null;
-      if (!hasSession(ctx)) {
+      if (!hasSession(ctx) && !hasPublicSurface) {
         const body = renderLlmsMarkdown(runtime, null, options);
         return new Response(isHead ? null : body, {
           status: 401,
@@ -1416,6 +1481,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
   runtime: TalvyRuntime<TCtx>,
   options: CreateDiscoveryManifestOptions<TCtx>,
 ): TalvyDiscoveryManifest {
+  const publicOnly = options.publicOnly === true;
   const entities: TalvyDiscoveryEntity[] = [];
   let hasLazyRelations = false;
   let hasIrreversibleAction = false;
@@ -1425,7 +1491,11 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
     candidates: Iterable<readonly [string, RuntimeAction<TCtx>]>,
   ): TalvyDiscoveryAction[] =>
     [...candidates].flatMap(([actionName, action]) => {
-      if (!action.discoverable || options.includeAction?.(entityName, actionName, action) === false) {
+      if (
+        !action.discoverable ||
+        (publicOnly && action.access !== "public") ||
+        options.includeAction?.(entityName, actionName, action) === false
+      ) {
         return [];
       }
       hasIrreversibleAction ||= action.risk === "irreversible";
@@ -1440,11 +1510,14 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
     });
 
   // Resolve tool descriptors to ensure manifest entities align with public runtime contracts.
-  const descriptors = runtime.getToolDescriptors();
+  const descriptors = runtime.getToolDescriptors(publicOnly ? { publicOnly: true } : undefined);
   const entitiesWithTools = new Set(descriptors.map((descriptor) => descriptor.entity));
   const hasGlobalTools = entitiesWithTools.has("*");
 
   for (const entity of runtime.entities.values()) {
+    if (publicOnly && (entity.access !== "public" || entity.authorizeRead !== undefined)) {
+      continue;
+    }
     if (!hasGlobalTools && !entitiesWithTools.has(entity.name)) {
       continue;
     }
@@ -1453,7 +1526,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
     }
 
     const lazyRelations = entity.lazyRelationNames.filter((relName) =>
-      isManyToManyRelationVisible(entity.relationMeta[relName], null, options.allowedEntities),
+      isRelationVisibleInDiscovery(entity.relationMeta[relName], null, options.allowedEntities, publicOnly),
     );
     if (lazyRelations.length > 0) {
       hasLazyRelations = true;
@@ -1469,7 +1542,14 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
 
     const visibleFields = entity.fieldList.filter(
       (field) =>
-        field.relationName === null || entity.relationMeta[field.relationName]?.lazy !== true,
+        field.relationName === null ||
+        (entity.relationMeta[field.relationName]?.lazy !== true &&
+          isRelationVisibleInDiscovery(
+            entity.relationMeta[field.relationName],
+            null,
+            options.allowedEntities,
+            publicOnly,
+          )),
     );
     const sortableFields = visibleFields.filter(
       (field) =>
@@ -1479,10 +1559,11 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
       .filter(([, rule]) =>
         rule.relationName === null
           ? true
-          : isManyToManyRelationVisible(
+          : isRelationVisibleInDiscovery(
               entity.relationMeta[rule.relationName],
               null,
               options.allowedEntities,
+              publicOnly,
             ),
       )
       .map(([paramName]) => paramName);
