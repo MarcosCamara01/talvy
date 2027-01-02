@@ -4,8 +4,9 @@
  * them there. `--keep` leaves the projects on disk, `--skip-build` packs the current dist folders.
  */
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { builtinModules } from "node:module";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { builtinModules, createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -16,7 +17,7 @@ const KEEP = process.argv.includes("--keep");
 const SKIP_BUILD = process.argv.includes("--skip-build");
 const run = promisify(execFile);
 const started = performance.now();
-const work = realpathSync(mkdtempSync("/tmp/talvy-pack-smoke-"));
+const work = realpathSync(mkdtempSync(join(tmpdir(), "talvy-pack-smoke-")));
 
 process.on("exit", () => {
   if (KEEP) console.log(`Kept ${work}`);
@@ -51,6 +52,39 @@ async function exec(cwd, command, args) {
   }
 }
 
+async function execExpectFailure(cwd, command, args, options = {}) {
+  let result;
+  try {
+    result = await run(command, args, {
+      cwd,
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: 15_000,
+      env: { ...process.env, CI: "1" },
+      ...options,
+    });
+  } catch (error) {
+    return {
+      code: error.code,
+      killed: Boolean(error.killed),
+      signal: error.signal ?? null,
+      stdout: String(error.stdout ?? ""),
+      stderr: String(error.stderr ?? ""),
+    };
+  }
+  throw new Error(
+    `Expected ${command} ${args.join(" ")} to fail in ${cwd}, but it exited 0\n${result.stdout}${result.stderr}`,
+  );
+}
+
+function canResolveFrom(fromFile, specifier) {
+  try {
+    createRequire(fromFile).resolve(specifier);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The paths that a tarball must hold for its package.json to be true. */
 const entryFiles = ({ exports = {}, bin = {} }) => [
   ...Object.values(exports).flatMap((entry) => Object.values(entry)),
@@ -76,6 +110,17 @@ async function checkTarball({ tarball, name }) {
   const manifest = JSON.parse(manifestText);
   for (const file of entryFiles(manifest)) {
     if (!files.includes(file.replace("./", ""))) problems.push(`package.json points to ${file}, which is missing`);
+  }
+  if (name === "@talvy/cli") {
+    for (const requiredAsset of [
+      "dist/static/browser.js",
+      "dist/static/runtime.js",
+      "dist/skills/talvy/SKILL.md",
+    ]) {
+      if (!files.includes(requiredAsset)) {
+        problems.push(`@talvy/cli tarball is missing ${requiredAsset}`);
+      }
+    }
   }
 
   const declared = { ...manifest.dependencies, ...manifest.peerDependencies };
@@ -214,6 +259,157 @@ export const db = drizzle(createClient({ url: ":memory:" }));`);
   log(`${title}: tsc (NodeNext and Bundler), ${appRun.stdout.trim()}, ${entriesRun.stdout.trim()}, talvy ${expected}`);
 }
 
+/**
+ * Installs only @talvy/cli without @modelcontextprotocol/sdk (disabling pnpm's internal hoisting so
+ * @talvy/benchmark's private MCP SDK dependency cannot leak into @talvy/mcp or the consumer root),
+ * then verifies core CLI commands succeed and `talvy mcp --static` fails with an install hint.
+ */
+async function checkCliWithoutMcpSdk(packed) {
+  const title = "pnpm-cli-without-mcp-sdk";
+  const dir = join(work, title);
+  mkdirSync(dir, { recursive: true });
+
+  const tarballs = Object.fromEntries(packed.map(({ name, tarball }) => [name, `file:${tarball}`]));
+  const direct = { "@talvy/cli": tarballs["@talvy/cli"] };
+  const overrides = Object.fromEntries(Object.entries(tarballs).filter(([name]) => !(name in direct)));
+  const manifest = {
+    name: "consumer-cli-only",
+    private: true,
+    type: "module",
+    dependencies: direct,
+    pnpm: { overrides },
+  };
+  writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, null, 2));
+  writeFileSync(
+    join(dir, ".npmrc"),
+    "auto-install-peers=false\nhoist=false\nstrict-peer-dependencies=true\n",
+  );
+
+  await exec(dir, "pnpm", [
+    "install",
+    "--prefer-offline",
+    "--ignore-workspace",
+  ]);
+  log(`${title}: installed with pnpm (no hoist, without @modelcontextprotocol/sdk)`);
+
+  // @talvy/benchmark declares @modelcontextprotocol/sdk directly, so pnpm's transitive peer resolver
+  // opportunistically links it into @talvy/mcp's optional peer slot. Remove that optional peer link
+  // to enforce strict peer isolation (matching Yarn PnP or installs where @talvy/mcp has no MCP SDK).
+  const pnpmStoreDir = join(dir, "node_modules/.pnpm");
+  if (existsSync(pnpmStoreDir)) {
+    for (const entry of readdirSync(pnpmStoreDir)) {
+      if (!entry.startsWith("@talvy+mcp@")) continue;
+      const optionalPeerDir = join(pnpmStoreDir, entry, "node_modules/@modelcontextprotocol");
+      if (existsSync(optionalPeerDir)) {
+        rmSync(optionalPeerDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  const cliReal = realpathSync(join(dir, "node_modules/@talvy/cli"));
+  check(cliReal.startsWith(`${work}/`), `${title}: @talvy/cli resolves outside the consumer, to ${cliReal}`);
+
+  check(
+    !existsSync(join(dir, "node_modules/@modelcontextprotocol/sdk")),
+    `${title}: root node_modules unexpectedly contains @modelcontextprotocol/sdk`,
+  );
+  check(
+    !existsSync(join(dir, "node_modules/.pnpm/node_modules/@modelcontextprotocol/sdk")),
+    `${title}: hoisted .pnpm/node_modules unexpectedly contains @modelcontextprotocol/sdk`,
+  );
+
+  const consumerPkg = join(dir, "package.json");
+  const cliPkg = join(cliReal, "package.json");
+  const mcpEntry = createRequire(cliPkg).resolve("@talvy/mcp");
+  for (const [label, fromFile] of [
+    ["consumer root", consumerPkg],
+    ["@talvy/cli", cliPkg],
+    ["@talvy/mcp", mcpEntry],
+  ]) {
+    check(
+      !canResolveFrom(fromFile, "@modelcontextprotocol/sdk/server/mcp.js") &&
+        !canResolveFrom(fromFile, "@modelcontextprotocol/sdk"),
+      `${title}: @modelcontextprotocol/sdk must not be resolvable from ${label}`,
+    );
+  }
+
+  const talvyBin = join(dir, "node_modules/.bin/talvy");
+  const talvy = (...args) => exec(dir, talvyBin, args);
+
+  const [help, version] = await Promise.all([talvy("--help"), talvy("--version")]);
+  check(
+    help.stdout.includes("build") && help.stdout.includes("audit"),
+    `${title}: talvy --help must mention build and audit`,
+  );
+  const expected = packed.find(({ name }) => name === "@talvy/cli").manifest.version;
+  check(
+    version.stdout.trim() === expected,
+    `${title}: talvy --version printed ${version.stdout.trim()}, not ${expected}`,
+  );
+
+  const siteDir = join(dir, "site");
+  const outDir = join(dir, "out");
+  mkdirSync(siteDir, { recursive: true });
+  writeFileSync(
+    join(siteDir, "index.html"),
+    [
+      "<!doctype html>",
+      '<html lang="en">',
+      "<head>",
+      '  <meta charset="utf-8" />',
+      "  <title>Pack Smoke Site</title>",
+      '  <meta name="description" content="Isolated static site fixture for verify-pack." />',
+      "</head>",
+      "<body>",
+      "  <main>",
+      "    <h1>Pack Smoke Site</h1>",
+      "    <p>This static page verifies that @talvy/cli builds and audits without @modelcontextprotocol/sdk.</p>",
+      "  </main>",
+      "</body>",
+      "</html>",
+      "",
+    ].join("\n"),
+  );
+
+  await talvy("build", "--static", siteDir, "--out", outDir);
+  for (const artifact of [
+    "index.md",
+    "llms.txt",
+    ".well-known/talvy.json",
+    "talvy/index.json",
+    "talvy/browser.js",
+    "talvy/runtime.js",
+  ]) {
+    const artifactPath = join(outDir, artifact);
+    check(
+      existsSync(artifactPath) && statSync(artifactPath).size > 0,
+      `${title}: talvy build --static did not produce non-empty ${artifact}`,
+    );
+  }
+
+  const audit = await talvy("audit", "--dir", outDir);
+  check(
+    /Agent Readiness Score: \d+ of 100/.test(audit.stdout),
+    `${title}: talvy audit --dir printed no numeric Agent Readiness Score:\n${audit.stdout}`,
+  );
+
+  const mcpFailure = await execExpectFailure(dir, talvyBin, ["mcp", "--static", outDir]);
+  check(
+    !mcpFailure.killed && mcpFailure.signal === null,
+    `${title}: talvy mcp --static timed out or was killed instead of exiting with an install error`,
+  );
+  check(
+    typeof mcpFailure.code === "number" && mcpFailure.code !== 0,
+    `${title}: expected non-zero exit code from talvy mcp --static, got ${String(mcpFailure.code)}`,
+  );
+  check(
+    mcpFailure.stderr.includes("@modelcontextprotocol/sdk") && /install\b/i.test(mcpFailure.stderr),
+    `${title}: expected talvy mcp --static stderr to instruct installing @modelcontextprotocol/sdk, got:\n${mcpFailure.stderr}`,
+  );
+
+  log(`${title}: talvy ${expected} (--help, --version, build --static, audit --dir, mcp --static error)`);
+}
+
 if (!SKIP_BUILD) {
   await allOrExit([exec(ROOT, "pnpm", ["build"])]);
   log("built");
@@ -257,6 +453,7 @@ const all = (list) => Object.fromEntries(list.map(({ name }) => [name, "*"]));
 const withoutWeb = umbrella.flatMap(entriesOf).filter((entry) => !/^talvy\/(?:react|next|ai-sdk)/.test(entry));
 
 await allOrExit([
+  checkCliWithoutMcpSdk(packed),
   checkConsumer({
     title: "pnpm-next-adoption", client: "pnpm", install: { ...all(umbrella), ...base, ...web, esbuild: "^0.28.2" },
     entries: [], umbrella: true,
