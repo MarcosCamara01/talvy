@@ -172,12 +172,55 @@ async function resolveAuthorizedToolScope<TCtx extends TalvyContext>(
     }
   }
   const readableEntitySet = new Set(readableEntityNames);
+  const descriptorEntityNames = [...readableEntityNames];
+  const descriptorEntitySet = new Set(descriptorEntityNames);
+  // Evaluate unregistered many-to-many targets so relation filtering honors target.authorizeRead and public access.
+  for (const entityName of readableEntityNames) {
+    const entity = runtime.getEntity(entityName);
+    if (entity === undefined) {
+      continue;
+    }
+    for (const rel of Object.values(entity.relationMeta)) {
+      if (
+        rel.manyToMany !== true ||
+        rel.targetEntity === undefined ||
+        runtime.entities.has(rel.targetEntity) ||
+        descriptorEntitySet.has(rel.targetEntity)
+      ) {
+        continue;
+      }
+      if (!authenticated) {
+        if (
+          rel.access === "public" &&
+          rel.targetAccess === "public" &&
+          rel.targetAuthorizeRead === undefined
+        ) {
+          descriptorEntitySet.add(rel.targetEntity);
+          descriptorEntityNames.push(rel.targetEntity);
+        }
+        continue;
+      }
+      if (rel.targetAuthorizeRead === undefined) {
+        descriptorEntitySet.add(rel.targetEntity);
+        descriptorEntityNames.push(rel.targetEntity);
+        continue;
+      }
+      try {
+        if ((await rel.targetAuthorizeRead(ctx)) === true) {
+          descriptorEntitySet.add(rel.targetEntity);
+          descriptorEntityNames.push(rel.targetEntity);
+        }
+      } catch {
+        // Fail closed when target authorizeRead throws.
+      }
+    }
+  }
   const hasVisibleStandalone = [...runtime.actions.values()].some(
     (action) => authenticated || action.access === "public",
   );
   const descriptorEntities = hasVisibleStandalone
-    ? [...readableEntityNames, STANDALONE_ENTITY]
-    : readableEntityNames;
+    ? [...descriptorEntityNames, STANDALONE_ENTITY]
+    : descriptorEntityNames;
   const descriptors = runtime.getToolDescriptors({
     entities: descriptorEntities,
     ...(publicOnly ? { publicOnly: true } : {}),
@@ -352,21 +395,28 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
           const ctx = await config.resolveContext();
           const scope = await resolveAuthorizedToolScope(config.runtime, ctx);
           const authorizedDescriptor = scope.descriptors.find((item) => item.name === descriptor.name);
-          const authorizedParse = authorizedDescriptor?.inputSchema.safeParse(args);
-          let validatedArgs: Readonly<Record<string, unknown>>;
-
-          if (authorizedParse?.success) {
-            validatedArgs = authorizedParse.data;
-          } else {
-            const fullParse = descriptor.inputSchema.safeParse(args);
-            if (fullParse.success) {
-              validatedArgs = fullParse.data;
-            } else if (authorizedParse !== undefined) {
-              throw new TalvyError("INVALID_INPUT", describeIssues(authorizedParse.error));
-            } else {
-              throw new TalvyError("FORBIDDEN", "Not authorized to access this tool");
-            }
+          if (authorizedDescriptor === undefined) {
+            throw hasSession(ctx)
+              ? new TalvyError("FORBIDDEN", "Not authorized to access this tool")
+              : new TalvyError("UNAUTHORIZED", "Authentication required");
           }
+
+          const authorizedParse = authorizedDescriptor.inputSchema.safeParse(args);
+          if (!authorizedParse.success) {
+            if (
+              !hasSession(ctx) &&
+              authorizedParse.error.issues.some(
+                (issue) =>
+                  issue.path[0] === "entity" ||
+                  issue.path[0] === "entities" ||
+                  (descriptor.kind === "act" && issue.path[0] === "action"),
+              )
+            ) {
+              throw new TalvyError("UNAUTHORIZED", "Authentication required");
+            }
+            throw new TalvyError("INVALID_INPUT", describeIssues(authorizedParse.error));
+          }
+          const validatedArgs = authorizedParse.data;
 
           if (descriptor.kind === "describe") {
             const requested = validatedArgs["entities"];

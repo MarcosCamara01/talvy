@@ -8,7 +8,9 @@ import {
 import {
   buildWwwAuthenticateHeader,
   hasSession,
+  inspectAuthorizationHeader,
   readBodyText,
+  resolveUnauthorizedWwwAuthenticate,
   validateOrigin,
 } from "@talvy/core/http";
 import {
@@ -166,30 +168,55 @@ function toErrorResponse(error: unknown, wwwAuthenticate: string | undefined): R
   return new Response(JSON.stringify(publicError.toPublicJson()), { status: publicError.httpStatus, headers });
 }
 
+const HYBRID_VARY_TOKENS = ["Accept", "Authorization", "Cookie"] as const;
+
+function mergeVaryHeaders(existing: string | null, tokens: readonly string[]): string {
+  if (existing === null || existing.trim() === "") {
+    return tokens.join(", ");
+  }
+  const parts = existing
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const lower = new Set(parts.map((part) => part.toLowerCase()));
+  if (lower.has("*")) {
+    return "*";
+  }
+  for (const token of tokens) {
+    if (!lower.has(token.toLowerCase())) {
+      parts.push(token);
+      lower.add(token.toLowerCase());
+    }
+  }
+  return parts.join(", ");
+}
+
+function resolveResponseHeaders(response: Response, hasPublicSurface: boolean): Headers {
+  if (!hasPublicSurface) {
+    return response.headers;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "private, no-store");
+  headers.set("vary", mergeVaryHeaders(headers.get("vary"), HYBRID_VARY_TOKENS));
+  return headers;
+}
+
 export function createTalvyMcpHttpHandler<
   TCtx extends TalvyContext = TalvyContext,
 >(config: TalvyMcpHttpConfig<TCtx>): (req: Request) => Promise<Response> {
   const enableJsonResponse = config.enableJsonResponse ?? true;
-  const unauthChallenge =
-    config.resourceMetadataUrl !== undefined
-      ? buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl })
-      : config.bearerChallenge === true
-        ? "Bearer"
-        : undefined;
-  const invalidTokenChallenge =
-    config.resourceMetadataUrl !== undefined
-      ? buildWwwAuthenticateHeader({
-          resourceMetadataUrl: config.resourceMetadataUrl,
-          error: "invalid_token",
-        })
-      : config.bearerChallenge === true
-        ? 'Bearer error="invalid_token"'
-        : undefined;
+  if (config.resourceMetadataUrl !== undefined) {
+    buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl });
+  }
 
   return async (req: Request): Promise<Response> => {
-    const authHeader = req.headers.get("authorization");
-    const hasBearerAttempt = authHeader !== null && /^\s*Bearer\b/i.test(authHeader);
-    const challenge = hasBearerAttempt ? invalidTokenChallenge : unauthChallenge;
+    const authKind = inspectAuthorizationHeader(req);
+    const challenge = resolveUnauthorizedWwwAuthenticate(authKind, {
+      ...(config.resourceMetadataUrl !== undefined
+        ? { resourceMetadataUrl: config.resourceMetadataUrl }
+        : {}),
+      ...(config.bearerChallenge !== undefined ? { bearerChallenge: config.bearerChallenge } : {}),
+    });
 
     let ctx: TCtx | null;
     try {
@@ -199,7 +226,7 @@ export function createTalvyMcpHttpHandler<
     }
 
     const hasValidSession = hasSession(ctx);
-    if (!hasValidSession && (hasBearerAttempt || !config.runtime.hasPublicSurface)) {
+    if (!hasValidSession && (authKind !== "none" || !config.runtime.hasPublicSurface)) {
       return toErrorResponse(new TalvyError("UNAUTHORIZED", "Authentication required"), challenge);
     }
 
@@ -250,11 +277,18 @@ export function createTalvyMcpHttpHandler<
         rememberMcpAppsSupport(config.runtime, boundCtx, clientSupportsMcpApps(caps));
       }
 
+      const responseHeaders = resolveResponseHeaders(response, config.runtime.hasPublicSurface);
       const contentType = response.headers.get("content-type") ?? "";
       if (contentType.includes("text/event-stream") && response.body !== null) {
         if (req.signal.aborted) {
           await server.close();
-          return response;
+          return config.runtime.hasPublicSurface
+            ? new Response(response.body, {
+                status: response.status,
+                statusText: response.statusText,
+                headers: responseHeaders,
+              })
+            : response;
         }
 
         let closed = false;
@@ -299,12 +333,18 @@ export function createTalvyMcpHttpHandler<
         return new Response(wrappedBody, {
           status: response.status,
           statusText: response.statusText,
-          headers: response.headers,
+          headers: responseHeaders,
         });
       }
 
       await server.close();
-      return response;
+      return config.runtime.hasPublicSurface
+        ? new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: responseHeaders,
+          })
+        : response;
     } catch (error) {
       await server.close();
       return toErrorResponse(error, challenge);

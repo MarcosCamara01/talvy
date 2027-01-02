@@ -4,7 +4,12 @@ import {
   buildWwwAuthenticateHeader,
   type TalvyContext,
 } from "@talvy/core";
-import { answerTalvyRequest, type TalvyFetchHandlerConfig } from "@talvy/core/http";
+import {
+  answerTalvyRequest,
+  inspectAuthorizationHeader,
+  resolveUnauthorizedWwwAuthenticate,
+  type TalvyFetchHandlerConfig,
+} from "@talvy/core/http";
 import type { NextRequest, NextResponse } from "next/server.js";
 import { toNextResponse } from "./response.js";
 import { toErrorResponse, validateOrigin } from "./security.js";
@@ -196,10 +201,9 @@ const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 export function createTalvyHandler<TCtx extends TalvyContext>(
   config: TalvyNextHandlerConfig<TCtx>,
 ): TalvyNextHandler {
-  const wwwAuthenticate =
-    config.resourceMetadataUrl !== undefined
-      ? buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl })
-      : undefined;
+  if (config.resourceMetadataUrl !== undefined) {
+    buildWwwAuthenticateHeader({ resourceMetadataUrl: config.resourceMetadataUrl });
+  }
   let discoveryLink: string | undefined;
   if (config.discoveryLinkHeader !== undefined) {
     if (typeof config.discoveryLinkHeader === "string") {
@@ -216,6 +220,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
     req: NextRequest,
     routeCtx: TalvyNextRouteContext,
   ): Promise<NextResponse> => {
+    const authKind = inspectAuthorizationHeader(req);
     try {
       const { talvy } = await routeCtx.params;
       const segment = Array.isArray(talvy) && talvy.length === 1 ? talvy[0] : undefined;
@@ -225,6 +230,7 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
       const method = req.method.toUpperCase();
       const canServeAnonymous =
         ctx === null &&
+        authKind === "none" &&
         config.runtime.hasPublicSurface &&
         method === "POST" &&
         (segment === "query" || segment === "expand" || segment === "action");
@@ -274,6 +280,11 @@ export function createTalvyHandler<TCtx extends TalvyContext>(
     } catch (error) {
       const response = toErrorResponse(error);
       if (response.status === 401) {
+        const wwwAuthenticate = resolveUnauthorizedWwwAuthenticate(authKind, {
+          ...(config.resourceMetadataUrl !== undefined
+            ? { resourceMetadataUrl: config.resourceMetadataUrl }
+            : {}),
+        });
         if (wwwAuthenticate !== undefined) {
           response.headers.set("www-authenticate", wwwAuthenticate);
         }
