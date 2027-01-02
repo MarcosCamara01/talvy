@@ -958,6 +958,81 @@ describe("drizzleEntity v0.2 lazy relations, per-relation scope, and batched exp
     expect(includedRes.card.rows[2]?.["supplier"]).toBeNull();
     expect(includedRes.card.rows[3]?.["supplier"]).toBeNull();
 
+    // Lazy "one" relation hydrates only projected columns via fields and enforces per-relation scope
+    const projectedLazyRes = await runtime.query(acmeCtx, "products", {
+      fields: ["id", "supplier.name"],
+      orderBy: "id:asc",
+    });
+    expect(projectedLazyRes.card.ids).toEqual([1, 2, 3, 4]);
+    expect(projectedLazyRes.card.rows).toEqual([
+      { id: 1, supplier: { name: "Nordic Parts" } },
+      { id: 2, supplier: { name: "Iberia Goods" } },
+      { id: 3, supplier: null },
+      { id: 4, supplier: null },
+    ]);
+    expect(JSON.stringify(projectedLazyRes.card.rows)).not.toContain("secretKickbackPct");
+    expect(JSON.stringify(projectedLazyRes.card.rows)).not.toContain("Globex");
+
+    // Filtering by supplier_country on lazy relation dynamically joins supplier with per-relation scope
+    sqlLog.length = 0;
+    const lazyByCountry = await runtime.query(acmeCtx, "products", {
+      supplier_country: "SE",
+      orderBy: "id:asc",
+    });
+    expect(lazyByCountry.card.ids).toEqual([1]);
+    expect(lazyByCountry.card.rows[0]?.["supplier"]).toEqual({
+      id: 10,
+      name: "Nordic Parts",
+      country: "SE",
+      rating: 4.8,
+    });
+    expect(lazyByCountry.card.rows[0]?.["supplier"]).not.toHaveProperty("secretKickbackPct");
+    const lazyCountrySelectSql = sqlLog.find((q) => q.includes("scoped_products"));
+    expect(lazyCountrySelectSql?.toLowerCase()).toContain("left join");
+    expect(lazyCountrySelectSql).toContain("__rel_supplier");
+
+    // Cross-tenant filter on lazy relation yields empty because per-relation scope blocks Globex supplier
+    const lazyCrossTenantCountry = await runtime.query(acmeCtx, "products", {
+      supplier_country: "US",
+    });
+    expect(lazyCrossTenantCountry.card.ids).toEqual([]);
+
+    // Sorting by supplier.rating:desc on lazy relation dynamically joins supplier and respects relation scope
+    sqlLog.length = 0;
+    const lazySortedByRating = await runtime.query(acmeCtx, "products", {
+      orderBy: "supplier.rating:desc",
+    });
+    expect(lazySortedByRating.card.ids).toEqual([1, 2, 3, 4]);
+    expect(lazySortedByRating.card.rows[0]?.["supplier"]).toEqual({
+      id: 10,
+      name: "Nordic Parts",
+      country: "SE",
+      rating: 4.8,
+    });
+    expect(lazySortedByRating.card.rows[1]?.["supplier"]).toEqual({
+      id: 20,
+      name: "Iberia Goods",
+      country: "ES",
+      rating: 4.2,
+    });
+    expect(lazySortedByRating.card.rows[2]?.["supplier"]).toBeNull();
+    expect(lazySortedByRating.card.rows[3]?.["supplier"]).toBeNull();
+    const lazySortSelectSql = sqlLog.find((q) => q.includes("scoped_products"));
+    expect(lazySortSelectSql?.toLowerCase()).toContain("left join");
+    expect(lazySortSelectSql).toContain("__rel_supplier");
+
+    // Aggregating over lazy relation field dynamically joins supplier in both select and window subquery
+    sqlLog.length = 0;
+    const lazyAvgRating = await runtime.query(acmeCtx, "products", {
+      aggregate: "avg_supplier.rating",
+      orderBy: "id:asc",
+    });
+    expect(lazyAvgRating.sqlQueries).toBe(2);
+    expect(lazyAvgRating.card.total).toBe(4.5);
+    const lazyAggSelectSql = sqlLog.find((q) => q.includes("scoped_products"));
+    expect(lazyAggSelectSql?.toLowerCase()).toContain("left join");
+    expect(lazyAggSelectSql).toContain("__rel_supplier");
+
     // Filtering by supplier_country on eager relation enforces per-relation scope
     sqlLog.length = 0;
     const byCountry = await runtime.query(acmeCtx, "eager_products", {
