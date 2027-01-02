@@ -4,19 +4,35 @@ All notable changes to Talvy are documented in this file.
 
 ## 0.9.0 - 2027-01-02
 
-This release removes deprecated v0.4 and v0.8 options, enforces strict origin checks on MCP HTTP routes, and hardens static extraction, Drizzle dialect validation, and Prisma session pruning. Read [Migrating to 0.9.0](docs/upgrading.md#migrating-to-090) before you upgrade.
+This release adds fail-closed hybrid public and private entities, unified document-scoped browser composition, multi-mode `talvy audit`, Netlify static edge middleware, and `talvy init --client`. It also removes deprecated v0.4 and v0.8 options, enforces strict origin and authorization-header checks across HTTP and MCP handlers, and hardens static extraction, Drizzle dialect validation, page inspection, and Prisma session pruning. Read [Migrating to 0.9.0](docs/upgrading.md#migrating-to-090) before you upgrade.
 
 ### Breaking changes
 
 - **Removed the `elicitation` option in `@talvy/mcp`.** `TalvyMcpServerConfig` and `TalvyMcpHttpConfig` no longer accept `elicitation`. Configure `approvalUrl` for out-of-band human approvals.
 - **Removed dead v0.4 tool options and kinds from `@talvy/core`.** Deleted `BuildToolDescriptorOptions.compose` and the unused `"expand"`, `"apply_selection"`, and `"commit"` variants of `TalvyToolKind`.
-- **Removed internal `registerWebMcpClientActionTools` from root `@talvy/client`.** The root `@talvy/client` entrypoint now exports only public WebMCP symbols.
-- **Enabled strict `Origin` validation and exclusive `allowedOrigins` (`@talvy/core`, `@talvy/mcp`, `@talvy/next`).** `createTalvyMcpHttpHandler` validates `Origin`, `Referer`, and cross-site `Sec-Fetch-Site` on both `POST` and `GET`. When `allowedOrigins` is set in `createTalvyMcpHttpHandler`, `createTalvyFetchHandler`, `createTalvyHandler`, or `validateOrigin`, it acts as an exclusive allowlist and blocks DNS rebinding via the `Host` header.
+- **Changed Drizzle and Prisma entity and many-to-many config interfaces to discriminated union types (`@talvy/drizzle`, `@talvy/prisma`).** `DrizzleEntityConfig`, `DrizzlePgEntityConfig`, `DrizzleMysqlEntityConfig`, `DrizzleManyToManyConfig`, `PrismaEntityConfig`, and `PrismaManyToManyConfig` are now `type` unions supporting `access?: "authenticated"` and `access: "public"`. Replace `interface X extends ...` with `type X = ... & ...`.
+- **Added `readonly hasPublicSurface: boolean` to `TalvyRuntime` and widened compiled callback contexts to `TCtx | null` (`@talvy/core`, `@talvy/mcp`, `@talvy/ai-sdk`).** `CompiledEntity`, `CompiledAction`, `ScopeRequest`, `TalvyMcpServerConfig.resolveContext`, and `TalvyToAiToolsInput.ctx` now accept `TCtx | null`.
+- **Enforced fail-closed `401` on any non-empty invalid `Authorization` header (`@talvy/core`, `@talvy/next`, `@talvy/mcp`).** Invalid credentials never downgrade to anonymous access on hybrid runtimes, and responses always include `Cache-Control: no-store` and `WWW-Authenticate` (with `error="invalid_token"` for Bearer headers).
+- **Enabled strict `Origin` validation on MCP HTTP routes and exclusive `allowedOrigins` (`@talvy/core`, `@talvy/mcp`, `@talvy/next`).** `createTalvyMcpHttpHandler` validates `Origin`, `Referer`, and cross-site `Sec-Fetch-Site` on both `POST` and `GET`. When `allowedOrigins` is set in `createTalvyMcpHttpHandler`, `createTalvyFetchHandler`, `createTalvyHandler`, or `validateOrigin`, it acts as an exclusive allowlist and blocks DNS rebinding via the `Host` header.
+- **Added required `refresh(): Promise<void>` to `TalvyAgentSurfaceRegistration` and scoped `dispose()` to the owning slice (`@talvy/client`).** Custom wrappers implementing `TalvyAgentSurfaceRegistration` must provide `refresh()`.
+- **Removed internal `registerWebMcpClientActionTools` from all public entrypoints (`@talvy/client`, `@talvy/client/webmcp`, `talvy/client/webmcp`).** Only public WebMCP symbols remain exported.
+- **Stripped all `data:` URIs in `TalvyCard` (`@talvy/react`).** All `data:` URIs are removed while plain `"Data: ..."` text is preserved.
+- **Rejected explicit `dialect` mismatches in `createDrizzleSessionStore` (`@talvy/drizzle`).** Passing an explicit `dialect` that does not match the database instance throws `TalvyError("INVALID_INPUT")`.
+- **Widened `StaticHeadersTarget` and `StaticEdgeTarget` in `@talvy/cli`.** Both unions now include `"netlify"` and `"all"`.
+- **Enforced strict CLI flag validation (`@talvy/cli`).** `init --client` rejects `--framework` (along with `--static`, `--memory`, `--database`, and `--source`), and `audit --fail-under` rejects empty or whitespace strings.
+
+### Added
+
+- **Hybrid `access: "public" | "authenticated"` support (`@talvy/core`, `@talvy/drizzle`, `@talvy/prisma`, `@talvy/next`, `@talvy/mcp`, `@talvy/ai-sdk`, `@talvy/react`).** Mix public catalog entities, public relations, and public reversible actions with authenticated user entities in one runtime. `useAgentState` degrades cleanly to local React state on public pages.
+- **Unified document-scoped browser composition host (`@talvy/client`).** `registerTalvyAgentSurface`, `registerStaticTalvyBrowser`, and `registerClientActions` compose concurrently on `window.talvy` and one shared WebMCP host, with cross-bundle state isolation, live `await registration.refresh()`, slice-scoped `registration.dispose()`, and `document.documentElement.dataset.talvySurface`.
+- **Multi-mode `talvy audit`, Netlify static edge middleware, and `talvy init --client` (`@talvy/cli`).** `talvy audit` scores static HTML sites (without requiring `package.json`), client-action apps, hybrid apps, and database apps, reporting `coverage.staticPages`, `coverage.clientActions`, `project.staticPages`, and `project.clientActions`. `talvy build --static` adds `--headers netlify|all` and `--edge netlify|all` (generating `netlify/edge-functions/talvy-markdown.js` with `context.next` fallback handling and `excludedPath`, plus `netlify.toml`). `talvy init --client` scaffolds zero-backend browser actions.
+- **Lazy `@talvy/mcp` loading and signal shutdown in `@talvy/cli`.** Non-MCP CLI commands no longer require `@modelcontextprotocol/sdk` in strict pnpm workspaces, and `talvy mcp --static` shuts down cleanly on `SIGINT` and `SIGTERM`.
 
 ### Security
 
-- **Hardened static HTML-to-Markdown and edge middleware (`@talvy/cli`, `@talvy/core`).** Enforced HTML5 first-attribute-wins parsing, full HTML5 entity decoding, hidden-style and CSS-escape filtering, bounded nesting depth, comment-safe and script-safe head injection, `<base>`-isolated static browser loading, safe URL encoding for paths containing spaces, `#`, or `?`, and non-destructive `Vary` and `Link` headers on edge middleware.
-- **Hardened React card sanitization, WebMCP host detection, and discovery parsing (`@talvy/react`, `@talvy/client`, `@talvy/core`).** Stripped all `data:` URIs in `TalvyCard` while preserving plain `"Data: ..."` prose, blocked DOM clobbering on `getModelContext`, and replaced quadratic `Accept` header parsing in `prefersMarkdown` with a linear scan.
+- **Enforced hybrid public access invariants and oracle isolation (`@talvy/core`, `@talvy/drizzle`, `@talvy/prisma`, `@talvy/mcp`, `@talvy/ai-sdk`).** Rejected `access: "public"` combined with `risk: "irreversible"` or `authorizeRead` at both compile time and definition time, enforced fail-closed adapter relation checks, prevented anonymous `SessionStore` writes and session `ref` issuance, and isolated private entity, relation, aggregate, and action names from discovery output and error hints.
+- **Hardened static HTML-to-Markdown and edge middleware (`@talvy/cli`, `@talvy/core`).** Enforced HTML5 first-attribute-wins parsing, full HTML5 entity decoding, hidden-style and CSS-escape filtering, bounded nesting depth, comment-safe and script-safe head injection, `<base>`-isolated static browser loading, safe percent-encoding for filenames containing spaces, `#`, or `?`, and non-destructive `Vary` and `Link` headers on edge middleware.
+- **Hardened page inspection, React card sanitization, WebMCP host detection, and discovery parsing (`@talvy/benchmark`, `@talvy/react`, `@talvy/client`, `@talvy/core`).** `page-inspector` caps redirects, isolates manifest fetches, and guards against DOM clobbering. `TalvyCard` strips all `data:` URIs. `getModelContext` blocks DOM clobbering, and `prefersMarkdown` uses a linear scan instead of quadratic `Accept` header parsing.
 - **Validated explicit Drizzle session-store dialects (`@talvy/drizzle`).** Added `isSqliteDb`, `isPgDb`, and `isMysqlDb` dialect guards so mismatched database instances fail closed with `TalvyError("INVALID_INPUT")`.
 
 ### Changed
@@ -25,6 +41,7 @@ This release removes deprecated v0.4 and v0.8 options, enforces strict origin ch
 
 ### Fixed
 
+- **Serialized browser composition lifecycle races (`@talvy/client`).** Aborted mid-refresh disposal cleanly, serialized async WebMCP tool updates, guarded detach target fallbacks, and aligned WebMCP teardown across slices.
 - **Fixed deterministic infinite loop and pruning cutoff in `createPrismaSessionStore.pruneExpired()` (`@talvy/prisma`).** Replaced unbounded and non-cursor ref and session pruning with primary-key and composite-key cursor pagination so 500 or more expired tombstones terminate cleanly with zero redundant writes and active sessions in early batches do not block pruning of idle sessions past row 500.
 - **Bounded cold-start `saveRef()` lookups in `@talvy/prisma`.** Replaced unbounded session ref queries on cold start with primary-key cursor pagination in bounded batches.
 - **Preserved domain `stack` fields in `@talvy/ai-sdk`.** Tool output serialization keeps plain data properties named `stack` while still stripping error stack traces.

@@ -115,7 +115,7 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 
 ## Audit an app
 
-`talvy audit` inspects Drizzle tables, Prisma models, Talvy entities, and API routes statically without running your code, returning a 0 to 100 score (`schemaVersion: 2`). Every case the audit finds and cannot judge counts as not passed, and the report returns `not judged` when coverage falls below 80% of the tables, API routes, exposed field lists, or owner-scoped tables. See [Audit in CI](docs/audit-in-ci.md) for JSON/Markdown reports, `--url` checks, and the reusable GitHub Action.
+`talvy audit` statically scans database apps (Drizzle tables, Prisma models, Talvy entities, API routes, Server Actions, tRPC procedures, and loaders), static HTML sites (no `package.json` required), browser client-action apps, and hybrid apps without running your code, returning a 0 to 100 score (`schemaVersion: 2`). Every case the audit finds and cannot judge counts as not passed, and the report returns `not judged` when coverage falls below 80% of the tables, API routes, exposed field lists, or owner-scoped tables. See [Audit in CI](docs/audit-in-ci.md) for JSON and Markdown reports, `--url` checks, and the reusable GitHub Action.
 
 ## Coding-agent skill
 

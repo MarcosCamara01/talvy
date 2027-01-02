@@ -1,6 +1,6 @@
 # Running talvy audit locally and in CI
 
-`talvy audit` statically scans Drizzle tables, Prisma models, Talvy entities, API routes, Server Actions, tRPC procedures, and loaders without executing your application code. It prints what it could read, scores agent readiness from 0 to 100, and lists concrete fixes ordered by severity and point impact.
+`talvy audit` statically scans database apps (Drizzle tables, Prisma models, Talvy entities, API routes, Server Actions, tRPC procedures, and loaders), static HTML sites (no `package.json` required), browser client-action apps (`defineClientAction` and `registerClientActions`), and hybrid apps without executing your application code. It prints what it could read, scores agent readiness from 0 to 100, and lists concrete fixes ordered by severity and point impact.
 
 ## CLI commands and flags
 
@@ -9,6 +9,10 @@ Run the audit without installing anything via `npx @talvy/cli audit`. If your pr
 ```bash
 # Audit the current directory
 npx @talvy/cli audit
+
+# Audit a static HTML site or client-action app without a package.json
+npx @talvy/cli audit --dir examples/static-blog
+npx @talvy/cli audit --dir examples/static-calculator --fail-under 100
 
 # Audit one app inside a monorepo and fail below 80
 npx @talvy/cli audit --dir apps/web --fail-under 80
@@ -25,7 +29,7 @@ npx -p @talvy/cli -p playwright talvy audit --dir apps/web --url https://app.exa
 
 | Flag | Meaning |
 | --- | --- |
-| `--dir <path>` | App directory containing `package.json`. Defaults to `.` when `--url` is omitted. |
+| `--dir <path>` | Project directory to audit (an app directory with `package.json`, or a self-contained static HTML or client-action directory). Defaults to `.` when `--url` is omitted. |
 | `--url <http(s)://...>` | Live page URL to inspect in headless Chromium (45-second timeout, requires Playwright). |
 | `--format <text\|markdown>` | Output format printed to stdout (`text` by default). Use `markdown` for CI job summaries and PR comments. |
 | `--json <path>` | Write the structured `schemaVersion: 2` JSON report to this path. |
@@ -46,10 +50,10 @@ Static scanners often hide blind spots behind a green score. `talvy audit` uses 
 
 | Category | Weight | What it checks |
 | --- | ---: | --- |
-| Exposure hygiene | 30 | Entity `expose` lists, `computed` source columns, API route queries, and `/.well-known/talvy.json` keep private columns out |
-| Row-level isolation | 30 | Owned tables and relations filter rows by their owner in `scope`, and no `scope` denies every read |
-| Context efficiency | 20 | One-to-many relations are lazy with `maxItemsPerParent`, rows stay under 150 estimated tokens, and live pages are small or expose typed tools |
-| Discovery and actions | 20 | Entities, actions, `/.well-known/talvy.json`, MCP endpoint, and (with `--url`) live manifest and WebMCP tools |
+| Exposure hygiene | 30 | Entity `expose` lists, `computed` source columns, API route queries, `/.well-known/talvy.json`, static artifact safety (`static-exposure`), and client-action destructive flags and secret checks (`client-actions-safety`) |
+| Row-level isolation | 30 | Owned tables and relations filter rows by their owner in `scope`, and no `scope` denies every read. Marked `notApplicable` on static-only or client-action-only projects without database tables |
+| Context efficiency | 20 | Lazy one-to-many relations with `maxItemsPerParent`, rows under 150 estimated tokens, live page size or typed tools, static index and clean sibling Markdown (`static-markdown`), hosting headers or edge middleware (`static-edge`), and concrete client-action Zod object schemas (`client-actions-schema`) |
+| Discovery and actions | 20 | Entities, actions, `/.well-known/talvy.json`, MCP endpoint, live manifest and WebMCP tools (`--url`), static discovery links (`static-discovery`), and registered client actions (`client-actions-discovery`) |
 
 Categories with nothing applicable are marked `notApplicable`, and the remaining categories share their weight.
 
@@ -73,7 +77,7 @@ If the audit cannot see enough of the app to give an honest total, it sets `scor
 2. **Unsupported ORM or unreadable schema.** The app defines tables with TypeORM, Sequelize, MikroORM, Mongoose, Objection, Convex, ElectroDB, or Payload, queries through Kysely, Knex, Supabase, or raw SQL drivers with no Drizzle or Prisma schema, uses `@prisma/client` without a readable `schema.prisma`, or builds tables dynamically at runtime.
 3. **Missing schema packages.** Dependencies are not installed, and an uninstalled workspace or internal package looks like a schema package (`db`, `database`, `schema`, `prisma`, `drizzle`, `models`, `entities`), or queries import tables from an unreadable module.
 4. **Sign-in without recognizable owners.** `package.json` includes a sign-in library (`next-auth`, `better-auth`, `lucia`, `passport`, `@clerk/*`, `@auth/*`, and similar packages), yet no table has a recognizable owner column.
-5. **Partial folder or URL-only scan.** `--dir` points at a subdirectory without a `package.json` (such as `src/`), or only `--url` was passed.
+5. **Partial folder or URL-only scan.** `--dir` points at a nested subdirectory of a database or monorepo app without its `package.json` (such as `src/`), or only `--url` was passed. Self-contained static HTML sites and standalone client-action folders without database tables or workspace packages do not require `package.json`.
 
 Secondary stores used next to Drizzle or Prisma (ClickHouse, MongoDB, Firestore, DynamoDB) and uninstalled non-schema internal packages are listed in `coverage.gaps` with `blocksTotal: false` so you can review them without blocking the total.
 
@@ -89,7 +93,8 @@ Read `coverage` and `notJudged` before `score`:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schemaVersion` | `2` | Report schema version |
-| `coverage` | object | `found` and `judged` counts for `tables`, `entities`, `scopes`, `routes`, and `handlers`, plus `packages` and `gaps` |
+| `coverage` | object | `found` and `judged` counts for `tables`, `entities`, `scopes`, `routes`, and `handlers`, optional `staticPages` and `clientActions` counts when those modes ran, plus `packages` and `gaps` |
+| `project` | object \| null | Project summary with `name`, `framework`, `tables`, `entities`, `routes`, optional `staticPages` and `clientActions` counts, and row `tokens` estimates (`null` for `--url`-only scans) |
 | `score` | `number \| null` | Final score (0 to 100, capped at 49 on any `critical` finding) or `null` when `not judged` |
 | `uncappedScore` | `number \| null` | Raw score before the critical cap, or `null` when `not judged` |
 | `notJudged` | `string[]` | Reasons no total was issued; empty array when `score` is a number |
@@ -127,7 +132,7 @@ jobs:
         uses: MarcosCamara01/talvy/.github/actions/talvy-audit@main
         with:
           working-directory: "."
-          talvy-version: "0.7.0"
+          talvy-version: "0.9.0"
           fail-on: critical
 ```
 
@@ -211,7 +216,7 @@ Because any `critical` finding caps the score at 49 and `not judged` exits with 
 
 **Running before dependency install.** If your schema lives in a workspace package like `@acme/db`, running `talvy audit` before `npm ci` or `pnpm install` triggers a blocking schema-package gap and returns `not judged`.
 
-**Pointing `--dir` at `src/`.** Always point `--dir` at the folder containing the app's `package.json` (for example `--dir apps/web`), not a nested source folder.
+**Pointing `--dir` at `src/`.** For database and monorepo apps, point `--dir` at the folder containing the app's `package.json` (for example `--dir apps/web`), not a nested source folder. Self-contained static HTML sites and standalone client-action folders can be audited directly by their directory path.
 
 **Building `expose` dynamically.** Expressions like `Object.keys(users)` fail `exposure-allowlists` because adding a new sensitive column to the table would expose it without review. List exposed columns statically.
 

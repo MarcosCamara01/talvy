@@ -2,6 +2,16 @@
 
 `@talvy/client` lets you expose typed JavaScript actions directly in the browser without a server, database, or discovery endpoint. Agents call those actions through `window.talvy` in automated browsers or through WebMCP (`document.modelContext`) when the browser supports WebMCP.
 
+## Scaffold with the CLI
+
+Generate a starter client-actions module without a backend or database:
+
+```bash
+npx @talvy/cli init --client
+```
+
+This creates `talvy/actions.ts` with `defineClientAction` and a `startTalvyClientActions()` helper to import from your browser entry point. `--client` cannot be combined with `--framework`, `--static`, `--memory`, `--database`, or `--source`.
+
 ## Define typed actions
 
 Call `defineClientAction` from `@talvy/client` with a Zod 4.5+ `z.object(...)` input schema, metadata flags, and an `execute` handler that returns pure JSON.
@@ -69,13 +79,16 @@ const registration = await registerClientActions(
 );
 ```
 
-`registerClientActions` accepts either an array of actions with an optional second options object or a single config object with an `actions` field. Both `registerClientAction` and `registerClientActions` validate every action definition immediately on all browsers so developer mistakes fail fast. Call `registration.dispose()` or abort `signal` to unregister the actions and remove the standalone host when no registrations remain.
+`registerClientActions` accepts either an array of actions with an optional second options object or a single config object with an `actions` field. Both `registerClientAction` and `registerClientActions` validate every action definition immediately on all browsers so developer mistakes fail fast. Calling `registration.dispose()` or aborting `signal` detaches only that registration's slice and unregisters only its own actions without breaking sibling backend or static slices. The host removes `window.talvy` and restores the DOM only when the last slice disposes.
 
 For isolated action sets or custom Fetch wiring, create a dedicated registry with `createClientActionRegistry` from `@talvy/client` and pass it to `createClientActionsFetch` from `@talvy/client`. `createClientActionsFetch` handles `POST /__talvy_client__/action` in memory and rejects `/query`, `/confirm`, and `/confirmations` with HTTP `403`.
 
-## Combine client actions with static sites
+## Compose with static sites and backend runtimes
 
-Sites built with `npx @talvy/cli build --static` can expose read-only `pages` queries alongside interactive JavaScript actions. Pass your actions directly to `registerStaticTalvyBrowser` from `@talvy/client`, or pass a shared `clientActions` registry.
+Client actions compose on one document-scoped host (`window.talvy` and shared WebMCP) alongside both static sites and authenticated or hybrid backends in any registration order and across separate JavaScript bundles.
+
+- **With static sites.** Sites built with `npx @talvy/cli build --static` can expose read-only `pages` queries alongside interactive JavaScript actions. Pass your actions directly to `registerStaticTalvyBrowser` from `@talvy/client`, pass a shared `clientActions` registry, or register them separately with `registerClientAction` or `registerClientActions` (which share the registry returned by `getDefaultClientActionRegistry` from `@talvy/client`). See [Static sites without a backend](static-sites.md) for the static build pipeline.
+- **With backend runtimes.** Call `registerTalvyAgentSurface` from `@talvy/client` and `registerClientActions` on the same page. `window.talvy.describe()` merges backend entities and client actions into one manifest, `window.talvy.act()` runs client actions locally while forwarding entity or backend actions to RPC, and each registration's `dispose()` removes only its own slice.
 
 ```ts
 import { registerStaticTalvyBrowser } from "@talvy/client";
@@ -86,8 +99,6 @@ const registration = await registerStaticTalvyBrowser({
   actions: [calculateLoan, clearHistory],
 });
 ```
-
-Independent `registerClientAction` and `registerClientActions` calls share the default registry returned by `getDefaultClientActionRegistry` from `@talvy/client`. When you call `registerStaticTalvyBrowser` and `registerClientAction` on the same page in either order, both merge into one discovery manifest and runtime. See [Static sites without a backend](static-sites.md) for the static build pipeline.
 
 ## How agents discover and call actions
 
@@ -109,6 +120,16 @@ Append `?talvy_ui=human` to the page URL to force `{ kind: "inactive", reason: "
 - **Pure JSON output verification and deep cloning.** Outputs containing non-JSON values or circular references fail with `INTERNAL_ERROR`. Talvy deep-clones valid outputs so callers cannot mutate page state through returned references.
 - **Structured errors without stack leaks.** Expected `TalvyError` instances below HTTP 500 return their public `code`, `message`, and optional `hint`. Unexpected errors collapse to a generic `INTERNAL_ERROR` response.
 - **No approval bypass.** Client actions reject entity target fields (`ids`, `ref`, `where`, `expect`) and never expose `confirm` or `talvy_check`. Requests to `/confirm` and `/confirmations` return HTTP `403 FORBIDDEN`. Use server-side irreversible actions in `@talvy/core` for writes that require human approval.
+
+## Audit client actions
+
+Run `talvy audit` on a client-action project without needing a database or `package.json`:
+
+```bash
+npx @talvy/cli audit --dir examples/static-calculator --fail-under 100
+```
+
+The audit checks that destructive actions set `destructive: true`, client code contains no hardcoded secrets, every action declares a name, description, and concrete `z.object(...)` `inputSchema`, and every defined action is registered through `registerClientAction`, `registerClientActions`, or `registerStaticTalvyBrowser`.
 
 ## Runnable example
 

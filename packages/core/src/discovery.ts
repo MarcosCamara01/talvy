@@ -1040,7 +1040,9 @@ function renderUnauthorizedMarkdown<TCtx extends TalvyContext>(
 
 /**
  * Renders the Markdown v2 capability card for `/llms.txt` and `Accept: text/markdown` responses.
- * When `ctx` is `null`, returns ONLY public auth/discovery metadata and NEVER reads runtime entities or actions.
+ * When `ctx` is `null`, authenticated-only runtimes return only public auth and discovery metadata,
+ * whereas hybrid runtimes with `runtime.hasPublicSurface` render only `access: "public"` entities,
+ * public relations, and public reversible actions.
  */
 export function renderLlmsMarkdown<TCtx extends TalvyContext>(
   runtime: TalvyRuntime<TCtx>,

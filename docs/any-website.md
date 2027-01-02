@@ -61,9 +61,11 @@ export const runtime = createTalvyRuntime({
 
 Security guarantees for hybrid runtimes:
 
-- Unauthenticated calls to `/.well-known/talvy.json`, `/llms.txt`, MCP `tools/list`, and `talvyToAiTools({ runtime, ctx: null })` expose only `access: "public"` entities, public relations, and public reversible actions. Private entity names never appear in manifests or error hints.
+- Unauthenticated calls (with no `Authorization` header) to `/.well-known/talvy.json`, `/llms.txt`, `Accept: text/markdown`, MCP `tools/list`, and `talvyToAiTools({ runtime, ctx: null })` expose only `access: "public"` entities, public relations, and public reversible actions. Private entity, relation, aggregate, and action names never appear in manifests, Markdown, or error hints.
+- Any request carrying a non-empty `Authorization` header that fails authentication (`getContext` returns `null` or throws `TalvyError("UNAUTHORIZED")`) fails closed with `401 UNAUTHORIZED`, `Cache-Control: no-store`, and `WWW-Authenticate` (including `error="invalid_token"` for Bearer headers) across HTTP RPC, Next.js, discovery, well-known, and MCP handlers instead of downgrading to anonymous access.
 - Anonymous reads and public actions run statelessly with zero `SessionStore` writes and omit session `ref` handles.
-- `defineEntity` and `defineStandaloneAction` reject `access: "public"` with `risk: "irreversible"` or `authorizeRead` at compile time, so irreversible writes always require a verified login session and server-bound human approval.
+- `defineEntity`, `defineAction`, and `defineStandaloneAction` reject `access: "public"` with `risk: "irreversible"` or `authorizeRead` at both TypeScript compile time and definition time, so irreversible writes always require a verified login session and server-bound human approval.
+- `allowedOrigins` acts as an exclusive allowlist across `validateOrigin`, HTTP RPC, Next.js, and MCP (blocking DNS rebinding via the `Host` header).
 - Anonymous `GET /api/talvy/state` and `GET /api/talvy/ui-state` remain `401 UNAUTHORIZED`. `useAgentState` in `@talvy/react` degrades cleanly to local React state on public pages without a sticky error.
 
 ## Compose backend, static pages, and client actions on one page
@@ -79,8 +81,9 @@ A single page can register all three browser channels in any order and across se
 - `window.talvy.describe()` merges entities and actions across all active slices.
 - `window.talvy.query()` routes each entity to its owning slice and splits cross-slice `batch` queries in parallel while preserving result order.
 - `window.talvy.act()` runs registered client actions locally and forwards entity or backend actions to the server RPC endpoint.
-- Calling `await registration.refresh()` after single-page sign-in or sign-out re-fetches `/.well-known/talvy.json` and updates the live surface and catalog immediately.
-- While active, `document.documentElement.dataset.talvySurface` reports `"surface"`, `"api-only"`, `"human"`, or `"webmcp"`, and resets when the final slice disposes.
+- Calling `await registration.refresh()` after single-page sign-in or sign-out re-fetches `/.well-known/talvy.json` and updates the live interface and catalog immediately. If refresh fails authentication, the backend slice fails closed and clears its entities and actions.
+- Calling `registration.dispose()` on one composed registration tears down only its own slice without breaking sibling slices. The host restores the DOM and deletes `window.talvy` only when the last slice disposes.
+- While active, `document.documentElement.dataset.talvySurface` reports `"surface"`, `"api-only"`, `"human"`, or `"webmcp"`, and restores its previous value when the final slice disposes.
 
 ## Audit every project type
 
