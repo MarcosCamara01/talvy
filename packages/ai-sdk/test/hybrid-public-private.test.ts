@@ -4,7 +4,7 @@ import { drizzleEntity } from "@talvy/drizzle";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { talvyToAiTools } from "../src/index.js";
 
 const productsTable = sqliteTable("aisdk_hybrid_products", {
@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 describe("AI SDK hybrid public and private tools", () => {
-  it("exposes only public entities when ctx is null and fails closed on private entity calls", async () => {
+  it("exposes only public entities when ctx is null, fails closed on private entity calls, and writes zero session state", async () => {
     const client = createClient({ url: ":memory:" });
     openClients.push(client);
 
@@ -63,9 +63,14 @@ describe("AI SDK hybrid public and private tools", () => {
       scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
     });
 
+    const store = createMemorySessionStore();
+    const saveRefSpy = vi.spyOn(store, "saveRef");
+    const appendLedgerSpy = vi.spyOn(store, "appendLedgerEntry");
+    const appendUiEventSpy = vi.spyOn(store, "appendUiEvent");
+
     const runtime = createTalvyRuntime({
       entities: [products, orders],
-      store: createMemorySessionStore(),
+      store,
     });
     const execOptions = { toolCallId: "tc-1", messages: [], context: {} };
 
@@ -92,6 +97,11 @@ describe("AI SDK hybrid public and private tools", () => {
       error: { code: "UNAUTHORIZED", message: "Authentication required" },
     });
 
+    // Anonymous tool calls must perform zero writes to the SessionStore.
+    expect(saveRefSpy).toHaveBeenCalledTimes(0);
+    expect(appendLedgerSpy).toHaveBeenCalledTimes(0);
+    expect(appendUiEventSpy).toHaveBeenCalledTimes(0);
+
     const authTools = talvyToAiTools({ runtime, ctx: aliceCtx });
     expect(authTools["talvy_query"]?.description).toContain("orders");
     const authOrdersResult = await authTools["talvy_query"]?.execute?.(
@@ -102,5 +112,31 @@ describe("AI SDK hybrid public and private tools", () => {
       cols: ["id", "totalCents"],
       rows: [[50, 3200]],
     });
+  });
+
+  it("returns zero tools when ctx is null for a private-only runtime", async () => {
+    const client = createClient({ url: ":memory:" });
+    openClients.push(client);
+
+    await client.executeMultiple(`
+      CREATE TABLE aisdk_hybrid_orders (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, total_cents INTEGER NOT NULL);
+      INSERT INTO aisdk_hybrid_orders VALUES (50, 'tenant_a', 3200);
+    `);
+
+    const db = drizzle(client);
+    const orders = drizzleEntity({
+      name: "orders",
+      db,
+      table: ordersTable,
+      expose: ["id", "totalCents"],
+      scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    });
+
+    const privateOnlyRuntime = createTalvyRuntime({
+      entities: [orders],
+      store: createMemorySessionStore(),
+    });
+
+    expect(talvyToAiTools({ runtime: privateOnlyRuntime, ctx: null })).toEqual({});
   });
 });
