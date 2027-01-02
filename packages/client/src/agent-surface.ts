@@ -195,7 +195,11 @@ function createRefreshableUnauthenticatedRegistration(
 ): TalvyAgentSurfaceRegistration {
   let active: TalvyAgentSurfaceRegistration | null = null;
   let inFlightRefresh: Promise<void> | null = null;
+  const lifecycleController = new AbortController();
   let disposed = options.signal?.aborted === true;
+  if (disposed) {
+    lifecycleController.abort();
+  }
   const inactiveState: TalvyAgentSurfaceState = Object.freeze({
     kind: "inactive",
     reason: "unauthenticated",
@@ -211,6 +215,7 @@ function createRefreshableUnauthenticatedRegistration(
     options.signal?.removeEventListener("abort", onSignalAbort);
     const current = active;
     active = null;
+    lifecycleController.abort();
     current?.dispose();
   };
 
@@ -248,8 +253,11 @@ function createRefreshableUnauthenticatedRegistration(
         return inFlightRefresh;
       }
       inFlightRefresh = (async () => {
-        const next = await registerTalvyAgentSurface(options);
-        if (disposed || options.signal?.aborted === true) {
+        const next = await registerTalvyAgentSurface({
+          ...options,
+          signal: lifecycleController.signal,
+        });
+        if (disposed || lifecycleController.signal.aborted || options.signal?.aborted === true) {
           next.dispose();
           return;
         }

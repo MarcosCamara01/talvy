@@ -264,7 +264,7 @@ export async function registerStaticTalvyBrowser(
         clientActions: registry,
       });
 
-      const registration = await registerTalvyWebMcp({
+      const rawRegistration = await registerTalvyWebMcp({
         mode: "compact",
         manifest: mergedManifest,
         endpoint: `${resolved.indexUrl.origin}${STATIC_TALVY_RPC_PREFIX}`,
@@ -275,11 +275,11 @@ export async function registerStaticTalvyBrowser(
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       if (isAborted(options.signal)) {
-        registration.dispose();
+        rawRegistration.dispose();
         rollback();
         return createInactiveStaticRegistration("disposed");
       }
-      if (!registration.supported) {
+      if (!rawRegistration.supported) {
         rollback();
         return createInactiveStaticRegistration("unauthenticated");
       }
@@ -289,10 +289,16 @@ export async function registerStaticTalvyBrowser(
         if (disposed) return;
         disposed = true;
         options.signal?.removeEventListener("abort", dispose);
-        registration.dispose();
+        rawRegistration.dispose();
         rollback();
       };
       options.signal?.addEventListener("abort", dispose, { once: true });
+
+      const registration: TalvyWebMcpRegistration = {
+        supported: rawRegistration.supported,
+        registeredTools: rawRegistration.registeredTools,
+        dispose,
+      };
 
       return {
         kind: "webmcp",

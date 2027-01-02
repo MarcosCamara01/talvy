@@ -157,7 +157,7 @@ export async function registerClientActions(
     let disposed = false;
 
     try {
-      const registration = await registerWebMcpClientActionTools({
+      const rawRegistration = await registerWebMcpClientActionTools({
         actions: validatedActions,
         registry,
         modelContext,
@@ -168,7 +168,7 @@ export async function registerClientActions(
         if (disposed) return;
         disposed = true;
         options.signal?.removeEventListener("abort", dispose);
-        registration.dispose();
+        rawRegistration.dispose();
         unregisterClientActionNames(registry, addedNames);
       };
 
@@ -178,6 +178,12 @@ export async function registerClientActions(
       }
 
       options.signal?.addEventListener("abort", dispose, { once: true });
+
+      const registration: TalvyWebMcpRegistration = {
+        supported: rawRegistration.supported,
+        registeredTools: rawRegistration.registeredTools,
+        dispose,
+      };
 
       return {
         kind: "webmcp",
