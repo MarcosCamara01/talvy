@@ -194,7 +194,8 @@ function createRefreshableUnauthenticatedRegistration(
   options: RegisterTalvyAgentSurfaceOptions,
 ): TalvyAgentSurfaceRegistration {
   let active: TalvyAgentSurfaceRegistration | null = null;
-  let disposed = false;
+  let inFlightRefresh: Promise<void> | null = null;
+  let disposed = options.signal?.aborted === true;
   const inactiveState: TalvyAgentSurfaceState = Object.freeze({
     kind: "inactive",
     reason: "unauthenticated",
@@ -203,6 +204,23 @@ function createRefreshableUnauthenticatedRegistration(
     kind: "inactive",
     reason: "disposed",
   });
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    options.signal?.removeEventListener("abort", onSignalAbort);
+    const current = active;
+    active = null;
+    current?.dispose();
+  };
+
+  function onSignalAbort(): void {
+    dispose();
+  }
+
+  if (!disposed) {
+    options.signal?.addEventListener("abort", onSignalAbort, { once: true });
+  }
 
   return {
     get state() {
@@ -213,29 +231,39 @@ function createRefreshableUnauthenticatedRegistration(
       return active !== null ? active.api : null;
     },
     switchToStandardUi() {
-      active?.switchToStandardUi();
+      if (!disposed) {
+        active?.switchToStandardUi();
+      }
     },
     async refresh() {
-      if (disposed) return;
+      if (disposed || options.signal?.aborted === true) {
+        dispose();
+        return;
+      }
       if (active !== null) {
         await active.refresh();
         return;
       }
-      const next = await registerTalvyAgentSurface(options);
-      if (disposed) {
-        next.dispose();
-        return;
+      if (inFlightRefresh !== null) {
+        return inFlightRefresh;
       }
-      if (next.state.kind !== "inactive") {
-        active = next;
-      }
+      inFlightRefresh = (async () => {
+        const next = await registerTalvyAgentSurface(options);
+        if (disposed || options.signal?.aborted === true) {
+          next.dispose();
+          return;
+        }
+        if (next.state.kind !== "inactive") {
+          active = next;
+        } else {
+          next.dispose();
+        }
+      })().finally(() => {
+        inFlightRefresh = null;
+      });
+      return inFlightRefresh;
     },
-    dispose() {
-      disposed = true;
-      const current = active;
-      active = null;
-      current?.dispose();
-    },
+    dispose,
   };
 }
 
@@ -268,9 +296,14 @@ export async function registerTalvyAgentSurface(
 
   const controller = new AbortController();
   let detach: (() => void) | null = null;
+  let registration: TalvyAgentSurfaceRegistration | null = null;
   let disposed = false;
 
   const onAbort = (): void => {
+    if (registration !== null) {
+      registration.dispose();
+      return;
+    }
     disposed = true;
     controller.abort();
     const fn = detach;
@@ -367,8 +400,8 @@ export async function registerTalvyAgentSurface(
       );
     } else {
       const refetchManifest = !hasInlineManifest
-        ? async (): Promise<TalvyDiscoveryManifest | null> => {
-            const refreshed = await resolveManifestFailClosed(options, controller.signal);
+        ? async (signal?: AbortSignal): Promise<TalvyDiscoveryManifest | null> => {
+            const refreshed = await resolveManifestFailClosed(options, signal ?? controller.signal);
             return refreshed.ok ? refreshed.manifest : null;
           }
         : undefined;
@@ -405,12 +438,13 @@ export async function registerTalvyAgentSurface(
     }
 
     const activeDetach = detach;
-    return createSliceRegistrationHandle(host, activeDetach, () => {
+    registration = createSliceRegistrationHandle(host, activeDetach, () => {
       disposed = true;
       detach = null;
       cleanupListener();
       controller.abort();
     });
+    return registration;
   } catch (error) {
     cleanupListener();
     controller.abort();
