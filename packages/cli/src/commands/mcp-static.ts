@@ -11,7 +11,7 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
-import { startTalvyMcpStdio, type TalvyMcpStdioHandle } from "@talvy/mcp";
+import type { TalvyMcpStdioHandle } from "@talvy/mcp";
 import { normalizeBasePath, resolveContainedPath } from "../static/path-safety.js";
 
 export interface LoadedStaticSite {
@@ -108,11 +108,43 @@ export function loadStaticSiteFromDir(dir: string): LoadedStaticSite {
   };
 }
 
+const MISSING_MCP_SDK_PATTERN =
+  /Cannot find (?:package|module) ['"](?:[^'"]*\/)?@modelcontextprotocol\/sdk(?:\/[^'"]*)?['"]/i;
+
+function isMissingMcpSdkError(error: unknown): boolean {
+  if (error === null || typeof error !== "object" || !("code" in error)) {
+    return false;
+  }
+  const code = typeof error.code === "string" ? error.code : "";
+  if (code !== "ERR_MODULE_NOT_FOUND" && code !== "MODULE_NOT_FOUND") {
+    return false;
+  }
+  const message =
+    error instanceof Error
+      ? error.message
+      : "message" in error && typeof error.message === "string"
+        ? error.message
+        : "";
+  return MISSING_MCP_SDK_PATTERN.test(message);
+}
+
 /** Starts a local stdio MCP server exposing a built static site. */
 export async function runMcpStaticCommand(
   options: RunMcpStaticOptions,
 ): Promise<TalvyMcpStdioHandle> {
   const { index, runtime } = loadStaticSiteFromDir(options.dir);
+  let startTalvyMcpStdio: typeof import("@talvy/mcp").startTalvyMcpStdio;
+  try {
+    ({ startTalvyMcpStdio } = await import("@talvy/mcp"));
+  } catch (error) {
+    if (isMissingMcpSdkError(error)) {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        'Running "talvy mcp --static" requires "@modelcontextprotocol/sdk". Install it with: npm install @modelcontextprotocol/sdk',
+      );
+    }
+    throw error;
+  }
   return startTalvyMcpStdio({
     name: index.name,
     version: "1.0.0",

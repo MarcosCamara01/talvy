@@ -72,11 +72,28 @@ const COVERAGE_ROWS = [
 export function describeCoverageCounts(
   coverage: AuditCoverage,
 ): ReadonlyArray<readonly [label: string, found: string, judged: string]> {
-  return COVERAGE_ROWS.map(([key, label]) => [
-    label,
-    formatNumber(coverage[key].found),
-    coverage[key].found === 0 ? "-" : formatNumber(coverage[key].judged),
-  ]);
+  const rows: Array<readonly [label: string, found: string, judged: string]> = COVERAGE_ROWS.map(
+    ([key, label]) => [
+      label,
+      formatNumber(coverage[key].found),
+      coverage[key].found === 0 ? "-" : formatNumber(coverage[key].judged),
+    ],
+  );
+  if (coverage.staticPages !== undefined && coverage.staticPages.found > 0) {
+    rows.push([
+      "Static pages",
+      formatNumber(coverage.staticPages.found),
+      formatNumber(coverage.staticPages.judged),
+    ]);
+  }
+  if (coverage.clientActions !== undefined && coverage.clientActions.found > 0) {
+    rows.push([
+      "Client actions",
+      formatNumber(coverage.clientActions.found),
+      formatNumber(coverage.clientActions.judged),
+    ]);
+  }
+  return rows;
 }
 
 export function describePackages({ packages }: AuditCoverage): string | null {
@@ -91,7 +108,31 @@ export function describeAudit(report: AuditReport): string {
 
 export function describeProject(project: AuditedProject): string {
   const count = (amount: number, noun: string): string => `${amount} ${noun}${amount === 1 ? "" : "s"}`;
-  return `${project.framework} app with ${count(project.tables, "table")}, ${project.entities} Talvy ${project.entities === 1 ? "entity" : "entities"} and ${count(project.routes, "API route")}`;
+  const staticPages = project.staticPages ?? 0;
+  const clientActions = project.clientActions ?? 0;
+
+  if (staticPages === 0 && clientActions === 0) {
+    return `${project.framework} app with ${count(project.tables, "table")}, ${project.entities} Talvy ${project.entities === 1 ? "entity" : "entities"} and ${count(project.routes, "API route")}`;
+  }
+
+  if (project.tables === 0 && project.entities === 0 && project.routes === 0) {
+    if (clientActions > 0 && staticPages > 0) {
+      return `Static site with ${count(staticPages, "HTML page")} and ${count(clientActions, "client action")}`;
+    }
+    if (clientActions > 0) {
+      return `${project.framework} client-action app with ${count(clientActions, "client action")}`;
+    }
+    return `Static site with ${count(staticPages, "HTML page")}`;
+  }
+
+  const extras: string[] = [];
+  if (staticPages > 0) {
+    extras.push(count(staticPages, "static page"));
+  }
+  if (clientActions > 0) {
+    extras.push(count(clientActions, "client action"));
+  }
+  return `${project.framework} app with ${count(project.tables, "table")}, ${project.entities} Talvy ${project.entities === 1 ? "entity" : "entities"}, ${count(project.routes, "API route")} and ${extras.join(" and ")}`;
 }
 
 export const ESTIMATE_NOTE = `Estimates for ${ESTIMATED_ROWS} rows with typical value lengths, ${ESTIMATED_CHILDREN_PER_ROW} children per row and ${CHARS_PER_TOKEN} characters per token.`;

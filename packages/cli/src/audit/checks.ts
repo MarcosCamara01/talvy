@@ -2,12 +2,19 @@ import type { PageInspection } from "@talvy/benchmark";
 import { joinNames } from "../format.js";
 import { findOwners, isOwnerColumn, renderScope, type TableOwners } from "../row-scope.js";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
+import { hasDestructiveActionVerb, type ClientActionScan } from "./client-actions.js";
 import { listExposedColumns, type ScannedAllowlist, type ScannedEntity } from "./entities.js";
 import { ownershipOf, type Ownership, type TableOwnership } from "./ownership.js";
 import { classifyColumnRisk } from "./privacy.js";
 import type { RouteScan } from "./routes.js";
 import { MAX_ROW_TOKENS, PAGE_TOKEN_STEPS, type AuditCheckId } from "./rubric.js";
 import type { ScannedScope } from "./scope.js";
+import {
+  findStaticArtifactIssues,
+  resolveIndexedMarkdownPath,
+  siblingMarkdownPath,
+  type StaticSiteScan,
+} from "./static.js";
 import {
   ESTIMATED_ROWS,
   estimateRowChars,
@@ -17,10 +24,38 @@ import {
 } from "./tokens.js";
 import type { AuditFinding, AuditLocation, AuditSeverity, CheckResult } from "./types.js";
 
+export interface ExtendedPageManifest {
+  readonly name: string;
+  readonly mcpEndpoint: string | null;
+  readonly transport?: "rpc" | "static" | "client";
+  readonly endpoints?: {
+    readonly mcp?: string;
+    readonly index?: string;
+    readonly llms?: string;
+  };
+  readonly entities: ReadonlyArray<{
+    readonly name: string;
+    readonly exposedFields: readonly string[];
+  }>;
+  readonly actions?: ReadonlyArray<{
+    readonly name: string;
+    readonly description?: string;
+  }>;
+}
+
+export type AuditedPageInspection = Omit<PageInspection, "manifest"> & {
+  readonly manifest: ExtendedPageManifest | null;
+  readonly hasTalvySurface?: boolean;
+};
+
 export interface ProjectScan extends RouteScan {
   readonly tables: readonly IntrospectedTable[];
   readonly entities: readonly ScannedEntity[];
   readonly hasStandaloneActions: boolean;
+  readonly hasDatabaseSurface: boolean;
+  readonly staticSite: StaticSiteScan;
+  readonly clientActions: ClientActionScan;
+  readonly targetDirHint: string;
 }
 
 interface Failure {
@@ -610,19 +645,407 @@ function checkDiscovery(project: ProjectScan): readonly CheckResult[] {
   return [entities.close(), manifest.close(), mcp.close(), actions.close()];
 }
 
-export function checkProject(project: ProjectScan): readonly CheckResult[] {
-  const ownership = ownershipOf(project.tables);
-  return [
-    checkAllowlists(project),
-    checkRoutes(project),
-    checkScope(project, ownership),
-    checkRelations(project),
-    checkRowSize(project),
-    ...checkDiscovery(project),
-  ];
+const CLIENT_ACTION_SCHEMA_EXAMPLE = `defineClientAction({
+  name: "my_action",
+  description: "Describe what this action does.",
+  readOnly: true,
+  inputSchema: z.object({ query: z.string().min(1) }),
+  execute: (input) => ({ ok: true, query: input.query }),
+});`;
+
+const CLIENT_ACTION_REGISTER_EXAMPLE = `await registerClientActions({
+  name: "My App",
+  actions: [myAction],
+});`;
+
+function checkStaticExposure(staticSite: StaticSiteScan): CheckResult {
+  const check = openCheck("static-exposure");
+  const hiddenByMdPath = new Map<string, readonly string[]>();
+  for (const page of staticSite.pages) {
+    if (page.hiddenSnippets.length > 0) {
+      hiddenByMdPath.set(siblingMarkdownPath(page.path), page.hiddenSnippets);
+    }
+  }
+
+  const artifacts: Array<{
+    readonly file: { readonly path: string; readonly text: string };
+    readonly kind: "index" | "manifest" | "llms" | "markdown";
+    readonly hiddenSnippets?: readonly string[];
+  }> = [];
+
+  if (staticSite.indexJson !== null) {
+    artifacts.push({ file: staticSite.indexJson, kind: "index" });
+  }
+  if (staticSite.manifestJson !== null) {
+    artifacts.push({ file: staticSite.manifestJson, kind: "manifest" });
+  }
+  if (staticSite.llmsTxt !== null) {
+    artifacts.push({ file: staticSite.llmsTxt, kind: "llms" });
+  }
+  for (const [mdPath, mdFile] of staticSite.markdownFiles) {
+    artifacts.push({
+      file: mdFile,
+      kind: "markdown",
+      hiddenSnippets: hiddenByMdPath.get(mdPath) ?? [],
+    });
+  }
+
+  for (const { file, kind, hiddenSnippets } of artifacts) {
+    const issues = findStaticArtifactIssues(file, kind, hiddenSnippets);
+    if (issues.length === 0) {
+      check.pass();
+      continue;
+    }
+    for (const issue of issues) {
+      check.fail({
+        severity: "critical",
+        message: issue,
+        location: { file: file.path },
+      });
+    }
+  }
+
+  return check.close();
 }
 
-export function checkPage(page: PageInspection): readonly CheckResult[] {
+function checkStaticMarkdown(
+  staticSite: StaticSiteScan,
+  hasClientActions: boolean,
+  targetDirHint: string,
+): CheckResult {
+  const check = openCheck("static-markdown");
+  const example = `npx @talvy/cli build --static ${targetDirHint}`;
+
+  if (staticSite.indexJson === null) {
+    check.fail({
+      message: "Missing /talvy/index.json. Build the static index so agents can query pages without scraping HTML.",
+      example,
+    });
+  } else if (staticSite.parsedIndex === null) {
+    check.fail({
+      message: `${staticSite.indexJson.path} does not match the Talvy static site index schema.`,
+      location: { file: staticSite.indexJson.path },
+      example,
+    });
+  } else {
+    check.pass();
+  }
+
+  const indexedMdPaths =
+    staticSite.parsedIndex === null
+      ? null
+      : new Set(
+          staticSite.parsedIndex.pages.map((record) =>
+            resolveIndexedMarkdownPath(
+              record.markdownUrl,
+              staticSite.parsedIndex?.basePath,
+              staticSite.staticPrefix,
+            ),
+          ),
+        );
+
+  for (const page of staticSite.pages) {
+    if (page.isEmptySpaShell && !hasClientActions) {
+      check.fail({
+        message: `${page.path} looks like an empty client-rendered SPA shell (0 words) with no client actions.`,
+        location: { file: page.path },
+        example,
+      });
+      continue;
+    }
+
+    const expectedMd = siblingMarkdownPath(page.path);
+    const mdFile = staticSite.markdownFiles.get(expectedMd);
+    if (mdFile === undefined) {
+      check.fail({
+        message: `${page.path} has no sibling Markdown file (${expectedMd}).`,
+        location: { file: page.path },
+        example,
+      });
+      continue;
+    }
+    if (mdFile.text.trim().length === 0) {
+      check.fail({
+        message: `${expectedMd} is empty.`,
+        location: { file: expectedMd },
+        example,
+      });
+      continue;
+    }
+    if (indexedMdPaths !== null && !indexedMdPaths.has(expectedMd)) {
+      check.fail({
+        message: `${page.path} is not listed in talvy/index.json with markdownUrl matching ${expectedMd}.`,
+        location: { file: page.path },
+        example,
+      });
+      continue;
+    }
+    check.pass();
+  }
+
+  if (staticSite.parsedIndex !== null && staticSite.indexJson !== null) {
+    for (const record of staticSite.parsedIndex.pages) {
+      const mdPath = resolveIndexedMarkdownPath(
+        record.markdownUrl,
+        staticSite.parsedIndex.basePath,
+        staticSite.staticPrefix,
+      );
+      if (!staticSite.markdownFiles.has(mdPath)) {
+        check.fail({
+          message: `talvy/index.json references "${record.markdownUrl}", but ${mdPath} does not exist.`,
+          location: { file: staticSite.indexJson.path },
+          example,
+        });
+      }
+    }
+  }
+
+  return check.close();
+}
+
+function checkStaticDiscovery(
+  staticSite: StaticSiteScan,
+  dynamicManifestFile: string | null,
+  targetDirHint: string,
+): CheckResult {
+  const check = openCheck("static-discovery");
+  const example = `npx @talvy/cli build --static ${targetDirHint}`;
+
+  if (staticSite.manifestJson !== null) {
+    if (staticSite.parsedManifest !== null) {
+      check.pass();
+    } else {
+      check.fail({
+        message: `${staticSite.manifestJson.path} does not match the Talvy discovery manifest schema.`,
+        location: { file: staticSite.manifestJson.path },
+        example,
+      });
+    }
+  } else if (dynamicManifestFile !== null) {
+    check.pass();
+  } else {
+    check.fail({
+      message: "Missing /.well-known/talvy.json discovery manifest.",
+      example,
+    });
+  }
+
+  if (staticSite.llmsTxt !== null && staticSite.llmsTxt.text.trim().length > 0) {
+    check.pass();
+  } else {
+    check.fail({
+      message: "Missing or empty /llms.txt capability summary.",
+      example,
+    });
+  }
+
+  for (const page of staticSite.pages) {
+    const missing: string[] = [];
+    if (!page.hasDescribedByLink) {
+      missing.push('rel="describedby"');
+    }
+    if (!page.hasAlternateMarkdownLink) {
+      missing.push('rel="alternate" type="text/markdown"');
+    }
+    if (!page.hasBrowserScript) {
+      missing.push("/talvy/browser.js script");
+    } else if (staticSite.browserJsPath === null) {
+      missing.push("built /talvy/browser.js bundle");
+    }
+
+    if (missing.length === 0) {
+      check.pass();
+    } else {
+      check.fail({
+        message: `${page.path} is missing <head> discovery links (${missing.join(", ")}).`,
+        location: { file: page.path },
+        example,
+      });
+    }
+  }
+
+  return check.close();
+}
+
+function checkStaticEdge(staticSite: StaticSiteScan, targetDirHint: string): CheckResult {
+  const check = openCheck("static-edge");
+  if (staticSite.hosting.hasDiscoveryHeaders || staticSite.hosting.hasMarkdownNegotiation) {
+    check.pass();
+  } else {
+    check.fail({
+      message:
+        "No hosting headers (_headers, vercel.json, netlify.toml) or edge middleware (functions/_middleware.js, middleware.js, netlify/edge-functions/*) advertise discovery or Accept: text/markdown negotiation.",
+      example: `npx @talvy/cli build --static ${targetDirHint} --headers cloudflare --edge cloudflare`,
+    });
+  }
+  return check.close();
+}
+
+function checkClientActionsSafety(clientActions: ClientActionScan): CheckResult {
+  const check = openCheck("client-actions-safety");
+
+  for (const action of clientActions.actions) {
+    const label = action.name ?? action.variableName ?? "unnamed client action";
+    if (action.name !== null && hasDestructiveActionVerb(action.name)) {
+      if (action.readOnly === true) {
+        check.fail({
+          severity: "critical",
+          message: `${label} uses a destructive verb name but is marked readOnly: true.`,
+          location: action.location,
+          example: "readOnly: false,\ndestructive: true,",
+        });
+        continue;
+      }
+      if (action.destructive !== true) {
+        check.fail({
+          severity: "warning",
+          message: `${label} uses a destructive verb name but is not marked destructive: true.`,
+          location: action.location,
+          example: "readOnly: false,\ndestructive: true,",
+        });
+        continue;
+      }
+    }
+    check.pass();
+  }
+
+  for (const file of clientActions.files) {
+    const secrets = clientActions.secretFindings.filter((finding) => finding.file === file);
+    if (secrets.length === 0) {
+      check.pass();
+      continue;
+    }
+    for (const secret of secrets) {
+      check.fail({
+        severity: "critical",
+        message: `Client action file ${file} contains a ${secret.label}. Never embed credentials in browser code.`,
+        location: secret.location,
+      });
+    }
+  }
+
+  return check.close();
+}
+
+function checkClientActionsSchema(clientActions: ClientActionScan): CheckResult {
+  const check = openCheck("client-actions-schema");
+
+  for (const action of clientActions.actions) {
+    const label = action.name ?? action.variableName ?? "unnamed client action";
+    if (action.name === null || action.name === "") {
+      check.fail({
+        message: `${label} is missing a non-empty name.`,
+        location: action.location,
+        example: CLIENT_ACTION_SCHEMA_EXAMPLE,
+      });
+      continue;
+    }
+    if (action.description === null || action.description === "") {
+      check.fail({
+        message: `${label} is missing a non-empty description.`,
+        location: action.location,
+        example: CLIENT_ACTION_SCHEMA_EXAMPLE,
+      });
+      continue;
+    }
+    if (action.inputSchemaKind === "missing") {
+      check.fail({
+        message: `${label} is missing a concrete z.object(...) inputSchema.`,
+        location: action.location,
+        example: CLIENT_ACTION_SCHEMA_EXAMPLE,
+      });
+      continue;
+    }
+    if (action.inputSchemaKind === "weak") {
+      check.fail({
+        message: `${label} uses an unconstrained inputSchema (such as z.any() or z.unknown()). Pass a concrete z.object(...) schema.`,
+        location: action.location,
+        example: CLIENT_ACTION_SCHEMA_EXAMPLE,
+      });
+      continue;
+    }
+    if (action.inputSchemaKind === "unreadable") {
+      check.doubt(
+        `${label} takes inputSchema from code this scan cannot follow. Check that it uses z.object(...).`,
+        action.location,
+      );
+      continue;
+    }
+    check.pass();
+  }
+
+  return check.close();
+}
+
+function checkClientActionsDiscovery(clientActions: ClientActionScan): CheckResult {
+  const check = openCheck("client-actions-discovery");
+
+  for (const action of clientActions.actions) {
+    const label = action.name ?? action.variableName ?? "unnamed client action";
+    if (action.registered) {
+      check.pass();
+      continue;
+    }
+    if (clientActions.hasDynamicRegistration) {
+      check.doubt(
+        `${label} could not be matched to a registration call because actions are registered from a dynamic list.`,
+        action.location,
+      );
+      continue;
+    }
+    check.fail({
+      message: `${label} is defined with defineClientAction but never registered via registerClientAction(s) or registerStaticTalvyBrowser.`,
+      location: action.location,
+      example: CLIENT_ACTION_REGISTER_EXAMPLE,
+    });
+  }
+
+  return check.close();
+}
+
+export function isStaticAuditActive(project: Pick<ProjectScan, "hasDatabaseSurface" | "staticSite" | "clientActions">): boolean {
+  if (project.staticSite.hasStaticArtifacts) {
+    return true;
+  }
+  return !project.hasDatabaseSurface && !project.clientActions.hasClientActions && project.staticSite.pages.length > 0;
+}
+
+export function checkProject(project: ProjectScan): readonly CheckResult[] {
+  const results: CheckResult[] = [];
+
+  if (project.hasDatabaseSurface) {
+    const ownership = ownershipOf(project.tables);
+    results.push(
+      checkAllowlists(project),
+      checkRoutes(project),
+      checkScope(project, ownership),
+      checkRelations(project),
+      checkRowSize(project),
+      ...checkDiscovery(project),
+    );
+  }
+
+  if (isStaticAuditActive(project)) {
+    results.push(
+      checkStaticExposure(project.staticSite),
+      checkStaticMarkdown(project.staticSite, project.clientActions.hasClientActions, project.targetDirHint),
+      checkStaticDiscovery(project.staticSite, project.manifestFile, project.targetDirHint),
+      checkStaticEdge(project.staticSite, project.targetDirHint),
+    );
+  }
+
+  if (project.clientActions.hasClientActions) {
+    results.push(
+      checkClientActionsSafety(project.clientActions),
+      checkClientActionsSchema(project.clientActions),
+      checkClientActionsDiscovery(project.clientActions),
+    );
+  }
+
+  return results;
+}
+
+export function checkPage(page: AuditedPageInspection): readonly CheckResult[] {
   const fields = openCheck("exposure-page");
   for (const entity of page.manifest?.entities ?? []) {
     const columns = entity.exposedFields.map((name): JudgedColumn => ({ name, sqlName: name, kind: "string" }));
@@ -639,8 +1062,14 @@ export function checkPage(page: PageInspection): readonly CheckResult[] {
 
   const size = openCheck("context-page");
   const tokens = toTokens(page.snapshotChars);
-  // An agent with typed tools does not have to read the page.
-  const offersTools = (page.webMcpTools ?? []).length > 0 || (page.manifest?.mcpEndpoint ?? null) !== null;
+  // An agent with typed tools, a static discovery index, or a window.talvy surface does not have to scrape the page.
+  const offersTools =
+    (page.webMcpTools ?? []).length > 0 ||
+    (page.manifest?.mcpEndpoint ?? null) !== null ||
+    page.manifest?.transport === "static" ||
+    page.manifest?.transport === "client" ||
+    (page.manifest?.endpoints?.index ?? null) !== null ||
+    page.hasTalvySurface === true;
   const earned = offersTools ? 1 : (PAGE_TOKEN_STEPS.find((step) => tokens <= step.upTo)?.earns ?? 0);
   if (earned === 1) {
     size.pass();

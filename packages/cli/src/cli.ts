@@ -1,8 +1,9 @@
 import { runCallCommand } from "./commands/call.js";
 import { existsSync, realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { BenchmarkRegressionError, formatTerminalTable } from "@talvy/benchmark";
+import type { TalvyMcpStdioHandle } from "@talvy/mcp";
 import { runAuditCommand } from "./commands/audit.js";
 import { runBenchmarkCommand } from "./commands/benchmark.js";
 import {
@@ -39,6 +40,7 @@ export type ParsedCliCommand =
       readonly yes: boolean;
       readonly memory?: boolean;
       readonly source?: true;
+      readonly client?: true;
       readonly skill?: false;
     })
   | (BuildStaticOptions & {
@@ -84,9 +86,9 @@ export function formatHelpText(): string {
     `talvy v${CLI_VERSION} - Typed entity & MCP runtime toolkit`,
     "",
     "Usage:",
-    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source] [--no-skill] [--dry-run] [--yes]",
-    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
-    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
+    "  npx @talvy/cli init [--dir <path>] [--framework next|hono|express] [--memory | --database] [--source | --client] [--no-skill] [--dry-run] [--yes]",
+    "  npx @talvy/cli init --static [--dir <path>] [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
+    "  npx @talvy/cli build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
     "  npx @talvy/cli mcp --static <dir>",
     "  npx @talvy/cli call <tool> '<JSON object>' --url <MCP endpoint>",
     "  npx @talvy/cli audit [--format markdown] [--dir <path>] [--url <http(s)://...>] [--json <path>] [--html <path>] [--fail-under <score>]",
@@ -100,6 +102,7 @@ export function formatHelpText(): string {
     "  init       Detect framework & ORM, introspect schemas, run security classification, and scaffold Talvy files.",
     "             --memory (default) needs no migrations. Use --database for shared, durable approvals.",
     "             --source starts from an entity that reads from your own API or service, for apps without tables.",
+    "             --client scaffolds browser-only client actions with @talvy/client and Zod, with no backend or database.",
     "             --static indexes a static HTML site into Markdown, llms.txt, /.well-known/talvy.json, and /talvy/browser.js.",
     "             --no-skill skips the project skill in .agents/skills/talvy.",
     "  build      Build static site agent artifacts (--static <dir>) with clean Markdown, discovery files, and browser bundle.",
@@ -135,8 +138,14 @@ function parseStaticTargetFlag(
   flagName: "--headers" | "--edge",
   value: string,
 ): StaticHeadersTarget & StaticEdgeTarget {
-  if (value !== "cloudflare" && value !== "vercel" && value !== "both") {
-    throw new Error(`${flagName} must be "cloudflare", "vercel", or "both".`);
+  if (
+    value !== "cloudflare" &&
+    value !== "vercel" &&
+    value !== "netlify" &&
+    value !== "both" &&
+    value !== "all"
+  ) {
+    throw new Error(`${flagName} must be "cloudflare", "vercel", "netlify", "both", or "all".`);
   }
   return value;
 }
@@ -249,7 +258,7 @@ export function parseCliArgs(
 
     if (dir === undefined || dir === "") {
       throw new Error(
-        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|both] [--edge cloudflare|vercel|both] [--dry-run]",
+        "Usage: talvy build --static <dir> [--out <outDir>] [--origin <url>] [--base-path <path>] [--name <name>] [--description <desc>] [--headers cloudflare|vercel|netlify|both|all] [--edge cloudflare|vercel|netlify|both|all] [--dry-run]",
       );
     }
 
@@ -317,6 +326,7 @@ export function parseCliArgs(
     let yes = false;
     let memory: boolean | undefined;
     let source = false;
+    let client = false;
     let staticMode = false;
     const staticOpts: StaticSharedFlags = {};
 
@@ -348,6 +358,8 @@ export function parseCliArgs(
         memory = token === "--memory";
       } else if (token === "--source") {
         source = true;
+      } else if (token === "--client") {
+        client = true;
       } else if (token === "--yes" || token === "-y") {
         yes = true;
       } else {
@@ -371,8 +383,10 @@ export function parseCliArgs(
     }
 
     if (staticMode) {
-      if (framework !== undefined || memory !== undefined || source) {
-        throw new Error("--static cannot be combined with --framework, --memory, --database, or --source.");
+      if (framework !== undefined || memory !== undefined || source || client) {
+        throw new Error(
+          "--static cannot be combined with --framework, --memory, --database, --source, or --client.",
+        );
       }
       return {
         kind: "init_static",
@@ -386,6 +400,12 @@ export function parseCliArgs(
       throw new Error("--out, --origin, --base-path, --name, --description, --headers, and --edge require --static.");
     }
 
+    if (client && (framework !== undefined || source || memory !== undefined)) {
+      throw new Error(
+        "--client cannot be combined with --framework, --static, --memory, --database, or --source.",
+      );
+    }
+
     if (source && memory === false) throw new Error("--source needs a custom shared store. Omit --database.");
     return {
       kind: "init",
@@ -396,6 +416,7 @@ export function parseCliArgs(
       ...(!skill ? { skill } : {}),
       ...(memory === undefined ? {} : { memory }),
       ...(source ? { source } : {}),
+      ...(client ? { client } : {}),
     };
   }
 
@@ -428,9 +449,15 @@ export function parseCliArgs(
     const jsonPath = values.get("--json");
     const htmlPath = values.get("--html");
     const threshold = values.get("--fail-under");
-    const failUnder = threshold === undefined ? undefined : Number(threshold);
-    if (failUnder !== undefined && !(failUnder >= 0 && failUnder <= 100)) {
-      throw new Error(`Invalid --fail-under value "${threshold}": expected a number from 0 to 100.`);
+    let failUnder: number | undefined;
+    if (threshold !== undefined) {
+      const parsed = threshold.trim() === "" ? Number.NaN : Number(threshold);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+        throw new Error(
+          `Invalid --fail-under value "${threshold}": expected a number from 0 to 100.`,
+        );
+      }
+      failUnder = parsed;
     }
     return {
       kind: "audit",
@@ -578,6 +605,85 @@ function resolveDefaultBenchmarkConfig(cwd: string): string {
   return resolve(cwd, DEFAULT_BENCHMARK_CONFIG_CANDIDATES[0]);
 }
 
+function canonicalizePath(targetPath: string): string {
+  const resolved = resolve(targetPath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    const parent = dirname(resolved);
+    if (parent === resolved) {
+      return resolved;
+    }
+    return join(canonicalizePath(parent), basename(resolved));
+  }
+}
+
+function formatNetlifyEdgeFunctionsPath(cwd: string, outDir: string): string {
+  const canonicalCwd = canonicalizePath(cwd);
+  const canonicalOut = canonicalizePath(outDir);
+  if (canonicalOut === canonicalCwd) {
+    return "netlify/edge-functions";
+  }
+  const rel = relative(canonicalCwd, join(canonicalOut, "netlify", "edge-functions"))
+    .split(sep)
+    .join("/");
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+    ? rel
+    : "netlify/edge-functions";
+}
+
+async function waitForMcpStaticShutdown(handle: TalvyMcpStdioHandle): Promise<void> {
+  await new Promise<void>((resolveShutdown, rejectShutdown) => {
+    let settled = false;
+    const protocolServer = handle.server?.server;
+    const previousOnClose = protocolServer?.onclose;
+
+    const cleanup = (): void => {
+      process.off("SIGINT", onShutdown);
+      process.off("SIGTERM", onShutdown);
+      process.stdin.off("end", onShutdown);
+      process.stdin.off("close", onShutdown);
+      if (protocolServer !== undefined && protocolServer.onclose === onProtocolClose) {
+        if (previousOnClose === undefined) {
+          delete protocolServer.onclose;
+        } else {
+          protocolServer.onclose = previousOnClose;
+        }
+      }
+    };
+
+    const onProtocolClose = (): void => {
+      previousOnClose?.();
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolveShutdown();
+    };
+
+    const onShutdown = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      void handle.close().then(
+        () => resolveShutdown(),
+        (error: unknown) => rejectShutdown(error),
+      );
+    };
+
+    if (protocolServer !== undefined) {
+      protocolServer.onclose = onProtocolClose;
+    }
+    process.once("SIGINT", onShutdown);
+    process.once("SIGTERM", onShutdown);
+    process.stdin.once("end", onShutdown);
+    process.stdin.once("close", onShutdown);
+  });
+}
+
 export async function runCli(
   argv: readonly string[],
   io: {
@@ -657,6 +763,12 @@ export async function runCli(
         stdout(`1. Deploy ${result.outDir} to your static host (Cloudflare Pages, Vercel, Netlify, GitHub Pages, or S3).`);
         stdout("2. Verify /llms.txt, /.well-known/talvy.json, /talvy/index.json, and /talvy/browser.js.");
         stdout(`3. Query locally over MCP stdio: npx @talvy/cli mcp --static ${result.outDir}`);
+        if (command.edge === "netlify" || command.edge === "all") {
+          const edgeFunctionsPath = formatNetlifyEdgeFunctionsPath(cwd, result.outDir);
+          stdout(
+            `4. For Netlify, ensure your root netlify.toml includes:\n   [build]\n     edge_functions = "${edgeFunctionsPath}"`,
+          );
+        }
         return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
@@ -666,7 +778,8 @@ export async function runCli(
 
     case "mcp_static": {
       try {
-        await runMcpStaticCommand({ dir: resolve(cwd, command.dir) });
+        const handle = await runMcpStaticCommand({ dir: resolve(cwd, command.dir) });
+        await waitForMcpStaticShutdown(handle);
         return 0;
       } catch (error) {
         stderr(error instanceof Error ? error.message : String(error));
@@ -679,7 +792,9 @@ export async function runCli(
         const { kind: _kind, ...options } = command;
         const result = await runInitCommand(options);
 
-        if (result.stack.orm === null) {
+        if (options.client === true) {
+          stdout("Scaffolding browser client actions with @talvy/client (no backend or database required).");
+        } else if (result.stack.orm === null) {
           stdout("Starting from sample rows, for an app that reads from an API or a service.");
         } else {
           stdout(`Found ${result.tables.length} table(s) in ${result.stack.schemaFiles.join(", ")}`);

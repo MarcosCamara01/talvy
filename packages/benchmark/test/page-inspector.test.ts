@@ -149,6 +149,533 @@ describe("inspectPage", () => {
     await expect(failure).rejects.toThrow(/^Could not inspect http:\/\/127\.0\.0\.1:\d+\/shop: .*ERR_CONNECTION_REFUSED/);
     await expect(failure).rejects.not.toThrow(/key=abc|user:pass/);
   });
+
+  it("reads navigator.modelContext tools, detects window.talvy, and parses static and client manifests", async () => {
+    const staticHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            transport: "static",
+            name: "Field Notes",
+            endpoints: {
+              index: "/talvy/index.json",
+              llms: "/llms.txt",
+              manifest: "/.well-known/talvy.json",
+            },
+            entities: [{ name: "pages", key: "id", exposedFields: ["id", "title"] }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Field Notes</title></head>
+  <body>
+    <main><h1>Field Notes</h1></main>
+    <script>
+      window.talvy = { query: async () => ({}) };
+      Object.defineProperty(navigator, "modelContext", {
+        configurable: true,
+        value: {
+          getTools: async () => [{ name: "talvy_query" }],
+        },
+      });
+    </script>
+  </body>
+</html>`);
+    });
+
+    const staticPage = await inspectPage({ url: `http://${staticHost}/` });
+    expect(staticPage.hasTalvySurface).toBe(true);
+    expect(staticPage.webMcpTools).toEqual(["talvy_query"]);
+    expect(staticPage.manifest).toEqual({
+      name: "Field Notes",
+      transport: "static",
+      mcpEndpoint: null,
+      endpoints: { index: "/talvy/index.json", llms: "/llms.txt" },
+      entities: [{ name: "pages", exposedFields: ["id", "title"] }],
+    });
+
+    const clientHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            transport: "client",
+            name: "Mortgage Calculator",
+            endpoints: { rpc: "/__talvy_client__" },
+            entities: [],
+            actions: [{ name: "calculate_mortgage", description: "Calculate payment" }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Mortgage Calculator</title><h1>Calculator</h1>");
+    });
+
+    const clientPage = await inspectPage({ url: `http://${clientHost}/` });
+    expect(clientPage.hasTalvySurface).toBe(false);
+    expect(clientPage.manifest).toEqual({
+      name: "Mortgage Calculator",
+      transport: "client",
+      mcpEndpoint: null,
+      entities: [],
+      actions: [{ name: "calculate_mortgage", description: "Calculate payment" }],
+    });
+  });
+
+  it("caps navigation redirect hops without requesting hops beyond the limit", async () => {
+    let hop6Hits = 0;
+    const host = await serve((req, res) => {
+      const match = /^\/hop\/(\d+)$/.exec(req.url ?? "");
+      if (match !== null) {
+        const step = Number(match[1]);
+        if (step < 5) {
+          res.writeHead(302, { location: `/hop/${step + 1}` });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>Reached Hop 5</title><p>Done</p>");
+        return;
+      }
+
+      const tooManyMatch = /^\/too-many\/(\d+)$/.exec(req.url ?? "");
+      if (tooManyMatch !== null) {
+        const step = Number(tooManyMatch[1]);
+        if (step === 6) {
+          hop6Hits += 1;
+        }
+        if (step < 6) {
+          res.writeHead(302, { location: `/too-many/${step + 1}` });
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>Should Not Reach</title>");
+        return;
+      }
+
+      res.writeHead(404);
+      res.end();
+    });
+
+    const allowedPage = await inspectPage({ url: `http://${host}/hop/0` });
+    expect(allowedPage.url).toBe(`http://${host}/hop/5`);
+    expect(allowedPage.title).toBe("Reached Hop 5");
+
+    await expect(inspectPage({ url: `http://${host}/too-many/0` })).rejects.toThrow(
+      `Could not inspect http://${host}/too-many/0: too many navigation redirects (limit: 5).`,
+    );
+    expect(hop6Hits).toBe(0);
+  });
+
+  it("rejects non-http(s) navigation redirects and non-http(s) final URLs", async () => {
+    const host = await serve((req, res) => {
+      if (req.url === "/to-file") {
+        res.writeHead(302, { location: "file:///etc/passwd" });
+        res.end();
+        return;
+      }
+      if (req.url === "/to-about-blank") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end('<!doctype html><script>window.location.replace("about:blank");</script>');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await expect(inspectPage({ url: `http://${host}/to-file` })).rejects.toThrow(
+      `Could not inspect http://${host}/to-file: refused redirect to unsupported URL scheme "file:".`,
+    );
+
+    await expect(inspectPage({ url: `http://${host}/to-about-blank` })).rejects.toThrow(
+      `Could not inspect http://${host}/to-about-blank: refused page with unsupported URL scheme "about:".`,
+    );
+  });
+
+  it("blocks cross-origin navigation redirects carrying cookies without hitting the target server", async () => {
+    const targetPaths: string[] = [];
+    const receivedCookies: string[] = [];
+    const targetHost = await serve((req, res) => {
+      targetPaths.push(req.url ?? "");
+      if (req.headers.cookie !== undefined) {
+        receivedCookies.push(req.headers.cookie);
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Target</title><p>Landed</p>");
+    });
+
+    const sourceHost = await serve((req, res) => {
+      if (req.url === "/direct-cookie") {
+        res.writeHead(302, {
+          "set-cookie": "sid=secret; Path=/",
+          location: `http://${targetHost}/landing`,
+        });
+        res.end();
+        return;
+      }
+      if (req.url === "/chained-cookie") {
+        res.writeHead(302, {
+          "set-cookie": "sid=secret; Path=/; HttpOnly",
+          location: "/second-hop",
+        });
+        res.end();
+        return;
+      }
+      if (req.url === "/second-hop") {
+        res.writeHead(302, { location: `http://${targetHost}/landing` });
+        res.end();
+        return;
+      }
+      if (req.url === "/meta-cookie") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "set-cookie": "sid=secret; Path=/",
+        });
+        res.end(
+          `<!doctype html><meta http-equiv="refresh" content="0;url=http://${targetHost}/landing"><title>Redirecting</title>`,
+        );
+        return;
+      }
+      if (req.url === "/clean-cross-origin") {
+        res.writeHead(302, { location: `http://${targetHost}/landing` });
+        res.end();
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await expect(inspectPage({ url: `http://${sourceHost}/direct-cookie` })).rejects.toThrow(
+      `Could not inspect http://${sourceHost}/direct-cookie: refused cross-origin redirect carrying cookies.`,
+    );
+    expect(targetPaths).toEqual([]);
+    expect(receivedCookies).toEqual([]);
+
+    await expect(inspectPage({ url: `http://${sourceHost}/chained-cookie` })).rejects.toThrow(
+      `Could not inspect http://${sourceHost}/chained-cookie: refused cross-origin redirect carrying cookies.`,
+    );
+    expect(targetPaths).toEqual([]);
+    expect(receivedCookies).toEqual([]);
+
+    await expect(inspectPage({ url: `http://${sourceHost}/meta-cookie` })).rejects.toThrow(
+      `Could not inspect http://${sourceHost}/meta-cookie: refused cross-origin redirect carrying cookies.`,
+    );
+    expect(targetPaths).toEqual([]);
+    expect(receivedCookies).toEqual([]);
+
+    const cleanPage = await inspectPage({ url: `http://${sourceHost}/clean-cross-origin` });
+    expect(cleanPage.url).toBe(`http://${targetHost}/landing`);
+    expect(cleanPage.title).toBe("Target");
+    expect(targetPaths).toContain("/landing");
+    expect(receivedCookies).toEqual([]);
+  });
+
+  it("blocks cross-origin navigation redirects from URLs with embedded credentials without hitting the target server", async () => {
+    let targetHits = 0;
+    const targetHost = await serve((_req, res) => {
+      targetHits += 1;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Target</title>");
+    });
+
+    const sourceHost = await serve((_req, res) => {
+      res.writeHead(302, { location: `http://${targetHost}/landing` });
+      res.end();
+    });
+
+    const failure = inspectPage({
+      url: `http://user:pass@${sourceHost}/start?token=secret`,
+    });
+
+    await expect(failure).rejects.toThrow(
+      `Could not inspect http://${sourceHost}/start: refused cross-origin redirect carrying credentials.`,
+    );
+    await expect(failure).rejects.not.toThrow(/user:pass|token=secret/);
+    expect(targetHits).toBe(0);
+  });
+
+  it("does not follow cross-origin manifest redirects and never sends page cookies to /.well-known/talvy.json", async () => {
+    let foreignManifestHits = 0;
+    const foreignHost = await serve((_req, res) => {
+      foreignManifestHits += 1;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          schemaVersion: "1.0",
+          name: "Foreign",
+          endpoints: { mcp: "/api/mcp" },
+          entities: [{ name: "items", exposedFields: ["id"] }],
+        }),
+      );
+    });
+
+    const crossOriginManifestHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(302, { location: `http://${foreignHost}/talvy.json` });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Origin A</title><p>Hello</p>");
+    });
+
+    const crossOriginPage = await inspectPage({ url: `http://${crossOriginManifestHost}/` });
+    expect(crossOriginPage.manifest).toBeNull();
+    expect(foreignManifestHits).toBe(0);
+
+    let manifestCookieHeader: string | undefined = "sentinel";
+    const cookieHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        manifestCookieHeader = req.headers.cookie;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            name: "Cookie Shop",
+            endpoints: { mcp: "/api/mcp" },
+            entities: [{ name: "orders", exposedFields: ["id"] }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "set-cookie": "sid=secret; Path=/",
+      });
+      res.end(
+        '<!doctype html><title>Cookie Shop</title><script>document.cookie = "client=secret; path=/";</script><p>Hi</p>',
+      );
+    });
+
+    const cookiePage = await inspectPage({ url: `http://${cookieHost}/` });
+    expect(cookiePage.manifest).toEqual({
+      name: "Cookie Shop",
+      mcpEndpoint: "/api/mcp",
+      entities: [{ name: "orders", exposedFields: ["id"] }],
+    });
+    expect(manifestCookieHeader).toBeUndefined();
+  });
+
+  it("allows bounded same-origin manifest redirects and returns null when redirects exceed the cap or the body is oversized", async () => {
+    let finalHopCookie: string | undefined = "sentinel";
+    const boundedHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(301, {
+          location: "/manifest-1",
+          "set-cookie": "manifest_sid=should_not_persist; Path=/",
+        });
+        res.end();
+        return;
+      }
+      if (req.url === "/manifest-1") {
+        res.writeHead(302, { location: "/manifest-2" });
+        res.end();
+        return;
+      }
+      if (req.url === "/manifest-2") {
+        res.writeHead(307, { location: "/manifest-3" });
+        res.end();
+        return;
+      }
+      if (req.url === "/manifest-3") {
+        finalHopCookie = req.headers.cookie;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            name: "Redirected Manifest",
+            endpoints: { mcp: "/api/mcp" },
+            entities: [{ name: "items", exposedFields: ["id"] }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Bounded</title><p>Hello</p>");
+    });
+
+    const boundedPage = await inspectPage({ url: `http://${boundedHost}/` });
+    expect(boundedPage.manifest).toEqual({
+      name: "Redirected Manifest",
+      mcpEndpoint: "/api/mcp",
+      entities: [{ name: "items", exposedFields: ["id"] }],
+    });
+    expect(finalHopCookie).toBeUndefined();
+
+    let hop4Hits = 0;
+    const tooManyHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(302, { location: "/m1" });
+        res.end();
+        return;
+      }
+      if (req.url === "/m1") {
+        res.writeHead(302, { location: "/m2" });
+        res.end();
+        return;
+      }
+      if (req.url === "/m2") {
+        res.writeHead(302, { location: "/m3" });
+        res.end();
+        return;
+      }
+      if (req.url === "/m3") {
+        res.writeHead(302, { location: "/m4" });
+        res.end();
+        return;
+      }
+      if (req.url === "/m4") {
+        hop4Hits += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            name: "Too Deep",
+            endpoints: { mcp: "/api/mcp" },
+            entities: [],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Too Deep</title><p>Hello</p>");
+    });
+
+    const tooManyPage = await inspectPage({ url: `http://${tooManyHost}/` });
+    expect(tooManyPage.manifest).toBeNull();
+    expect(hop4Hits).toBe(0);
+
+    const oversizedHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            name: "Huge Manifest",
+            endpoints: { mcp: "/api/mcp" },
+            entities: [{ name: "items", exposedFields: ["x".repeat(600_000)] }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Huge</title><p>Hello</p>");
+    });
+
+    const oversizedPage = await inspectPage({ url: `http://${oversizedHost}/` });
+    expect(oversizedPage.manifest).toBeNull();
+  });
+
+  it("degrades gracefully under DOM clobbering and throwing modelContext.getTools()", async () => {
+    const iframeHost = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><p>Cross-origin frame</p>");
+    });
+
+    const clobberedHost = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Clobbered</title></head>
+  <body>
+    <iframe name="modelContext" src="http://${iframeHost}/frame"></iframe>
+    <iframe name="talvy" src="http://${iframeHost}/frame"></iframe>
+    <form toolname="findItem" tooldescription="Finds an item.">
+      <label>Query <input name="q"></label>
+    </form>
+  </body>
+</html>`);
+    });
+
+    const clobberedPage = await inspectPage({ url: `http://${clobberedHost}/` });
+    expect(clobberedPage.title).toBe("Clobbered");
+    expect(clobberedPage.hasTalvySurface).toBe(false);
+    expect(clobberedPage.webMcpTools).toEqual(["findItem"]);
+
+    const fallbackClobberedHost = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Fallback Clobbered</title></head>
+  <body>
+    <iframe name="modelContext" src="http://${iframeHost}/frame"></iframe>
+    <script>
+      delete Document.prototype.modelContext;
+    </script>
+  </body>
+</html>`);
+    });
+
+    const fallbackClobberedPage = await inspectPage({ url: `http://${fallbackClobberedHost}/` });
+    expect(fallbackClobberedPage.title).toBe("Fallback Clobbered");
+    expect(fallbackClobberedPage.webMcpTools).toBeNull();
+
+    const throwingToolsHost = await serve((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Throwing Tools</title></head>
+  <body>
+    <p>Hello</p>
+    <script>
+      Object.defineProperty(navigator, "modelContext", {
+        configurable: true,
+        value: {
+          getTools() {
+            throw new Error("boom");
+          },
+        },
+      });
+    </script>
+  </body>
+</html>`);
+    });
+
+    const throwingToolsPage = await inspectPage({ url: `http://${throwingToolsHost}/` });
+    expect(throwingToolsPage.title).toBe("Throwing Tools");
+    expect(throwingToolsPage.webMcpTools).toBeNull();
+  });
+
+  it("requires window.talvy to expose a Talvy surface method before reporting hasTalvySurface", async () => {
+    const host = await serve((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      if (req.url === "/empty") {
+        res.end("<!doctype html><title>Empty</title><script>window.talvy = {};</script>");
+        return;
+      }
+      if (req.url === "/non-fn") {
+        res.end(
+          '<!doctype html><title>NonFn</title><script>window.talvy = { query: "not-a-function" };</script>',
+        );
+        return;
+      }
+      if (req.url === "/dom-id") {
+        res.end('<!doctype html><title>DomId</title><div id="talvy"></div>');
+        return;
+      }
+      if (req.url === "/act") {
+        res.end("<!doctype html><title>Act</title><script>window.talvy = { act: async () => ({}) };</script>");
+        return;
+      }
+      res.end(
+        "<!doctype html><title>Describe</title><script>window.talvy = { describe: () => ({}) };</script>",
+      );
+    });
+
+    expect((await inspectPage({ url: `http://${host}/empty` })).hasTalvySurface).toBe(false);
+    expect((await inspectPage({ url: `http://${host}/non-fn` })).hasTalvySurface).toBe(false);
+    expect((await inspectPage({ url: `http://${host}/dom-id` })).hasTalvySurface).toBe(false);
+    expect((await inspectPage({ url: `http://${host}/act` })).hasTalvySurface).toBe(true);
+    expect((await inspectPage({ url: `http://${host}/describe` })).hasTalvySurface).toBe(true);
+  });
 });
 
 describe("parsePageUrl", () => {
