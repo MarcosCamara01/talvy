@@ -52,6 +52,7 @@ import {
   detectDbDialect,
   isMysqlDb,
   isPgDb,
+  isSqliteDb,
   type DrizzleDb,
   type DrizzleMysqlDb,
   type DrizzlePgDb,
@@ -1259,7 +1260,7 @@ export function createDrizzleSessionStore(
   const dialect = options?.dialect ?? detectDbDialect(db);
   switch (dialect) {
     case "sqlite":
-      if (!("run" in db)) {
+      if (!isSqliteDb(db)) {
         throw new TalvyError(
           "INVALID_INPUT",
           "SQLite session store requires a Drizzle SQLite database instance",

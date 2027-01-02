@@ -282,93 +282,84 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
     expect(Number(remainingIdleUiState[0]?.cnt)).toBe(0);
   }, 30_000);
 
-  it("allocates next short ref on cold start with bounded queries for both advancing and frozen clocks", async () => {
+  it("allocates next short ref on cold start with bounded cursor queries even across 600 refs and clock-skew pruned gaps", async () => {
     await clearSessionTables();
     const t0 = 1_700_000_000_000;
 
-    // 1. Advancing clock: 600 existing refs -> cold-start saveRef reads only one bounded top-N probe.
-    const advancingKey: SessionKey = {
+    // 1. 600 existing refs + legacy ref -> cold-start saveRef scans strictly bounded primary-key batches.
+    const largeKey: SessionKey = {
       tenantId: "t_cold",
       userId: "u_cold",
-      sessionId: "s_advancing",
+      sessionId: "s_large",
     };
-    const advancingPrefix = await sessionRefScopePrefix(advancingKey);
-    const advancingTuples = Array.from({ length: 600 }, (_, idx) => {
+    const largePrefix = await sessionRefScopePrefix(largeKey);
+    const largeTuples = Array.from({ length: 600 }, (_, idx) => {
       const seq = idx + 1;
-      return `(${sqlLiteral(`${advancingPrefix}r${seq}`)}, 't_cold', 'u_cold', 's_advancing', 'orders', '[${seq}]', '{}', 0, ${seq}, ${t0 + 60_000}, ${t0 + seq})`;
+      return `(${sqlLiteral(`${largePrefix}r${seq}`)}, 't_cold', 'u_cold', 's_large', 'orders', '[${seq}]', '{}', 0, ${seq}, ${t0 + 60_000}, ${t0 + seq})`;
     });
-    advancingTuples.push(
-      `('ref_legacy_old', 't_cold', 'u_cold', 's_advancing', 'orders', '[0]', '{}', 0, 0, ${t0 + 60_000}, ${t0 + 9999})`,
+    largeTuples.push(
+      `('ref_legacy_old', 't_cold', 'u_cold', 's_large', 'orders', '[0]', '{}', 0, 0, ${t0 + 60_000}, ${t0 + 9999})`,
     );
     await batchInsertSql(
       "talvy_refs",
       "ref_id, tenant_id, user_id, session_id, entity, ids_json, query_json, stale, created_turn, expires_at, created_at",
-      advancingTuples,
+      largeTuples,
     );
 
-    const coldAdvancing = createPrismaSessionStore(real.client, { now: () => t0 + 10_000 });
-    const startAdv = real.queries.length;
-    const savedAdv = await coldAdvancing.saveRef(advancingKey, {
+    const coldLarge = createPrismaSessionStore(real.client, { now: () => t0 + 10_000 });
+    const startLarge = real.queries.length;
+    const savedLarge = await coldLarge.saveRef(largeKey, {
       entity: "orders",
       ids: [601],
       query: {},
       createdTurn: 601,
       ttlMs: 5_000,
     });
-    const advRefSelects = real.queries
-      .slice(startAdv)
+    const largeRefSelects = real.queries
+      .slice(startLarge)
       .filter((q) => /^SELECT .*talvy_refs/.test(q));
-    expect(savedAdv.refId).toBe("r601");
-    expect(advRefSelects).toHaveLength(1);
-    expect(advRefSelects[0]).toMatch(/\bLIMIT\b/i);
-
-    // 2. Frozen clock: 550 refs sharing identical createdAt -> bounded cursor scan finds exact r551.
-    const frozenKey: SessionKey = {
-      tenantId: "t_cold",
-      userId: "u_cold",
-      sessionId: "s_frozen",
-    };
-    const frozenPrefix = await sessionRefScopePrefix(frozenKey);
-    const frozenTuples = Array.from({ length: 550 }, (_, idx) => {
-      const seq = idx + 1;
-      return `(${sqlLiteral(`${frozenPrefix}r${seq}`)}, 't_cold', 'u_cold', 's_frozen', 'orders', '[${seq}]', '{}', 0, ${seq}, ${t0 + 60_000}, ${t0})`;
-    });
-    await batchInsertSql(
-      "talvy_refs",
-      "ref_id, tenant_id, user_id, session_id, entity, ids_json, query_json, stale, created_turn, expires_at, created_at",
-      frozenTuples,
-    );
-
-    const coldFrozen = createPrismaSessionStore(real.client, { now: () => t0 });
-    const startFrozen = real.queries.length;
-    const savedFrozen = await coldFrozen.saveRef(frozenKey, {
-      entity: "orders",
-      ids: [551],
-      query: {},
-      createdTurn: 551,
-      ttlMs: 5_000,
-    });
-    const frozenRefSelects = real.queries
-      .slice(startFrozen)
-      .filter((q) => /^SELECT .*talvy_refs/.test(q));
-    expect(savedFrozen.refId).toBe("r551");
-    expect(frozenRefSelects.length).toBeGreaterThanOrEqual(2);
-    for (const sql of frozenRefSelects) {
+    expect(savedLarge.refId).toBe("r601");
+    expect(largeRefSelects).toHaveLength(2);
+    for (const sql of largeRefSelects) {
       expect(sql).toMatch(/\bLIMIT\b/i);
     }
 
-    // 3. Backward clock skew: externally inserted r602 with older createdAt triggers unique-error retry -> r603.
-    await real.client.$executeRawUnsafe(
-      `INSERT INTO talvy_refs (ref_id, tenant_id, user_id, session_id, entity, ids_json, query_json, stale, created_turn, expires_at, created_at) VALUES (${sqlLiteral(`${advancingPrefix}r602`)}, 't_cold', 'u_cold', 's_advancing', 'orders', '[602]', '{}', 0, 602, ${t0 + 60_000}, ${t0 - 500})`,
+    // 2. Clock skew + pruned gap: r1..r32 have newer createdAt than tombstone r34, and r33 was deleted.
+    // Cold-start saveRef must NEVER reuse r33; it must allocate r35.
+    const skewGapKey: SessionKey = {
+      tenantId: "t_cold",
+      userId: "u_cold",
+      sessionId: "s_skew_gap",
+    };
+    const skewPrefix = await sessionRefScopePrefix(skewGapKey);
+    const skewTuples = Array.from({ length: 32 }, (_, idx) => {
+      const seq = idx + 1;
+      return `(${sqlLiteral(`${skewPrefix}r${seq}`)}, 't_cold', 'u_cold', 's_skew_gap', 'orders', '[${seq}]', '{}', 0, ${seq}, ${t0 + 60_000}, ${t0 + 1_000 + seq})`;
+    });
+    // r33 is absent (pruned), while r34 is an older-timestamp tombstone from a skewed instance.
+    skewTuples.push(
+      `(${sqlLiteral(`${skewPrefix}r34`)}, 't_cold', 'u_cold', 's_skew_gap', '', '[]', '{}', 1, 34, ${t0}, ${t0 - 500})`,
     );
-    const coldSkew = createPrismaSessionStore(real.client, { now: () => t0 + 20_000 });
-    const savedSkew = await coldSkew.saveRef(advancingKey, {
+    await batchInsertSql(
+      "talvy_refs",
+      "ref_id, tenant_id, user_id, session_id, entity, ids_json, query_json, stale, created_turn, expires_at, created_at",
+      skewTuples,
+    );
+
+    const coldSkewGap = createPrismaSessionStore(real.client, { now: () => t0 + 20_000 });
+    const startSkew = real.queries.length;
+    const savedSkew = await coldSkewGap.saveRef(skewGapKey, {
       entity: "orders",
-      ids: [603],
+      ids: [35],
       query: {},
-      createdTurn: 603,
+      createdTurn: 35,
       ttlMs: 5_000,
     });
-    expect(savedSkew.refId).toBe("r603");
+    const skewSelects = real.queries
+      .slice(startSkew)
+      .filter((q) => /^SELECT .*talvy_refs/.test(q));
+    expect(savedSkew.refId).toBe("r35");
+    expect(skewSelects).toHaveLength(1);
+    expect(skewSelects[0]).toMatch(/\bLIMIT\b/i);
   }, 30_000);
 });
