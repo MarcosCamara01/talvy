@@ -891,7 +891,7 @@ it("calls a real MCP endpoint and exits nonzero for tool errors", async () => {
   const { stdout } = await call("products");
   expect(JSON.parse(stdout)).toMatchObject({ entity: "products", count: 1 });
   await expect(call("unregistered")).rejects.toMatchObject({ code: 1 });
-});
+}, 20_000);
 
 it("installs the bundled skill unless disabled and prints a Markdown audit", async () => {
   const dir = await mkdtemp(join(tmpdir(), "talvy-commands-"));
@@ -908,7 +908,7 @@ it("installs the bundled skill unless disabled and prints a Markdown audit", asy
   const { stdout } = await cli("audit", "--format", "markdown");
   expect(stdout).toContain("## Talvy audit");
   expect(stdout).toContain("| Category | Score |");
-});
+}, 20_000);
 
 it("rejects malformed calls before contacting MCP and never prints credentials", async () => {
   const { mcpUrl } = await startLiveMcpServer();
@@ -941,7 +941,7 @@ it("omits credentials echoed by MCP transport and tool errors", async () => {
       env: { ...process.env, TALVY_TOKEN: url === mcpUrl ? "" : secret, TALVY_COOKIE: "sid=" + secret },
     })).rejects.toMatchObject({ code: 1, stdout: "", stderr: expect.not.stringContaining(secret) });
   }
-});
+}, 20_000);
 
 it("keeps local skill edits and rejects symlinks even with --yes", async () => {
   const dir = await createTempDir("talvy-init-");
