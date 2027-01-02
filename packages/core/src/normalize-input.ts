@@ -1,14 +1,11 @@
 import { z } from "zod";
 import { TalvyError } from "./errors.js";
 import { DEFAULT_MAX_BODY_BYTES } from "./http-body.js";
+import { isPlainObject } from "./plain-object.js";
 import type { FieldKind, FilterOperator } from "./types.js";
 
 const NUMERIC_STRING_PATTERN = /^-?\d+(?:\.\d+)?$/;
 const BARE_FIELD_PATH_PATTERN = /^[A-Za-z_][A-Za-z0-9_.]*$/;
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
-}
 
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_INPUT_DEPTH = 64;
@@ -27,7 +24,7 @@ function checkInput(input: unknown): void {
     if (Array.isArray(value)) {
       if (value.length > remaining) throw new TalvyError("INVALID_INPUT", "Input array is too large");
       for (const item of value) visit(item, depth + 1);
-    } else if (isPlainRecord(value)) {
+    } else if (isPlainObject(value)) {
       for (const key of Object.keys(value)) {
         if (RESERVED_KEYS.has(key)) throw new TalvyError("INVALID_INPUT", "Reserved input key");
         remaining -= key.length;
@@ -165,7 +162,7 @@ export function normalizeOrderByInput(value: unknown): unknown {
     }
     return value;
   }
-  if (isPlainRecord(parsed)) {
+  if (isPlainObject(parsed)) {
     if (Object.keys(parsed).every((key) => ["field", "direction", "dir", "order"].includes(key)) && Object.keys(parsed).length <= 2 && typeof parsed["field"] === "string" && BARE_FIELD_PATH_PATTERN.test(parsed["field"].trim())) {
       const field = parsed["field"].trim();
       const rawDir = parsed["direction"] ?? parsed["dir"] ?? parsed["order"];
@@ -182,7 +179,7 @@ export function normalizeOrderByInput(value: unknown): unknown {
       if (directDir !== undefined && BARE_FIELD_PATH_PATTERN.test(key)) {
         return `${key}:${directDir}`;
       }
-      if (isPlainRecord(entryVal)) {
+      if (isPlainObject(entryVal)) {
         const subEntries = Object.entries(entryVal).filter(([, v]) => v !== undefined);
         if (subEntries.length === 1 && subEntries[0] !== undefined) {
           const [subKey, subVal] = subEntries[0];
@@ -205,14 +202,14 @@ export function normalizeWhereInput(
   relations: ReadonlyMap<string, string | undefined>,
 ): Readonly<Record<string, unknown>> {
   checkInput(value);
-  if (!isPlainRecord(value)) throw new TalvyError("INVALID_INPUT", '"where" must be an object');
+  if (!isPlainObject(value)) throw new TalvyError("INVALID_INPUT", '"where" must be an object');
   const result: Record<string, unknown> = Object.create(null);
   const add = (path: string, spec: unknown) => {
     if (Object.hasOwn(result, path)) throw new TalvyError("INVALID_INPUT", "Duplicate filter for " + path);
     result[path] = spec;
   };
   for (const [key, spec] of Object.entries(value)) {
-    if (!relations.has(key) || !isPlainRecord(spec)) {
+    if (!relations.has(key) || !isPlainObject(spec)) {
       add(key, spec);
       continue;
     }
@@ -338,7 +335,7 @@ export function normalizeActionParamsInput(
   rawParams: unknown,
 ): unknown {
   const parsed = parseJsonString(rawParams);
-  if (!isPlainRecord(parsed)) {
+  if (!isPlainObject(parsed)) {
     return parsed;
   }
 
@@ -387,7 +384,7 @@ const OPTIONAL_QUERY_KEYS = new Set([
  */
 export function normalizeQueryInput(rawInput: unknown): unknown {
   const parsed = parseJsonString(rawInput);
-  if (!isPlainRecord(parsed)) {
+  if (!isPlainObject(parsed)) {
     return parsed;
   }
 

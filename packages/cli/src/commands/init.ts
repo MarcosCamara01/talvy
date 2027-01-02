@@ -12,6 +12,7 @@ import {
   readAppPackage,
   type AppPackage,
 } from "../detect.js";
+import { joinNames } from "../format.js";
 import { planInitFiles, planSourceFiles, type PlanSourceFilesInput } from "../generate.js";
 import { introspectProject } from "../introspect.js";
 import { classifyTables, formatSecurityReport } from "../security.js";
@@ -48,11 +49,6 @@ export interface InitCommandResult {
   /** What is left to do by hand, in order. */
   readonly nextSteps: readonly string[];
   readonly written: boolean;
-}
-
-function joinNames(names: readonly string[]): string {
-  const last = names.at(-1) ?? "";
-  return names.length < 2 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
 }
 
 /** The folder of a package that the app takes from its own monorepo, where package managers put a link to it. */

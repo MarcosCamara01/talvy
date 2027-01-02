@@ -3,6 +3,7 @@ import {
   assertSafeStaticSitePath,
   type StaticPageRecord,
 } from "@talvy/core";
+import { normalizeBasePath } from "./path-safety.js";
 
 export type StaticEdgeTarget = "cloudflare" | "vercel" | "both";
 
@@ -17,15 +18,6 @@ const INDEX_HTML_SUFFIX_PATTERN = /\/index\.html?$/i;
 const HTML_EXTENSION_PATTERN = /\.html?$/i;
 const VERCEL_EXCLUDED_EXTENSIONS =
   "css|js|mjs|cjs|json|md|txt|png|jpg|jpeg|gif|svg|webp|avif|ico|woff|woff2|ttf|eot|xml|map";
-
-function normalizeBasePath(basePath: string | undefined): string {
-  if (basePath === undefined || basePath === "" || basePath === "/") {
-    return "";
-  }
-  const withLeading = basePath.startsWith("/") ? basePath : `/${basePath}`;
-  const withoutTrailing = withLeading.replace(/\/+$/, "");
-  return assertSafeStaticSitePath("basePath", withoutTrailing);
-}
 
 function assertSafeLinkHeader(linkHeader: string): string {
   if (linkHeader.trim() === "" || CONTROL_CHAR_PATTERN.test(linkHeader)) {

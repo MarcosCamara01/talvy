@@ -29,7 +29,9 @@ const runtime = createTalvyRuntime({
 
 const { server } = await startTalvyMcpStdio({
   name: "billing", version: "1", runtime, resolveContext: () => ctx,
-  ...(process.argv.includes("--forms") ? { elicitation: true } : {}),
+  ...(process.argv.includes("--forms")
+    ? { approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}` }
+    : {}),
 });
 
 // The client needs to observe the child process's store even when the tool call timed out.

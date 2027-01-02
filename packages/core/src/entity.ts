@@ -6,6 +6,7 @@ import type { OptimizationConfig } from "./budget.js";
 import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
 import { TalvyError } from "./errors.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
+import { isNonArrayObject } from "./plain-object.js";
 import type { ScopeRequest } from "./scope.js";
 import {
   ROW_ACTIONS_KEY,
@@ -801,10 +802,6 @@ function flipComparisonOp(op: FilterOperator): FilterOperator {
       return _exhaustive;
     }
   }
-}
-
-function isPlainObjectRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isFilterOperatorKey(key: string): key is FilterOperator {
@@ -1631,7 +1628,7 @@ export function defineEntity<
       }
 
       const allowedSet = new Set(allowedOps);
-      if (isPlainObjectRecord(rawSpec) && !(rawSpec instanceof Date)) {
+      if (isNonArrayObject(rawSpec) && !(rawSpec instanceof Date)) {
         const entries = Object.entries(rawSpec);
         if ((Object.hasOwn(rawSpec, "gt") && Object.hasOwn(rawSpec, "gte")) ||
             (Object.hasOwn(rawSpec, "lt") && Object.hasOwn(rawSpec, "lte"))) {
@@ -1833,7 +1830,7 @@ export function defineEntity<
 
   const parseFilter = (input?: unknown): ParsedFilterQuery => {
     const candidate = normalizeQueryInput(input === undefined ? {} : input);
-    if (!isPlainObjectRecord(candidate)) {
+    if (!isNonArrayObject(candidate)) {
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
@@ -1922,7 +1919,7 @@ export function defineEntity<
     const where: Record<string, Record<string, unknown>> = {};
     for (const [path, spec] of Object.entries(rawWhere ?? {})) {
       const field = filterField(path);
-      for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) && !(spec instanceof Date) ? spec : { eq: spec })) {
+      for (const [operator, value] of Object.entries(isNonArrayObject(spec) && !(spec instanceof Date) ? spec : { eq: spec })) {
         if (value === undefined) continue;
         const flatName = isFilterOperatorKey(operator) ? filterParamNameForOp(path, operator) : operator;
         const isNullEquality = operator === "eq" && value === null;
@@ -2080,7 +2077,7 @@ export function defineEntity<
     raw: unknown,
     requestedFields: readonly string[],
   ): Record<string, unknown> => {
-    if (!isPlainObjectRecord(raw)) {
+    if (!isNonArrayObject(raw)) {
       throw new TalvyError(
         "INTERNAL_ERROR",
         `Projected row for entity "${config.name}" must be an object`,

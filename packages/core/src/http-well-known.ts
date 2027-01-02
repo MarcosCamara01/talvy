@@ -6,13 +6,13 @@ import {
   buildDiscoveryLinkHeader,
   buildWwwAuthenticateHeader,
   createDiscoveryManifest,
+  createManifestResponder,
   hasEntityAuthorizeRead,
   resolveReadableEntities,
   type CreateDiscoveryManifestOptions,
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
 import { TalvyError } from "./errors.js";
-import { hasSession } from "./http-security.js";
 import type { TalvyRuntime } from "./runtime.js";
 import type { TalvyContext } from "./types.js";
 
@@ -75,105 +75,36 @@ export function createTalvyWellKnownFetchHandler<TCtx extends TalvyContext = Tal
     ...(manifest.endpoints.llms !== undefined ? { llmsPath: manifest.endpoints.llms } : {}),
     ...(manifest.endpoints.index !== undefined ? { indexPath: manifest.endpoints.index } : {}),
   });
-  const body = JSON.stringify(manifest);
   const linkHeader = resolveOptionalLinkHeader(options.discoveryLinkHeader);
-  if (options.cacheControl !== undefined &&
-      (options.cacheControl.trim() === "" || CONTROL_CHAR_PATTERN.test(options.cacheControl))) {
+  if (
+    options.cacheControl !== undefined &&
+    (options.cacheControl.trim() === "" || CONTROL_CHAR_PATTERN.test(options.cacheControl))
+  ) {
     throw new TalvyError("INVALID_INPUT", "Invalid Cache-Control header value");
   }
   const wwwAuthenticateHeader = buildWwwAuthenticateHeader({
     resourceMetadataUrl: options.resourceMetadataUrl ?? DEFAULT_RESOURCE_METADATA_URL,
   });
-
   const runtimeOptions = "runtime" in options ? options : null;
-  const needsPerCallerAuthz =
-    runtimeOptions !== null && hasEntityAuthorizeRead(runtimeOptions.runtime);
 
-  if (options.requireAuthForCatalog === false) {
-    if (!needsPerCallerAuthz) {
-      const headers: Record<string, string> = {
-        "content-type": "application/json; charset=utf-8",
-        "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL,
-        ...(linkHeader !== undefined ? { link: linkHeader } : {}),
-      };
-      return async (req) => {
-        const isHead = req?.method.toUpperCase() === "HEAD";
-        return new Response(isHead ? null : body, { headers });
-      };
-    }
-
-    const getContext = options.getContext;
-    return async (req) => {
-      const isHead = req?.method.toUpperCase() === "HEAD";
-      const ctx = req && getContext ? await getContext(req) : null;
-      const allowedEntities = await resolveReadableEntities(runtimeOptions.runtime, ctx);
-      const filteredBody = JSON.stringify(
-        createDiscoveryManifest(runtimeOptions.runtime, {
-          ...runtimeOptions,
-          allowedEntities,
-        }),
-      );
-      return new Response(isHead ? null : filteredBody, {
-        status: 200,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          ...(linkHeader !== undefined ? { link: linkHeader } : {}),
-          ...(getContext !== undefined
-            ? {
-                vary: "Cookie, Authorization",
-                "cache-control": "private, no-store",
-                "x-content-type-options": "nosniff",
-              }
-            : { "cache-control": options.cacheControl ?? DEFAULT_CACHE_CONTROL }),
-        },
-      });
-    };
-  }
-
-  const getContext = options.getContext;
-  const authLinkHeader = linkHeader ?? defaultLink;
-  const unauthorizedBody = JSON.stringify({
-    error: {
-      code: "UNAUTHORIZED",
-      message: "Authentication required",
-    },
+  return createManifestResponder({
+    requireAuthForCatalog: options.requireAuthForCatalog !== false,
+    getContext: options.getContext,
+    defaultBody: JSON.stringify(manifest),
+    buildFilteredBody:
+      runtimeOptions !== null && hasEntityAuthorizeRead(runtimeOptions.runtime)
+        ? async (ctx) =>
+            JSON.stringify(
+              createDiscoveryManifest(runtimeOptions.runtime, {
+                ...runtimeOptions,
+                allowedEntities: await resolveReadableEntities(runtimeOptions.runtime, ctx),
+              }),
+            )
+        : null,
+    publicCacheControl: options.cacheControl ?? DEFAULT_CACHE_CONTROL,
+    wwwAuthenticateHeader,
+    publicLinkHeader: linkHeader,
+    authLinkHeader: linkHeader ?? defaultLink,
+    varyHeader: "Cookie, Authorization",
   });
-
-  return async (req) => {
-    const isHead = req?.method.toUpperCase() === "HEAD";
-    const ctx = req && getContext ? await getContext(req) : null;
-    if (!hasSession(ctx)) {
-      return new Response(isHead ? null : unauthorizedBody, {
-        status: 401,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "www-authenticate": wwwAuthenticateHeader,
-          link: authLinkHeader,
-          vary: "Cookie, Authorization",
-          "cache-control": "no-store",
-          "x-content-type-options": "nosniff",
-        },
-      });
-    }
-
-    const responseBody = needsPerCallerAuthz
-      ? JSON.stringify(
-          createDiscoveryManifest(runtimeOptions.runtime, {
-            ...runtimeOptions,
-            allowedEntities: await resolveReadableEntities(runtimeOptions.runtime, ctx),
-          }),
-        )
-      : body;
-
-    return new Response(isHead ? null : responseBody, {
-      status: 200,
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        link: authLinkHeader,
-        vary: "Cookie, Authorization",
-        "cache-control": "private, no-store",
-        "x-content-type-options": "nosniff",
-      },
-    });
-  };
 }

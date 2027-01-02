@@ -45,8 +45,6 @@ export interface TalvyMcpServerConfig<TCtx extends TalvyContext = TalvyContext> 
   readonly runtime: TalvyRuntime<TCtx>;
   readonly resolveContext: () => Promise<TCtx> | TCtx;
   readonly appEndpoint?: string;
-  /** @deprecated Only supplies a fallback approval URL. Client answers cannot authorize writes. */
-  readonly elicitation?: boolean;
   /** Your page where a person approves an irreversible action. The agent gets the link, so it can pass it on. */
   readonly approvalUrl?: (confirmationId: string) => string;
   /**
@@ -209,11 +207,8 @@ function describeEffects<TCtx extends TalvyContext>(
     case "query":
     case "describe":
     case "select":
-    case "expand":
       return { readOnlyHint: true, openWorldHint: false };
-    case "act":
-    case "commit":
-    case "apply_selection": {
+    case "act": {
       const isGlobal = entity === "*";
       const actions = [...runtime.entities.values()]
         .filter(({ name }) =>
@@ -238,9 +233,7 @@ function describeEffects<TCtx extends TalvyContext>(
 export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
   config: TalvyMcpServerConfig<TCtx>,
 ): McpServer {
-  const approvalUrl = config.approvalUrl ?? (config.elicitation
-    ? (id: string) => "/approvals/" + encodeURIComponent(id)
-    : undefined);
+  const approvalUrl = config.approvalUrl;
   const mcpAppsMode: McpAppsMode = config.mcpApps ?? "auto";
   const server = new McpServer(
     {
