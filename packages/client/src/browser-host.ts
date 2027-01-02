@@ -1053,14 +1053,24 @@ export class SharedBrowserSurfaceHost {
   }
 
   private getPreferredTarget(): HTMLElement | null {
-    if (this.backend !== null && this.backend.mode === "surface" && this.backend.target !== null) {
+    const canUse = (candidate: HTMLElement | null): candidate is HTMLElement => {
+      if (candidate === null) return false;
+      const owner = getActiveTargets().get(candidate);
+      return owner === undefined || owner === this;
+    };
+
+    if (this.backend !== null && this.backend.mode === "surface" && canUse(this.backend.target)) {
       return this.backend.target;
     }
-    if (this.staticSlice !== null && this.staticSlice.mode === "surface" && this.staticSlice.target !== null) {
+    if (
+      this.staticSlice !== null &&
+      this.staticSlice.mode === "surface" &&
+      canUse(this.staticSlice.target)
+    ) {
       return this.staticSlice.target;
     }
     for (const slice of this.clientActions.values()) {
-      if (slice.mode === "surface" && slice.target !== null) {
+      if (slice.mode === "surface" && canUse(slice.target)) {
         return slice.target;
       }
     }
@@ -1469,12 +1479,6 @@ export class SharedBrowserSurfaceHost {
     if (!this.switchedToHuman) {
       const target = this.getPreferredTarget();
       if (this.surfaceElement !== null && this.mountedTarget !== target) {
-        if (target !== null) {
-          const owner = getActiveTargets().get(target);
-          if (owner !== undefined && owner !== this) {
-            throw new TalvyError("INVALID_INPUT", "Talvy global or surface target is already registered");
-          }
-        }
         this.restoreDom();
       }
       if (this.surfaceElement === null && target !== null) {

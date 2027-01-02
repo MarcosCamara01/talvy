@@ -1478,4 +1478,413 @@ describe("Unified browser composition host", () => {
     wmStatic.dispose();
     wmClient.dispose();
   });
+
+  it("aborts in-flight refresh discovery on dispose without mutating DOM or colliding with a replacement registration", async () => {
+    const app = document.getElementById("app") as HTMLElement;
+    let callCount = 0;
+    let capturedRefreshSignal: AbortSignal | null = null;
+    let refreshSignalAborted = false;
+    let releaseRefreshFetch: (() => void) | null = null;
+
+    const discoveryFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/talvy.json")) {
+        callCount += 1;
+        if (callCount === 1) {
+          return jsonResponse({ error: { code: "UNAUTHORIZED", message: "Sign in" } }, 401);
+        }
+        capturedRefreshSignal = init?.signal ?? null;
+        capturedRefreshSignal?.addEventListener("abort", () => {
+          refreshSignalAborted = true;
+        });
+        await new Promise<void>((resolve) => {
+          releaseRefreshFetch = resolve;
+        });
+        // Resolve with a valid manifest even after abort to prove DOM/window.talvy never flash.
+        return jsonResponse(fullBackendManifest);
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const reg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        fetch: discoveryFetch,
+      }),
+    );
+    expect(reg.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+
+    const refreshPromise = reg.refresh();
+    await vi.waitFor(() => {
+      expect(releaseRefreshFetch).not.toBeNull();
+    });
+    expect(capturedRefreshSignal).not.toBeNull();
+    expect(capturedRefreshSignal!.aborted).toBe(false);
+
+    // Disposing mid-refresh aborts the fetch signal immediately and prevents DOM mutation.
+    reg.dispose();
+    expect(capturedRefreshSignal!.aborted).toBe(true);
+    expect(refreshSignalAborted).toBe(true);
+    expect(reg.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(document.querySelector("[data-talvy-agent-surface]")).toBeNull();
+    expect(app.hidden).toBe(false);
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+
+    // Register a replacement on the same globalName before the stale fetch settles.
+    const replacement = track(
+      await registerTalvyAgentSurface({
+        manifest: fullBackendManifest,
+        baseUrl: ORIGIN,
+        fetch: createBackendFetchMock(() => fullBackendManifest),
+      }),
+    );
+    expect(replacement.state.kind).toBe("surface-active");
+    expect(document.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+
+    // Even when the aborted fetch resolves late, it does not throw, mount, or disrupt the replacement.
+    releaseRefreshFetch!();
+    await refreshPromise;
+    expect(reg.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(reg.api).toBeNull();
+    expect(replacement.state.kind).toBe("surface-active");
+    expect(document.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+    expect(Reflect.get(window, "talvy")).toBe(replacement.api);
+
+    replacement.dispose();
+    expect(document.querySelector("[data-talvy-agent-surface]")).toBeNull();
+    expect(app.hidden).toBe(false);
+  });
+
+  it("degrades Host A cleanly to api-only without throwing or hijacking DOM when Host B claims a vacated slot", async () => {
+    document.body.innerHTML =
+      "<div id='slotA'><div id='a-ui'>Slot A UI</div></div><div id='slotB'><div id='b-ui'>Slot B UI</div></div>";
+    const slotA = document.getElementById("slotA") as HTMLElement;
+    const slotB = document.getElementById("slotB") as HTMLElement;
+    const aUi = document.getElementById("a-ui") as HTMLElement;
+    const bUi = document.getElementById("b-ui") as HTMLElement;
+
+    const clientAction = defineClientAction({
+      name: "slotAPing",
+      description: "Ping from slot A client slice",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ ok: true, from: "clientA" }),
+    });
+
+    try {
+      const clientA = track(
+        await registerClientActions([clientAction], {
+          registry: createClientActionRegistry(),
+          target: slotA,
+        }),
+      );
+      expect(clientA.kind).toBe("agent-surface");
+      expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+      expect(aUi.hidden).toBe(true);
+
+      // Host A migrates slotA -> slotB when backend attaches on slotB.
+      const backendA = track(
+        await registerTalvyAgentSurface({
+          manifest: publicBackendManifest,
+          baseUrl: ORIGIN,
+          fetch: createBackendFetchMock(() => publicBackendManifest),
+          target: slotB,
+        }),
+      );
+      expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+      expect(aUi.hidden).toBe(false);
+      expect(slotB.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+      expect(bUi.hidden).toBe(true);
+
+      // Host B claims the now-vacant slotA under a separate globalName.
+      const hostB = track(
+        await registerTalvyAgentSurface({
+          globalName: "talvyOther",
+          manifest: fullBackendManifest,
+          baseUrl: ORIGIN,
+          fetch: createBackendFetchMock(() => fullBackendManifest),
+          target: slotA,
+        }),
+      );
+      expect(hostB.state.kind).toBe("surface-active");
+      expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+      expect(slotA.querySelector("[data-talvy-agent-surface] pre")?.textContent).toContain(
+        "window.talvyOther",
+      );
+      expect(aUi.hidden).toBe(true);
+
+      // Disposing Host A's backend on slotB must not throw, must restore slotB, leave Host B's slotA untouched,
+      // and degrade Host A to api-only with clientA intact.
+      expect(() => backendA.dispose()).not.toThrow();
+
+      expect(slotB.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+      expect(bUi.hidden).toBe(false);
+
+      expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+      expect(slotA.querySelector("[data-talvy-agent-surface] pre")?.textContent).toContain(
+        "window.talvyOther",
+      );
+      expect(aUi.hidden).toBe(true);
+      expect(hostB.state.kind).toBe("surface-active");
+
+      if (clientA.kind !== "agent-surface") {
+        throw new Error("Expected agent-surface clientA registration");
+      }
+      expect(clientA.registration.state.kind).toBe("api-only");
+      expect(clientA.registration.api).not.toBeNull();
+      expect((await clientA.registration.api!.describe()).actions?.map((a) => a.name)).toEqual([
+        "slotAPing",
+      ]);
+      const pingResult = await clientA.registration.api!.act({ action: "slotAPing" });
+      expect(pingResult["result"]).toMatchObject({
+        status: "executed",
+        data: { ok: true, from: "clientA" },
+      });
+
+      // Subsequent valid attach on Host A after fallback must not throw on clientA's occupied slotA.
+      const extraApiOnly = track(
+        await registerClientActions(
+          [
+            defineClientAction({
+              name: "slotExtraPing",
+              description: "Extra ping",
+              readOnly: true,
+              inputSchema: z.object({}),
+              execute: () => ({ ok: true, from: "extra" }),
+            }),
+          ],
+          {
+            registry: createClientActionRegistry(),
+            mode: "api-only",
+          },
+        ),
+      );
+      expect(extraApiOnly.kind).toBe("agent-surface");
+      if (extraApiOnly.kind === "agent-surface") {
+        expect(extraApiOnly.registration.state.kind).toBe("api-only");
+        expect((await extraApiOnly.registration.api!.describe()).actions?.map((a) => a.name).sort()).toEqual([
+          "slotAPing",
+          "slotExtraPing",
+        ]);
+      }
+
+      extraApiOnly.dispose();
+      clientA.dispose();
+      hostB.dispose();
+      expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+      expect(aUi.hidden).toBe(false);
+      expect(Reflect.get(window, "talvy")).toBeUndefined();
+      expect(Reflect.get(window, "talvyOther")).toBeUndefined();
+    } finally {
+      Reflect.deleteProperty(window, "talvyOther");
+    }
+  });
+
+  it("recovers backend-only talvy_query when gen 2 transiently rejects during concurrent async WebMCP startup", async () => {
+    const tools = new Map<string, WebMcpToolDefinition>();
+    let queryRegisterAttempt = 0;
+
+    const transientContext: BrowserModelContext = {
+      registerTool(tool, opts) {
+        if (tool.name !== "talvy_query") {
+          tools.set(tool.name, tool);
+          return;
+        }
+        queryRegisterAttempt += 1;
+        const attempt = queryRegisterAttempt;
+        if (attempt === 1) {
+          // Gen 1 (backend-only) stays in-flight until gen 2 supersedes and aborts it.
+          return new Promise<void>((_resolve, reject) => {
+            opts?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Superseded", "AbortError")),
+              { once: true },
+            );
+          });
+        }
+        if (attempt === 2) {
+          // Gen 2 (backend + static) transiently fails in registerTool.
+          expect(tool.description).toContain("products");
+          expect(tool.description).toContain("pages");
+          return Promise.resolve().then(() => {
+            throw new Error("Transient registerTool failure");
+          });
+        }
+        // Gen 3 (backend-only rollback triggered by r2's catch { dispose() }) succeeds asynchronously.
+        expect(tool.description).toContain("products");
+        expect(tool.description).not.toContain("pages");
+        return new Promise<void>((resolve) => {
+          setTimeout(() => {
+            if (opts?.signal?.aborted) {
+              resolve();
+              return;
+            }
+            tools.set(tool.name, tool);
+            opts?.signal?.addEventListener(
+              "abort",
+              () => {
+                if (tools.get(tool.name) === tool) {
+                  tools.delete(tool.name);
+                }
+              },
+              { once: true },
+            );
+            resolve();
+          }, 5);
+        });
+      },
+      unregisterTool(name) {
+        tools.delete(name);
+      },
+    };
+
+    const r1Promise = registerTalvyWebMcp({
+      mode: "compact",
+      manifest: publicBackendManifest,
+      baseUrl: ORIGIN,
+      fetch: createBackendFetchMock(() => publicBackendManifest),
+      modelContext: transientContext,
+    });
+    const r2Promise = registerStaticTalvyBrowser({
+      baseUrl: ORIGIN,
+      manifestUrl: "/.well-known/talvy-static.json",
+      fetch: createStaticFetchMock(),
+      clientActions: createClientActionRegistry(),
+      modelContext: transientContext,
+    });
+
+    const [r1Settled, r2Settled] = await Promise.allSettled([r1Promise, r2Promise]);
+
+    expect(r2Settled.status).toBe("rejected");
+    if (r2Settled.status === "rejected") {
+      expect(String(r2Settled.reason)).toContain("Transient registerTool failure");
+    }
+
+    expect(r1Settled.status).toBe("fulfilled");
+    if (r1Settled.status !== "fulfilled") {
+      throw new Error("Expected r1 to fulfill");
+    }
+    const r1 = track(r1Settled.value);
+    expect(queryRegisterAttempt).toBe(3);
+    expect(r1.supported).toBe(true);
+    expect(r1.registeredTools).toContain("talvy_query");
+    expect(document.documentElement.dataset.talvySurface).toBe("webmcp");
+
+    const queryTool = tools.get("talvy_query");
+    expect(queryTool).toBeDefined();
+    expect(queryTool!.description).toContain("products");
+    expect(queryTool!.description).not.toContain("pages");
+
+    const productRes = await queryTool!.execute({ entity: "products" });
+    expect(productRes).toMatchObject({ entity: "products", rows: [[1, "Backpack"]] });
+    const staticErr = (await queryTool!.execute({ entity: "pages" })) as Record<string, unknown>;
+    expect(staticErr["isError"]).toBe(true);
+
+    r1.dispose();
+    expect(tools.size).toBe(0);
+    expect(document.documentElement.dataset.talvySurface).toBeUndefined();
+  });
+
+  it("provides full cleanup parity for registration.dispose() on WebMCP clientActions and static registrations", async () => {
+    const tools = new Map<string, WebMcpToolDefinition>();
+    const modelContext: BrowserModelContext = {
+      registerTool(tool) {
+        tools.set(tool.name, tool);
+      },
+      unregisterTool(name) {
+        tools.delete(name);
+      },
+    };
+
+    const clientRegistry = createClientActionRegistry();
+    const staticRegistry = createClientActionRegistry();
+
+    const clientAction = defineClientAction({
+      name: "webMcpClientTool",
+      description: "Client tool over WebMCP",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ ok: true }),
+    });
+    const staticInlineAction = defineClientAction({
+      name: "webMcpStaticInlineTool",
+      description: "Static inline action over WebMCP",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ ok: true }),
+    });
+
+    const clientController = new AbortController();
+    const staticController = new AbortController();
+    const clientAddSpy = vi.spyOn(clientController.signal, "addEventListener");
+    const clientRemoveSpy = vi.spyOn(clientController.signal, "removeEventListener");
+    const staticAddSpy = vi.spyOn(staticController.signal, "addEventListener");
+    const staticRemoveSpy = vi.spyOn(staticController.signal, "removeEventListener");
+
+    const clientReg = track(
+      await registerClientActions([clientAction], {
+        registry: clientRegistry,
+        modelContext,
+        signal: clientController.signal,
+      }),
+    );
+    const staticReg = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: staticRegistry,
+        actions: [staticInlineAction],
+        modelContext,
+        signal: staticController.signal,
+      }),
+    );
+
+    expect(clientReg.kind).toBe("webmcp");
+    expect(staticReg.kind).toBe("webmcp");
+    if (clientReg.kind !== "webmcp" || staticReg.kind !== "webmcp") {
+      throw new Error("Expected webmcp registrations");
+    }
+
+    expect(clientRegistry.has("webMcpClientTool")).toBe(true);
+    expect(staticRegistry.has("webMcpStaticInlineTool")).toBe(true);
+    expect([...tools.keys()].sort()).toEqual([
+      "talvy_query",
+      "webMcpClientTool",
+      "webMcpStaticInlineTool",
+    ]);
+
+    // Disposing via clientReg.registration.dispose() unregisters from ClientActionRegistry and removes all abort listeners.
+    clientReg.registration.dispose();
+    expect(clientRegistry.has("webMcpClientTool")).toBe(false);
+    expect(tools.has("webMcpClientTool")).toBe(false);
+    const clientAbortAdds = clientAddSpy.mock.calls.filter(([event]) => event === "abort");
+    const clientAbortRemoves = clientRemoveSpy.mock.calls.filter(([event]) => event === "abort");
+    expect(clientAbortAdds.length).toBeGreaterThan(0);
+    expect(clientAbortRemoves).toHaveLength(clientAbortAdds.length);
+    for (const [, listener] of clientAbortAdds) {
+      expect(clientRemoveSpy).toHaveBeenCalledWith("abort", listener);
+    }
+
+    // Sibling static registration stays intact until its own registration.dispose() is called.
+    expect(staticRegistry.has("webMcpStaticInlineTool")).toBe(true);
+    expect(tools.has("webMcpStaticInlineTool")).toBe(true);
+    expect(tools.has("talvy_query")).toBe(true);
+
+    staticReg.registration.dispose();
+    expect(staticRegistry.has("webMcpStaticInlineTool")).toBe(false);
+    expect(tools.size).toBe(0);
+    expect(document.documentElement.dataset.talvySurface).toBeUndefined();
+    const staticAbortAdds = staticAddSpy.mock.calls.filter(([event]) => event === "abort");
+    const staticAbortRemoves = staticRemoveSpy.mock.calls.filter(([event]) => event === "abort");
+    expect(staticAbortAdds.length).toBeGreaterThan(0);
+    expect(staticAbortRemoves).toHaveLength(staticAbortAdds.length);
+    for (const [, listener] of staticAbortAdds) {
+      expect(staticRemoveSpy).toHaveBeenCalledWith("abort", listener);
+    }
+
+    // Calling top-level dispose() after registration.dispose() is idempotent.
+    expect(() => clientReg.dispose()).not.toThrow();
+    expect(() => staticReg.dispose()).not.toThrow();
+  });
 });

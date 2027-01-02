@@ -555,18 +555,37 @@ async function syncSharedCompactQueryTool(
     };
   };
 
+  const isAttachingAborted = (): boolean => attachingSignal?.aborted === true;
+
+  const waitForSuperseded = async (): Promise<boolean> => {
+    while (state.queryToolBusy) {
+      await state.queryToolQueue;
+    }
+    if (isAttachingAborted()) {
+      attachingSignal?.throwIfAborted();
+    }
+    if (
+      state.sharedQueryTool === null &&
+      !isAttachingAborted() &&
+      (state.compactBackend !== null || state.compactStatic !== null)
+    ) {
+      await Promise.resolve();
+      while (state.queryToolBusy) {
+        await state.queryToolQueue;
+      }
+      if (isAttachingAborted()) {
+        attachingSignal?.throwIfAborted();
+      }
+    }
+    return state.sharedQueryTool !== null && !isAttachingAborted();
+  };
+
   // Synchronous fast path when idle and registerTool returns undefined.
   if (!state.queryToolBusy) {
     const started = startRegistration();
     if (started.kind === "sync") {
       if (myGeneration !== state.queryToolGeneration) {
-        while (state.queryToolBusy) {
-          await state.queryToolQueue;
-        }
-        if (attachingSignal?.aborted === true) {
-          attachingSignal.throwIfAborted();
-        }
-        return state.sharedQueryTool !== null;
+        return waitForSuperseded();
       }
       return started.registered;
     }
@@ -600,12 +619,7 @@ async function syncSharedCompactQueryTool(
       attachingSignal.throwIfAborted();
     }
     if (myGeneration !== state.queryToolGeneration) {
-      while (state.queryToolBusy) {
-        await state.queryToolQueue;
-      }
-      if (attachingSignal?.aborted === true) {
-        attachingSignal.throwIfAborted();
-      }
+      return waitForSuperseded();
     }
     return state.sharedQueryTool !== null && attachingSignal?.aborted !== true;
   }
@@ -656,12 +670,7 @@ async function syncSharedCompactQueryTool(
     attachingSignal.throwIfAborted();
   }
   if (myGeneration !== state.queryToolGeneration) {
-    while (state.queryToolBusy) {
-      await state.queryToolQueue;
-    }
-    if (attachingSignal?.aborted === true) {
-      attachingSignal.throwIfAborted();
-    }
+    return waitForSuperseded();
   }
   return state.sharedQueryTool !== null && attachingSignal?.aborted !== true;
 }
