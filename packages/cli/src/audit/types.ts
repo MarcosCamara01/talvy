@@ -88,6 +88,10 @@ export interface AuditCoverage {
   readonly handlers: AuditCount;
   /** The row filters of entities and relations. Judged when the audit can follow them to a condition. */
   readonly scopes: AuditCount;
+  /** Static HTML pages found in the folder. Present when static pages were audited. */
+  readonly staticPages?: AuditCount;
+  /** Client actions defined with @talvy/client. Present when client actions were audited. */
+  readonly clientActions?: AuditCount;
   /** Packages of the same team that were read together with the folder. */
   readonly packages: readonly string[];
   readonly gaps: readonly AuditGap[];
@@ -99,6 +103,8 @@ export interface AuditedProject {
   readonly tables: number;
   readonly entities: number;
   readonly routes: number;
+  readonly staticPages?: number;
+  readonly clientActions?: number;
   readonly tokens: readonly TokenEstimate[];
 }
 

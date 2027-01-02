@@ -13,7 +13,7 @@ import {
   type AppPackage,
 } from "../detect.js";
 import { joinNames } from "../format.js";
-import { planInitFiles, planSourceFiles, type PlanSourceFilesInput } from "../generate.js";
+import { planClientFiles, planInitFiles, planSourceFiles, type PlanSourceFilesInput } from "../generate.js";
 import { introspectProject } from "../introspect.js";
 import { classifyTables, formatSecurityReport } from "../security.js";
 import { CodeIndex, readProjectFiles, type ProjectFiles } from "../source.js";
@@ -34,6 +34,8 @@ export interface InitCommandOptions {
   readonly memory?: boolean;
   /** Writes a starter entity that reads from your own code instead of tables. It keeps sessions in memory too. */
   readonly source?: boolean;
+  /** Writes a zero-backend browser client-actions starter with @talvy/client and Zod. */
+  readonly client?: boolean;
   readonly skill?: boolean;
 }
 
@@ -275,6 +277,23 @@ function planFromSource(app: PlanSourceFilesInput): InitPlan {
   };
 }
 
+function planFromClient(app: PlanSourceFilesInput): InitPlan {
+  const { framework, sourceFolder } = app;
+  const actionsPath = `${sourceFolder}talvy/actions.ts`;
+  return {
+    stack: { framework, orm: null, schemaFiles: [] },
+    tables: [],
+    classifications: [],
+    files: planClientFiles(app),
+    securityReport: "",
+    setupSteps: [],
+    reviewSteps: [
+      `Edit ${actionsPath} to define your typed client actions with Zod schemas.`,
+      `Import and call startTalvyClientActions() from ${actionsPath} in your browser entry point.`,
+    ],
+  };
+}
+
 function serverSteps({ framework, sourceFolder }: PlanSourceFilesInput): readonly string[] {
   if (framework === "nextjs") {
     return [
@@ -304,9 +323,11 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
     importExtensions: needsImportExtensions(rootDir),
   };
   const { setupSteps, reviewSteps, ...plan } =
-    options.source === true
-      ? planFromSource(app)
-      : planFromTables(rootDir, app, appPackage.dependencies, options.memory !== false);
+    options.client === true
+      ? planFromClient(app)
+      : options.source === true
+        ? planFromSource(app)
+        : planFromTables(rootDir, app, appPackage.dependencies, options.memory !== false);
 
   const umbrella = appPackage.dependencies.has("talvy");
   const files = umbrella ? plan.files.map((file) => ({
@@ -319,7 +340,7 @@ export async function runInitCommand(options: InitCommandOptions): Promise<InitC
       ? []
       : [`Install the packages:\n  ${detectInstallCommand(rootDir)} ${missingPackages.join(" ")}`]),
     ...setupSteps,
-    ...serverSteps(app),
+    ...(options.client === true ? [] : serverSteps(app)),
     ...reviewSteps,
   ].map((step) => umbrella ? step.replaceAll('"@talvy/', '"talvy/') : step);
 
