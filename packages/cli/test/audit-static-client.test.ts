@@ -193,6 +193,138 @@ describe("multi-mode talvy audit: static HTML sites", () => {
     const mdCheck = readCheck(report, "static-markdown");
     expect(mdCheck.findings.some((msg) => msg.includes("empty client-rendered SPA shell"))).toBe(true);
   });
+
+  it("audits a static site containing URL-encoded filenames (spaces and #) cleanly at 100/100", async () => {
+    const src = await createTempDir("talvy-audit-encoded-src-");
+    const out = await createTempDir("talvy-audit-encoded-out-");
+    await writeFiles(src, {
+      "index.html":
+        "<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><p>Welcome home.</p></main></body></html>",
+      "hello world.html":
+        "<!doctype html><html><head><title>Hello World</title></head><body><main><h1>Hello World</h1><p>Content with space in filename.</p></main></body></html>",
+      "c# guide.html":
+        "<!doctype html><html><head><title>C# Guide</title></head><body><main><h1>C# Guide</h1><p>Content with hash in filename.</p></main></body></html>",
+    });
+
+    await runBuildStaticCommand({
+      dir: src,
+      outDir: out,
+      headers: "cloudflare",
+      edge: "cloudflare",
+    });
+
+    const { report } = await runAuditCommand({ dir: out });
+    expect(report.score).toBe(100);
+    expect(report.steps).toEqual([]);
+    expect(readCheck(report, "static-markdown").units).toBe("4/4");
+    expect(readCheck(report, "static-discovery").units).toBe("5/5");
+  });
+
+  it("flags unsafe URL schemes, traversal paths, and secrets in talvy/index.json and .well-known/talvy.json", async () => {
+    const outDir = await createTempDir("talvy-audit-json-unsafe-");
+    await writeFiles(outDir, {
+      "index.html":
+        "<!doctype html><html><head><title>Site</title></head><body><main><h1>Site</h1><p>Hello world.</p></main></body></html>",
+    });
+    await runBuildStaticCommand({
+      dir: outDir,
+      headers: "cloudflare",
+    });
+
+    const fakeGithubToken = ["ghp", "1234567890abcdef123456"].join("_");
+    const fakeAwsKey = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+
+    // Case 1: Unsafe URL scheme + secret in talvy/index.json and unsafe traversal path + secret in .well-known/talvy.json
+    const indexObj = JSON.parse(await readFile(join(outDir, "talvy", "index.json"), "utf8")) as {
+      description?: string;
+      pages: Array<{ url: string; markdownUrl: string }>;
+    };
+    indexObj.description = `Leaked token ${fakeGithubToken}`;
+    indexObj.pages[0]!.url = "javascript:alert(1)";
+    await writeFile(join(outDir, "talvy", "index.json"), JSON.stringify(indexObj, null, 2), "utf8");
+
+    const manifestObj = JSON.parse(
+      await readFile(join(outDir, ".well-known", "talvy.json"), "utf8"),
+    ) as {
+      name: string;
+      endpoints: { index: string };
+    };
+    manifestObj.name = `Site ${fakeAwsKey}`;
+    manifestObj.endpoints.index = "/../secret/index.json";
+    await writeFile(
+      join(outDir, ".well-known", "talvy.json"),
+      JSON.stringify(manifestObj, null, 2),
+      "utf8",
+    );
+
+    const firstAudit = await runAuditCommand({ dir: outDir });
+    const firstExposure = readCheck(firstAudit.report, "static-exposure");
+    expect(firstAudit.report.score).toBeLessThanOrEqual(49);
+    expect(
+      firstExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes("talvy/index.json") &&
+          msg.includes("unsafe URL scheme"),
+      ),
+    ).toBe(true);
+    expect(
+      firstExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes("talvy/index.json") &&
+          msg.includes("GitHub personal access token"),
+      ),
+    ).toBe(true);
+    expect(
+      firstExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes(".well-known/talvy.json") &&
+          msg.includes("unsafe path"),
+      ),
+    ).toBe(true);
+    expect(
+      firstExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes(".well-known/talvy.json") &&
+          msg.includes("AWS access key ID"),
+      ),
+    ).toBe(true);
+
+    // Case 2: Protocol-relative path in talvy/index.json and unsafe scheme in .well-known/talvy.json
+    indexObj.description = "Clean";
+    indexObj.pages[0]!.url = "//evil.example/phish";
+    await writeFile(join(outDir, "talvy", "index.json"), JSON.stringify(indexObj, null, 2), "utf8");
+
+    manifestObj.name = "Clean";
+    manifestObj.endpoints.index = "data:text/html,<script>alert(1)</script>";
+    await writeFile(
+      join(outDir, ".well-known", "talvy.json"),
+      JSON.stringify(manifestObj, null, 2),
+      "utf8",
+    );
+
+    const secondAudit = await runAuditCommand({ dir: outDir });
+    const secondExposure = readCheck(secondAudit.report, "static-exposure");
+    expect(
+      secondExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes("talvy/index.json") &&
+          msg.includes("unsafe path"),
+      ),
+    ).toBe(true);
+    expect(
+      secondExposure.findings.some(
+        (msg) =>
+          msg.startsWith("critical:") &&
+          msg.includes(".well-known/talvy.json") &&
+          msg.includes("unsafe URL scheme"),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("multi-mode talvy audit: zero-backend client-action apps", () => {
@@ -426,7 +558,7 @@ describe("live --url checkPage upgrade for static and client-action surfaces", (
 });
 
 describe("talvy init --client", () => {
-  it("parses --client and enforces mutual exclusivity with --static, --database, --memory, and --source", () => {
+  it("parses --client and enforces mutual exclusivity with --framework, --static, --database, --memory, and --source", async () => {
     expect(parseCliArgs(["init", "--client", "--dry-run"], "/tmp/app")).toEqual({
       kind: "init",
       dir: "/tmp/app",
@@ -436,9 +568,37 @@ describe("talvy init --client", () => {
     });
 
     expect(() => parseCliArgs(["init", "--client", "--static"])).toThrow(/--static cannot be combined/);
+    expect(() => parseCliArgs(["init", "--client", "--framework", "express"])).toThrow(
+      /--client cannot be combined with --framework/,
+    );
     expect(() => parseCliArgs(["init", "--client", "--database"])).toThrow(/--client cannot be combined/);
     expect(() => parseCliArgs(["init", "--client", "--memory"])).toThrow(/--client cannot be combined/);
     expect(() => parseCliArgs(["init", "--client", "--source"])).toThrow(/--client cannot be combined/);
+
+    const stderr: string[] = [];
+    const code = await runCli(["init", "--client", "--framework", "express"], {
+      stderr: (line) => stderr.push(line),
+    });
+    expect(code).toBe(1);
+    expect(stderr.join("\n")).toContain("--client cannot be combined with --framework");
+  });
+
+  it("rejects whitespace-only and non-finite --fail-under values in parseCliArgs and runCli", async () => {
+    for (const invalid of ["   ", "\t\n", "NaN", "Infinity", "-Infinity", "-1", "101"]) {
+      expect(() => parseCliArgs(["audit", "--fail-under", invalid]), invalid).toThrow(
+        /Invalid --fail-under value/,
+      );
+      expect(() => parseCliArgs(["audit", `--fail-under=${invalid}`]), invalid).toThrow(
+        /Invalid --fail-under value/,
+      );
+
+      const stderr: string[] = [];
+      const code = await runCli(["audit", "--fail-under", invalid], {
+        stderr: (line) => stderr.push(line),
+      });
+      expect(code, invalid).toBe(1);
+      expect(stderr.join("\n"), invalid).toContain("Invalid --fail-under value");
+    }
   });
 
   it("plans cleanly with --dry-run, scaffolds a strict-TS starter, and passes talvy audit at 100/100", async () => {
