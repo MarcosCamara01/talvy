@@ -141,6 +141,8 @@ const ALWAYS_STRIP_TAGS = new Set([
   "svg",
   "canvas",
   "form",
+  "datalist",
+  "title",
 ]);
 
 const CHROME_STRIP_TAGS = new Set(["nav", "footer", "aside", "form"]);
@@ -153,6 +155,43 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   quot: '"',
   apos: "'",
   nbsp: " ",
+  ensp: "\u2002",
+  emsp: "\u2003",
+  thinsp: "\u2009",
+  tab: "\t",
+  newline: "\n",
+  excl: "!",
+  num: "#",
+  dollar: "$",
+  percnt: "%",
+  lpar: "(",
+  rpar: ")",
+  ast: "*",
+  midast: "*",
+  plus: "+",
+  comma: ",",
+  period: ".",
+  sol: "/",
+  colon: ":",
+  semi: ";",
+  equals: "=",
+  quest: "?",
+  commat: "@",
+  lsqb: "[",
+  lbrack: "[",
+  bsol: "\\",
+  rsqb: "]",
+  rbrack: "]",
+  hat: "^",
+  lowbar: "_",
+  grave: "`",
+  lcub: "{",
+  lbrace: "{",
+  verbar: "|",
+  vert: "|",
+  verticalline: "|",
+  rcub: "}",
+  rbrace: "}",
   mdash: "\u2014",
   ndash: "\u2013",
   hellip: "\u2026",
@@ -169,62 +208,368 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   middot: "\u00b7",
 };
 
-const HIDDEN_CLASSES = new Set(["sr-only", "visually-hidden"]);
+const HIDDEN_CLASSES = new Set([
+  "sr-only",
+  "visually-hidden",
+  "hidden",
+  "d-none",
+  "invisible",
+  "opacity-0",
+  "screen-reader-text",
+]);
 
-const HIDDEN_STYLE_PATTERNS = [
-  /(?:^|;)\s*display\s*:\s*none(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*content-visibility\s*:\s*hidden(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*opacity\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*font-size\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*clip-path\s*:\s*(?:inset\(\s*(?:100%(?:\s+[^)]*)?|50%\s*)\)|circle\(\s*0(?:[a-z%]+)?(?:\s+[^)]*)?\))(?:\s*!important)?(?:\s*;|\s*$)/i,
-  /(?:^|;)\s*clip\s*:\s*rect\(\s*0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?[\s,]+0(?:px)?\s*\)(?:\s*!important)?(?:\s*;|\s*$)/i,
-];
-
-const ZERO_WIDTH_STYLE_PATTERN =
-  /(?:^|;)\s*(?:max-)?width\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i;
-const ZERO_HEIGHT_STYLE_PATTERN =
-  /(?:^|;)\s*(?:max-)?height\s*:\s*(?:0+(?:\.0+)?|\.0+)(?:[a-z%]+)?(?:\s*!important)?(?:\s*;|\s*$)/i;
-const OVERFLOW_HIDDEN_STYLE_PATTERN =
-  /(?:^|;)\s*overflow(?:-[xy])?\s*:\s*(?:hidden|clip)(?:\s*!important)?(?:\s*;|\s*$)/i;
+const CSS_NUMBER_UNIT_PATTERN = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/;
 
 const ISO_DATE_PREFIX = /^(\d{4}-\d{2}-\d{2})/;
 
-/** Decodes common named and numeric HTML entities safely. */
+/** Decodes common named and numeric HTML entities safely (including HTML5 semicolonless numeric entities). */
 export function decodeHtmlEntities(input: string): string {
-  return input.replace(/&(?:#x([0-9a-fA-F]+)|#([0-9]+)|([a-zA-Z][a-zA-Z0-9]+));/g, (match, hex, dec, name) => {
-    if (typeof hex === "string") {
-      const codePoint = Number.parseInt(hex, 16);
+  return input.replace(
+    /&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|([a-zA-Z][a-zA-Z0-9]+);)/g,
+    (match, hex, dec, name) => {
+      if (typeof hex === "string") {
+        const codePoint = Number.parseInt(hex, 16);
+        if (
+          Number.isFinite(codePoint) &&
+          codePoint > 0 &&
+          codePoint <= 0x10ffff &&
+          !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return String.fromCodePoint(codePoint);
+        }
+        return "";
+      }
+      if (typeof dec === "string") {
+        const codePoint = Number.parseInt(dec, 10);
+        if (
+          Number.isFinite(codePoint) &&
+          codePoint > 0 &&
+          codePoint <= 0x10ffff &&
+          !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ) {
+          return String.fromCodePoint(codePoint);
+        }
+        return "";
+      }
+      if (typeof name === "string") {
+        if (Object.hasOwn(NAMED_ENTITIES, name)) {
+          return NAMED_ENTITIES[name]!;
+        }
+        const lower = name.toLowerCase();
+        if (Object.hasOwn(NAMED_ENTITIES, lower)) {
+          return NAMED_ENTITIES[lower]!;
+        }
+      }
+      return match;
+    },
+  );
+}
+
+function stripCssComments(css: string): string {
+  let out = "";
+  let pos = 0;
+  const len = css.length;
+  while (pos < len) {
+    const start = css.indexOf("/*", pos);
+    if (start === -1) {
+      out += css.slice(pos);
+      break;
+    }
+    out += css.slice(pos, start);
+    const end = css.indexOf("*/", start + 2);
+    if (end === -1) {
+      break;
+    }
+    pos = end + 2;
+  }
+  return out;
+}
+
+function isCssWhitespace(code: number): boolean {
+  return (
+    code === 0x20 ||
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0d ||
+    code === 0x0c
+  );
+}
+
+function isCssIdentChar(code: number): boolean {
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2d ||
+    code === 0x5f
+  );
+}
+
+function stripCssImportant(rawValue: string): string {
+  let end = rawValue.length;
+  while (end > 0 && isCssWhitespace(rawValue.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  if (end >= 9 && rawValue.slice(end - 9, end).toLowerCase() === "important") {
+    let bangPos = end - 9;
+    while (bangPos > 0 && isCssWhitespace(rawValue.charCodeAt(bangPos - 1))) {
+      bangPos -= 1;
+    }
+    if (bangPos > 0 && rawValue.charCodeAt(bangPos - 1) === 0x21) {
+      end = bangPos - 1;
+      while (end > 0 && isCssWhitespace(rawValue.charCodeAt(end - 1))) {
+        end -= 1;
+      }
+      return rawValue.slice(0, end);
+    }
+  }
+  return rawValue.slice(0, end);
+}
+
+function parseCssNumber(
+  token: string,
+): { readonly value: number; readonly unit: string } | null {
+  const match = CSS_NUMBER_UNIT_PATTERN.exec(token);
+  if (match === null || match[1] === undefined) {
+    return null;
+  }
+  const value = Number(match[1]);
+  if (!Number.isFinite(value)) {
+    return null;
+  }
+  return { value, unit: match[2] ?? "" };
+}
+
+function isCssZeroNumber(token: string, allowAnyUnit: boolean): boolean {
+  const parsed = parseCssNumber(token);
+  if (parsed === null || parsed.value !== 0) {
+    return false;
+  }
+  return allowAnyUnit || parsed.unit === "" || parsed.unit === "%";
+}
+
+function isCssAtMostOnePx(token: string): boolean {
+  const parsed = parseCssNumber(token);
+  if (parsed === null) {
+    return false;
+  }
+  if (parsed.value === 0) {
+    return true;
+  }
+  return parsed.unit === "px" && parsed.value > 0 && parsed.value <= 1;
+}
+
+function parseCssFunctions(
+  value: string,
+): Array<{ readonly name: string; readonly args: string }> {
+  const fns: Array<{ readonly name: string; readonly args: string }> = [];
+  const len = value.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && !isCssIdentChar(value.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i >= len) {
+      break;
+    }
+    const nameStart = i;
+    while (i < len && isCssIdentChar(value.charCodeAt(i))) {
+      i += 1;
+    }
+    const name = value.slice(nameStart, i);
+    if (i < len && value.charCodeAt(i) === 0x28) {
+      i += 1;
+      const argsStart = i;
+      let depth = 1;
+      while (i < len && depth > 0) {
+        const ch = value.charCodeAt(i);
+        if (ch === 0x28) {
+          depth += 1;
+        } else if (ch === 0x29) {
+          depth -= 1;
+        }
+        i += 1;
+      }
+      const argsEnd = depth === 0 ? i - 1 : i;
+      fns.push({ name, args: value.slice(argsStart, argsEnd) });
+    }
+  }
+  return fns;
+}
+
+function isHiddenClipPathInset(args: string): boolean {
+  const tokens: string[] = [];
+  const len = args.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && isCssWhitespace(args.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i >= len) {
+      break;
+    }
+    const start = i;
+    while (i < len && !isCssWhitespace(args.charCodeAt(i))) {
+      i += 1;
+    }
+    const token = args.slice(start, i);
+    if (token === "round") {
+      break;
+    }
+    tokens.push(token);
+    if (tokens.length > 4) {
+      return false;
+    }
+  }
+  if (tokens.length === 0) {
+    return false;
+  }
+
+  const top = parseCssNumber(tokens[0]!);
+  const right = tokens.length >= 2 ? parseCssNumber(tokens[1]!) : top;
+  const bottom = tokens.length >= 3 ? parseCssNumber(tokens[2]!) : top;
+  const left = tokens.length >= 4 ? parseCssNumber(tokens[3]!) : right;
+  if (top === null || right === null || bottom === null || left === null) {
+    return false;
+  }
+
+  if (top.unit === "%" && top.value >= 100) return true;
+  if (bottom.unit === "%" && bottom.value >= 100) return true;
+  if (top.unit === "%" && bottom.unit === "%" && top.value + bottom.value >= 100) {
+    return true;
+  }
+  if (left.unit === "%" && left.value >= 100) return true;
+  if (right.unit === "%" && right.value >= 100) return true;
+  if (left.unit === "%" && right.unit === "%" && left.value + right.value >= 100) {
+    return true;
+  }
+  return false;
+}
+
+function isHiddenTransformValue(value: string): boolean {
+  for (const fn of parseCssFunctions(value)) {
+    if (fn.name === "scale") {
+      const parts = fn.args
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part !== "");
+      if (parts.length >= 1 && parts.length <= 2 && parts.some((p) => isCssZeroNumber(p, false))) {
+        return true;
+      }
+    } else if (fn.name === "scalex" || fn.name === "scaley") {
+      const arg = fn.args.trim();
+      if (arg !== "" && isCssZeroNumber(arg, false)) {
+        return true;
+      }
+    } else if (fn.name === "scale3d") {
+      const parts = fn.args
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part !== "");
       if (
-        Number.isFinite(codePoint) &&
-        codePoint > 0 &&
-        codePoint <= 0x10ffff &&
-        !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        parts.length >= 2 &&
+        (isCssZeroNumber(parts[0]!, false) || isCssZeroNumber(parts[1]!, false))
       ) {
-        return String.fromCodePoint(codePoint);
-      }
-      return "";
-    }
-    if (typeof dec === "string") {
-      const codePoint = Number.parseInt(dec, 10);
-      if (
-        Number.isFinite(codePoint) &&
-        codePoint > 0 &&
-        codePoint <= 0x10ffff &&
-        !(codePoint >= 0xd800 && codePoint <= 0xdfff)
-      ) {
-        return String.fromCodePoint(codePoint);
-      }
-      return "";
-    }
-    if (typeof name === "string") {
-      const replacement = NAMED_ENTITIES[name.toLowerCase()];
-      if (replacement !== undefined) {
-        return replacement;
+        return true;
       }
     }
-    return match;
-  });
+  }
+  return false;
+}
+
+function isHiddenClipValue(value: string): boolean {
+  for (const fn of parseCssFunctions(value)) {
+    if (fn.name !== "rect") {
+      continue;
+    }
+    const tokens = fn.args
+      .split(/[\s,]+/)
+      .filter((token) => token !== "");
+    if (tokens.length === 4 && tokens.every((token) => isCssAtMostOnePx(token))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isHiddenClipPathValue(value: string): boolean {
+  for (const fn of parseCssFunctions(value)) {
+    if (fn.name === "inset" && isHiddenClipPathInset(fn.args)) {
+      return true;
+    }
+    if (fn.name === "circle") {
+      const firstToken = fn.args.trim().split(/\s+/)[0] ?? "";
+      if (firstToken !== "" && isCssZeroNumber(firstToken, true)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasHiddenInlineStyle(style: string): boolean {
+  const cleaned = decodeCssEscapes(stripCssComments(style));
+  let hasCollapsedWidth = false;
+  let hasCollapsedHeight = false;
+  let hasOverflowHidden = false;
+
+  for (const decl of cleaned.split(";")) {
+    const colonIdx = decl.indexOf(":");
+    if (colonIdx === -1) {
+      continue;
+    }
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    if (prop === "") {
+      continue;
+    }
+    const value = stripCssImportant(decl.slice(colonIdx + 1).trim()).trim().toLowerCase();
+    if (value === "") {
+      continue;
+    }
+
+    if (prop === "display" && value === "none") {
+      return true;
+    }
+    if (prop === "visibility" && (value === "hidden" || value === "collapse")) {
+      return true;
+    }
+    if (prop === "content-visibility" && value === "hidden") {
+      return true;
+    }
+    if (prop === "opacity" && isCssZeroNumber(value, false)) {
+      return true;
+    }
+    if (prop === "font-size" && isCssZeroNumber(value, true)) {
+      return true;
+    }
+    if (prop === "transform" && isHiddenTransformValue(value)) {
+      return true;
+    }
+    if (prop === "scale") {
+      const tokens = value.split(/\s+/).filter((token) => token !== "");
+      if (tokens.length >= 1 && tokens.some((token) => isCssZeroNumber(token, false))) {
+        return true;
+      }
+    }
+    if (prop === "clip" && isHiddenClipValue(value)) {
+      return true;
+    }
+    if (prop === "clip-path" && isHiddenClipPathValue(value)) {
+      return true;
+    }
+    if ((prop === "width" || prop === "max-width") && isCssAtMostOnePx(value)) {
+      hasCollapsedWidth = true;
+    } else if ((prop === "height" || prop === "max-height") && isCssAtMostOnePx(value)) {
+      hasCollapsedHeight = true;
+    } else if (prop === "overflow" || prop === "overflow-x" || prop === "overflow-y") {
+      const tokens = value.split(/\s+/).filter((token) => token !== "");
+      if (tokens.some((token) => token === "hidden" || token === "clip")) {
+        hasOverflowHidden = true;
+      }
+    }
+  }
+
+  return hasCollapsedWidth && hasCollapsedHeight && hasOverflowHidden;
 }
 
 function decodeCssEscapes(css: string): string {
@@ -318,6 +663,7 @@ function findRawTextClose(
 
 function autoCloseMatchingTag(
   stack: ElementNode[],
+  popStackTo: (newLength: number) => void,
   targets: ReadonlySet<string>,
   barriers: ReadonlySet<string>,
 ): boolean {
@@ -327,7 +673,7 @@ function autoCloseMatchingTag(
       break;
     }
     if (targets.has(openTag)) {
-      stack.length = i;
+      popStackTo(i);
       return true;
     }
     if (barriers.has(openTag)) {
@@ -346,29 +692,33 @@ const TAG_TABLE_SECTION_SET = new Set(["thead", "tbody", "tfoot"]);
 const TAG_HEAD_SET = new Set(["head"]);
 const TAG_HTML_SET = new Set(["html"]);
 
-function autoCloseOptionalTags(stack: ElementNode[], nextTag: string): void {
+function autoCloseOptionalTags(
+  stack: ElementNode[],
+  popStackTo: (newLength: number) => void,
+  nextTag: string,
+): void {
   if (P_CLOSING_TAGS.has(nextTag)) {
-    autoCloseMatchingTag(stack, TAG_P_SET, P_SCOPE_BARRIERS);
+    autoCloseMatchingTag(stack, popStackTo, TAG_P_SET, P_SCOPE_BARRIERS);
   }
   if (nextTag === "li") {
-    autoCloseMatchingTag(stack, TAG_LI_SET, LIST_SCOPE_BARRIERS);
+    autoCloseMatchingTag(stack, popStackTo, TAG_LI_SET, LIST_SCOPE_BARRIERS);
   } else if (nextTag === "dt" || nextTag === "dd") {
-    autoCloseMatchingTag(stack, TAG_DT_DD_SET, DL_SCOPE_BARRIERS);
+    autoCloseMatchingTag(stack, popStackTo, TAG_DT_DD_SET, DL_SCOPE_BARRIERS);
   } else if (nextTag === "td" || nextTag === "th") {
-    autoCloseMatchingTag(stack, TAG_TD_TH_SET, CELL_SCOPE_BARRIERS);
+    autoCloseMatchingTag(stack, popStackTo, TAG_TD_TH_SET, CELL_SCOPE_BARRIERS);
   } else if (nextTag === "tr") {
-    if (!autoCloseMatchingTag(stack, TAG_TR_SET, ROW_SCOPE_BARRIERS)) {
-      autoCloseMatchingTag(stack, TAG_TD_TH_SET, ROW_SCOPE_BARRIERS);
+    if (!autoCloseMatchingTag(stack, popStackTo, TAG_TR_SET, ROW_SCOPE_BARRIERS)) {
+      autoCloseMatchingTag(stack, popStackTo, TAG_TD_TH_SET, ROW_SCOPE_BARRIERS);
     }
   } else if (nextTag === "thead" || nextTag === "tbody" || nextTag === "tfoot") {
-    autoCloseMatchingTag(stack, TAG_TABLE_SECTION_SET, SECTION_SCOPE_BARRIERS);
+    autoCloseMatchingTag(stack, popStackTo, TAG_TABLE_SECTION_SET, SECTION_SCOPE_BARRIERS);
   } else if (nextTag === "body") {
-    autoCloseMatchingTag(stack, TAG_HEAD_SET, TAG_HTML_SET);
+    autoCloseMatchingTag(stack, popStackTo, TAG_HEAD_SET, TAG_HTML_SET);
   }
 }
 
 function parseAttributes(rawAttrs: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
+  const attrs = Object.create(null) as Record<string, string>;
   let index = 0;
   const len = rawAttrs.length;
 
@@ -395,7 +745,9 @@ function parseAttributes(rawAttrs: string): Record<string, string> {
     }
 
     if (rawAttrs[index] !== "=") {
-      attrs[name] = "";
+      if (!Object.hasOwn(attrs, name)) {
+        attrs[name] = "";
+      }
       continue;
     }
 
@@ -424,7 +776,9 @@ function parseAttributes(rawAttrs: string): Record<string, string> {
       value = rawAttrs.slice(valueStart, index);
     }
 
-    attrs[name] = decodeHtmlEntities(value);
+    if (!Object.hasOwn(attrs, name)) {
+      attrs[name] = decodeHtmlEntities(value);
+    }
   }
 
   return attrs;
@@ -450,10 +804,35 @@ function findTagEnd(html: string, start: number): number {
 }
 
 function parseHtmlDocument(html: string): ElementNode {
-  const root: ElementNode = { kind: "element", tag: "#document", attrs: {}, children: [] };
+  const root: ElementNode = {
+    kind: "element",
+    tag: "#document",
+    attrs: Object.create(null) as Record<string, string>,
+    children: [],
+  };
   const stack: ElementNode[] = [root];
+  const tagCounts = new Map<string, number>();
   let cursor = 0;
   const len = html.length;
+
+  const pushElement = (node: ElementNode): void => {
+    stack.push(node);
+    tagCounts.set(node.tag, (tagCounts.get(node.tag) ?? 0) + 1);
+  };
+
+  const popStackTo = (newLength: number): void => {
+    while (stack.length > newLength) {
+      const popped = stack.pop();
+      if (popped !== undefined) {
+        const count = tagCounts.get(popped.tag) ?? 0;
+        if (count <= 1) {
+          tagCounts.delete(popped.tag);
+        } else {
+          tagCounts.set(popped.tag, count - 1);
+        }
+      }
+    }
+  };
 
   const pushText = (text: string): void => {
     if (text === "") {
@@ -500,10 +879,14 @@ function parseHtmlDocument(html: string): ElementNode {
         break;
       }
       const closeName = html.slice(lt + 2, gt).trim().toLowerCase().split(/\s+/)[0] ?? "";
-      if (closeName !== "") {
+      if (closeName !== "" && (tagCounts.get(closeName) ?? 0) > 0) {
         for (let i = stack.length - 1; i >= 1; i -= 1) {
-          if (stack[i]?.tag === closeName) {
-            stack.length = i;
+          const openTag = stack[i]?.tag;
+          if (openTag === closeName) {
+            popStackTo(i);
+            break;
+          }
+          if (openTag === "template") {
             break;
           }
         }
@@ -554,7 +937,7 @@ function parseHtmlDocument(html: string): ElementNode {
       continue;
     }
 
-    autoCloseOptionalTags(stack, tag);
+    autoCloseOptionalTags(stack, popStackTo, tag);
 
     const node: ElementNode = {
       kind: "element",
@@ -566,7 +949,7 @@ function parseHtmlDocument(html: string): ElementNode {
 
     // Only void elements are self-closing in HTML5; non-void tags with "/>" remain open.
     if (!VOID_TAGS.has(tag)) {
-      stack.push(node);
+      pushElement(node);
     }
     cursor = gt + 1;
   }
@@ -575,7 +958,10 @@ function parseHtmlDocument(html: string): ElementNode {
 }
 
 function isHiddenElement(node: ElementNode): boolean {
-  if ("hidden" in node.attrs) {
+  if (Object.hasOwn(node.attrs, "hidden")) {
+    return true;
+  }
+  if (node.tag === "dialog" && !Object.hasOwn(node.attrs, "open")) {
     return true;
   }
   const ariaHidden = node.attrs["aria-hidden"];
@@ -591,73 +977,242 @@ function isHiddenElement(node: ElementNode): boolean {
     }
   }
   const style = node.attrs["style"];
-  if (style !== undefined) {
-    const cleanedStyle = decodeCssEscapes(style.replace(/\/\*[\s\S]*?\*\//g, ""));
-    for (const pattern of HIDDEN_STYLE_PATTERNS) {
-      if (pattern.test(cleanedStyle)) {
-        return true;
-      }
-    }
-    if (
-      ZERO_WIDTH_STYLE_PATTERN.test(cleanedStyle) &&
-      ZERO_HEIGHT_STYLE_PATTERN.test(cleanedStyle) &&
-      OVERFLOW_HIDDEN_STYLE_PATTERN.test(cleanedStyle)
-    ) {
-      return true;
-    }
+  if (style !== undefined && hasHiddenInlineStyle(style)) {
+    return true;
   }
   return false;
 }
 
-function pruneTree(node: ElementNode, extraStripTags: ReadonlySet<string>): ElementNode {
-  const nextChildren: HtmlNode[] = [];
-  for (const child of node.children) {
-    if (child.kind === "text") {
-      nextChildren.push(child);
-      continue;
-    }
-    if (
-      ALWAYS_STRIP_TAGS.has(child.tag) ||
-      extraStripTags.has(child.tag) ||
-      isHiddenElement(child)
-    ) {
-      continue;
-    }
-    nextChildren.push(pruneTree(child, extraStripTags));
-  }
-  return {
+function pruneTree(root: ElementNode, extraStripTags: ReadonlySet<string>): ElementNode {
+  const clonedRoot: ElementNode = {
     kind: "element",
-    tag: node.tag,
-    attrs: node.attrs,
-    children: nextChildren,
+    tag: root.tag,
+    attrs: root.attrs,
+    children: [],
   };
+  const stack: Array<{ readonly src: ElementNode; readonly dst: ElementNode }> = [
+    { src: root, dst: clonedRoot },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    const childPairs: Array<{ readonly src: ElementNode; readonly dst: ElementNode }> = [];
+    for (const child of frame.src.children) {
+      if (child.kind === "text") {
+        frame.dst.children.push(child);
+        continue;
+      }
+      if (
+        ALWAYS_STRIP_TAGS.has(child.tag) ||
+        extraStripTags.has(child.tag) ||
+        isHiddenElement(child)
+      ) {
+        continue;
+      }
+      const clonedChild: ElementNode = {
+        kind: "element",
+        tag: child.tag,
+        attrs: child.attrs,
+        children: [],
+      };
+      frame.dst.children.push(clonedChild);
+      childPairs.push({ src: child, dst: clonedChild });
+    }
+    for (let i = childPairs.length - 1; i >= 0; i -= 1) {
+      stack.push(childPairs[i]!);
+    }
+  }
+
+  return clonedRoot;
+}
+
+const PRESERVED_DEEP_LEAF_TAGS = new Set([
+  "p",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "a",
+  "code",
+  "strong",
+  "b",
+  "em",
+  "i",
+  "br",
+  "pre",
+  "hr",
+  "img",
+]);
+
+function createFlattenTarget(anchor: ElementNode): ElementNode {
+  const emptyAttrs = Object.create(null) as Record<string, string>;
+  if (anchor.tag === "ul" || anchor.tag === "ol" || anchor.tag === "menu") {
+    const li: ElementNode = { kind: "element", tag: "li", attrs: emptyAttrs, children: [] };
+    anchor.children.push(li);
+    return li;
+  }
+  if (anchor.tag === "dl") {
+    const dd: ElementNode = { kind: "element", tag: "dd", attrs: emptyAttrs, children: [] };
+    anchor.children.push(dd);
+    return dd;
+  }
+  if (anchor.tag === "tr") {
+    const td: ElementNode = { kind: "element", tag: "td", attrs: emptyAttrs, children: [] };
+    anchor.children.push(td);
+    return td;
+  }
+  if (
+    anchor.tag === "table" ||
+    anchor.tag === "thead" ||
+    anchor.tag === "tbody" ||
+    anchor.tag === "tfoot"
+  ) {
+    const td: ElementNode = { kind: "element", tag: "td", attrs: emptyAttrs, children: [] };
+    const tr: ElementNode = { kind: "element", tag: "tr", attrs: emptyAttrs, children: [td] };
+    anchor.children.push(tr);
+    return td;
+  }
+  return anchor;
+}
+
+function flattenSubtreeInto(srcChildren: readonly HtmlNode[], target: ElementNode): void {
+  const stack: Array<HtmlNode | "space"> = [];
+  for (let i = srcChildren.length - 1; i >= 0; i -= 1) {
+    stack.push(srcChildren[i]!);
+  }
+
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === "space") {
+      target.children.push({ kind: "text", text: " " });
+      continue;
+    }
+    if (current.kind === "text") {
+      target.children.push(current);
+      continue;
+    }
+
+    const hasElementChild = current.children.some((child) => child.kind === "element");
+    if (!hasElementChild && PRESERVED_DEEP_LEAF_TAGS.has(current.tag)) {
+      target.children.push({
+        kind: "element",
+        tag: current.tag,
+        attrs: current.attrs,
+        children: [...current.children],
+      });
+      continue;
+    }
+
+    const addBoundarySpace = isPlainTextBlockSeparatorTag(current.tag);
+    if (addBoundarySpace) {
+      target.children.push({ kind: "text", text: " " });
+      stack.push("space");
+    }
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      stack.push(current.children[i]!);
+    }
+  }
+}
+
+function flattenDeepNodes(root: ElementNode, maxDepth = 128): ElementNode {
+  const clonedRoot: ElementNode = {
+    kind: "element",
+    tag: root.tag,
+    attrs: root.attrs,
+    children: [],
+  };
+  const stack: Array<{
+    readonly src: ElementNode;
+    readonly dst: ElementNode;
+    readonly depth: number;
+  }> = [{ src: root, dst: clonedRoot, depth: 0 }];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (frame.depth >= maxDepth) {
+      const hasElementDescendant = frame.src.children.some((child) => child.kind === "element");
+      if (!hasElementDescendant) {
+        for (const child of frame.src.children) {
+          frame.dst.children.push(child);
+        }
+      } else {
+        const target = createFlattenTarget(frame.dst);
+        flattenSubtreeInto(frame.src.children, target);
+      }
+      continue;
+    }
+
+    const nextFrames: Array<{
+      readonly src: ElementNode;
+      readonly dst: ElementNode;
+      readonly depth: number;
+    }> = [];
+    for (const child of frame.src.children) {
+      if (child.kind === "text") {
+        frame.dst.children.push(child);
+        continue;
+      }
+      const clonedChild: ElementNode = {
+        kind: "element",
+        tag: child.tag,
+        attrs: child.attrs,
+        children: [],
+      };
+      frame.dst.children.push(clonedChild);
+      nextFrames.push({ src: child, dst: clonedChild, depth: frame.depth + 1 });
+    }
+    for (let i = nextFrames.length - 1; i >= 0; i -= 1) {
+      stack.push(nextFrames[i]!);
+    }
+  }
+
+  return clonedRoot;
 }
 
 function findFirstElement(node: ElementNode, tag: string): ElementNode | null {
-  for (const child of node.children) {
-    if (child.kind !== "element") {
-      continue;
+  const stack: ElementNode[] = [];
+  for (let i = node.children.length - 1; i >= 0; i -= 1) {
+    const child = node.children[i];
+    if (child?.kind === "element") {
+      stack.push(child);
     }
-    if (child.tag === tag) {
-      return child;
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.tag === tag) {
+      return current;
     }
-    const nested = findFirstElement(child, tag);
-    if (nested !== null) {
-      return nested;
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      const child = current.children[i];
+      if (child?.kind === "element") {
+        stack.push(child);
+      }
     }
   }
   return null;
 }
 
 function findAllElements(node: ElementNode, tag: string, out: ElementNode[] = []): ElementNode[] {
-  for (const child of node.children) {
-    if (child.kind !== "element") {
-      continue;
+  const stack: ElementNode[] = [];
+  for (let i = node.children.length - 1; i >= 0; i -= 1) {
+    const child = node.children[i];
+    if (child?.kind === "element") {
+      stack.push(child);
     }
-    if (child.tag === tag) {
-      out.push(child);
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.tag === tag) {
+      out.push(current);
     }
-    findAllElements(child, tag, out);
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      const child = current.children[i];
+      if (child?.kind === "element") {
+        stack.push(child);
+      }
+    }
   }
   return out;
 }
@@ -667,74 +1222,138 @@ function findTopLevelElements(
   tag: string,
   out: ElementNode[] = [],
 ): ElementNode[] {
-  for (const child of node.children) {
-    if (child.kind !== "element") {
+  const stack: ElementNode[] = [];
+  for (let i = node.children.length - 1; i >= 0; i -= 1) {
+    const child = node.children[i];
+    if (child?.kind === "element") {
+      stack.push(child);
+    }
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.tag === tag) {
+      out.push(current);
       continue;
     }
-    if (child.tag === tag) {
-      out.push(child);
-      continue;
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      const child = current.children[i];
+      if (child?.kind === "element") {
+        stack.push(child);
+      }
     }
-    findTopLevelElements(child, tag, out);
   }
   return out;
 }
 
-function sanitizeMetadataText(raw: string): string {
-  const strippedRaw = raw
+function sanitizeMetadataText(value: string): string {
+  const stripped = value
     .replace(/<script\b[\s\S]*?(?:<\/script>|$)/gi, "")
     .replace(/<style\b[\s\S]*?(?:<\/style>|$)/gi, "")
     .replace(/<\/?[a-zA-Z][^>]*>/g, "");
-  const decoded = decodeHtmlEntities(strippedRaw)
-    .replace(/<script\b[\s\S]*?(?:<\/script>|$)/gi, "")
-    .replace(/<style\b[\s\S]*?(?:<\/style>|$)/gi, "")
-    .replace(/<\/?[a-zA-Z][^>]*>/g, "");
-  return sanitizeStaticInlineText(decoded);
+  return sanitizeStaticInlineText(stripped);
+}
+
+function isPlainTextBlockSeparatorTag(tag: string): boolean {
+  return (
+    isBlockTag(tag) ||
+    tag === "li" ||
+    tag === "tr" ||
+    tag === "dt" ||
+    tag === "dd" ||
+    tag === "td" ||
+    tag === "th"
+  );
 }
 
 function extractRawText(node: HtmlNode): string {
-  if (node.kind === "text") {
-    return node.text;
+  const parts: string[] = [];
+  const stack: HtmlNode[] = [node];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.kind === "text") {
+      parts.push(current.text);
+      continue;
+    }
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      stack.push(current.children[i]!);
+    }
   }
-  return node.children.map(extractRawText).join("");
+  return parts.join("");
 }
 
 function extractPlainText(node: HtmlNode): string {
-  if (node.kind === "text") {
-    return decodeHtmlEntities(node.text);
+  const parts: string[] = [];
+  const stack: Array<HtmlNode | string> = [node];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (typeof current === "string") {
+      parts.push(current);
+      continue;
+    }
+    if (current.kind === "text") {
+      parts.push(decodeHtmlEntities(current.text));
+      continue;
+    }
+    if (current.tag === "br") {
+      parts.push(" ");
+      continue;
+    }
+    if (isPlainTextBlockSeparatorTag(current.tag)) {
+      parts.push(" ");
+      stack.push(" ");
+    }
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      stack.push(current.children[i]!);
+    }
   }
-  if (node.tag === "br") {
-    return " ";
-  }
-  const inner = node.children.map(extractPlainText).join("");
-  if (
-    isBlockTag(node.tag) ||
-    node.tag === "li" ||
-    node.tag === "tr" ||
-    node.tag === "dt" ||
-    node.tag === "dd" ||
-    node.tag === "td" ||
-    node.tag === "th"
-  ) {
-    return ` ${inner} `;
-  }
-  return inner;
+  return parts.join("");
 }
 
 function extractPlainTextExcluding(node: HtmlNode, excluded: ElementNode): string {
-  if (node === excluded) {
-    return "";
+  const parts: string[] = [];
+  const stack: Array<HtmlNode | string> = [node];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (typeof current === "string") {
+      parts.push(current);
+      continue;
+    }
+    if (current === excluded) {
+      continue;
+    }
+    if (current.kind === "text") {
+      parts.push(decodeHtmlEntities(current.text));
+      continue;
+    }
+    if (current.tag === "br") {
+      parts.push(" ");
+      continue;
+    }
+    if (isBlockTag(current.tag)) {
+      parts.push(" ");
+      stack.push(" ");
+    }
+    for (let i = current.children.length - 1; i >= 0; i -= 1) {
+      stack.push(current.children[i]!);
+    }
   }
-  if (node.kind === "text") {
-    return decodeHtmlEntities(node.text);
+  return parts.join("");
+}
+
+function isDisallowedHrefCandidate(candidate: string): boolean {
+  if (
+    candidate.startsWith("//") ||
+    candidate.startsWith("/\\") ||
+    candidate.startsWith("\\")
+  ) {
+    return true;
   }
-  if (node.tag === "br") {
-    return " ";
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(candidate);
+  if (schemeMatch !== null) {
+    const scheme = schemeMatch[1]?.toLowerCase();
+    return scheme !== "http" && scheme !== "https" && scheme !== "mailto";
   }
-  const inner = node.children
-    .map((child) => extractPlainTextExcluding(child, excluded))
-    .join("");
-  return isBlockTag(node.tag) ? ` ${inner} ` : inner;
+  return false;
 }
 
 function sanitizeHref(rawHref: string | undefined): string | null {
@@ -746,13 +1365,28 @@ function sanitizeHref(rawHref: string | undefined): string | null {
     return null;
   }
   const compacted = cleaned.replace(/[\s\u0000-\u001f\u007f-\u009f\p{Cf}]+/gu, "");
-  if (cleaned.startsWith("//") || compacted.startsWith("//")) {
+  if (cleaned.startsWith("//") || isDisallowedHrefCandidate(compacted)) {
     return null;
   }
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compacted);
-  if (schemeMatch !== null) {
-    const scheme = schemeMatch[1]?.toLowerCase();
-    if (scheme !== "http" && scheme !== "https" && scheme !== "mailto") {
+  const decodedCompacted = decodeHtmlEntities(compacted).replace(
+    /[\s\u0000-\u001f\u007f-\u009f\p{Cf}]+/gu,
+    "",
+  );
+  if (isDisallowedHrefCandidate(decodedCompacted)) {
+    return null;
+  }
+  const hasAllowedScheme = /^(?:https?|mailto):/i.test(compacted);
+  if (
+    !hasAllowedScheme &&
+    !compacted.startsWith("/") &&
+    !compacted.startsWith("./") &&
+    !compacted.startsWith("../") &&
+    !compacted.startsWith("#") &&
+    !compacted.startsWith("?")
+  ) {
+    const delimIdx = compacted.search(/[/?#]/);
+    const prefix = delimIdx === -1 ? compacted : compacted.slice(0, delimIdx);
+    if (prefix.includes("&")) {
       return null;
     }
   }
@@ -1241,6 +1875,13 @@ function truncateText(text: string, maxLength: number): string {
   return `${text.slice(0, maxLength - 3).trimEnd()}...`;
 }
 
+function encodeStaticPathSegments(relativePath: string): string {
+  return relativePath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+}
+
 /**
  * Extracts structured page metadata and clean, sanitized Markdown from an HTML document.
  * Strips comments, executable/embedded elements, hidden prompt-injection elements,
@@ -1253,9 +1894,12 @@ export function extractStaticPageFromHtml(
   const id = input.id ?? relPath.replace(/\.html?$/i, "");
   const normalizedBasePath = normalizeBasePath(input.basePath);
 
+  const encodedRelPath = encodeStaticPathSegments(relPath);
+  const encodedMdPath = encodeStaticPathSegments(`${id}.md`);
+
   const rawUrl = relPath.toLowerCase() === "index.html" || relPath.toLowerCase() === "index.htm"
     ? "/"
-    : `/${relPath}`;
+    : `/${encodedRelPath}`;
   const url = assertSafeStaticSitePath(
     "url",
     normalizedBasePath === ""
@@ -1266,7 +1910,7 @@ export function extractStaticPageFromHtml(
   );
   const markdownUrl = assertSafeStaticSitePath(
     "markdownUrl",
-    `${normalizedBasePath}/${id}.md`,
+    `${normalizedBasePath}/${encodedMdPath}`,
   );
 
   const doc = parseHtmlDocument(input.html);
@@ -1274,7 +1918,8 @@ export function extractStaticPageFromHtml(
 
   // Extract metadata from <head>
   const titleNode = findFirstElement(head, "title");
-  const rawTitleValue = titleNode !== null ? sanitizeMetadataText(extractRawText(titleNode)) : "";
+  const rawTitleValue =
+    titleNode !== null ? sanitizeMetadataText(decodeHtmlEntities(extractRawText(titleNode))) : "";
   const rawTitle = rawTitleValue === "" ? null : rawTitleValue;
 
   const metaNodes = findAllElements(head, "meta");
@@ -1361,6 +2006,9 @@ export function extractStaticPageFromHtml(
       contentRoot = prunedBody;
     }
   }
+
+  // Flatten deeply nested containers after pruning so rendering stays bounded in stack depth.
+  contentRoot = flattenDeepNodes(contentRoot, 128);
 
   // Only fall back to <time datetime="..."> inside a single <article> root so listing/about
   // pages with sidebar "Recent Posts" <time> elements stay kind: "page".

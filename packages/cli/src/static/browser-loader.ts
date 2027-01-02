@@ -5,53 +5,70 @@
   try {
     if (new URLSearchParams(l.search).getAll("talvy_ui").includes("human")) return;
   } catch {}
-  const okCtx = (c: unknown): boolean =>
-    !!c &&
-    typeof c === "object" &&
-    (typeof Reflect.get(c, "registerTool") === "function" ||
-      typeof Reflect.get(c, "provideContext") === "function");
-  const n = typeof navigator < "u" ? navigator : null;
-  if (!(n?.webdriver === true || okCtx(Reflect.get(d, "modelContext")) || (n && okCtx(Reflect.get(n, "modelContext"))))) {
-    return;
-  }
-  const prop = (k: "currentScript" | "head" | "documentElement"): unknown => {
+  const R = Reflect.get;
+  const fn = (x: unknown): boolean => typeof x === "function";
+  const isNode = (x: unknown): boolean => {
     try {
-      const g = typeof Document < "u" ? Object.getOwnPropertyDescriptor(Document.prototype, k)?.get : null;
-      return typeof g === "function" ? g.call(d) : Reflect.get(d, k);
+      return typeof Node === "function" && x instanceof Node;
+    } catch {
+      return false;
+    }
+  };
+  const prop = (k: "modelContext" | "currentScript" | "head" | "documentElement"): unknown => {
+    try {
+      const g =
+        typeof Document === "function"
+          ? Object.getOwnPropertyDescriptor(Document.prototype, k)?.get
+          : null;
+      return fn(g) ? (g as () => unknown).call(d) : R(d, k);
     } catch {
       return null;
     }
   };
+  const okCtx = (c: unknown): boolean => {
+    try {
+      return (
+        !!c &&
+        typeof c === "object" &&
+        !isNode(c) &&
+        typeof R(c, "nodeType") !== "number" &&
+        (fn(R(c, "registerTool")) || fn(R(c, "provideContext")))
+      );
+    } catch {
+      return false;
+    }
+  };
+  const n = typeof navigator < "u" ? navigator : null;
+  const navCtx = (): unknown => {
+    try {
+      return n ? R(n, "modelContext") : null;
+    } catch {
+      return null;
+    }
+  };
+  if (!(n?.webdriver === true || okCtx(prop("modelContext")) || okCtx(navCtx()))) {
+    return;
+  }
   const s = prop("currentScript");
-  const cur =
-    typeof HTMLScriptElement < "u"
-      ? s instanceof HTMLScriptElement
-        ? s
-        : null
-      : s && typeof s === "object" && typeof Reflect.get(s, "getAttribute") === "function"
-        ? (s as { getAttribute(name: string): string | null })
-        : null;
+  const cur = (() => {
+    try {
+      if (typeof HTMLScriptElement === "function") return s instanceof HTMLScriptElement ? s : null;
+    } catch {}
+    return s && typeof s === "object" && fn(R(s, "getAttribute"))
+      ? (s as { getAttribute(name: string): string | null })
+      : null;
+  })();
+  const http = (l.protocol === "http:" || l.protocol === "https:") && l.origin !== "null";
   const safe = (raw: string | null): string | null | undefined => {
     if (raw === null) return undefined;
     const v = raw.trim();
     if (!v) return undefined;
     if (/[\\\u0000-\u001f\u007f]/.test(v)) return null;
-    const http = (l.protocol === "http:" || l.protocol === "https:") && l.origin !== "null";
-    if (v[0] === "/") {
-      if (v[1] === "/") return null;
-      if (http) {
-        try {
-          const u = new URL(v, l.origin);
-          if (u.origin !== l.origin || u.username || u.password) return null;
-        } catch {
-          return null;
-        }
-      }
-      return v;
-    }
-    if (!http) return null;
+    const rel = v[0] === "/";
+    if (rel && v[1] === "/") return null;
+    if (!http) return rel ? v : null;
     try {
-      const u = new URL(v);
+      const u = rel ? new URL(v, l.origin) : new URL(v);
       return (u.protocol === "http:" || u.protocol === "https:") &&
         u.origin === l.origin &&
         !u.username &&
@@ -70,12 +87,12 @@
     (t): t is Node =>
       !!t &&
       typeof t === "object" &&
-      (typeof Node > "u" || t instanceof Node) &&
-      typeof Reflect.get(t, "appendChild") === "function",
+      (typeof Node !== "function" || isNode(t)) &&
+      fn(R(t, "appendChild")),
   );
   if (!tgt) return;
   const el = d.createElement("script");
-  el.src = rt ?? "/talvy/runtime.js";
+  el.src = rt ?? (http ? `${l.origin}/talvy/runtime.js` : "/talvy/runtime.js");
   el.defer = true;
   if (mf) el.setAttribute("data-talvy-manifest", mf);
   if (ix) el.setAttribute("data-talvy-index", ix);

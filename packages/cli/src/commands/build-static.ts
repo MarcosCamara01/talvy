@@ -50,8 +50,13 @@ const SPA_MOUNT_PATTERN = /<div\b[^>]*\bid\s*=\s*["'](?:root|app|__next|__nuxt)[
 const SCRIPT_TAG_PATTERN = /<script\b/i;
 const HEAD_START_MARKER = "<!-- talvy:static:start -->";
 const HEAD_END_MARKER = "<!-- talvy:static:end -->";
-const EXISTING_HEAD_BLOCK_PATTERN =
-  /<!-- talvy:static:start -->[\s\S]*?<!-- talvy:static:end -->/g;
+const RAW_TEXT_HEAD_SCAN_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "noscript",
+]);
 
 export type StaticHeadersTarget = "cloudflare" | "vercel" | "both";
 
@@ -185,50 +190,247 @@ function walkStaticSourceDir(
   return { htmlFiles, assetFiles };
 }
 
-/** Finds the first regex match in HTML outside `<script>` and `<style>` raw-text elements. */
-function findOutsideRawText(html: string, pattern: RegExp): number {
-  const tokenPattern = /<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
-  let cursor = 0;
-  for (;;) {
-    tokenPattern.lastIndex = cursor;
-    const rawMatch = tokenPattern.exec(html);
-    const sliceEnd = rawMatch !== null ? rawMatch.index : html.length;
-    const segment = html.slice(cursor, sliceEnd);
-    const hit = pattern.exec(segment);
-    if (hit !== null) {
-      return cursor + hit.index;
-    }
-    if (rawMatch === null) {
-      return -1;
-    }
-    cursor = rawMatch.index + rawMatch[0].length;
+function findHtmlCommentEnd(html: string, lt: number): number {
+  const len = html.length;
+  const bodyStart = lt + 4;
+  if (html[bodyStart] === ">") {
+    return bodyStart + 1;
   }
+  if (html[bodyStart] === "-" && html[bodyStart + 1] === ">") {
+    return bodyStart + 2;
+  }
+  let searchPos = bodyStart;
+  while (searchPos < len) {
+    const dashDash = html.indexOf("--", searchPos);
+    if (dashDash === -1) {
+      return len;
+    }
+    const after = html[dashDash + 2];
+    if (after === ">") {
+      return dashDash + 3;
+    }
+    if (after === "!" && html[dashDash + 3] === ">") {
+      return dashDash + 4;
+    }
+    searchPos = dashDash + 1;
+  }
+  return len;
+}
+
+function findQuoteAwareTagEnd(html: string, start: number): number {
+  let quote: string | null = null;
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findRawTextElementClose(html: string, tag: string, fromIndex: number): number {
+  const needle = `</${tag}`;
+  const needleLen = needle.length;
+  const len = html.length;
+  let pos = fromIndex;
+
+  while (pos < len) {
+    const idx = html.indexOf("</", pos);
+    if (idx === -1) {
+      return len;
+    }
+    const afterTag = idx + needleLen;
+    if (afterTag <= len && html.slice(idx, afterTag).toLowerCase() === needle) {
+      const delim = html[afterTag];
+      if (
+        delim === ">" ||
+        delim === "/" ||
+        delim === " " ||
+        delim === "\t" ||
+        delim === "\n" ||
+        delim === "\r" ||
+        delim === "\f"
+      ) {
+        const closeGt = html.indexOf(">", afterTag);
+        return closeGt === -1 ? len : closeGt + 1;
+      }
+    }
+    pos = idx + 2;
+  }
+  return len;
+}
+
+function isTagNameChar(code: number): boolean {
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x3a ||
+    code === 0x2d
+  );
+}
+
+function isTagDelimiter(ch: string | undefined): boolean {
+  return (
+    ch === ">" ||
+    ch === "/" ||
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\n" ||
+    ch === "\r" ||
+    ch === "\f"
+  );
+}
+
+interface HeadInjectionScan {
+  readonly existingBlocks: readonly { readonly start: number; readonly end: number }[];
+  readonly headCloseIdx: number;
+  readonly bodyOpenIdx: number;
+}
+
+/** Single-pass, quote-aware HTML5 scanner that skips comments, raw-text elements, and `<template>` subtrees. */
+function scanHtmlForHeadInjection(html: string): HeadInjectionScan {
+  const existingBlocks: Array<{ readonly start: number; readonly end: number }> = [];
+  let headCloseIdx = -1;
+  let bodyOpenIdx = -1;
+  let templateDepth = 0;
+  let openMarkerStart: number | null = null;
+  let cursor = 0;
+  const len = html.length;
+
+  while (cursor < len) {
+    const lt = html.indexOf("<", cursor);
+    if (lt === -1) {
+      break;
+    }
+
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = findHtmlCommentEnd(html, lt);
+      if (templateDepth === 0) {
+        const comment = html.slice(lt, commentEnd);
+        if (comment === HEAD_START_MARKER) {
+          if (openMarkerStart === null) {
+            openMarkerStart = lt;
+          }
+        } else if (comment === HEAD_END_MARKER) {
+          if (openMarkerStart !== null) {
+            existingBlocks.push({ start: openMarkerStart, end: commentEnd });
+            openMarkerStart = null;
+          }
+        }
+      }
+      cursor = commentEnd;
+      continue;
+    }
+
+    const nextChar = html[lt + 1];
+    if (nextChar === "!" || nextChar === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        break;
+      }
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (nextChar === "/") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        break;
+      }
+      const closeMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)(?:[\s/]|$)/.exec(html.slice(lt + 2, gt));
+      const closeTag = closeMatch?.[1]?.toLowerCase() ?? "";
+      if (closeTag === "template") {
+        if (templateDepth > 0) {
+          templateDepth -= 1;
+        }
+      } else if (templateDepth === 0 && closeTag === "head" && headCloseIdx === -1) {
+        headCloseIdx = lt;
+      }
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (nextChar === undefined || !/[a-zA-Z]/.test(nextChar)) {
+      cursor = lt + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 2;
+    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) {
+      nameEnd += 1;
+    }
+    if (!isTagDelimiter(html[nameEnd])) {
+      cursor = lt + 1;
+      continue;
+    }
+
+    const tag = html.slice(lt + 1, nameEnd).toLowerCase();
+    const gt = findQuoteAwareTagEnd(html, nameEnd);
+    if (gt === -1) {
+      break;
+    }
+
+    if (RAW_TEXT_HEAD_SCAN_TAGS.has(tag)) {
+      cursor = findRawTextElementClose(html, tag, gt + 1);
+      continue;
+    }
+
+    if (tag === "template") {
+      templateDepth += 1;
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (templateDepth === 0 && tag === "body" && bodyOpenIdx === -1) {
+      bodyOpenIdx = lt;
+    }
+
+    cursor = gt + 1;
+  }
+
+  return {
+    existingBlocks,
+    headCloseIdx,
+    bodyOpenIdx,
+  };
 }
 
 function injectTalvyHeadBlock(html: string, block: string): string {
-  if (EXISTING_HEAD_BLOCK_PATTERN.test(html)) {
-    EXISTING_HEAD_BLOCK_PATTERN.lastIndex = 0;
-    let replaced = false;
-    return html.replace(EXISTING_HEAD_BLOCK_PATTERN, () => {
-      if (replaced) {
-        return "";
+  const scan = scanHtmlForHeadInjection(html);
+
+  if (scan.existingBlocks.length > 0) {
+    let out = "";
+    let lastEnd = 0;
+    for (let i = 0; i < scan.existingBlocks.length; i += 1) {
+      const range = scan.existingBlocks[i]!;
+      out += html.slice(lastEnd, range.start);
+      if (i === 0) {
+        out += block;
       }
-      replaced = true;
-      return block;
-    });
+      lastEnd = range.end;
+    }
+    out += html.slice(lastEnd);
+    return out;
   }
 
-  const headCloseIdx = findOutsideRawText(html, /<\/head\s*>/i);
-  if (headCloseIdx !== -1) {
-    const prefix = html.slice(0, headCloseIdx);
-    const suffix = html.slice(headCloseIdx);
+  if (scan.headCloseIdx !== -1) {
+    const prefix = html.slice(0, scan.headCloseIdx);
+    const suffix = html.slice(scan.headCloseIdx);
     const separator = prefix.endsWith("\n") ? "" : "\n";
     return `${prefix}${separator}${block}\n${suffix}`;
   }
 
-  const bodyOpenIdx = findOutsideRawText(html, /<body\b[^>]*>/i);
-  if (bodyOpenIdx !== -1) {
-    return `${html.slice(0, bodyOpenIdx)}<head>\n${block}\n</head>\n${html.slice(bodyOpenIdx)}`;
+  if (scan.bodyOpenIdx !== -1) {
+    return `${html.slice(0, scan.bodyOpenIdx)}<head>\n${block}\n</head>\n${html.slice(scan.bodyOpenIdx)}`;
   }
 
   return `${block}\n${html}`;

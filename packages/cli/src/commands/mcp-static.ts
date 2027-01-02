@@ -73,7 +73,19 @@ export function loadStaticSiteFromDir(dir: string): LoadedStaticSite {
       normalizedBasePath !== "" && safeUrl.startsWith(`${normalizedBasePath}/`)
         ? safeUrl.slice(normalizedBasePath.length)
         : safeUrl;
-    const relativeMdPath = withoutBasePath.replace(/^\/+/, "");
+    const rawRelativeMdPath = withoutBasePath.replace(/^\/+/, "");
+    let relativeMdPath: string;
+    try {
+      relativeMdPath = rawRelativeMdPath
+        .split("/")
+        .map((segment) => decodeURIComponent(segment))
+        .join("/");
+    } catch {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Unsafe static page markdownUrl: "${page.markdownUrl}"`,
+      );
+    }
 
     if (!relativeMdPath.toLowerCase().endsWith(".md")) {
       throw new TalvyError(

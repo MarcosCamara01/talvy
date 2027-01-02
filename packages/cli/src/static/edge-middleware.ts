@@ -51,6 +51,22 @@ function isRootPage(
   );
 }
 
+function isReservedDiscoveryRoute(route: string, normalizedBasePath: string): boolean {
+  const lower = route.toLowerCase();
+  const prefix = normalizedBasePath.toLowerCase();
+  const llmsPath = `${prefix}/llms.txt`;
+  const wellKnownPath = `${prefix}/.well-known`;
+  const talvyPath = `${prefix}/talvy`;
+  return (
+    lower === llmsPath ||
+    lower === `${llmsPath}/` ||
+    lower === wellKnownPath ||
+    lower.startsWith(`${wellKnownPath}/`) ||
+    lower === talvyPath ||
+    lower.startsWith(`${talvyPath}/`)
+  );
+}
+
 /**
  * Builds a closed, deterministically sorted route allowlist mapping HTML routes and clean URL
  * aliases to their static Markdown or `llms.txt` targets.
@@ -80,6 +96,12 @@ export function buildStaticEdgeRouteTable(
     if (!routes.has(safeRoute)) {
       routes.set(safeRoute, safeTarget);
     }
+  };
+  const registerNonReserved = (route: string, target: string): void => {
+    if (isReservedDiscoveryRoute(route, normalizedBasePath)) {
+      return;
+    }
+    register(route, target);
   };
 
   if (normalizedBasePath === "") {
@@ -118,26 +140,26 @@ export function buildStaticEdgeRouteTable(
   nonRootPages.sort((a, b) => a.url.localeCompare(b.url));
 
   for (const page of nonRootPages) {
-    register(page.url, page.markdownUrl);
+    registerNonReserved(page.url, page.markdownUrl);
   }
 
   for (const page of nonRootPages) {
     if (INDEX_HTML_SUFFIX_PATTERN.test(page.url)) {
       const dirPath = page.url.replace(INDEX_HTML_SUFFIX_PATTERN, "");
       if (dirPath !== "") {
-        register(dirPath, page.markdownUrl);
-        register(`${dirPath}/`, page.markdownUrl);
+        registerNonReserved(dirPath, page.markdownUrl);
+        registerNonReserved(`${dirPath}/`, page.markdownUrl);
       }
     } else if (HTML_EXTENSION_PATTERN.test(page.url)) {
       const cleanPath = page.url.replace(HTML_EXTENSION_PATTERN, "");
       if (cleanPath !== "" && cleanPath !== "/") {
-        register(cleanPath, page.markdownUrl);
-        register(`${cleanPath}/`, page.markdownUrl);
+        registerNonReserved(cleanPath, page.markdownUrl);
+        registerNonReserved(`${cleanPath}/`, page.markdownUrl);
       }
     } else if (page.url.endsWith("/") && page.url.length > 1) {
       const withoutSlash = page.url.slice(0, -1);
       if (withoutSlash !== "") {
-        register(withoutSlash, page.markdownUrl);
+        registerNonReserved(withoutSlash, page.markdownUrl);
       }
     }
   }
@@ -202,11 +224,39 @@ function renderSharedRuntimePreamble(
     "  return false;",
     "}",
     "",
+    "function stripQuotedStrings(input) {",
+    '  let out = "";',
+    "  let i = 0;",
+    "  const len = input.length;",
+    "  while (i < len) {",
+    "    const ch = input[i];",
+    '    if (ch === \'"\') {',
+    '      out += \'""\';',
+    "      i += 1;",
+    "      while (i < len) {",
+    '        if (input[i] === "\\\\") {',
+    "          i += 2;",
+    "          continue;",
+    "        }",
+    '        if (input[i] === \'"\') {',
+    "          i += 1;",
+    "          break;",
+    "        }",
+    "        i += 1;",
+    "      }",
+    "      continue;",
+    "    }",
+    "    out += ch;",
+    "    i += 1;",
+    "  }",
+    "  return out;",
+    "}",
+    "",
     "function prefersMarkdown(acceptHeader) {",
     '  if (typeof acceptHeader !== "string" || acceptHeader.length > 4096 || acceptHeader.trim().length === 0) {',
     "    return false;",
     "  }",
-    '  const unquoted = acceptHeader.replace(/"(?:[^"\\\\]|\\\\.)*(?:"|$)/g, \'""\');',
+    "  const unquoted = stripQuotedStrings(acceptHeader);",
     "  let markdownQ = -1;",
     "  let htmlQ = -1;",
     "  let textQ = -1;",
@@ -259,57 +309,18 @@ function renderSharedRuntimePreamble(
     "  return markdownQ > 0 && markdownQ >= htmlPreference;",
     "}",
     "",
-    "function badRequestResponse(method) {",
-    '  return new Response(method === "HEAD" ? null : "Bad Request", {',
-    "    status: 400,",
-    "    headers: {",
-    '      "content-type": "text/plain; charset=utf-8",',
-    '      "x-content-type-options": "nosniff",',
-    "    },",
-    "  });",
-    "}",
-  ].join("\n");
-}
-
-function escapeVercelMatcherPrefix(prefix: string): string {
-  return prefix.replace(/([\\:*+?().[\]{}^$|])/g, "\\$1");
-}
-
-function buildVercelMatcher(normalizedBasePath: string): readonly string[] {
-  const negativeLookahead = `(?!_vercel/|talvy/|\\.well-known/|.*\\.(?:${VERCEL_EXCLUDED_EXTENSIONS})$).*`;
-  if (normalizedBasePath === "") {
-    return [`/(${negativeLookahead})`];
-  }
-  const escaped = escapeVercelMatcherPrefix(normalizedBasePath);
-  return [escaped, `${escaped}/(${negativeLookahead})`];
-}
-
-/**
- * Renders a zero-dependency Cloudflare Pages `functions/_middleware.js` module that negotiates
- * `Accept: text/markdown` against the closed build-time route allowlist.
- */
-export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput): string {
-  const linkHeader = assertSafeLinkHeader(input.linkHeader);
-  const routeTable = buildStaticEdgeRouteTable({
-    pages: input.pages,
-    ...(input.basePath !== undefined ? { basePath: input.basePath } : {}),
-  });
-
-  const preamble = renderSharedRuntimePreamble(routeTable, linkHeader);
-  return [
-    preamble,
-    "",
     "function sanitizeHeaderValue(value) {",
     '  return String(value).replace(/[\\r\\n\\u0000-\\u001f\\u007f]/g, "");',
     "}",
     "",
-    "function appendVaryAccept(headers) {",
+    "function appendVaryAccept(headers, defaultVary) {",
     '  const existing = headers.get("vary");',
-    "  if (!existing) {",
+    '  const source = existing || defaultVary || "";',
+    "  if (!source) {",
     '    headers.set("vary", "Accept");',
     "    return;",
     "  }",
-    "  const sanitized = sanitizeHeaderValue(existing);",
+    "  const sanitized = sanitizeHeaderValue(source);",
     "  const tokens = sanitized",
     '    .split(",")',
     "    .map((token) => token.trim())",
@@ -333,6 +344,60 @@ export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput)
     '  headers.set("vary", deduped.join(", "));',
     "}",
     "",
+    "function appendLinkHeader(headers) {",
+    '  const existing = headers.get("link");',
+    "  if (!existing) {",
+    '    headers.set("link", LINK_HEADER);',
+    "    return;",
+    "  }",
+    "  const sanitized = sanitizeHeaderValue(existing);",
+    "  if (sanitized.includes(LINK_HEADER)) {",
+    '    headers.set("link", sanitized);',
+    "    return;",
+    "  }",
+    '  headers.set("link", `${sanitized}, ${LINK_HEADER}`);',
+    "}",
+    "",
+    "function badRequestResponse(method) {",
+    '  return new Response(method === "HEAD" ? null : "Bad Request", {',
+    "    status: 400,",
+    "    headers: {",
+    '      "content-type": "text/plain; charset=utf-8",',
+    '      "x-content-type-options": "nosniff",',
+    "    },",
+    "  });",
+    "}",
+  ].join("\n");
+}
+
+function escapeVercelMatcherPrefix(prefix: string): string {
+  return prefix.replace(/([\\:*+?().[\]{}^$|])/g, "\\$1");
+}
+
+function buildVercelMatcher(normalizedBasePath: string): readonly string[] {
+  const negativeLookahead = `(?!_vercel/|api/|talvy/|\\.well-known/|.*\\.(?:${VERCEL_EXCLUDED_EXTENSIONS})$).*`;
+  if (normalizedBasePath === "") {
+    return [`/(${negativeLookahead})`];
+  }
+  const escaped = escapeVercelMatcherPrefix(normalizedBasePath);
+  return [escaped, `${escaped}/(${negativeLookahead})`];
+}
+
+/**
+ * Renders a zero-dependency Cloudflare Pages `functions/_middleware.js` module that negotiates
+ * `Accept: text/markdown` against the closed build-time route allowlist.
+ */
+export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput): string {
+  const linkHeader = assertSafeLinkHeader(input.linkHeader);
+  const routeTable = buildStaticEdgeRouteTable({
+    pages: input.pages,
+    ...(input.basePath !== undefined ? { basePath: input.basePath } : {}),
+  });
+
+  const preamble = renderSharedRuntimePreamble(routeTable, linkHeader);
+  return [
+    preamble,
+    "",
     "function notFoundResponse(method) {",
     '  return new Response(method === "HEAD" ? null : "Not Found", {',
     "    status: 404,",
@@ -345,19 +410,6 @@ export function renderCloudflareEdgeMiddleware(input: StaticEdgeMiddlewareInput)
     "",
     "function isNullBodyStatus(status) {",
     "  return status === 204 || status === 205 || status === 304;",
-    "}",
-    "",
-    "function appendLinkHeader(headers) {",
-    '  const existing = headers.get("link");',
-    "  if (!existing) {",
-    '    headers.set("link", LINK_HEADER);',
-    "    return;",
-    "  }",
-    "  const sanitized = sanitizeHeaderValue(existing);",
-    "  if (sanitized.includes(LINK_HEADER)) {",
-    "    return;",
-    "  }",
-    '  headers.set("link", `${sanitized}, ${LINK_HEADER}`);',
     "}",
     "",
     "function withDiscoveryHeaders(response, method) {",
@@ -466,7 +518,23 @@ export function renderVercelEdgeMiddleware(input: StaticEdgeMiddlewareInput): st
     `  matcher: ${JSON.stringify(matcher)},`,
     "};",
     "",
-    "export default function middleware(request) {",
+    "function resolveUpstreamHeaders(upstream) {",
+    "  if (!upstream) {",
+    "    return new Headers();",
+    "  }",
+    "  if (upstream instanceof Headers) {",
+    "    return new Headers(upstream);",
+    "  }",
+    '  if (typeof Response !== "undefined" && upstream instanceof Response) {',
+    "    return new Headers(upstream.headers);",
+    "  }",
+    '  if (typeof upstream === "object" && upstream.headers !== undefined) {',
+    "    return new Headers(upstream.headers);",
+    "  }",
+    "  return new Headers();",
+    "}",
+    "",
+    "export default function middleware(request, upstream) {",
     '  const method = (request.method || "GET").toUpperCase();',
     '  if (method !== "GET" && method !== "HEAD") {',
     '    return new Response(null, { headers: { "x-middleware-next": "1" } });',
@@ -489,26 +557,22 @@ export function renderVercelEdgeMiddleware(input: StaticEdgeMiddlewareInput): st
     '    return new Response(null, { headers: { "x-middleware-next": "1" } });',
     "  }",
     "",
+    "  const headers = resolveUpstreamHeaders(upstream);",
+    '  appendVaryAccept(headers, "Accept-Encoding");',
+    "  appendLinkHeader(headers);",
+    "",
     '  if (prefersMarkdown(request.headers.get("accept"))) {',
     "    const rewriteUrl = new URL(markdownPath, url.origin);",
-    "    return new Response(null, {",
-    "      headers: {",
-    '        "x-middleware-rewrite": rewriteUrl.toString(),',
-    '        "content-type": "text/markdown; charset=utf-8",',
-    '        vary: "Accept",',
-    "        link: LINK_HEADER,",
-    '        "x-content-type-options": "nosniff",',
-    "      },",
-    "    });",
+    '    headers.delete("x-middleware-next");',
+    '    headers.set("x-middleware-rewrite", rewriteUrl.toString());',
+    '    headers.set("content-type", "text/markdown; charset=utf-8");',
+    '    headers.set("x-content-type-options", "nosniff");',
+    "    return new Response(null, { headers });",
     "  }",
     "",
-    "  return new Response(null, {",
-    "    headers: {",
-    '      "x-middleware-next": "1",',
-    '      vary: "Accept",',
-    "      link: LINK_HEADER,",
-    "    },",
-    "  });",
+    '  headers.delete("x-middleware-rewrite");',
+    '  headers.set("x-middleware-next", "1");',
+    "  return new Response(null, { headers });",
     "}",
     "",
   ].join("\n");

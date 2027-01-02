@@ -8,7 +8,7 @@ function readDocProp(prop: "currentScript" | "head" | "documentElement"): unknow
   if (typeof document === "undefined") return null;
   try {
     const desc =
-      typeof Document !== "undefined"
+      typeof Document === "function"
         ? Object.getOwnPropertyDescriptor(Document.prototype, prop)
         : undefined;
     return typeof desc?.get === "function" ? desc.get.call(document) : Reflect.get(document, prop);
@@ -19,7 +19,11 @@ function readDocProp(prop: "currentScript" | "head" | "documentElement"): unknow
 
 export function getSafeCurrentScript(): ScriptAttributeReader | null {
   const s = readDocProp("currentScript");
-  if (typeof HTMLScriptElement !== "undefined") return s instanceof HTMLScriptElement ? s : null;
+  try {
+    if (typeof HTMLScriptElement === "function") return s instanceof HTMLScriptElement ? s : null;
+  } catch {
+    // Fall through if HTMLScriptElement is clobbered
+  }
   return typeof s === "object" && s !== null && typeof Reflect.get(s, "getAttribute") === "function"
     ? (s as ScriptAttributeReader)
     : null;
@@ -28,12 +32,16 @@ export function getSafeCurrentScript(): ScriptAttributeReader | null {
 export function getSafeAppendTarget(): { appendChild(node: Node): void } | null {
   for (const prop of ["head", "documentElement"] as const) {
     const t = readDocProp(prop);
-    if (
-      t !== null &&
-      typeof t === "object" &&
-      (typeof Node === "undefined" || t instanceof Node) &&
-      typeof Reflect.get(t, "appendChild") === "function"
-    ) {
+    if (t === null || typeof t !== "object") continue;
+    let isValidNode = true;
+    try {
+      if (typeof Node === "function") {
+        isValidNode = t instanceof Node;
+      }
+    } catch {
+      isValidNode = false;
+    }
+    if (isValidNode && typeof Reflect.get(t, "appendChild") === "function") {
       return t as { appendChild(node: Node): void };
     }
   }
@@ -53,7 +61,7 @@ export function validateSameOriginAssetUrl(raw: string | null): string | null {
     if (hasOrigin) {
       try {
         const u = new URL(v, location.origin);
-        if (u.origin !== location.origin || u.username || u.password) return null;
+        return u.origin === location.origin && !u.username && !u.password ? u.href : null;
       } catch {
         return null;
       }
