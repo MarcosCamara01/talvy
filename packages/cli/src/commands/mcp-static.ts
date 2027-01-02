@@ -11,7 +11,7 @@ import {
   type TalvyContext,
   type TalvyRuntime,
 } from "@talvy/core";
-import { startTalvyMcpStdio, type TalvyMcpStdioHandle } from "@talvy/mcp";
+import type { TalvyMcpStdioHandle } from "@talvy/mcp";
 import { normalizeBasePath, resolveContainedPath } from "../static/path-safety.js";
 
 export interface LoadedStaticSite {
@@ -113,6 +113,22 @@ export async function runMcpStaticCommand(
   options: RunMcpStaticOptions,
 ): Promise<TalvyMcpStdioHandle> {
   const { index, runtime } = loadStaticSiteFromDir(options.dir);
+  let startTalvyMcpStdio: typeof import("@talvy/mcp").startTalvyMcpStdio;
+  try {
+    ({ startTalvyMcpStdio } = await import("@talvy/mcp"));
+  } catch (error) {
+    const code =
+      error !== null && typeof error === "object" && "code" in error
+        ? String((error as { code?: unknown }).code)
+        : "";
+    if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") {
+      throw new TalvyError(
+        "INTERNAL_ERROR",
+        'Running "talvy mcp --static" requires "@modelcontextprotocol/sdk". Install it with: npm install @modelcontextprotocol/sdk',
+      );
+    }
+    throw error;
+  }
   return startTalvyMcpStdio({
     name: index.name,
     version: "1.0.0",

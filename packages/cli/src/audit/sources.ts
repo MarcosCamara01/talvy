@@ -3,6 +3,7 @@ import { builtinModules } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { readProjectFiles, type ModuleResolver, type ModuleTarget, type ProjectFile } from "../source.js";
+import { scanStaticSite, type StaticSiteScan } from "./static.js";
 
 /** The code of an app, with the packages of its own team that it imports. */
 export interface AuditSources {
@@ -12,6 +13,7 @@ export interface AuditSources {
   readonly code: readonly ProjectFile[];
   readonly prisma: readonly ProjectFile[];
   readonly staticManifest: string | null;
+  readonly staticSite: StaticSiteScan;
   readonly resolveModule: ModuleResolver;
   /** Packages of the same team that were read too. */
   readonly packages: readonly string[];
@@ -410,6 +412,7 @@ export function readAuditSources(rootDir: string): AuditSources {
     code: [...code.values()],
     prisma: [...prisma.values()],
     staticManifest: app.staticManifest,
+    staticSite: scanStaticSite(appFolder),
     resolveModule,
     packages: [...packages].sort(),
     missingPackages: [...missingPackages].sort(),

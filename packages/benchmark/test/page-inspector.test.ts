@@ -149,6 +149,85 @@ describe("inspectPage", () => {
     await expect(failure).rejects.toThrow(/^Could not inspect http:\/\/127\.0\.0\.1:\d+\/shop: .*ERR_CONNECTION_REFUSED/);
     await expect(failure).rejects.not.toThrow(/key=abc|user:pass/);
   });
+
+  it("reads navigator.modelContext tools, detects window.talvy, and parses static and client manifests", async () => {
+    const staticHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            transport: "static",
+            name: "Field Notes",
+            endpoints: {
+              index: "/talvy/index.json",
+              llms: "/llms.txt",
+              manifest: "/.well-known/talvy.json",
+            },
+            entities: [{ name: "pages", key: "id", exposedFields: ["id", "title"] }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+  <head><title>Field Notes</title></head>
+  <body>
+    <main><h1>Field Notes</h1></main>
+    <script>
+      window.talvy = { query: async () => ({}) };
+      Object.defineProperty(navigator, "modelContext", {
+        configurable: true,
+        value: {
+          getTools: async () => [{ name: "talvy_query" }],
+        },
+      });
+    </script>
+  </body>
+</html>`);
+    });
+
+    const staticPage = await inspectPage({ url: `http://${staticHost}/` });
+    expect(staticPage.hasTalvySurface).toBe(true);
+    expect(staticPage.webMcpTools).toEqual(["talvy_query"]);
+    expect(staticPage.manifest).toEqual({
+      name: "Field Notes",
+      transport: "static",
+      mcpEndpoint: null,
+      endpoints: { index: "/talvy/index.json", llms: "/llms.txt" },
+      entities: [{ name: "pages", exposedFields: ["id", "title"] }],
+    });
+
+    const clientHost = await serve((req, res) => {
+      if (req.url === "/.well-known/talvy.json") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            schemaVersion: "1.0",
+            transport: "client",
+            name: "Mortgage Calculator",
+            endpoints: { rpc: "/__talvy_client__" },
+            entities: [],
+            actions: [{ name: "calculate_mortgage", description: "Calculate payment" }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Mortgage Calculator</title><h1>Calculator</h1>");
+    });
+
+    const clientPage = await inspectPage({ url: `http://${clientHost}/` });
+    expect(clientPage.hasTalvySurface).toBe(false);
+    expect(clientPage.manifest).toEqual({
+      name: "Mortgage Calculator",
+      transport: "client",
+      mcpEndpoint: null,
+      entities: [],
+      actions: [{ name: "calculate_mortgage", description: "Calculate payment" }],
+    });
+  });
 });
 
 describe("parsePageUrl", () => {

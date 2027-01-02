@@ -2,8 +2,15 @@ import { formatAuditMarkdown } from "../audit/report-markdown.js";
 import { existsSync, statSync } from "node:fs";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { inspectPage, parsePageUrl, type PageInspection } from "@talvy/benchmark";
-import { checkPage, checkProject, type ProjectScan } from "../audit/checks.js";
+import { inspectPage, parsePageUrl } from "@talvy/benchmark";
+import {
+  checkPage,
+  checkProject,
+  isStaticAuditActive,
+  type AuditedPageInspection,
+  type ProjectScan,
+} from "../audit/checks.js";
+import { scanClientActions } from "../audit/client-actions.js";
 import { findTableGaps } from "../audit/coverage.js";
 import { hasStandaloneActions, scanEntities } from "../audit/entities.js";
 import { formatAuditHtml } from "../audit/report-html.js";
@@ -30,7 +37,7 @@ export interface AuditCommandOptions {
   /** Folder that relative paths start from. */
   readonly cwd?: string;
   /** Replaces the headless browser. */
-  readonly inspect?: (options: { readonly url: string }) => Promise<PageInspection>;
+  readonly inspect?: (options: { readonly url: string }) => Promise<AuditedPageInspection>;
   readonly now?: () => Date;
 }
 
@@ -63,6 +70,12 @@ function describeCoverage(scan: ProjectScan, gaps: AuditCoverage["gaps"], packag
     found: items.length,
     judged: items.filter(isJudged).length,
   });
+  const staticActive = isStaticAuditActive(scan);
+  const staticPagesCount = staticActive ? scan.staticSite.pages.length : 0;
+  const clientActionsCount = scan.clientActions.hasClientActions ? scan.clientActions.actions.length : 0;
+  const judgedClientActions = scan.clientActions.actions.filter(
+    (action) => action.inputSchemaKind !== "unreadable",
+  ).length;
   return {
     tables: countJudged(scan.tables, (table) => table.hasHiddenColumns !== true),
     entities: countJudged(scan.entities, (entity) => entity.table !== null && entity.expose.kind !== "unreadable"),
@@ -72,13 +85,18 @@ function describeCoverage(scan: ProjectScan, gaps: AuditCoverage["gaps"], packag
       scopes,
       (scope) => scope.kind !== "adapter" && scope.kind !== "unreadable" && !(scope.kind === "filters" && scope.delegates),
     ),
+    ...(staticPagesCount > 0 ? { staticPages: { found: staticPagesCount, judged: staticPagesCount } } : {}),
+    ...(clientActionsCount > 0 ? { clientActions: { found: clientActionsCount, judged: judgedClientActions } } : {}),
     packages,
     gaps,
   };
 }
 
 /** Part of an app looks better than the whole, because its routes, its sign-in or its MCP endpoint can be outside. */
-function findWholeApp(rootDir: string): AuditCoverage["gaps"] {
+function findWholeApp(rootDir: string, isSelfContainedStaticOrClient: boolean): AuditCoverage["gaps"] {
+  if (isSelfContainedStaticOrClient) {
+    return [];
+  }
   for (let folder = rootDir; ; folder = dirname(folder)) {
     if (existsSync(join(folder, "package.json"))) {
       const app = relative(rootDir, folder).split(sep).join("/");
@@ -117,7 +135,14 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
   const { tables, unread } = scanProjectTables(index, files.prisma);
   const { entities, gaps: entityGaps } = scanEntities(index, tables);
   const tableGaps = findTableGaps(files, index, tables, unread);
-  if (tables.length === 0 && entities.length === 0 && ![...tableGaps, ...entityGaps].some((gap) => gap.blocksTotal)) {
+  const clientActions = scanClientActions(index);
+  const staticSite = files.staticSite;
+  const hasDatabaseSurface =
+    tables.length > 0 || entities.length > 0 || [...tableGaps, ...entityGaps].some((gap) => gap.blocksTotal);
+  const hasStaticSurface = staticSite.hasStaticArtifacts || staticSite.pages.length > 0;
+  const hasClientActionSurface = clientActions.hasClientActions;
+
+  if (!hasDatabaseSurface && !hasStaticSurface && !hasClientActionSurface) {
     throw new Error(
       `No Drizzle tables, Prisma models or Talvy entities were found in ${dir === "." ? "this folder" : dir}. Point --dir at the app, for example --dir apps/web.`,
     );
@@ -129,11 +154,27 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
     : files.appFiles.some((file) => EXPRESS_IMPORT_PATTERN.test(file.text)) ? "express"
     : files.appFiles.some((file) => HONO_IMPORT_PATTERN.test(file.text)) ? "hono"
     : detected;
+  const targetDirHint = dir === "" ? "." : dir;
+  const routeScan = hasDatabaseSurface
+    ? scanRoutes(index, tables, files.staticManifest, files.appFiles, framework === "express" || framework === "hono")
+    : {
+        routes: [],
+        handlers: { found: 0, judged: 0 },
+        reads: [],
+        unreadRoutes: [],
+        unreadStyles: [],
+        manifestFile: files.staticManifest,
+        mcpFile: null,
+      };
   const scan: ProjectScan = {
     tables,
     entities,
     hasStandaloneActions: hasStandaloneActions(index),
-    ...scanRoutes(index, tables, files.staticManifest, files.appFiles, framework === "express" || framework === "hono"),
+    hasDatabaseSurface,
+    staticSite,
+    clientActions,
+    targetDirHint,
+    ...routeScan,
   };
   const tokens =
     entities.length === 0
@@ -151,10 +192,19 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
             : [estimateTokens(entity.label, entity.table, listRowColumns(entity), tables)],
         );
 
+  const isSelfContainedStaticOrClient =
+    !hasDatabaseSurface &&
+    (hasStaticSurface || hasClientActionSurface) &&
+    files.packages.length === 0 &&
+    !files.code.some((file) => file.path.startsWith(".."));
+  const staticActive = isStaticAuditActive(scan);
+  const staticPagesCount = staticActive ? staticSite.pages.length : 0;
+  const clientActionsCount = clientActions.hasClientActions ? clientActions.actions.length : 0;
+
   return {
     scan,
     coverage: describeCoverage(scan, [
-      ...findWholeApp(rootDir),
+      ...findWholeApp(rootDir, isSelfContainedStaticOrClient),
       ...tableGaps,
       ...entityGaps,
       ...scan.unreadStyles.map(({ name, amount, location }) => ({
@@ -164,13 +214,15 @@ export function scanProject(dir: string, cwd = process.cwd()): ProjectAudit {
         location,
       })),
     ], files.packages),
-    hasSignIn: [...app.dependencies].some((name) => SIGN_IN_PATTERN.test(name)),
+    hasSignIn: hasDatabaseSurface && [...app.dependencies].some((name) => SIGN_IN_PATTERN.test(name)),
     project: {
       name: app.name,
       framework: FRAMEWORK_NAMES[framework],
       tables: tables.length,
       entities: entities.length,
       routes: scan.routes.length,
+      ...(staticPagesCount > 0 ? { staticPages: staticPagesCount } : {}),
+      ...(clientActionsCount > 0 ? { clientActions: clientActionsCount } : {}),
       tokens: [...tokens].sort((a, b) => b.rawTokens - a.rawTokens),
     },
   };
@@ -182,7 +234,7 @@ function cleanText(text: string): string {
   return printable.length > 80 ? `${printable.slice(0, 79)}…` : printable;
 }
 
-function cleanInspection(page: PageInspection): PageInspection {
+function cleanInspection(page: AuditedPageInspection): AuditedPageInspection {
   return {
     ...page,
     title: cleanText(page.title),
@@ -193,15 +245,41 @@ function cleanInspection(page: PageInspection): PageInspection {
         : {
             name: cleanText(page.manifest.name),
             mcpEndpoint: page.manifest.mcpEndpoint === null ? null : cleanText(page.manifest.mcpEndpoint),
+            ...(page.manifest.transport !== undefined ? { transport: page.manifest.transport } : {}),
+            ...(page.manifest.endpoints !== undefined
+              ? {
+                  endpoints: {
+                    ...(page.manifest.endpoints.mcp !== undefined
+                      ? { mcp: cleanText(page.manifest.endpoints.mcp) }
+                      : {}),
+                    ...(page.manifest.endpoints.index !== undefined
+                      ? { index: cleanText(page.manifest.endpoints.index) }
+                      : {}),
+                    ...(page.manifest.endpoints.llms !== undefined
+                      ? { llms: cleanText(page.manifest.endpoints.llms) }
+                      : {}),
+                  },
+                }
+              : {}),
             entities: page.manifest.entities.map((entity) => ({
               name: cleanText(entity.name),
               exposedFields: entity.exposedFields.map(cleanText),
             })),
+            ...(page.manifest.actions !== undefined
+              ? {
+                  actions: page.manifest.actions.map((action) => ({
+                    name: cleanText(action.name),
+                    ...(action.description !== undefined
+                      ? { description: cleanText(action.description) }
+                      : {}),
+                  })),
+                }
+              : {}),
           },
   };
 }
 
-function describePage(page: PageInspection, project: AuditedProject | null): AuditedPage {
+function describePage(page: AuditedPageInspection, project: AuditedProject | null): AuditedPage {
   return {
     url: page.url,
     title: page.title,

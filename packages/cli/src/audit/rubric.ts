@@ -95,6 +95,48 @@ export const AUDIT_CHECKS = {
     title: "The live page registers WebMCP tools",
     fix: "Register WebMCP tools on the page",
   },
+  "static-exposure": {
+    category: "exposure",
+    weight: 3,
+    title: "Static agent artifacts stay free of unsafe paths, injections, and secrets",
+    fix: "Remove unsafe URLs, hidden injections, control characters, or secrets from static agent artifacts",
+  },
+  "static-markdown": {
+    category: "context",
+    weight: 3,
+    title: "Static pages publish a valid index and clean sibling Markdown",
+    fix: "Build static Markdown pages and /talvy/index.json",
+  },
+  "static-discovery": {
+    category: "discovery",
+    weight: 2,
+    title: "Static site advertises discovery manifest, llms.txt, and HTML head links",
+    fix: "Publish /.well-known/talvy.json, /llms.txt, and <head> discovery links",
+  },
+  "static-edge": {
+    category: "context",
+    weight: 1,
+    title: "Hosting headers or edge middleware advertise discovery and Markdown negotiation",
+    fix: "Add hosting headers or edge middleware for discovery links and Accept: text/markdown",
+  },
+  "client-actions-safety": {
+    category: "exposure",
+    weight: 3,
+    title: "Client actions mark destructive operations and avoid hardcoded secrets",
+    fix: "Mark destructive client actions accurately and remove hardcoded secrets from client code",
+  },
+  "client-actions-schema": {
+    category: "context",
+    weight: 2,
+    title: "Client actions declare names, descriptions, and concrete Zod object schemas",
+    fix: "Give every client action a name, description, and concrete z.object(...) inputSchema",
+  },
+  "client-actions-discovery": {
+    category: "discovery",
+    weight: 2,
+    title: "Client actions are registered for browser agents",
+    fix: "Register every client action with registerClientActions(...) or registerStaticTalvyBrowser({ actions })",
+  },
 } as const satisfies Readonly<Record<string, AuditCheckDefinition>>;
 
 export type AuditCheckId = keyof typeof AUDIT_CHECKS;
