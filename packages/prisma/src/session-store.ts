@@ -8,7 +8,6 @@ import {
   formatShortRef,
   idleSessions,
   pruneCutoff,
-  pruneStoredRefs,
   ledgerMessageEntrySchema,
   ledgerMutationEntrySchema,
   ledgerSelectionEntrySchema,
@@ -42,7 +41,11 @@ import {
   invokeUpsert,
   isPrismaUniqueError,
 } from "./invoke.js";
-import type { PrismaSessionStoreClient, PrismaUiStateModelDelegate } from "./types.js";
+import type {
+  PrismaSessionStoreClient,
+  PrismaUiStateModelDelegate,
+  PrismaWhereInput,
+} from "./types.js";
 
 export interface PrismaSessionStoreOptions {
   readonly now?: () => number;
@@ -187,6 +190,28 @@ function toSessionRecord(raw: unknown): SessionRecord {
 
 const MAX_SHORT_REF_RETRIES = 16;
 const MAX_CACHED_REF_SCOPES = 1000;
+const PRUNE_BATCH_SIZE = 500;
+const PRUNE_WRITE_CHUNK_SIZE = 400;
+const ACTIVE_LOOKUP_CHUNK_SIZE = 200;
+const REF_FAST_PROBE_LIMIT = 32;
+const SCOPED_SHORT_REF_PATTERN = /^(s:[a-f0-9]+:)r(\d+)$/;
+
+function isHigherShortRef(candidate: string, current: string): boolean {
+  return (
+    candidate.length > current.length ||
+    (candidate.length === current.length && candidate > current)
+  );
+}
+
+function parseOptionalTimestamp(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "bigint") {
+    return Number(value);
+  }
+  return undefined;
+}
 
 function toRefRecord(raw: unknown): SelectionRefRecord {
   const parsed = storedRefRowSchema.safeParse(raw);
@@ -473,35 +498,182 @@ export function createPrismaSessionStore(
       const old = { lt: cutoff };
       const recent = { gte: cutoff };
       const select = { tenantId: true, userId: true, sessionId: true } as const;
-      const keys = async (model: object, where: Record<string, unknown>) =>
-        z.array(storedSessionRowSchema.pick(select)).parse(await invokeFindMany(model, { select, where }));
+      const sessionKeySchema = storedSessionRowSchema.pick(select);
+
       await invokeDeleteMany(prisma.talvyConfirmation, { where: { expiresAt: { lte: cutoff } } });
-      const refs = await invokeFindMany(prisma.talvyRef, { where: { expiresAt: { lte: cutoff } }, select: { refId: true } });
-      await pruneStoredRefs(
-        refs.map((row) => z.string().parse(row["refId"])),
-        (ids) => invokeUpdateMany(prisma.talvyRef, {
-          where: { refId: { in: ids } }, data: { stale: true, entity: "", idsJson: "[]", queryJson: "{}" },
-        }),
-        (ids) => invokeDeleteMany(prisma.talvyRef, { where: { refId: { in: ids } } }),
-      );
-      const candidates = await keys(prisma.talvySession, { updatedAt: old });
-      if (!candidates.length) return;
+
+      // Stream expired refs via primary-key cursor pagination so >= 500 tombstones never loop
+      // and session prefixes spanning a batch boundary still retain exactly one tombstone.
+      const scrubRefs = async (ids: readonly string[]): Promise<void> => {
+        for (let i = 0; i < ids.length; i += PRUNE_WRITE_CHUNK_SIZE) {
+          await invokeUpdateMany(prisma.talvyRef, {
+            where: { refId: { in: ids.slice(i, i + PRUNE_WRITE_CHUNK_SIZE) } },
+            data: { stale: true, entity: "", idsJson: "[]", queryJson: "{}" },
+          });
+        }
+      };
+      const deleteRefs = async (ids: readonly string[]): Promise<void> => {
+        for (let i = 0; i < ids.length; i += PRUNE_WRITE_CHUNK_SIZE) {
+          await invokeDeleteMany(prisma.talvyRef, {
+            where: { refId: { in: ids.slice(i, i + PRUNE_WRITE_CHUNK_SIZE) } },
+          });
+        }
+      };
+
+      let lastRefId: string | undefined;
+      let activePrefix: string | null = null;
+      let activeMarker: { readonly refId: string; readonly alreadyScrubbed: boolean } | null = null;
+
+      while (true) {
+        const refWhere: PrismaWhereInput =
+          lastRefId !== undefined
+            ? { expiresAt: { lte: cutoff }, refId: { gt: lastRefId } }
+            : { expiresAt: { lte: cutoff } };
+        const refs = await invokeFindMany(prisma.talvyRef, {
+          where: refWhere,
+          select: { refId: true, entity: true, stale: true },
+          orderBy: { refId: "asc" },
+          take: PRUNE_BATCH_SIZE,
+        });
+        if (refs.length === 0) {
+          break;
+        }
+
+        const toScrub: string[] = [];
+        const toDelete: string[] = [];
+        let nextLastRefId: string | undefined;
+
+        for (const row of refs) {
+          const refId = z.string().parse(row["refId"]);
+          nextLastRefId = refId;
+          const match = SCOPED_SHORT_REF_PATTERN.exec(refId);
+          const prefix = match?.[1];
+          if (prefix === undefined) {
+            toDelete.push(refId);
+            continue;
+          }
+          const alreadyScrubbed = row["entity"] === "" && row["stale"] === true;
+          if (activePrefix !== prefix) {
+            if (activeMarker !== null && !activeMarker.alreadyScrubbed) {
+              toScrub.push(activeMarker.refId);
+            }
+            activePrefix = prefix;
+            activeMarker = { refId, alreadyScrubbed };
+          } else if (activeMarker !== null && isHigherShortRef(refId, activeMarker.refId)) {
+            toDelete.push(activeMarker.refId);
+            activeMarker = { refId, alreadyScrubbed };
+          } else {
+            toDelete.push(refId);
+          }
+        }
+
+        if (toScrub.length > 0) {
+          await scrubRefs(toScrub);
+        }
+        if (toDelete.length > 0) {
+          await deleteRefs(toDelete);
+        }
+
+        if (
+          refs.length < PRUNE_BATCH_SIZE ||
+          nextLastRefId === undefined ||
+          nextLastRefId === lastRefId
+        ) {
+          break;
+        }
+        lastRefId = nextLastRefId;
+      }
+
+      if (activeMarker !== null && !activeMarker.alreadyScrubbed) {
+        await scrubRefs([activeMarker.refId]);
+      }
+
+      // Paginate stale sessions with a deterministic composite keyset cursor over
+      // (tenantId, userId, sessionId) so active sessions in early batches never halt pruning.
       const uiStateModel: PrismaUiStateModelDelegate | undefined = prisma.talvyUiState;
       const liveExpiry = { gt: cutoff };
-      const active = [
-        ...await keys(prisma.talvyConfirmation, { expiresAt: liveExpiry }),
-        ...await keys(prisma.talvyRef, { expiresAt: liveExpiry }),
-        ...await keys(prisma.talvyLedgerEntry, { createdAt: recent }),
-        ...await keys(prisma.talvyUiEvent, { createdAt: recent }),
-        ...(uiStateModel !== undefined ? await keys(uiStateModel, { updatedAt: recent }) : []),
-      ];
-      for (const key of idleSessions(candidates, active)) {
-        await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
-        await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
-        if (uiStateModel !== undefined) {
-          await invokeDeleteMany(uiStateModel, { where: { ...key, updatedAt: old } });
+      const findActiveSessionKeys = async (
+        model: object,
+        candidates: readonly SessionKey[],
+        activityFilter: Readonly<Record<string, unknown>>,
+      ): Promise<SessionKey[]> => {
+        const matched: SessionKey[] = [];
+        for (let i = 0; i < candidates.length; i += ACTIVE_LOOKUP_CHUNK_SIZE) {
+          const chunk = candidates.slice(i, i + ACTIVE_LOOKUP_CHUNK_SIZE);
+          const rows = await invokeFindMany(model, {
+            select,
+            distinct: ["tenantId", "userId", "sessionId"],
+            where: { AND: [{ OR: chunk }, activityFilter] },
+          });
+          matched.push(...z.array(sessionKeySchema).parse(rows));
         }
-        await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
+        return matched;
+      };
+
+      let lastSession: SessionKey | undefined;
+      while (true) {
+        const sessionWhere: PrismaWhereInput =
+          lastSession === undefined
+            ? { updatedAt: old }
+            : {
+                AND: [
+                  { updatedAt: old },
+                  {
+                    OR: [
+                      { tenantId: { gt: lastSession.tenantId } },
+                      { tenantId: lastSession.tenantId, userId: { gt: lastSession.userId } },
+                      {
+                        tenantId: lastSession.tenantId,
+                        userId: lastSession.userId,
+                        sessionId: { gt: lastSession.sessionId },
+                      },
+                    ],
+                  },
+                ],
+              };
+        const batch = z.array(sessionKeySchema).parse(
+          await invokeFindMany(prisma.talvySession, {
+            select,
+            where: sessionWhere,
+            orderBy: [{ tenantId: "asc" }, { userId: "asc" }, { sessionId: "asc" }],
+            take: PRUNE_BATCH_SIZE,
+          }),
+        );
+        if (batch.length === 0) {
+          break;
+        }
+        const nextLastSession = batch[batch.length - 1];
+        if (
+          nextLastSession === undefined ||
+          (lastSession !== undefined &&
+            nextLastSession.tenantId === lastSession.tenantId &&
+            nextLastSession.userId === lastSession.userId &&
+            nextLastSession.sessionId === lastSession.sessionId)
+        ) {
+          break;
+        }
+        lastSession = nextLastSession;
+
+        const active = [
+          ...(await findActiveSessionKeys(prisma.talvyConfirmation, batch, { expiresAt: liveExpiry })),
+          ...(await findActiveSessionKeys(prisma.talvyRef, batch, { expiresAt: liveExpiry })),
+          ...(await findActiveSessionKeys(prisma.talvyLedgerEntry, batch, { createdAt: recent })),
+          ...(await findActiveSessionKeys(prisma.talvyUiEvent, batch, { createdAt: recent })),
+          ...(uiStateModel !== undefined
+            ? await findActiveSessionKeys(uiStateModel, batch, { updatedAt: recent })
+            : []),
+        ];
+        for (const key of idleSessions(batch, active)) {
+          await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
+          await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
+          if (uiStateModel !== undefined) {
+            await invokeDeleteMany(uiStateModel, { where: { ...key, updatedAt: old } });
+          }
+          await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
+        }
+        if (batch.length < PRUNE_BATCH_SIZE) {
+          break;
+        }
       }
     },
     ...createUiStateMethods({
@@ -575,20 +747,83 @@ export function createPrismaSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
       const scopePrefix = await sessionRefScopePrefix(key);
-      const readNextSeqFromDb = async (): Promise<number> => {
-        const existingRows = await invokeFindMany(prisma.talvyRef, {
+      const refRangeStart = `${scopePrefix}r`;
+      const refRangeEnd = `${scopePrefix}s`;
+
+      const scanMaxShortRefSeq = async (): Promise<number> => {
+        let maxSeq = 0;
+        let lastRefId: string | undefined;
+        while (true) {
+          const rows = await invokeFindMany(prisma.talvyRef, {
+            where: {
+              tenantId: key.tenantId,
+              userId: key.userId,
+              sessionId: key.sessionId,
+              refId:
+                lastRefId !== undefined
+                  ? { gt: lastRefId, lt: refRangeEnd }
+                  : { gte: refRangeStart, lt: refRangeEnd },
+            },
+            select: { refId: true },
+            orderBy: { refId: "asc" },
+            take: PRUNE_BATCH_SIZE,
+          });
+          if (rows.length === 0) {
+            break;
+          }
+          let nextLastRefId: string | undefined;
+          for (const row of rows) {
+            const id = row["refId"];
+            if (typeof id !== "string" || id.length === 0) {
+              continue;
+            }
+            nextLastRefId = id;
+            const seqNum = nextShortRefSequence([id]) - 1;
+            if (seqNum > maxSeq) {
+              maxSeq = seqNum;
+            }
+          }
+          if (
+            rows.length < PRUNE_BATCH_SIZE ||
+            nextLastRefId === undefined ||
+            nextLastRefId === lastRefId
+          ) {
+            break;
+          }
+          lastRefId = nextLastRefId;
+        }
+        return maxSeq + 1;
+      };
+
+      const readNextSeqFromDb = async (forceBoundedScan = false): Promise<number> => {
+        if (forceBoundedScan) {
+          return scanMaxShortRefSeq();
+        }
+        const recentRows = await invokeFindMany(prisma.talvyRef, {
           where: {
             tenantId: key.tenantId,
             userId: key.userId,
             sessionId: key.sessionId,
+            refId: { gte: refRangeStart, lt: refRangeEnd },
           },
-          select: { refId: true },
+          select: { refId: true, createdAt: true },
+          orderBy: [{ createdAt: "desc" }, { refId: "desc" }],
+          take: REF_FAST_PROBE_LIMIT,
         });
-        const existingIds = existingRows
+        const recentIds = recentRows
           .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
           .filter((id) => id.length > 0);
-        return nextShortRefSequence(existingIds);
+        if (recentRows.length < REF_FAST_PROBE_LIMIT) {
+          return nextShortRefSequence(recentIds);
+        }
+        const newestTs = parseOptionalTimestamp(recentRows[0]?.["createdAt"]);
+        const oldestTs = parseOptionalTimestamp(recentRows[recentRows.length - 1]?.["createdAt"]);
+        if (newestTs !== undefined && oldestTs !== undefined && newestTs > oldestTs) {
+          return nextShortRefSequence(recentIds);
+        }
+        return scanMaxShortRefSeq();
       };
+
       const cachedSeq = nextSeqByScope.get(scopePrefix);
       let seq = cachedSeq ?? (await readNextSeqFromDb());
 
@@ -623,7 +858,7 @@ export function createPrismaSessionStore(
           };
         } catch (error) {
           if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            const refreshed = await readNextSeqFromDb();
+            const refreshed = await readNextSeqFromDb(true);
             seq = Math.max(seq + 1, refreshed);
             rememberNextSeq(scopePrefix, seq);
             continue;
