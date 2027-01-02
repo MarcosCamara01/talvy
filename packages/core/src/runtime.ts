@@ -34,6 +34,7 @@ import { TalvyError, TalvyPostCommitError, isTalvyError } from "./errors.js";
 import { toSerializableResult } from "./json-result.js";
 import { createLedger, type LedgerConfig, type SessionLedger } from "./ledger.js";
 import { MAX_QUERY_OFFSET, type PageInfo } from "./pagination.js";
+import { isPlainObject } from "./plain-object.js";
 import { attachRowActions, resolveRowActions } from "./row-actions.js";
 import { createScopeRequest, type ScopeRequest } from "./scope.js";
 import type { StandaloneActionDefinition } from "./standalone-action.js";
@@ -73,25 +74,6 @@ import {
 const DEFAULT_REF_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const AMBIGUOUS_CANDIDATE_LIMIT = 5;
-
-const applySelectionArgsSchema = z.strictObject({
-  ref: z.string().min(1),
-  action: z.string().min(1),
-  params: z.record(z.string(), z.unknown()).exactOptional(),
-});
-
-const commitArgsSchema = z.strictObject({
-  ids: requestIdsSchema,
-  action: z.string().min(1),
-  params: z.record(z.string(), z.unknown()).exactOptional(),
-});
-
-const expandArgsSchema = z.strictObject({
-  ref: z.string().min(1).exactOptional(),
-  ids: requestIdsSchema.exactOptional(),
-  relations: requestNamesSchema,
-  limitPerParent: z.number().int().min(1).max(100).exactOptional(),
-});
 
 const actArgsSchema = z.strictObject({
   entity: z.string().min(1).exactOptional(),
@@ -180,7 +162,6 @@ export interface TalvyRuntimeConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly confirmationTtlMs?: number;
   /** Optional hard cap on rows returned in tool outputs. When omitted, returns up to `limit` governed by `maxResponseTokens`. */
   readonly previewLimit?: number;
-  readonly compose?: boolean;
   /** Tool layout: `"compact"` emits `talvy_query` + `talvy_act` (plus `talvy_describe` over threshold); `"entity"` emits `{entity}_select` + `{entity}_act`. */
   readonly toolMode?: TalvyToolMode;
   /** Entity count above which compact mode switches to summary catalog + `talvy_describe` (default 12). */
@@ -591,10 +572,6 @@ const parseCallParams = <TCtx extends TalvyContext>(
 const CONFIRMATION_ENVELOPE_MARKER = "__talvyUniqueConfirmV1";
 const CONFIRMATION_RAW_PARAMS_MARKER = "__talvyRawParamsV1";
 
-function isPlainRecordObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function packConfirmationParams(
   params: Readonly<Record<string, unknown>>,
   rawParams: Readonly<Record<string, unknown>> | null,
@@ -628,8 +605,8 @@ function unpackConfirmationParams(
     const innerRaw = stored["rawParams"];
     const innerWhere = stored["uniqueWhere"];
     if (
-      !isPlainRecordObject(innerRaw) ||
-      (innerWhere !== undefined && !isPlainRecordObject(innerWhere))
+      !isPlainObject(innerRaw) ||
+      (innerWhere !== undefined && !isPlainObject(innerWhere))
     ) {
       throw new TalvyError(
         "CONFIRMATION_INVALID",
@@ -647,7 +624,7 @@ function unpackConfirmationParams(
   }
   const innerParams = stored["params"];
   const innerWhere = stored["uniqueWhere"];
-  if (!isPlainRecordObject(innerParams) || !isPlainRecordObject(innerWhere)) {
+  if (!isPlainObject(innerParams) || !isPlainObject(innerWhere)) {
     throw new TalvyError(
       "CONFIRMATION_INVALID",
       "Stored unique confirmation envelope is malformed",
@@ -688,7 +665,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
       ? assertPositiveInt(config.describeThreshold, "describeThreshold")
       : DEFAULT_DESCRIBE_THRESHOLD;
   const runtimeOptimization = config.optimization;
-  const compose = config.compose ?? true;
   const toolMode: TalvyToolMode = config.toolMode ?? "compact";
   const now = config.now ?? Date.now;
   const store = config.store;
@@ -738,10 +714,10 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         })
       : [
           ...entities.flatMap((entity) =>
-            buildEntityToolDescriptors(entity, {
-              compose,
-              ...(allowedEntities !== undefined ? { allowedEntities } : {}),
-            }),
+            buildEntityToolDescriptors(
+              entity,
+              allowedEntities !== undefined ? { allowedEntities } : undefined,
+            ),
           ),
           ...buildStandaloneToolDescriptors(actions),
         ];
@@ -2655,17 +2631,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
         );
         return { entities: details };
       }
-      case "expand": {
-        const args = expandArgsSchema.parse(parsed.data);
-        return expand(ctx, descriptor.entity, {
-          ...(args.ref !== undefined ? { ref: args.ref } : {}),
-          ...(args.ids !== undefined ? { ids: args.ids } : {}),
-          relations: args.relations,
-          ...(args.limitPerParent !== undefined
-            ? { limitPerParent: args.limitPerParent }
-            : {}),
-        });
-      }
       case "act": {
         const args = actArgsSchema.parse(Object.fromEntries(Object.entries(parsed.data).filter(([, value]) => value !== undefined)));
         const targetEntity =
@@ -2679,46 +2644,6 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
             ...(args.ref !== undefined ? { ref: args.ref } : {}),
             ...(args.where !== undefined ? { where: args.where } : {}),
             ...(args.expect !== undefined ? { expect: args.expect } : {}),
-            ...(args.params !== undefined ? { params: args.params } : {}),
-          },
-          { actor: "agent", recordUiEvent: false },
-        );
-        if (result.status === "awaiting_human_confirmation" && result.card !== undefined) {
-          return {
-            ...result,
-            _talvyCard: result.card,
-          };
-        }
-        return result;
-      }
-      case "apply_selection": {
-        const args = applySelectionArgsSchema.parse(parsed.data);
-        const result = await executeForTool(
-          ctx,
-          descriptor.entity,
-          args.action,
-          {
-            ref: args.ref,
-            ...(args.params !== undefined ? { params: args.params } : {}),
-          },
-          { actor: "agent", recordUiEvent: false },
-        );
-        if (result.status === "awaiting_human_confirmation" && result.card !== undefined) {
-          return {
-            ...result,
-            _talvyCard: result.card,
-          };
-        }
-        return result;
-      }
-      case "commit": {
-        const args = commitArgsSchema.parse(parsed.data);
-        const result = await executeForTool(
-          ctx,
-          descriptor.entity,
-          args.action,
-          {
-            ids: args.ids,
             ...(args.params !== undefined ? { params: args.params } : {}),
           },
           { actor: "agent", recordUiEvent: false },

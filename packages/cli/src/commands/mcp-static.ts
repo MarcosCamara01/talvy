@@ -12,7 +12,7 @@ import {
   type TalvyRuntime,
 } from "@talvy/core";
 import { startTalvyMcpStdio, type TalvyMcpStdioHandle } from "@talvy/mcp";
-import { resolveContainedPath } from "../static/path-safety.js";
+import { normalizeBasePath, resolveContainedPath } from "../static/path-safety.js";
 
 export interface LoadedStaticSite {
   readonly index: StaticSiteIndex;
@@ -22,14 +22,6 @@ export interface LoadedStaticSite {
 
 export interface RunMcpStaticOptions {
   readonly dir: string;
-}
-
-function normalizeBasePath(basePath: string | undefined): string {
-  if (basePath === undefined || basePath === "" || basePath === "/") {
-    return "";
-  }
-  const withLeading = basePath.startsWith("/") ? basePath : `/${basePath}`;
-  return withLeading.replace(/\/+$/, "");
 }
 
 /**

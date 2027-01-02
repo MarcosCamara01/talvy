@@ -8,17 +8,28 @@ import {
   registerTalvyAgentSurface,
   type TalvyAgentSurfaceMode,
   type TalvyAgentSurfaceRegistration,
-  type TalvyAgentSurfaceState,
 } from "./agent-surface.js";
 import {
+  DEFAULT_HUMAN_QUERY_PARAM,
+  extractRequestInfo,
+  isAutomatedBrowser,
+  isHumanUiOverride,
+  joinUrl,
+  jsonResponse,
+  parseUrlSafe,
+} from "./browser-utils.js";
+import {
   createClientActionDiscoveryManifest,
+  createDelegatedSurfaceHandle,
   deleteRegistrySurfaceHost,
   getDefaultClientActionRegistry,
   getMountedRegistryActionNames,
   getRegistrySurfaceHost,
   markRegistryActionsMounted,
+  registerClientActionBatch,
   setRegistrySurfaceHost,
   unmarkRegistryActionsMounted,
+  unregisterClientActionNames,
   validateClientActionDefinition,
   type AnyClientActionDefinition,
   type ClientActionRegistry,
@@ -45,7 +56,6 @@ export {
   type CreateStaticTalvyFetchOptions,
 };
 
-const DEFAULT_HUMAN_QUERY_PARAM = "talvy_ui";
 const DEFAULT_MANIFEST_URL = "/.well-known/talvy.json";
 const DEFAULT_GLOBAL_NAME = "talvy";
 
@@ -84,49 +94,6 @@ export type StaticTalvyBrowserRegistration =
       dispose(): void;
     };
 
-function defaultWebdriverCheck(): boolean {
-  return (
-    typeof globalThis.navigator === "object" &&
-    globalThis.navigator !== null &&
-    globalThis.navigator.webdriver === true
-  );
-}
-
-function hasHumanOverride(paramName: string): boolean {
-  const search = globalThis.location?.search;
-  if (typeof search !== "string" || search === "") {
-    return false;
-  }
-  try {
-    return new URLSearchParams(search).getAll(paramName).includes("human");
-  } catch {
-    return false;
-  }
-}
-
-function createDelegatedSurfaceHandle(
-  getCurrent: () => TalvyAgentSurfaceRegistration | null,
-): TalvyAgentSurfaceRegistration {
-  const disposedState: TalvyAgentSurfaceState = Object.freeze({
-    kind: "inactive",
-    reason: "disposed",
-  });
-  return {
-    get state() {
-      return getCurrent()?.state ?? disposedState;
-    },
-    get api() {
-      return getCurrent()?.api ?? null;
-    },
-    switchToStandardUi() {
-      getCurrent()?.switchToStandardUi();
-    },
-    dispose() {
-      getCurrent()?.dispose();
-    },
-  };
-}
-
 function createInactiveStaticRegistration(
   reason: "not-webdriver" | "human-override" | "unauthenticated" | "disposed",
 ): StaticTalvyBrowserRegistration {
@@ -139,44 +106,6 @@ function createInactiveStaticRegistration(
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
-}
-
-function joinUrl(baseUrl: string | undefined, path: string): string {
-  if (baseUrl === undefined || baseUrl.trim() === "" || /^https?:\/\//i.test(path)) {
-    return path;
-  }
-  const trimmedBase = baseUrl.replace(/\/+$/, "");
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  return `${trimmedBase}${normalizedPath}`;
-}
-
-function unregisterNames(registry: ClientActionRegistry, names: readonly string[]): void {
-  for (let i = names.length - 1; i >= 0; i -= 1) {
-    const name = names[i];
-    if (name !== undefined) {
-      registry.unregister(name);
-    }
-  }
-}
-
-function registerInlineActions(
-  registry: ClientActionRegistry,
-  actions: readonly AnyClientActionDefinition[] | undefined,
-): readonly string[] {
-  if (actions === undefined || actions.length === 0) {
-    return [];
-  }
-  const added: string[] = [];
-  try {
-    for (const action of actions) {
-      registry.register(action);
-      added.push(action.name);
-    }
-  } catch (error) {
-    unregisterNames(registry, added);
-    throw error;
-  }
-  return added;
 }
 
 function mergeStaticManifestWithRegistry(
@@ -309,14 +238,14 @@ export async function registerStaticTalvyBrowser(
   }
 
   const humanQueryParam = options.humanQueryParam ?? DEFAULT_HUMAN_QUERY_PARAM;
-  if (hasHumanOverride(humanQueryParam)) {
+  if (isHumanUiOverride(humanQueryParam)) {
     return createInactiveStaticRegistration("human-override");
   }
 
   const modelContext = getModelContext(options.modelContext);
   if (modelContext !== null) {
     const registry = options.clientActions ?? getDefaultClientActionRegistry();
-    const inlineActionNames = registerInlineActions(registry, options.actions);
+    const inlineActionNames = registerClientActionBatch(registry, options.actions);
     const mounted = getMountedRegistryActionNames(modelContext, registry);
     const unmountedActions = registry
       .toDiscoveryActions()
@@ -327,7 +256,7 @@ export async function registerStaticTalvyBrowser(
 
     const rollback = (): void => {
       unmarkRegistryActionsMounted(modelContext, registry, unmountedNames);
-      unregisterNames(registry, inlineActionNames);
+      unregisterClientActionNames(registry, inlineActionNames);
     };
 
     try {
@@ -399,17 +328,17 @@ export async function registerStaticTalvyBrowser(
     }
   }
 
-  const isAutomated = (options.detectAutomatedBrowser ?? defaultWebdriverCheck)();
+  const isAutomated = (options.detectAutomatedBrowser ?? isAutomatedBrowser)();
   if (!isAutomated) {
     return createInactiveStaticRegistration("not-webdriver");
   }
 
   const registry = options.clientActions ?? getDefaultClientActionRegistry();
-  const inlineActionNames = registerInlineActions(registry, options.actions);
+  const inlineActionNames = registerClientActionBatch(registry, options.actions);
 
   const resolved = await fetchStaticManifestFailClosed(options);
   if (!resolved.ok) {
-    unregisterNames(registry, inlineActionNames);
+    unregisterClientActionNames(registry, inlineActionNames);
     return createInactiveStaticRegistration(resolved.reason);
   }
 
@@ -425,11 +354,11 @@ export async function registerStaticTalvyBrowser(
   }
 
   if (isAborted(options.signal)) {
-    unregisterNames(registry, inlineActionNames);
+    unregisterClientActionNames(registry, inlineActionNames);
     return createInactiveStaticRegistration("disposed");
   }
-  if (hasHumanOverride(humanQueryParam)) {
-    unregisterNames(registry, inlineActionNames);
+  if (isHumanUiOverride(humanQueryParam)) {
+    unregisterClientActionNames(registry, inlineActionNames);
     return createInactiveStaticRegistration("human-override");
   }
 
@@ -463,38 +392,25 @@ export async function registerStaticTalvyBrowser(
     init?: Parameters<typeof globalThis.fetch>[1],
   ): Promise<Response> => {
     if (staticDisposed) {
-      const rawUrl =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const isRequest = typeof Request !== "undefined" && input instanceof Request;
-      const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
-      try {
-        const parsedUrl = new URL(rawUrl, resolved.indexUrl.origin);
-        if (
-          method === "POST" &&
-          parsedUrl.origin === resolved.indexUrl.origin &&
-          parsedUrl.pathname === staticQueryPath
-        ) {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                error: {
-                  code: "FORBIDDEN",
-                  message: "Client-only Talvy pages do not expose queryable entities",
-                },
-              }),
-              {
-                status: 403,
-                headers: { "Content-Type": "application/json" },
+      const { rawUrl, method } = extractRequestInfo(input, init);
+      const parsedUrl = parseUrlSafe(rawUrl, resolved.indexUrl.origin);
+      if (
+        parsedUrl !== null &&
+        method === "POST" &&
+        parsedUrl.origin === resolved.indexUrl.origin &&
+        parsedUrl.pathname === staticQueryPath
+      ) {
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: "FORBIDDEN",
+                message: "Client-only Talvy pages do not expose queryable entities",
               },
-            ),
-          );
-        }
-      } catch {
-        // Fall through to base static fetch.
+            },
+            403,
+          ),
+        );
       }
     }
     return baseStaticFetch(input, init);
@@ -599,7 +515,7 @@ export async function registerStaticTalvyBrowser(
     options.signal?.removeEventListener("abort", onPreMountAbort);
 
     if (isAborted(options.signal)) {
-      unregisterNames(registry, inlineActionNames);
+      unregisterClientActionNames(registry, inlineActionNames);
       if (hostEntry.activeTokens.size > 0) {
         staticDisposed = true;
         hostEntry.kind = "client-standalone";
@@ -612,7 +528,7 @@ export async function registerStaticTalvyBrowser(
     }
 
     if (registration.state.kind === "inactive") {
-      unregisterNames(registry, inlineActionNames);
+      unregisterClientActionNames(registry, inlineActionNames);
       if (hostEntry.activeTokens.size === 0) {
         deleteRegistrySurfaceHost(registry, globalName, hostEntry);
       } else {
@@ -629,7 +545,7 @@ export async function registerStaticTalvyBrowser(
       if (disposed) return;
       disposed = true;
       options.signal?.removeEventListener("abort", dispose);
-      unregisterNames(registry, inlineActionNames);
+      unregisterClientActionNames(registry, inlineActionNames);
       if (hostEntry.activeTokens.size > 0) {
         staticDisposed = true;
         hostEntry.kind = "client-standalone";
@@ -648,7 +564,7 @@ export async function registerStaticTalvyBrowser(
     };
   } catch (error) {
     options.signal?.removeEventListener("abort", onPreMountAbort);
-    unregisterNames(registry, inlineActionNames);
+    unregisterClientActionNames(registry, inlineActionNames);
     if (hostEntry.activeTokens.size === 0) {
       deleteRegistrySurfaceHost(registry, globalName, hostEntry);
       hostEntry.disposeSurface();

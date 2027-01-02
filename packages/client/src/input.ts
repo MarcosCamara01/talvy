@@ -1,15 +1,8 @@
 import { TalvyError } from "@talvy/core/client";
+import { parseUrlSafe } from "./browser-utils.js";
 
 export function isReservedKey(key: string): boolean {
   return key === "__proto__" || key === "constructor" || key === "prototype";
-}
-
-export function parseUrlSafe(value: string, base?: string): URL | null {
-  try {
-    return base !== undefined ? new URL(value, base) : new URL(value);
-  } catch {
-    return null;
-  }
 }
 
 export function checkedUrl(value: string): string {

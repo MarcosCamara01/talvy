@@ -1,4 +1,19 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  lte,
+  sql,
+  type Column,
+  type SQL,
+  type Table,
+} from "drizzle-orm";
 import type { PgSchema } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
@@ -51,12 +66,6 @@ import {
 } from "./schema.js";
 import {
   createTalvyPgSessionTables,
-  talvyPgConfirmations,
-  talvyPgLedgerEntries,
-  talvyPgRefs,
-  talvyPgSessions,
-  talvyPgUiEvents,
-  talvyPgUiState,
   type TalvyPgSessionTables,
 } from "./schema-pg.js";
 import {
@@ -153,6 +162,142 @@ interface StoredConfirmationRow {
   readonly createdAt: number;
 }
 
+interface SessionUpdateValues {
+  currentTurn?: number;
+  currentEpoch?: number;
+  epochStartTurn?: number;
+  epochTokensEst?: number;
+  milestoneJson?: string | null;
+  updatedAt: number;
+}
+
+interface UiStateRow {
+  readonly tenantId: string;
+  readonly userId: string;
+  readonly sessionId: string;
+  readonly stateKey: string;
+  readonly valueJson: string;
+  readonly updatedAt: number;
+}
+
+interface SessionScopedTable extends Table {
+  readonly tenantId: Column;
+  readonly userId: Column;
+  readonly sessionId: Column;
+}
+
+interface SessionTableRef extends SessionScopedTable {
+  readonly currentTurn: Column;
+  readonly currentEpoch: Column;
+  readonly epochStartTurn: Column;
+  readonly epochTokensEst: Column;
+  readonly milestoneJson: Column;
+  readonly updatedAt: Column;
+}
+
+interface RefsTableRef extends SessionScopedTable {
+  readonly refId: Column;
+  readonly entity: Column;
+  readonly idsJson: Column;
+  readonly queryJson: Column;
+  readonly stale: Column;
+  readonly createdTurn: Column;
+  readonly expiresAt: Column;
+  readonly createdAt: Column;
+}
+
+interface LedgerEntriesTableRef extends SessionScopedTable {
+  readonly seq: Column;
+  readonly id: Column;
+  readonly epoch: Column;
+  readonly turn: Column;
+  readonly kind: Column;
+  readonly payloadJson: Column;
+  readonly createdAt: Column;
+}
+
+interface UiEventsTableRef extends SessionScopedTable {
+  readonly seq: Column;
+  readonly id: Column;
+  readonly entity: Column;
+  readonly eventType: Column;
+  readonly summaryJson: Column;
+  readonly consumedAtTurn: Column;
+  readonly createdAt: Column;
+}
+
+interface ConfirmationsTableRef extends SessionScopedTable {
+  readonly confirmationId: Column;
+  readonly entity: Column;
+  readonly action: Column;
+  readonly idsJson: Column;
+  readonly paramsJson: Column;
+  readonly payloadHash: Column;
+  readonly summary: Column;
+  readonly status: Column;
+  readonly expiresAt: Column;
+  readonly consumedAt: Column;
+  readonly createdAt: Column;
+}
+
+interface UiStateTableRef extends SessionScopedTable {
+  readonly stateKey: Column;
+  readonly valueJson: Column;
+  readonly updatedAt: Column;
+}
+
+interface DialectSessionTables {
+  readonly sessions: SessionTableRef;
+  readonly refs: RefsTableRef;
+  readonly ledgerEntries: LedgerEntriesTableRef;
+  readonly uiEvents: UiEventsTableRef;
+  readonly confirmations: ConfirmationsTableRef;
+  readonly uiState: UiStateTableRef;
+}
+
+interface DialectSelectQuery<TRow> extends PromiseLike<TRow[]> {
+  where(condition: SQL | undefined): DialectSelectQuery<TRow>;
+  groupBy(...columns: Column[]): DialectSelectQuery<TRow>;
+  orderBy(...clauses: (Column | SQL)[]): DialectSelectQuery<TRow>;
+  limit(n: number): DialectSelectQuery<TRow>;
+}
+
+interface DialectSessionExecutor {
+  select<TRow = Record<string, unknown>>(fields?: Record<string, Column>): {
+    from(table: Table): DialectSelectQuery<TRow>;
+  };
+  insert(table: Table): {
+    values(values: Record<string, unknown>): PromiseLike<unknown>;
+  };
+  update(table: Table): {
+    set(values: Record<string, unknown>): {
+      where(condition: SQL | undefined): PromiseLike<unknown>;
+    };
+  };
+  delete(table: Table): {
+    where(condition: SQL | undefined): PromiseLike<unknown>;
+  };
+}
+
+interface DialectSessionHooks {
+  readonly db: DialectSessionExecutor;
+  readonly tables: DialectSessionTables;
+  readonly now: () => number;
+  readonly withWriteRetry: <T>(fn: () => Promise<T>) => Promise<T>;
+  insertSessionIgnore(row: StoredSessionRow): Promise<void>;
+  upsertUiState(row: UiStateRow): Promise<void>;
+  updateSessionReturning(
+    where: SQL | undefined,
+    values: SessionUpdateValues,
+  ): Promise<StoredSessionRow | undefined>;
+  decideConfirmationAtomic(
+    where: SQL | undefined,
+    values: { readonly status: "consumed" | "cancelled"; readonly consumedAt: number | null },
+    reloadWhere: SQL | undefined,
+  ): Promise<StoredConfirmationRow | undefined>;
+  claimPendingUiEvents(key: SessionKey, turn: number): Promise<readonly StoredUiEventRow[]>;
+}
+
 function isSqliteBusyError(error: unknown): boolean {
   const causeText =
     error instanceof Error && error.cause instanceof Error
@@ -178,6 +323,8 @@ async function withBusyRetry<T>(fn: () => Promise<T>, maxAttempts = 5): Promise<
     }
   }
 }
+
+const noRetry = <T>(fn: () => Promise<T>): Promise<T> => fn();
 
 function nextId(prefix: string): string {
   return `${prefix}_${globalThis.crypto.randomUUID()}`;
@@ -396,22 +543,8 @@ function buildLedgerEntryRecord(
 function buildSessionUpdateValues(
   patch: SessionUpdatePatch,
   updatedAt: number,
-): {
-  currentTurn?: number;
-  currentEpoch?: number;
-  epochStartTurn?: number;
-  epochTokensEst?: number;
-  milestoneJson?: string | null;
-  updatedAt: number;
-} {
-  const updateValues: {
-    currentTurn?: number;
-    currentEpoch?: number;
-    epochStartTurn?: number;
-    epochTokensEst?: number;
-    milestoneJson?: string | null;
-    updatedAt: number;
-  } = { updatedAt };
+): SessionUpdateValues {
+  const updateValues: SessionUpdateValues = { updatedAt };
 
   if (patch.currentTurn !== undefined) {
     updateValues.currentTurn = patch.currentTurn;
@@ -454,39 +587,35 @@ function extractAffectedRows(result: unknown): number {
   return 0;
 }
 
-function createDrizzleSqliteSessionStore(
-  db: DrizzleSqliteDb,
-  options?: DrizzleSessionStoreOptions,
-): SessionStore {
-  const now = options?.now ?? Date.now;
+function ownSessionConditions(table: SessionScopedTable, key: SessionKey): [SQL, SQL, SQL] {
+  return [
+    eq(table.tenantId, key.tenantId),
+    eq(table.userId, key.userId),
+    eq(table.sessionId, key.sessionId),
+  ];
+}
+
+function createDialectSessionStore(hooks: DialectSessionHooks): SessionStore {
+  const { db, tables, now, withWriteRetry } = hooks;
+  const { sessions, refs, ledgerEntries, uiEvents, confirmations, uiState } = tables;
 
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
-    const timestamp = now();
-    await db
-      .insert(talvySessions)
-      .values({
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        currentTurn: 0,
-        currentEpoch: 0,
-        epochStartTurn: 0,
-        epochTokensEst: 0,
-        milestoneJson: null,
-        updatedAt: timestamp,
-      })
-      .onConflictDoNothing();
+    await hooks.insertSessionIgnore({
+      tenantId: key.tenantId,
+      userId: key.userId,
+      sessionId: key.sessionId,
+      currentTurn: 0,
+      currentEpoch: 0,
+      epochStartTurn: 0,
+      epochTokensEst: 0,
+      milestoneJson: null,
+      updatedAt: now(),
+    });
 
     const rows = await db
-      .select()
-      .from(talvySessions)
-      .where(
-        and(
-          eq(talvySessions.tenantId, key.tenantId),
-          eq(talvySessions.userId, key.userId),
-          eq(talvySessions.sessionId, key.sessionId),
-        ),
-      )
+      .select<StoredSessionRow>()
+      .from(sessions)
+      .where(and(...ownSessionConditions(sessions, key)))
       .limit(1);
 
     const row = rows[0];
@@ -496,54 +625,40 @@ function createDrizzleSqliteSessionStore(
     return toSessionRecord(row);
   };
 
-  const ownUiState = (key: SessionKey) =>
-    and(
-      eq(talvyUiState.tenantId, key.tenantId),
-      eq(talvyUiState.userId, key.userId),
-      eq(talvyUiState.sessionId, key.sessionId),
-    );
-
   async function decide(
-    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
+    key: SessionKey,
+    confirmationId: string,
+    nowMs: number | undefined,
+    decision: "consumed" | "cancelled",
   ): Promise<ConsumeConfirmationResult> {
     const currentTime = nowMs ?? now();
-
-    const consumedRows = await withBusyRetry(() =>
-      db
-        .update(talvyConfirmations)
-        .set({
-          status: decision,
-          consumedAt: decision === "consumed" ? currentTime : null,
-        })
-        .where(
-          and(
-            eq(talvyConfirmations.confirmationId, confirmationId),
-            eq(talvyConfirmations.tenantId, key.tenantId),
-            eq(talvyConfirmations.userId, key.userId),
-            eq(talvyConfirmations.sessionId, key.sessionId),
-            eq(talvyConfirmations.status, "pending"),
-            gt(talvyConfirmations.expiresAt, currentTime),
-          ),
-        )
-        .returning(),
+    const reloadWhere = and(
+      eq(confirmations.confirmationId, confirmationId),
+      ...ownSessionConditions(confirmations, key),
+    );
+    const pendingWhere = and(
+      eq(confirmations.confirmationId, confirmationId),
+      ...ownSessionConditions(confirmations, key),
+      eq(confirmations.status, "pending"),
+      gt(confirmations.expiresAt, currentTime),
     );
 
-    const consumedRow = consumedRows[0];
+    const consumedRow = await hooks.decideConfirmationAtomic(
+      pendingWhere,
+      {
+        status: decision,
+        consumedAt: decision === "consumed" ? currentTime : null,
+      },
+      reloadWhere,
+    );
     if (consumedRow !== undefined) {
       return { ok: true, record: toConfirmationRecord(consumedRow) };
     }
 
     const existingRows = await db
-      .select()
-      .from(talvyConfirmations)
-      .where(
-        and(
-          eq(talvyConfirmations.confirmationId, confirmationId),
-          eq(talvyConfirmations.tenantId, key.tenantId),
-          eq(talvyConfirmations.userId, key.userId),
-          eq(talvyConfirmations.sessionId, key.sessionId),
-        ),
-      )
+      .select<StoredConfirmationRow>()
+      .from(confirmations)
+      .where(reloadWhere)
       .limit(1);
 
     const existing = existingRows[0];
@@ -562,16 +677,14 @@ function createDrizzleSqliteSessionStore(
       case "pending":
         if (existing.expiresAt <= currentTime) {
           await db
-            .update(talvyConfirmations)
+            .update(confirmations)
             .set({ status: "expired" })
             .where(
               and(
-                eq(talvyConfirmations.confirmationId, confirmationId),
-                eq(talvyConfirmations.tenantId, key.tenantId),
-                eq(talvyConfirmations.userId, key.userId),
-                eq(talvyConfirmations.sessionId, key.sessionId),
-                eq(talvyConfirmations.status, "pending"),
-                lte(talvyConfirmations.expiresAt, currentTime),
+                eq(confirmations.confirmationId, confirmationId),
+                ...ownSessionConditions(confirmations, key),
+                eq(confirmations.status, "pending"),
+                lte(confirmations.expiresAt, currentTime),
               ),
             );
           return { ok: false, reason: "expired" };
@@ -584,95 +697,92 @@ function createDrizzleSqliteSessionStore(
     }
   }
 
+  const activeSessionKeys = (table: SessionScopedTable, condition: SQL) =>
+    db
+      .select<SessionKey>({
+        tenantId: table.tenantId,
+        userId: table.userId,
+        sessionId: table.sessionId,
+      })
+      .from(table)
+      .where(condition)
+      .groupBy(table.tenantId, table.userId, table.sessionId);
+
   return {
     async pruneExpired({ olderThanMs }) {
       const cutoff = pruneCutoff(now(), olderThanMs);
-      await db.delete(talvyConfirmations).where(lte(talvyConfirmations.expiresAt, cutoff));
-      const expired = await db.select({ refId: talvyRefs.refId }).from(talvyRefs).where(lte(talvyRefs.expiresAt, cutoff));
+      await db.delete(confirmations).where(lte(confirmations.expiresAt, cutoff));
+      const expired = await db
+        .select<{ refId: string }>({ refId: refs.refId })
+        .from(refs)
+        .where(lte(refs.expiresAt, cutoff));
       await pruneStoredRefs(
         expired.map(({ refId }) => refId),
-        async (ids) => db.update(talvyRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
-          .where(inArray(talvyRefs.refId, ids)),
-        async (ids) => db.delete(talvyRefs).where(inArray(talvyRefs.refId, ids)),
+        async (ids) =>
+          db
+            .update(refs)
+            .set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
+            .where(inArray(refs.refId, ids)),
+        async (ids) => db.delete(refs).where(inArray(refs.refId, ids)),
       );
-      const sessions = await db.select({
-        tenantId: talvySessions.tenantId, userId: talvySessions.userId, sessionId: talvySessions.sessionId,
-      }).from(talvySessions).where(lt(talvySessions.updatedAt, cutoff));
-      if (!sessions.length) return;
-      const refs = await db.select({
-        tenantId: talvyRefs.tenantId, userId: talvyRefs.userId, sessionId: talvyRefs.sessionId,
-      }).from(talvyRefs).where(gt(talvyRefs.expiresAt, cutoff))
-        .groupBy(talvyRefs.tenantId, talvyRefs.userId, talvyRefs.sessionId);
-      const confirmations = await db.select({
-        tenantId: talvyConfirmations.tenantId, userId: talvyConfirmations.userId, sessionId: talvyConfirmations.sessionId,
-      }).from(talvyConfirmations).where(gt(talvyConfirmations.expiresAt, cutoff))
-        .groupBy(talvyConfirmations.tenantId, talvyConfirmations.userId, talvyConfirmations.sessionId);
-      const ledgerEntries = await db.select({
-        tenantId: talvyLedgerEntries.tenantId, userId: talvyLedgerEntries.userId, sessionId: talvyLedgerEntries.sessionId,
-      }).from(talvyLedgerEntries).where(gte(talvyLedgerEntries.createdAt, cutoff))
-        .groupBy(talvyLedgerEntries.tenantId, talvyLedgerEntries.userId, talvyLedgerEntries.sessionId);
-      const uiEvents = await db.select({
-        tenantId: talvyUiEvents.tenantId, userId: talvyUiEvents.userId, sessionId: talvyUiEvents.sessionId,
-      }).from(talvyUiEvents).where(gte(talvyUiEvents.createdAt, cutoff))
-        .groupBy(talvyUiEvents.tenantId, talvyUiEvents.userId, talvyUiEvents.sessionId);
-      const uiState = await db.select({
-        tenantId: talvyUiState.tenantId, userId: talvyUiState.userId, sessionId: talvyUiState.sessionId,
-      }).from(talvyUiState).where(gte(talvyUiState.updatedAt, cutoff))
-        .groupBy(talvyUiState.tenantId, talvyUiState.userId, talvyUiState.sessionId);
-      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
-        await db.delete(talvyLedgerEntries).where(and(
-          eq(talvyLedgerEntries.tenantId, key.tenantId), eq(talvyLedgerEntries.userId, key.userId),
-          eq(talvyLedgerEntries.sessionId, key.sessionId), lt(talvyLedgerEntries.createdAt, cutoff),
-        ));
-        await db.delete(talvyUiEvents).where(and(
-          eq(talvyUiEvents.tenantId, key.tenantId), eq(talvyUiEvents.userId, key.userId),
-          eq(talvyUiEvents.sessionId, key.sessionId), lt(talvyUiEvents.createdAt, cutoff),
-        ));
-        await db.delete(talvyUiState).where(and(
-          eq(talvyUiState.tenantId, key.tenantId), eq(talvyUiState.userId, key.userId),
-          eq(talvyUiState.sessionId, key.sessionId), lt(talvyUiState.updatedAt, cutoff),
-        ));
-        await db.delete(talvySessions).where(and(
-          eq(talvySessions.tenantId, key.tenantId), eq(talvySessions.userId, key.userId),
-          eq(talvySessions.sessionId, key.sessionId), lt(talvySessions.updatedAt, cutoff),
-        ));
+      const staleSessions = await db
+        .select<SessionKey>({
+          tenantId: sessions.tenantId,
+          userId: sessions.userId,
+          sessionId: sessions.sessionId,
+        })
+        .from(sessions)
+        .where(lt(sessions.updatedAt, cutoff));
+      if (!staleSessions.length) return;
+      const active = [
+        ...(await activeSessionKeys(refs, gt(refs.expiresAt, cutoff))),
+        ...(await activeSessionKeys(confirmations, gt(confirmations.expiresAt, cutoff))),
+        ...(await activeSessionKeys(ledgerEntries, gte(ledgerEntries.createdAt, cutoff))),
+        ...(await activeSessionKeys(uiEvents, gte(uiEvents.createdAt, cutoff))),
+        ...(await activeSessionKeys(uiState, gte(uiState.updatedAt, cutoff))),
+      ];
+      for (const key of idleSessions(staleSessions, active)) {
+        await db
+          .delete(ledgerEntries)
+          .where(and(...ownSessionConditions(ledgerEntries, key), lt(ledgerEntries.createdAt, cutoff)));
+        await db
+          .delete(uiEvents)
+          .where(and(...ownSessionConditions(uiEvents, key), lt(uiEvents.createdAt, cutoff)));
+        await db
+          .delete(uiState)
+          .where(and(...ownSessionConditions(uiState, key), lt(uiState.updatedAt, cutoff)));
+        await db
+          .delete(sessions)
+          .where(and(...ownSessionConditions(sessions, key), lt(sessions.updatedAt, cutoff)));
       }
     },
+
     ...createUiStateMethods({
-      list: (key, limit) =>
+      list: async (key, limit) =>
         db
-          .select({ stateKey: talvyUiState.stateKey, valueJson: talvyUiState.valueJson })
-          .from(talvyUiState)
-          .where(ownUiState(key))
+          .select<{ stateKey: string; valueJson: string }>({
+            stateKey: uiState.stateKey,
+            valueJson: uiState.valueJson,
+          })
+          .from(uiState)
+          .where(and(...ownSessionConditions(uiState, key)))
           .limit(limit),
       async upsert(key, { stateKey, valueJson }) {
-        const updatedAt = now();
-        await withBusyRetry(() =>
-          db
-            .insert(talvyUiState)
-            .values({
-              tenantId: key.tenantId,
-              userId: key.userId,
-              sessionId: key.sessionId,
-              stateKey,
-              valueJson,
-              updatedAt,
-            })
-            .onConflictDoUpdate({
-              target: [
-                talvyUiState.tenantId,
-                talvyUiState.userId,
-                talvyUiState.sessionId,
-                talvyUiState.stateKey,
-              ],
-              set: { valueJson, updatedAt },
-            }),
-        );
+        await hooks.upsertUiState({
+          tenantId: key.tenantId,
+          userId: key.userId,
+          sessionId: key.sessionId,
+          stateKey,
+          valueJson,
+          updatedAt: now(),
+        });
       },
       async remove(key, stateKey) {
-        await withBusyRetry(() =>
-          db.delete(talvyUiState).where(and(ownUiState(key), eq(talvyUiState.stateKey, stateKey))),
-        );
+        await withWriteRetry(async () => {
+          await db
+            .delete(uiState)
+            .where(and(...ownSessionConditions(uiState, key), eq(uiState.stateKey, stateKey)));
+        });
       },
     }),
 
@@ -681,20 +791,10 @@ function createDrizzleSqliteSessionStore(
     async updateSession(key: SessionKey, patch: SessionUpdatePatch) {
       await getOrCreateSession(key);
       const updateValues = buildSessionUpdateValues(patch, now());
-
-      const rows = await db
-        .update(talvySessions)
-        .set(updateValues)
-        .where(
-          and(
-            eq(talvySessions.tenantId, key.tenantId),
-            eq(talvySessions.userId, key.userId),
-            eq(talvySessions.sessionId, key.sessionId),
-          ),
-        )
-        .returning();
-
-      const updated = rows[0];
+      const updated = await hooks.updateSessionReturning(
+        and(...ownSessionConditions(sessions, key)),
+        updateValues,
+      );
       if (updated === undefined) {
         throw new TalvyError("INTERNAL_ERROR", "Failed to update Talvy session");
       }
@@ -707,18 +807,16 @@ function createDrizzleSqliteSessionStore(
       const scopePrefix = await sessionRefScopePrefix(key);
       const readNextSeq = async (): Promise<number> => {
         const existing = await db
-          .select({ refId: talvyRefs.refId })
-          .from(talvyRefs)
+          .select<{ refId: string }>({ refId: refs.refId })
+          .from(refs)
           .where(
             and(
-              eq(talvyRefs.tenantId, key.tenantId),
-              eq(talvyRefs.userId, key.userId),
-              eq(talvyRefs.sessionId, key.sessionId),
-              gte(talvyRefs.refId, `${scopePrefix}r`),
-              lt(talvyRefs.refId, `${scopePrefix}s`),
+              ...ownSessionConditions(refs, key),
+              gte(refs.refId, `${scopePrefix}r`),
+              lt(refs.refId, `${scopePrefix}s`),
             ),
           )
-          .orderBy(desc(sql`length(${talvyRefs.refId})`), desc(talvyRefs.refId))
+          .orderBy(desc(sql`length(${refs.refId})`), desc(refs.refId))
           .limit(1);
         return nextShortRefSequence(existing.map((r) => r.refId));
       };
@@ -728,8 +826,8 @@ function createDrizzleSqliteSessionStore(
         const shortRef = formatShortRef(seq);
         const storedRefId = `${scopePrefix}${shortRef}`;
         try {
-          await withBusyRetry(() =>
-            db.insert(talvyRefs).values({
+          await withWriteRetry(async () => {
+            await db.insert(refs).values({
               refId: storedRefId,
               tenantId: key.tenantId,
               userId: key.userId,
@@ -741,8 +839,8 @@ function createDrizzleSqliteSessionStore(
               createdTurn: input.createdTurn,
               expiresAt,
               createdAt,
-            }),
-          );
+            });
+          });
           return {
             refId: shortRef,
             entity: input.entity,
@@ -767,16 +865,9 @@ function createDrizzleSqliteSessionStore(
     async getRef(key: SessionKey, refId: string) {
       const scopedId = await encodeScopedRefId(key, refId);
       const rows = await db
-        .select()
-        .from(talvyRefs)
-        .where(
-          and(
-            inArray(talvyRefs.refId, [scopedId, refId]),
-            eq(talvyRefs.tenantId, key.tenantId),
-            eq(talvyRefs.userId, key.userId),
-            eq(talvyRefs.sessionId, key.sessionId),
-          ),
-        )
+        .select<StoredRefRow>()
+        .from(refs)
+        .where(and(inArray(refs.refId, [scopedId, refId]), ...ownSessionConditions(refs, key)))
         .limit(1);
 
       const row = rows[0];
@@ -784,26 +875,19 @@ function createDrizzleSqliteSessionStore(
     },
 
     async invalidateRefs(key: SessionKey, entity?: string) {
-      const conditions: SQL[] = [
-        eq(talvyRefs.tenantId, key.tenantId),
-        eq(talvyRefs.userId, key.userId),
-        eq(talvyRefs.sessionId, key.sessionId),
-      ];
+      const conditions: SQL[] = [...ownSessionConditions(refs, key)];
       if (entity !== undefined) {
-        conditions.push(eq(talvyRefs.entity, entity));
+        conditions.push(eq(refs.entity, entity));
       }
 
-      await db
-        .update(talvyRefs)
-        .set({ stale: true })
-        .where(and(...conditions));
+      await db.update(refs).set({ stale: true }).where(and(...conditions));
     },
 
     async appendLedgerEntry(key: SessionKey, entry: LedgerEntryInput) {
       const id = nextId("led");
       const createdAt = now();
 
-      await db.insert(talvyLedgerEntries).values({
+      await db.insert(ledgerEntries).values({
         id,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -819,16 +903,12 @@ function createDrizzleSqliteSessionStore(
     },
 
     async listLedgerEntries(key: SessionKey, options: ListLedgerEntriesOptions) {
-      const conditions: SQL[] = [
-        eq(talvyLedgerEntries.tenantId, key.tenantId),
-        eq(talvyLedgerEntries.userId, key.userId),
-        eq(talvyLedgerEntries.sessionId, key.sessionId),
-      ];
+      const conditions: SQL[] = [...ownSessionConditions(ledgerEntries, key)];
       if (options.epoch !== undefined) {
-        conditions.push(eq(talvyLedgerEntries.epoch, options.epoch));
+        conditions.push(eq(ledgerEntries.epoch, options.epoch));
       }
       if (options.kind !== undefined) {
-        conditions.push(eq(talvyLedgerEntries.kind, options.kind));
+        conditions.push(eq(ledgerEntries.kind, options.kind));
       }
 
       if (options.limit !== undefined) {
@@ -836,20 +916,20 @@ function createDrizzleSqliteSessionStore(
           return [];
         }
         const rows = await db
-          .select()
-          .from(talvyLedgerEntries)
+          .select<StoredLedgerRow>()
+          .from(ledgerEntries)
           .where(and(...conditions))
-          .orderBy(desc(talvyLedgerEntries.seq))
+          .orderBy(desc(ledgerEntries.seq))
           .limit(options.limit);
         rows.reverse();
         return rows.map(toLedgerEntryRecord);
       }
 
       const rows = await db
-        .select()
-        .from(talvyLedgerEntries)
+        .select<StoredLedgerRow>()
+        .from(ledgerEntries)
         .where(and(...conditions))
-        .orderBy(asc(talvyLedgerEntries.seq));
+        .orderBy(asc(ledgerEntries.seq));
       return rows.map(toLedgerEntryRecord);
     },
 
@@ -857,7 +937,7 @@ function createDrizzleSqliteSessionStore(
       const id = nextId("ui");
       const createdAt = now();
 
-      await db.insert(talvyUiEvents).values({
+      await db.insert(uiEvents).values({
         id,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -880,20 +960,7 @@ function createDrizzleSqliteSessionStore(
     },
 
     async consumePendingUiEvents(key: SessionKey, turn: number) {
-      const rows = await db
-        .update(talvyUiEvents)
-        .set({ consumedAtTurn: turn })
-        .where(
-          and(
-            eq(talvyUiEvents.tenantId, key.tenantId),
-            eq(talvyUiEvents.userId, key.userId),
-            eq(talvyUiEvents.sessionId, key.sessionId),
-            isNull(talvyUiEvents.consumedAtTurn),
-          ),
-        )
-        .returning();
-
-      rows.sort((a, b) => a.seq - b.seq);
+      const rows = await hooks.claimPendingUiEvents(key, turn);
       return rows.map(toUiEventRecord);
     },
 
@@ -902,16 +969,10 @@ function createDrizzleSqliteSessionStore(
         return [];
       }
       const rows = await db
-        .select()
-        .from(talvyUiEvents)
-        .where(
-          and(
-            eq(talvyUiEvents.tenantId, key.tenantId),
-            eq(talvyUiEvents.userId, key.userId),
-            eq(talvyUiEvents.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(talvyUiEvents.seq))
+        .select<StoredUiEventRow>()
+        .from(uiEvents)
+        .where(and(...ownSessionConditions(uiEvents, key)))
+        .orderBy(desc(uiEvents.seq))
         .limit(limit);
       rows.reverse();
       return rows.map(toUiEventRecord);
@@ -922,7 +983,7 @@ function createDrizzleSqliteSessionStore(
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
 
-      await db.insert(talvyConfirmations).values({
+      await db.insert(confirmations).values({
         confirmationId,
         tenantId: key.tenantId,
         userId: key.userId,
@@ -959,14 +1020,12 @@ function createDrizzleSqliteSessionStore(
 
     async getConfirmation(key: SessionKey, confirmationId: string) {
       const rows = await db
-        .select()
-        .from(talvyConfirmations)
+        .select<StoredConfirmationRow>()
+        .from(confirmations)
         .where(
           and(
-            eq(talvyConfirmations.confirmationId, confirmationId),
-            eq(talvyConfirmations.tenantId, key.tenantId),
-            eq(talvyConfirmations.userId, key.userId),
-            eq(talvyConfirmations.sessionId, key.sessionId),
+            eq(confirmations.confirmationId, confirmationId),
+            ...ownSessionConditions(confirmations, key),
           ),
         )
         .limit(1);
@@ -978,633 +1037,155 @@ function createDrizzleSqliteSessionStore(
     consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
     cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
   };
+}
+
+interface ReturningDialectExecutor extends DialectSessionExecutor {
+  insert(table: Table): {
+    values(values: Record<string, unknown>): PromiseLike<unknown> & {
+      onConflictDoNothing(): PromiseLike<unknown>;
+      onConflictDoUpdate(config: {
+        target: Column[];
+        set: Record<string, unknown>;
+      }): PromiseLike<unknown>;
+    };
+  };
+  update(table: Table): {
+    set(values: Record<string, unknown>): {
+      where(condition: SQL | undefined): PromiseLike<unknown> & {
+        returning<TRow = Record<string, unknown>>(): PromiseLike<TRow[]>;
+      };
+    };
+  };
+}
+
+function createReturningSessionStore(
+  rawDb: DrizzleSqliteDb | DrizzlePgDb,
+  tables: DialectSessionTables,
+  now: () => number,
+  withWriteRetry: <T>(fn: () => Promise<T>) => Promise<T>,
+): SessionStore {
+  const db = rawDb as unknown as ReturningDialectExecutor;
+  const { sessions, uiState, confirmations, uiEvents } = tables;
+  return createDialectSessionStore({
+    db,
+    tables,
+    now,
+    withWriteRetry,
+    async insertSessionIgnore(row) {
+      await db.insert(sessions).values({ ...row }).onConflictDoNothing();
+    },
+    async upsertUiState(row) {
+      await withWriteRetry(async () => {
+        await db
+          .insert(uiState)
+          .values({ ...row })
+          .onConflictDoUpdate({
+            target: [uiState.tenantId, uiState.userId, uiState.sessionId, uiState.stateKey],
+            set: { valueJson: row.valueJson, updatedAt: row.updatedAt },
+          });
+      });
+    },
+    async updateSessionReturning(where, values) {
+      const rows = await db
+        .update(sessions)
+        .set({ ...values })
+        .where(where)
+        .returning<StoredSessionRow>();
+      return rows[0];
+    },
+    async decideConfirmationAtomic(where, values) {
+      const rows = await withWriteRetry(async () =>
+        db.update(confirmations).set({ ...values }).where(where).returning<StoredConfirmationRow>(),
+      );
+      return rows[0];
+    },
+    async claimPendingUiEvents(key, turn) {
+      const rows = await db
+        .update(uiEvents)
+        .set({ consumedAtTurn: turn })
+        .where(and(...ownSessionConditions(uiEvents, key), isNull(uiEvents.consumedAtTurn)))
+        .returning<StoredUiEventRow>();
+      rows.sort((a, b) => a.seq - b.seq);
+      return rows;
+    },
+  });
+}
+
+function createDrizzleSqliteSessionStore(
+  db: DrizzleSqliteDb,
+  options?: DrizzleSessionStoreOptions,
+): SessionStore {
+  return createReturningSessionStore(
+    db,
+    {
+      sessions: talvySessions,
+      refs: talvyRefs,
+      ledgerEntries: talvyLedgerEntries,
+      uiEvents: talvyUiEvents,
+      confirmations: talvyConfirmations,
+      uiState: talvyUiState,
+    },
+    options?.now ?? Date.now,
+    withBusyRetry,
+  );
 }
 
 export function createDrizzlePgSessionStore(
   db: DrizzlePgDb,
   options?: DrizzlePgSessionStoreOptions,
 ): SessionStore {
-  const now = options?.now ?? Date.now;
-  const resolvedTables =
+  const tables =
     options?.tables ??
-    (options?.schema !== undefined
-      ? createTalvyPgSessionTables({ schema: options.schema })
-      : {
-          sessions: talvyPgSessions,
-          refs: talvyPgRefs,
-          ledgerEntries: talvyPgLedgerEntries,
-          uiEvents: talvyPgUiEvents,
-          confirmations: talvyPgConfirmations,
-          uiState: talvyPgUiState,
-        });
-  const sessionsTable = resolvedTables.sessions;
-  const refsTable = resolvedTables.refs;
-  const ledgerEntriesTable = resolvedTables.ledgerEntries;
-  const uiEventsTable = resolvedTables.uiEvents;
-  const confirmationsTable = resolvedTables.confirmations;
-  const uiStateTable = resolvedTables.uiState;
-
-  const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
-    const timestamp = now();
-    await db
-      .insert(sessionsTable)
-      .values({
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        currentTurn: 0,
-        currentEpoch: 0,
-        epochStartTurn: 0,
-        epochTokensEst: 0,
-        milestoneJson: null,
-        updatedAt: timestamp,
-      })
-      .onConflictDoNothing();
-
-    const rows = await db
-      .select()
-      .from(sessionsTable)
-      .where(
-        and(
-          eq(sessionsTable.tenantId, key.tenantId),
-          eq(sessionsTable.userId, key.userId),
-          eq(sessionsTable.sessionId, key.sessionId),
-        ),
-      )
-      .limit(1);
-
-    const row = rows[0];
-    if (row === undefined) {
-      throw new TalvyError("INTERNAL_ERROR", "Failed to load or create Talvy session");
-    }
-    return toSessionRecord(row);
-  };
-
-  const ownUiState = (key: SessionKey) =>
-    and(
-      eq(uiStateTable.tenantId, key.tenantId),
-      eq(uiStateTable.userId, key.userId),
-      eq(uiStateTable.sessionId, key.sessionId),
+    createTalvyPgSessionTables(
+      options?.schema !== undefined ? { schema: options.schema } : undefined,
     );
-
-  async function decide(
-    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
-  ): Promise<ConsumeConfirmationResult> {
-    const currentTime = nowMs ?? now();
-
-    const consumedRows = await db
-      .update(confirmationsTable)
-      .set({
-        status: decision,
-        consumedAt: decision === "consumed" ? currentTime : null,
-      })
-      .where(
-        and(
-          eq(confirmationsTable.confirmationId, confirmationId),
-          eq(confirmationsTable.tenantId, key.tenantId),
-          eq(confirmationsTable.userId, key.userId),
-          eq(confirmationsTable.sessionId, key.sessionId),
-          eq(confirmationsTable.status, "pending"),
-          gt(confirmationsTable.expiresAt, currentTime),
-        ),
-      )
-      .returning();
-
-    const consumedRow = consumedRows[0];
-    if (consumedRow !== undefined) {
-      return { ok: true, record: toConfirmationRecord(consumedRow) };
-    }
-
-    const existingRows = await db
-      .select()
-      .from(confirmationsTable)
-      .where(
-        and(
-          eq(confirmationsTable.confirmationId, confirmationId),
-          eq(confirmationsTable.tenantId, key.tenantId),
-          eq(confirmationsTable.userId, key.userId),
-          eq(confirmationsTable.sessionId, key.sessionId),
-        ),
-      )
-      .limit(1);
-
-    const existing = existingRows[0];
-    if (existing === undefined) {
-      return { ok: false, reason: "not_found" };
-    }
-
-    const status = parseStatus(existing.status);
-    switch (status) {
-      case "consumed":
-        return { ok: false, reason: "already_consumed" };
-      case "cancelled":
-        return { ok: false, reason: "cancelled" };
-      case "expired":
-        return { ok: false, reason: "expired" };
-      case "pending":
-        if (existing.expiresAt <= currentTime) {
-          await db
-            .update(confirmationsTable)
-            .set({ status: "expired" })
-            .where(
-              and(
-                eq(confirmationsTable.confirmationId, confirmationId),
-                eq(confirmationsTable.tenantId, key.tenantId),
-                eq(confirmationsTable.userId, key.userId),
-                eq(confirmationsTable.sessionId, key.sessionId),
-                eq(confirmationsTable.status, "pending"),
-                lte(confirmationsTable.expiresAt, currentTime),
-              ),
-            );
-          return { ok: false, reason: "expired" };
-        }
-        return { ok: false, reason: "already_consumed" };
-      default: {
-        const _exhaustive: never = status;
-        return _exhaustive;
-      }
-    }
-  }
-
-  return {
-    async pruneExpired({ olderThanMs }) {
-      const cutoff = pruneCutoff(now(), olderThanMs);
-      await db.delete(confirmationsTable).where(lte(confirmationsTable.expiresAt, cutoff));
-      const expired = await db.select({ refId: refsTable.refId }).from(refsTable).where(lte(refsTable.expiresAt, cutoff));
-      await pruneStoredRefs(
-        expired.map(({ refId }) => refId),
-        async (ids) => db.update(refsTable).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
-          .where(inArray(refsTable.refId, ids)),
-        async (ids) => db.delete(refsTable).where(inArray(refsTable.refId, ids)),
-      );
-      const sessions = await db.select({
-        tenantId: sessionsTable.tenantId, userId: sessionsTable.userId, sessionId: sessionsTable.sessionId,
-      }).from(sessionsTable).where(lt(sessionsTable.updatedAt, cutoff));
-      if (!sessions.length) return;
-      const refs = await db.select({
-        tenantId: refsTable.tenantId, userId: refsTable.userId, sessionId: refsTable.sessionId,
-      }).from(refsTable).where(gt(refsTable.expiresAt, cutoff))
-        .groupBy(refsTable.tenantId, refsTable.userId, refsTable.sessionId);
-      const confirmations = await db.select({
-        tenantId: confirmationsTable.tenantId, userId: confirmationsTable.userId, sessionId: confirmationsTable.sessionId,
-      }).from(confirmationsTable).where(gt(confirmationsTable.expiresAt, cutoff))
-        .groupBy(confirmationsTable.tenantId, confirmationsTable.userId, confirmationsTable.sessionId);
-      const ledgerEntries = await db.select({
-        tenantId: ledgerEntriesTable.tenantId, userId: ledgerEntriesTable.userId, sessionId: ledgerEntriesTable.sessionId,
-      }).from(ledgerEntriesTable).where(gte(ledgerEntriesTable.createdAt, cutoff))
-        .groupBy(ledgerEntriesTable.tenantId, ledgerEntriesTable.userId, ledgerEntriesTable.sessionId);
-      const uiEvents = await db.select({
-        tenantId: uiEventsTable.tenantId, userId: uiEventsTable.userId, sessionId: uiEventsTable.sessionId,
-      }).from(uiEventsTable).where(gte(uiEventsTable.createdAt, cutoff))
-        .groupBy(uiEventsTable.tenantId, uiEventsTable.userId, uiEventsTable.sessionId);
-      const uiState = await db.select({
-        tenantId: uiStateTable.tenantId, userId: uiStateTable.userId, sessionId: uiStateTable.sessionId,
-      }).from(uiStateTable).where(gte(uiStateTable.updatedAt, cutoff))
-        .groupBy(uiStateTable.tenantId, uiStateTable.userId, uiStateTable.sessionId);
-      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
-        await db.delete(ledgerEntriesTable).where(and(
-          eq(ledgerEntriesTable.tenantId, key.tenantId), eq(ledgerEntriesTable.userId, key.userId),
-          eq(ledgerEntriesTable.sessionId, key.sessionId), lt(ledgerEntriesTable.createdAt, cutoff),
-        ));
-        await db.delete(uiEventsTable).where(and(
-          eq(uiEventsTable.tenantId, key.tenantId), eq(uiEventsTable.userId, key.userId),
-          eq(uiEventsTable.sessionId, key.sessionId), lt(uiEventsTable.createdAt, cutoff),
-        ));
-        await db.delete(uiStateTable).where(and(
-          eq(uiStateTable.tenantId, key.tenantId), eq(uiStateTable.userId, key.userId),
-          eq(uiStateTable.sessionId, key.sessionId), lt(uiStateTable.updatedAt, cutoff),
-        ));
-        await db.delete(sessionsTable).where(and(
-          eq(sessionsTable.tenantId, key.tenantId), eq(sessionsTable.userId, key.userId),
-          eq(sessionsTable.sessionId, key.sessionId), lt(sessionsTable.updatedAt, cutoff),
-        ));
-      }
-    },
-    ...createUiStateMethods({
-      list: (key, limit) =>
-        db
-          .select({ stateKey: uiStateTable.stateKey, valueJson: uiStateTable.valueJson })
-          .from(uiStateTable)
-          .where(ownUiState(key))
-          .limit(limit),
-      async upsert(key, { stateKey, valueJson }) {
-        const updatedAt = now();
-        await db
-          .insert(uiStateTable)
-          .values({
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-            stateKey,
-            valueJson,
-            updatedAt,
-          })
-          .onConflictDoUpdate({
-            target: [
-              uiStateTable.tenantId,
-              uiStateTable.userId,
-              uiStateTable.sessionId,
-              uiStateTable.stateKey,
-            ],
-            set: { valueJson, updatedAt },
-          });
-      },
-      async remove(key, stateKey) {
-        await db
-          .delete(uiStateTable)
-          .where(and(ownUiState(key), eq(uiStateTable.stateKey, stateKey)));
-      },
-    }),
-
-    getOrCreateSession,
-
-    async updateSession(key: SessionKey, patch: SessionUpdatePatch) {
-      await getOrCreateSession(key);
-      const updateValues = buildSessionUpdateValues(patch, now());
-
-      const rows = await db
-        .update(sessionsTable)
-        .set(updateValues)
-        .where(
-          and(
-            eq(sessionsTable.tenantId, key.tenantId),
-            eq(sessionsTable.userId, key.userId),
-            eq(sessionsTable.sessionId, key.sessionId),
-          ),
-        )
-        .returning();
-
-      const updated = rows[0];
-      if (updated === undefined) {
-        throw new TalvyError("INTERNAL_ERROR", "Failed to update Talvy session");
-      }
-      return toSessionRecord(updated);
-    },
-
-    async saveRef(key: SessionKey, input: SaveRefInput) {
-      const createdAt = now();
-      const expiresAt = createdAt + input.ttlMs;
-      const scopePrefix = await sessionRefScopePrefix(key);
-      const readNextSeq = async (): Promise<number> => {
-        const existing = await db
-          .select({ refId: refsTable.refId })
-          .from(refsTable)
-          .where(
-            and(
-              eq(refsTable.tenantId, key.tenantId),
-              eq(refsTable.userId, key.userId),
-              eq(refsTable.sessionId, key.sessionId),
-              gte(refsTable.refId, `${scopePrefix}r`),
-              lt(refsTable.refId, `${scopePrefix}s`),
-            ),
-          )
-          .orderBy(desc(sql`length(${refsTable.refId})`), desc(refsTable.refId))
-          .limit(1);
-        return nextShortRefSequence(existing.map((r) => r.refId));
-      };
-      let seq = await readNextSeq();
-
-      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
-        const shortRef = formatShortRef(seq);
-        const storedRefId = `${scopePrefix}${shortRef}`;
-        try {
-          await db.insert(refsTable).values({
-            refId: storedRefId,
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-            entity: input.entity,
-            idsJson: JSON.stringify(input.ids),
-            queryJson: JSON.stringify(input.query),
-            stale: false,
-            createdTurn: input.createdTurn,
-            expiresAt,
-            createdAt,
-          });
-          return {
-            refId: shortRef,
-            entity: input.entity,
-            ids: [...input.ids],
-            query: { ...input.query },
-            stale: false,
-            createdTurn: input.createdTurn,
-            expiresAt,
-          };
-        } catch (error) {
-          if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq = Math.max(seq + 1, await readNextSeq());
-            continue;
-          }
-          throw error;
-        }
-      }
-
-      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
-    },
-
-    async getRef(key: SessionKey, refId: string) {
-      const scopedId = await encodeScopedRefId(key, refId);
-      const rows = await db
-        .select()
-        .from(refsTable)
-        .where(
-          and(
-            inArray(refsTable.refId, [scopedId, refId]),
-            eq(refsTable.tenantId, key.tenantId),
-            eq(refsTable.userId, key.userId),
-            eq(refsTable.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const row = rows[0];
-      return row === undefined || row.entity === "" ? null : toRefRecord(row);
-    },
-
-    async invalidateRefs(key: SessionKey, entity?: string) {
-      const conditions: SQL[] = [
-        eq(refsTable.tenantId, key.tenantId),
-        eq(refsTable.userId, key.userId),
-        eq(refsTable.sessionId, key.sessionId),
-      ];
-      if (entity !== undefined) {
-        conditions.push(eq(refsTable.entity, entity));
-      }
-
-      await db
-        .update(refsTable)
-        .set({ stale: true })
-        .where(and(...conditions));
-    },
-
-    async appendLedgerEntry(key: SessionKey, entry: LedgerEntryInput) {
-      const id = nextId("led");
-      const createdAt = now();
-
-      await db.insert(ledgerEntriesTable).values({
-        id,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        epoch: entry.epoch,
-        turn: entry.turn,
-        kind: entry.kind,
-        payloadJson: JSON.stringify(entry.payload),
-        createdAt,
-      });
-
-      return buildLedgerEntryRecord(id, entry, createdAt);
-    },
-
-    async listLedgerEntries(key: SessionKey, options: ListLedgerEntriesOptions) {
-      const conditions: SQL[] = [
-        eq(ledgerEntriesTable.tenantId, key.tenantId),
-        eq(ledgerEntriesTable.userId, key.userId),
-        eq(ledgerEntriesTable.sessionId, key.sessionId),
-      ];
-      if (options.epoch !== undefined) {
-        conditions.push(eq(ledgerEntriesTable.epoch, options.epoch));
-      }
-      if (options.kind !== undefined) {
-        conditions.push(eq(ledgerEntriesTable.kind, options.kind));
-      }
-
-      if (options.limit !== undefined) {
-        if (options.limit <= 0) {
-          return [];
-        }
-        const rows = await db
-          .select()
-          .from(ledgerEntriesTable)
-          .where(and(...conditions))
-          .orderBy(desc(ledgerEntriesTable.seq))
-          .limit(options.limit);
-        rows.reverse();
-        return rows.map(toLedgerEntryRecord);
-      }
-
-      const rows = await db
-        .select()
-        .from(ledgerEntriesTable)
-        .where(and(...conditions))
-        .orderBy(asc(ledgerEntriesTable.seq));
-      return rows.map(toLedgerEntryRecord);
-    },
-
-    async appendUiEvent(key: SessionKey, input: AppendUiEventInput) {
-      const id = nextId("ui");
-      const createdAt = now();
-
-      await db.insert(uiEventsTable).values({
-        id,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        eventType: input.eventType,
-        summaryJson: JSON.stringify(input.summary),
-        consumedAtTurn: null,
-        createdAt,
-      });
-
-      return {
-        id,
-        entity: input.entity,
-        eventType: input.eventType,
-        summary: { ...input.summary },
-        consumedAtTurn: null,
-        createdAt,
-      };
-    },
-
-    async consumePendingUiEvents(key: SessionKey, turn: number) {
-      const rows = await db
-        .update(uiEventsTable)
-        .set({ consumedAtTurn: turn })
-        .where(
-          and(
-            eq(uiEventsTable.tenantId, key.tenantId),
-            eq(uiEventsTable.userId, key.userId),
-            eq(uiEventsTable.sessionId, key.sessionId),
-            isNull(uiEventsTable.consumedAtTurn),
-          ),
-        )
-        .returning();
-
-      rows.sort((a, b) => a.seq - b.seq);
-      return rows.map(toUiEventRecord);
-    },
-
-    async listRecentUiEvents(key: SessionKey, limit: number) {
-      if (limit <= 0) {
-        return [];
-      }
-      const rows = await db
-        .select()
-        .from(uiEventsTable)
-        .where(
-          and(
-            eq(uiEventsTable.tenantId, key.tenantId),
-            eq(uiEventsTable.userId, key.userId),
-            eq(uiEventsTable.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(uiEventsTable.seq))
-        .limit(limit);
-      rows.reverse();
-      return rows.map(toUiEventRecord);
-    },
-
-    async createConfirmation(key: SessionKey, input: CreateConfirmationInput) {
-      const confirmationId = nextId("conf");
-      const createdAt = now();
-      const expiresAt = createdAt + input.ttlMs;
-
-      await db.insert(confirmationsTable).values({
-        confirmationId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        action: input.action,
-        idsJson: JSON.stringify(input.ids),
-        paramsJson: JSON.stringify(input.params),
-        payloadHash: input.payloadHash,
-        summary: input.summary,
-        status: "pending",
-        expiresAt,
-        consumedAt: null,
-        createdAt,
-      });
-
-      return {
-        confirmationId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        action: input.action,
-        ids: [...input.ids],
-        params: { ...input.params },
-        payloadHash: input.payloadHash,
-        summary: input.summary,
-        status: "pending",
-        expiresAt,
-        consumedAt: null,
-        createdAt,
-      };
-    },
-
-    async getConfirmation(key: SessionKey, confirmationId: string) {
-      const rows = await db
-        .select()
-        .from(confirmationsTable)
-        .where(
-          and(
-            eq(confirmationsTable.confirmationId, confirmationId),
-            eq(confirmationsTable.tenantId, key.tenantId),
-            eq(confirmationsTable.userId, key.userId),
-            eq(confirmationsTable.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const row = rows[0];
-      return row === undefined ? null : toConfirmationRecord(row);
-    },
-
-    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
-    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
-  };
+  return createReturningSessionStore(db, tables, options?.now ?? Date.now, noRetry);
 }
 
 export function createDrizzleMysqlSessionStore(
   db: DrizzleMysqlDb,
   options?: DrizzleSessionStoreOptions,
 ): SessionStore {
-  const now = options?.now ?? Date.now;
-
-  const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
-    const timestamp = now();
-    await db
-      .insert(talvyMysqlSessions)
-      .ignore()
-      .values({
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        currentTurn: 0,
-        currentEpoch: 0,
-        epochStartTurn: 0,
-        epochTokensEst: 0,
-        milestoneJson: null,
-        updatedAt: timestamp,
-      });
-
-    const rows = await db
-      .select()
-      .from(talvyMysqlSessions)
-      .where(
-        and(
-          eq(talvyMysqlSessions.tenantId, key.tenantId),
-          eq(talvyMysqlSessions.userId, key.userId),
-          eq(talvyMysqlSessions.sessionId, key.sessionId),
-        ),
-      )
-      .limit(1);
-
-    const row = rows[0];
-    if (row === undefined) {
-      throw new TalvyError("INTERNAL_ERROR", "Failed to load or create Talvy session");
-    }
-    return toSessionRecord(row);
-  };
-
-  const ownUiState = (key: SessionKey) =>
-    and(
-      eq(talvyMysqlUiState.tenantId, key.tenantId),
-      eq(talvyMysqlUiState.userId, key.userId),
-      eq(talvyMysqlUiState.sessionId, key.sessionId),
-    );
-
-  async function decide(
-    key: SessionKey, confirmationId: string, nowMs: number | undefined, decision: "consumed" | "cancelled",
-  ): Promise<ConsumeConfirmationResult> {
-    const currentTime = nowMs ?? now();
-
-    // MySQL lacks RETURNING on UPDATE, so check affectedRows from the conditional atomic UPDATE.
-    const updateResult: unknown = await db
-      .update(talvyMysqlConfirmations)
-      .set({
-        status: decision,
-        consumedAt: decision === "consumed" ? currentTime : null,
-      })
-      .where(
-        and(
-          eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-          eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-          eq(talvyMysqlConfirmations.userId, key.userId),
-          eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-          eq(talvyMysqlConfirmations.status, "pending"),
-          gt(talvyMysqlConfirmations.expiresAt, currentTime),
-        ),
-      );
-
-    const affectedRows = extractAffectedRows(updateResult);
-    if (affectedRows === 1) {
+  return createDialectSessionStore({
+    db: db as unknown as DialectSessionExecutor,
+    tables: {
+      sessions: talvyMysqlSessions,
+      refs: talvyMysqlRefs,
+      ledgerEntries: talvyMysqlLedgerEntries,
+      uiEvents: talvyMysqlUiEvents,
+      confirmations: talvyMysqlConfirmations,
+      uiState: talvyMysqlUiState,
+    },
+    now: options?.now ?? Date.now,
+    withWriteRetry: noRetry,
+    async insertSessionIgnore(row) {
+      await db.insert(talvyMysqlSessions).ignore().values(row);
+    },
+    async upsertUiState(row) {
+      await db
+        .insert(talvyMysqlUiState)
+        .values(row)
+        .onDuplicateKeyUpdate({ set: { valueJson: row.valueJson, updatedAt: row.updatedAt } });
+    },
+    async updateSessionReturning(where, values) {
+      await db.update(talvyMysqlSessions).set(values).where(where);
+      const rows = await db.select().from(talvyMysqlSessions).where(where).limit(1);
+      return rows[0];
+    },
+    async decideConfirmationAtomic(where, values, reloadWhere) {
+      // MySQL lacks RETURNING on UPDATE, so check affectedRows from the conditional atomic UPDATE.
+      const updateResult: unknown = await db
+        .update(talvyMysqlConfirmations)
+        .set(values)
+        .where(where);
+      if (extractAffectedRows(updateResult) !== 1) {
+        return undefined;
+      }
       const consumedRows = await db
         .select()
         .from(talvyMysqlConfirmations)
-        .where(
-          and(
-            eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-            eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-            eq(talvyMysqlConfirmations.userId, key.userId),
-            eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-          ),
-        )
+        .where(reloadWhere)
         .limit(1);
-
       const consumedRow = consumedRows[0];
       if (consumedRow === undefined) {
         throw new TalvyError(
@@ -1612,364 +1193,16 @@ export function createDrizzleMysqlSessionStore(
           "Confirmation was consumed but could not be reloaded",
         );
       }
-      return { ok: true, record: toConfirmationRecord(consumedRow) };
-    }
-
-    const existingRows = await db
-      .select()
-      .from(talvyMysqlConfirmations)
-      .where(
-        and(
-          eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-          eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-          eq(talvyMysqlConfirmations.userId, key.userId),
-          eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-        ),
-      )
-      .limit(1);
-
-    const existing = existingRows[0];
-    if (existing === undefined) {
-      return { ok: false, reason: "not_found" };
-    }
-
-    const status = parseStatus(existing.status);
-    switch (status) {
-      case "consumed":
-        return { ok: false, reason: "already_consumed" };
-      case "cancelled":
-        return { ok: false, reason: "cancelled" };
-      case "expired":
-        return { ok: false, reason: "expired" };
-      case "pending":
-        if (existing.expiresAt <= currentTime) {
-          await db
-            .update(talvyMysqlConfirmations)
-            .set({ status: "expired" })
-            .where(
-              and(
-                eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-                eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-                eq(talvyMysqlConfirmations.userId, key.userId),
-                eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-                eq(talvyMysqlConfirmations.status, "pending"),
-                lte(talvyMysqlConfirmations.expiresAt, currentTime),
-              ),
-            );
-          return { ok: false, reason: "expired" };
-        }
-        return { ok: false, reason: "already_consumed" };
-      default: {
-        const _exhaustive: never = status;
-        return _exhaustive;
-      }
-    }
-  }
-
-  return {
-    async pruneExpired({ olderThanMs }) {
-      const cutoff = pruneCutoff(now(), olderThanMs);
-      await db.delete(talvyMysqlConfirmations).where(lte(talvyMysqlConfirmations.expiresAt, cutoff));
-      const expired = await db.select({ refId: talvyMysqlRefs.refId }).from(talvyMysqlRefs).where(lte(talvyMysqlRefs.expiresAt, cutoff));
-      await pruneStoredRefs(
-        expired.map(({ refId }) => refId),
-        async (ids) => db.update(talvyMysqlRefs).set({ stale: true, entity: "", idsJson: "[]", queryJson: "{}" })
-          .where(inArray(talvyMysqlRefs.refId, ids)),
-        async (ids) => db.delete(talvyMysqlRefs).where(inArray(talvyMysqlRefs.refId, ids)),
-      );
-      const sessions = await db.select({
-        tenantId: talvyMysqlSessions.tenantId, userId: talvyMysqlSessions.userId, sessionId: talvyMysqlSessions.sessionId,
-      }).from(talvyMysqlSessions).where(lt(talvyMysqlSessions.updatedAt, cutoff));
-      if (!sessions.length) return;
-      const refs = await db.select({
-        tenantId: talvyMysqlRefs.tenantId, userId: talvyMysqlRefs.userId, sessionId: talvyMysqlRefs.sessionId,
-      }).from(talvyMysqlRefs).where(gt(talvyMysqlRefs.expiresAt, cutoff))
-        .groupBy(talvyMysqlRefs.tenantId, talvyMysqlRefs.userId, talvyMysqlRefs.sessionId);
-      const confirmations = await db.select({
-        tenantId: talvyMysqlConfirmations.tenantId, userId: talvyMysqlConfirmations.userId, sessionId: talvyMysqlConfirmations.sessionId,
-      }).from(talvyMysqlConfirmations).where(gt(talvyMysqlConfirmations.expiresAt, cutoff))
-        .groupBy(talvyMysqlConfirmations.tenantId, talvyMysqlConfirmations.userId, talvyMysqlConfirmations.sessionId);
-      const ledgerEntries = await db.select({
-        tenantId: talvyMysqlLedgerEntries.tenantId, userId: talvyMysqlLedgerEntries.userId, sessionId: talvyMysqlLedgerEntries.sessionId,
-      }).from(talvyMysqlLedgerEntries).where(gte(talvyMysqlLedgerEntries.createdAt, cutoff))
-        .groupBy(talvyMysqlLedgerEntries.tenantId, talvyMysqlLedgerEntries.userId, talvyMysqlLedgerEntries.sessionId);
-      const uiEvents = await db.select({
-        tenantId: talvyMysqlUiEvents.tenantId, userId: talvyMysqlUiEvents.userId, sessionId: talvyMysqlUiEvents.sessionId,
-      }).from(talvyMysqlUiEvents).where(gte(talvyMysqlUiEvents.createdAt, cutoff))
-        .groupBy(talvyMysqlUiEvents.tenantId, talvyMysqlUiEvents.userId, talvyMysqlUiEvents.sessionId);
-      const uiState = await db.select({
-        tenantId: talvyMysqlUiState.tenantId, userId: talvyMysqlUiState.userId, sessionId: talvyMysqlUiState.sessionId,
-      }).from(talvyMysqlUiState).where(gte(talvyMysqlUiState.updatedAt, cutoff))
-        .groupBy(talvyMysqlUiState.tenantId, talvyMysqlUiState.userId, talvyMysqlUiState.sessionId);
-      for (const key of idleSessions(sessions, [...refs, ...confirmations, ...ledgerEntries, ...uiEvents, ...uiState])) {
-        await db.delete(talvyMysqlLedgerEntries).where(and(
-          eq(talvyMysqlLedgerEntries.tenantId, key.tenantId), eq(talvyMysqlLedgerEntries.userId, key.userId),
-          eq(talvyMysqlLedgerEntries.sessionId, key.sessionId), lt(talvyMysqlLedgerEntries.createdAt, cutoff),
-        ));
-        await db.delete(talvyMysqlUiEvents).where(and(
-          eq(talvyMysqlUiEvents.tenantId, key.tenantId), eq(talvyMysqlUiEvents.userId, key.userId),
-          eq(talvyMysqlUiEvents.sessionId, key.sessionId), lt(talvyMysqlUiEvents.createdAt, cutoff),
-        ));
-        await db.delete(talvyMysqlUiState).where(and(
-          eq(talvyMysqlUiState.tenantId, key.tenantId), eq(talvyMysqlUiState.userId, key.userId),
-          eq(talvyMysqlUiState.sessionId, key.sessionId), lt(talvyMysqlUiState.updatedAt, cutoff),
-        ));
-        await db.delete(talvyMysqlSessions).where(and(
-          eq(talvyMysqlSessions.tenantId, key.tenantId), eq(talvyMysqlSessions.userId, key.userId),
-          eq(talvyMysqlSessions.sessionId, key.sessionId), lt(talvyMysqlSessions.updatedAt, cutoff),
-        ));
-      }
+      return consumedRow;
     },
-    ...createUiStateMethods({
-      list: (key, limit) =>
-        db
-          .select({ stateKey: talvyMysqlUiState.stateKey, valueJson: talvyMysqlUiState.valueJson })
-          .from(talvyMysqlUiState)
-          .where(ownUiState(key))
-          .limit(limit),
-      async upsert(key, { stateKey, valueJson }) {
-        const updatedAt = now();
-        await db
-          .insert(talvyMysqlUiState)
-          .values({
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-            stateKey,
-            valueJson,
-            updatedAt,
-          })
-          .onDuplicateKeyUpdate({ set: { valueJson, updatedAt } });
-      },
-      async remove(key, stateKey) {
-        await db
-          .delete(talvyMysqlUiState)
-          .where(and(ownUiState(key), eq(talvyMysqlUiState.stateKey, stateKey)));
-      },
-    }),
-
-    getOrCreateSession,
-
-    async updateSession(key: SessionKey, patch: SessionUpdatePatch) {
-      await getOrCreateSession(key);
-      const updateValues = buildSessionUpdateValues(patch, now());
-
-      await db
-        .update(talvyMysqlSessions)
-        .set(updateValues)
-        .where(
-          and(
-            eq(talvyMysqlSessions.tenantId, key.tenantId),
-            eq(talvyMysqlSessions.userId, key.userId),
-            eq(talvyMysqlSessions.sessionId, key.sessionId),
-          ),
-        );
-
-      const rows = await db
-        .select()
-        .from(talvyMysqlSessions)
-        .where(
-          and(
-            eq(talvyMysqlSessions.tenantId, key.tenantId),
-            eq(talvyMysqlSessions.userId, key.userId),
-            eq(talvyMysqlSessions.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const updated = rows[0];
-      if (updated === undefined) {
-        throw new TalvyError("INTERNAL_ERROR", "Failed to update Talvy session");
-      }
-      return toSessionRecord(updated);
-    },
-
-    async saveRef(key: SessionKey, input: SaveRefInput) {
-      const createdAt = now();
-      const expiresAt = createdAt + input.ttlMs;
-      const scopePrefix = await sessionRefScopePrefix(key);
-      const readNextSeq = async (): Promise<number> => {
-        const existing = await db
-          .select({ refId: talvyMysqlRefs.refId })
-          .from(talvyMysqlRefs)
-          .where(
-            and(
-              eq(talvyMysqlRefs.tenantId, key.tenantId),
-              eq(talvyMysqlRefs.userId, key.userId),
-              eq(talvyMysqlRefs.sessionId, key.sessionId),
-              gte(talvyMysqlRefs.refId, `${scopePrefix}r`),
-              lt(talvyMysqlRefs.refId, `${scopePrefix}s`),
-            ),
-          )
-          .orderBy(desc(sql`length(${talvyMysqlRefs.refId})`), desc(talvyMysqlRefs.refId))
-          .limit(1);
-        return nextShortRefSequence(existing.map((r) => r.refId));
-      };
-      let seq = await readNextSeq();
-
-      for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
-        const shortRef = formatShortRef(seq);
-        const storedRefId = `${scopePrefix}${shortRef}`;
-        try {
-          await db.insert(talvyMysqlRefs).values({
-            refId: storedRefId,
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-            entity: input.entity,
-            idsJson: JSON.stringify(input.ids),
-            queryJson: JSON.stringify(input.query),
-            stale: false,
-            createdTurn: input.createdTurn,
-            expiresAt,
-            createdAt,
-          });
-          return {
-            refId: shortRef,
-            entity: input.entity,
-            ids: [...input.ids],
-            query: { ...input.query },
-            stale: false,
-            createdTurn: input.createdTurn,
-            expiresAt,
-          };
-        } catch (error) {
-          if (isUniqueConstraintError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            seq = Math.max(seq + 1, await readNextSeq());
-            continue;
-          }
-          throw error;
-        }
-      }
-
-      throw new TalvyError("INTERNAL_ERROR", "Failed to allocate unique session reference");
-    },
-
-    async getRef(key: SessionKey, refId: string) {
-      const scopedId = await encodeScopedRefId(key, refId);
-      const rows = await db
-        .select()
-        .from(talvyMysqlRefs)
-        .where(
-          and(
-            inArray(talvyMysqlRefs.refId, [scopedId, refId]),
-            eq(talvyMysqlRefs.tenantId, key.tenantId),
-            eq(talvyMysqlRefs.userId, key.userId),
-            eq(talvyMysqlRefs.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const row = rows[0];
-      return row === undefined || row.entity === "" ? null : toRefRecord(row);
-    },
-
-    async invalidateRefs(key: SessionKey, entity?: string) {
-      const conditions: SQL[] = [
-        eq(talvyMysqlRefs.tenantId, key.tenantId),
-        eq(talvyMysqlRefs.userId, key.userId),
-        eq(talvyMysqlRefs.sessionId, key.sessionId),
-      ];
-      if (entity !== undefined) {
-        conditions.push(eq(talvyMysqlRefs.entity, entity));
-      }
-
-      await db
-        .update(talvyMysqlRefs)
-        .set({ stale: true })
-        .where(and(...conditions));
-    },
-
-    async appendLedgerEntry(key: SessionKey, entry: LedgerEntryInput) {
-      const id = nextId("led");
-      const createdAt = now();
-
-      await db.insert(talvyMysqlLedgerEntries).values({
-        id,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        epoch: entry.epoch,
-        turn: entry.turn,
-        kind: entry.kind,
-        payloadJson: JSON.stringify(entry.payload),
-        createdAt,
-      });
-
-      return buildLedgerEntryRecord(id, entry, createdAt);
-    },
-
-    async listLedgerEntries(key: SessionKey, options: ListLedgerEntriesOptions) {
-      const conditions: SQL[] = [
-        eq(talvyMysqlLedgerEntries.tenantId, key.tenantId),
-        eq(talvyMysqlLedgerEntries.userId, key.userId),
-        eq(talvyMysqlLedgerEntries.sessionId, key.sessionId),
-      ];
-      if (options.epoch !== undefined) {
-        conditions.push(eq(talvyMysqlLedgerEntries.epoch, options.epoch));
-      }
-      if (options.kind !== undefined) {
-        conditions.push(eq(talvyMysqlLedgerEntries.kind, options.kind));
-      }
-
-      if (options.limit !== undefined) {
-        if (options.limit <= 0) {
-          return [];
-        }
-        const rows = await db
-          .select()
-          .from(talvyMysqlLedgerEntries)
-          .where(and(...conditions))
-          .orderBy(desc(talvyMysqlLedgerEntries.seq))
-          .limit(options.limit);
-        rows.reverse();
-        return rows.map(toLedgerEntryRecord);
-      }
-
-      const rows = await db
-        .select()
-        .from(talvyMysqlLedgerEntries)
-        .where(and(...conditions))
-        .orderBy(asc(talvyMysqlLedgerEntries.seq));
-      return rows.map(toLedgerEntryRecord);
-    },
-
-    async appendUiEvent(key: SessionKey, input: AppendUiEventInput) {
-      const id = nextId("ui");
-      const createdAt = now();
-
-      await db.insert(talvyMysqlUiEvents).values({
-        id,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        eventType: input.eventType,
-        summaryJson: JSON.stringify(input.summary),
-        consumedAtTurn: null,
-        createdAt,
-      });
-
-      return {
-        id,
-        entity: input.entity,
-        eventType: input.eventType,
-        summary: { ...input.summary },
-        consumedAtTurn: null,
-        createdAt,
-      };
-    },
-
-    async consumePendingUiEvents(key: SessionKey, turn: number) {
+    async claimPendingUiEvents(key, turn) {
       return db.transaction(async (tx) => {
         const pendingRows = await tx
           .select()
           .from(talvyMysqlUiEvents)
           .where(
             and(
-              eq(talvyMysqlUiEvents.tenantId, key.tenantId),
-              eq(talvyMysqlUiEvents.userId, key.userId),
-              eq(talvyMysqlUiEvents.sessionId, key.sessionId),
+              ...ownSessionConditions(talvyMysqlUiEvents, key),
               isNull(talvyMysqlUiEvents.consumedAtTurn),
             ),
           )
@@ -1980,7 +1213,7 @@ export function createDrizzleMysqlSessionStore(
         }
 
         // Claim each pending row conditionally so concurrent consumers cannot receive duplicates.
-        const claimed: UiEventRecord[] = [];
+        const claimed: StoredUiEventRow[] = [];
         for (const row of pendingRows) {
           const updateResult: unknown = await tx
             .update(talvyMysqlUiEvents)
@@ -1988,102 +1221,18 @@ export function createDrizzleMysqlSessionStore(
             .where(
               and(
                 eq(talvyMysqlUiEvents.id, row.id),
-                eq(talvyMysqlUiEvents.tenantId, key.tenantId),
-                eq(talvyMysqlUiEvents.userId, key.userId),
-                eq(talvyMysqlUiEvents.sessionId, key.sessionId),
+                ...ownSessionConditions(talvyMysqlUiEvents, key),
                 isNull(talvyMysqlUiEvents.consumedAtTurn),
               ),
             );
           if (extractAffectedRows(updateResult) === 1) {
-            claimed.push(toUiEventRecord({ ...row, consumedAtTurn: turn }));
+            claimed.push({ ...row, consumedAtTurn: turn });
           }
         }
-
         return claimed;
       });
     },
-
-    async listRecentUiEvents(key: SessionKey, limit: number) {
-      if (limit <= 0) {
-        return [];
-      }
-      const rows = await db
-        .select()
-        .from(talvyMysqlUiEvents)
-        .where(
-          and(
-            eq(talvyMysqlUiEvents.tenantId, key.tenantId),
-            eq(talvyMysqlUiEvents.userId, key.userId),
-            eq(talvyMysqlUiEvents.sessionId, key.sessionId),
-          ),
-        )
-        .orderBy(desc(talvyMysqlUiEvents.seq))
-        .limit(limit);
-      rows.reverse();
-      return rows.map(toUiEventRecord);
-    },
-
-    async createConfirmation(key: SessionKey, input: CreateConfirmationInput) {
-      const confirmationId = nextId("conf");
-      const createdAt = now();
-      const expiresAt = createdAt + input.ttlMs;
-
-      await db.insert(talvyMysqlConfirmations).values({
-        confirmationId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        action: input.action,
-        idsJson: JSON.stringify(input.ids),
-        paramsJson: JSON.stringify(input.params),
-        payloadHash: input.payloadHash,
-        summary: input.summary,
-        status: "pending",
-        expiresAt,
-        consumedAt: null,
-        createdAt,
-      });
-
-      return {
-        confirmationId,
-        tenantId: key.tenantId,
-        userId: key.userId,
-        sessionId: key.sessionId,
-        entity: input.entity,
-        action: input.action,
-        ids: [...input.ids],
-        params: { ...input.params },
-        payloadHash: input.payloadHash,
-        summary: input.summary,
-        status: "pending",
-        expiresAt,
-        consumedAt: null,
-        createdAt,
-      };
-    },
-
-    async getConfirmation(key: SessionKey, confirmationId: string) {
-      const rows = await db
-        .select()
-        .from(talvyMysqlConfirmations)
-        .where(
-          and(
-            eq(talvyMysqlConfirmations.confirmationId, confirmationId),
-            eq(talvyMysqlConfirmations.tenantId, key.tenantId),
-            eq(talvyMysqlConfirmations.userId, key.userId),
-            eq(talvyMysqlConfirmations.sessionId, key.sessionId),
-          ),
-        )
-        .limit(1);
-
-      const row = rows[0];
-      return row === undefined ? null : toConfirmationRecord(row);
-    },
-
-    consumeConfirmation: (key, id, time) => decide(key, id, time, "consumed"),
-    cancelPendingConfirmation: (key, id, time) => decide(key, id, time, "cancelled"),
-  };
+  });
 }
 
 function isPgDb(db: DrizzleDb): db is DrizzlePgDb {

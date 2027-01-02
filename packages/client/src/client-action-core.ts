@@ -11,6 +11,19 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { z } from "zod";
+import type {
+  TalvyAgentSurfaceRegistration,
+  TalvyAgentSurfaceState,
+} from "./agent-surface.js";
+import {
+  createAbortError,
+  extractRequestInfo,
+  isPlainRecord,
+  jsonResponse,
+  parseUrlSafe,
+  readJsonRequestBody,
+  sanitizeDisplayText,
+} from "./browser-utils.js";
 import { checkedUrl, isReservedKey } from "./input.js";
 
 export const CLIENT_TALVY_RPC_PREFIX = "/__talvy_client__" as const;
@@ -114,22 +127,6 @@ export function createClientReceiptId(): string {
   return `client_${Date.now().toString(36)}_${receiptCounter}`;
 }
 
-export function sanitizeClientActionText(value: string): string {
-  return value
-    .replace(/\p{Bidi_Control}/gu, "")
-    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function hasForbiddenOwnKeys(obj: object): boolean {
   if (Object.getOwnPropertySymbols(obj).length > 0) {
     return true;
@@ -177,7 +174,7 @@ function cloneJsonSafeInput(
       }
       return cloned;
     }
-    if (!isPlainObject(value) || hasForbiddenOwnKeys(value)) {
+    if (!isPlainRecord(value) || hasForbiddenOwnKeys(value)) {
       throw new TalvyError("INVALID_INPUT", message);
     }
     const cloned: Record<string, unknown> = {};
@@ -194,12 +191,12 @@ export function assertJsonSafePlainObject(
   value: unknown,
   message: string,
 ): Readonly<Record<string, unknown>> {
-  if (!isPlainObject(value)) {
+  if (!isPlainRecord(value)) {
     throw new TalvyError("INVALID_INPUT", message);
   }
   try {
     const cloned = cloneJsonSafeInput(value, new Set<object>(), 0, message);
-    if (!isPlainObject(cloned)) {
+    if (!isPlainRecord(cloned)) {
       throw new TalvyError("INVALID_INPUT", message);
     }
     return cloned;
@@ -257,7 +254,7 @@ function cloneAndValidatePureJson(
       return cloned;
     }
 
-    if (!isPlainObject(value) || hasForbiddenOwnKeys(value)) {
+    if (!isPlainRecord(value) || hasForbiddenOwnKeys(value)) {
       throw new TalvyError(
         "INTERNAL_ERROR",
         `Client action "${actionName}" returned non-JSON output`,
@@ -482,7 +479,7 @@ function validateClientActionDescription(description: unknown, name: string): st
       `Client action "${name}" requires a non-empty string description`,
     );
   }
-  const sanitized = sanitizeClientActionText(description);
+  const sanitized = sanitizeDisplayText(description);
   if (sanitized.length === 0) {
     throw new TalvyError(
       "INVALID_INPUT",
@@ -808,14 +805,14 @@ export function createClientActionDiscoveryManifest(
     typeof globalThis.document === "object" &&
     globalThis.document !== null &&
     typeof globalThis.document.title === "string"
-      ? sanitizeClientActionText(globalThis.document.title)
+      ? sanitizeDisplayText(globalThis.document.title)
       : "";
   const resolvedName =
-    (options.name !== undefined ? sanitizeClientActionText(options.name) : "") ||
+    (options.name !== undefined ? sanitizeDisplayText(options.name) : "") ||
     documentTitle ||
     "Client Actions";
   const resolvedDescription =
-    options.description !== undefined ? sanitizeClientActionText(options.description) : "";
+    options.description !== undefined ? sanitizeDisplayText(options.description) : "";
 
   return {
     schemaVersion: "1.0",
@@ -877,74 +874,6 @@ export async function executeClientActionHttpBody(
   };
 }
 
-function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function createAbortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason;
-  }
-  return new DOMException("The operation was aborted.", "AbortError");
-}
-
-function extractRequestInfo(
-  input: Parameters<typeof globalThis.fetch>[0],
-  init: Parameters<typeof globalThis.fetch>[1],
-): {
-  readonly rawUrl: string;
-  readonly method: string;
-  readonly signal: AbortSignal | undefined;
-} {
-  const isRequest = typeof Request !== "undefined" && input instanceof Request;
-  const rawUrl =
-    typeof input === "string"
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url;
-  const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
-  const signal = init?.signal ?? (isRequest ? input.signal : undefined);
-  return { rawUrl, method, signal: signal ?? undefined };
-}
-
-async function readClientJsonBody(
-  input: Parameters<typeof globalThis.fetch>[0],
-  init: Parameters<typeof globalThis.fetch>[1],
-): Promise<Readonly<Record<string, unknown>>> {
-  let rawText: string;
-  const body = init?.body;
-  if (typeof body === "string") {
-    rawText = body;
-  } else if (body instanceof Uint8Array) {
-    rawText = new TextDecoder().decode(body);
-  } else if (body instanceof ArrayBuffer) {
-    rawText = new TextDecoder().decode(new Uint8Array(body));
-  } else if (ArrayBuffer.isView(body)) {
-    rawText = new TextDecoder().decode(
-      new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
-    );
-  } else if (body === undefined && typeof Request !== "undefined" && input instanceof Request) {
-    rawText = await input.clone().text();
-  } else {
-    throw new TalvyError("INVALID_INPUT", "Client action request requires a JSON object body");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (cause) {
-    throw new TalvyError("INVALID_INPUT", "Invalid JSON in client action request body", { cause });
-  }
-  return assertJsonSafePlainObject(
-    parsed,
-    "Client action request body must be a plain JSON object",
-  );
-}
-
 export function createClientActionsFetch(
   options: CreateClientActionsFetchOptions = {},
 ): typeof globalThis.fetch {
@@ -997,14 +926,8 @@ export function createClientActionsFetch(
     const basePath =
       configuredBaseUrl !== undefined ? resolvedBase.pathname.replace(/\/+$/, "") : "";
 
-    let requestUrl: URL;
-    try {
-      requestUrl = new URL(rawUrl, resolveBase);
-    } catch {
-      return getBaseFetch()(input, init);
-    }
-
-    if (method !== "POST" || requestUrl.origin !== currentOrigin) {
+    const requestUrl = parseUrlSafe(rawUrl, resolveBase);
+    if (requestUrl === null || method !== "POST" || requestUrl.origin !== currentOrigin) {
       return getBaseFetch()(input, init);
     }
 
@@ -1051,7 +974,11 @@ export function createClientActionsFetch(
     }
 
     try {
-      const body = await readClientJsonBody(input, init);
+      const rawBody = await readJsonRequestBody(input, init, "Client action request");
+      const body = assertJsonSafePlainObject(
+        rawBody,
+        "Client action request body must be a plain JSON object",
+      );
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
@@ -1159,6 +1086,61 @@ export function markRegistryActionsMounted(
   for (const name of names) {
     set.add(name);
   }
+}
+
+export function unregisterClientActionNames(
+  registry: ClientActionRegistry,
+  names: readonly string[],
+): void {
+  for (let i = names.length - 1; i >= 0; i -= 1) {
+    const name = names[i];
+    if (name !== undefined) {
+      registry.unregister(name);
+    }
+  }
+}
+
+export function registerClientActionBatch(
+  registry: ClientActionRegistry,
+  actions: readonly AnyClientActionDefinition[] | undefined,
+): readonly string[] {
+  if (actions === undefined || actions.length === 0) {
+    return [];
+  }
+  const added: string[] = [];
+  try {
+    for (const action of actions) {
+      registry.register(action);
+      added.push(action.name);
+    }
+  } catch (error) {
+    unregisterClientActionNames(registry, added);
+    throw error;
+  }
+  return added;
+}
+
+export function createDelegatedSurfaceHandle(
+  getCurrent: () => TalvyAgentSurfaceRegistration | null,
+): TalvyAgentSurfaceRegistration {
+  const disposedState: TalvyAgentSurfaceState = Object.freeze({
+    kind: "inactive",
+    reason: "disposed",
+  });
+  return {
+    get state() {
+      return getCurrent()?.state ?? disposedState;
+    },
+    get api() {
+      return getCurrent()?.api ?? null;
+    },
+    switchToStandardUi() {
+      getCurrent()?.switchToStandardUi();
+    },
+    dispose() {
+      getCurrent()?.dispose();
+    },
+  };
 }
 
 export function unmarkRegistryActionsMounted(

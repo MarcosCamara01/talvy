@@ -1,3 +1,4 @@
+import { isNonArrayObject } from "./plain-object.js";
 import { ROW_ACTIONS_KEY, type ColumnarTable } from "./types.js";
 
 export interface EncodeColumnarOptions {
@@ -11,13 +12,9 @@ export interface EncodeColumnarOptions {
   readonly relationColumns?: Readonly<Record<string, readonly string[]>>;
 }
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function isColumnarTable(value: unknown): value is ColumnarTable {
   return (
-    isPlainRecord(value) &&
+    isNonArrayObject(value) &&
     Array.isArray(value["cols"]) &&
     Array.isArray(value["rows"]) &&
     value["cols"].every((col) => typeof col === "string") &&
@@ -37,7 +34,7 @@ function readPathValue(row: Readonly<Record<string, unknown>>, path: string): un
   const head = path.slice(0, dot);
   const tail = path.slice(dot + 1);
   const nested = row[head];
-  if (!isPlainRecord(nested)) {
+  if (!isNonArrayObject(nested)) {
     return null;
   }
   const val = nested[tail];
@@ -52,7 +49,7 @@ function inferDefaultColumns(
   const recordSubKeySets = new Map<string, Set<string>>();
   for (const row of rows) {
     for (const [key, value] of Object.entries(row)) {
-      if (key === ROW_ACTIONS_KEY || includeSet.has(key) || !isPlainRecord(value)) {
+      if (key === ROW_ACTIONS_KEY || includeSet.has(key) || !isNonArrayObject(value)) {
         continue;
       }
       let list = recordSubKeys.get(key);
@@ -110,7 +107,7 @@ function encodeNestedMany(
   if (items.length === 0) {
     return [];
   }
-  const records = items.filter(isPlainRecord);
+  const records = items.filter(isNonArrayObject);
   if (records.length !== items.length) {
     return items;
   }

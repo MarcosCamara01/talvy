@@ -79,7 +79,7 @@ async function shop(mcpApps: McpAppsMode = "auto", enableJsonResponse = true) {
   const runtime = createTalvyRuntime({ entities: [entity], store: createMemorySessionStore() });
   const handler = createTalvyMcpHttpHandler({
     name: "shop", version: "1", runtime, mcpApps, enableJsonResponse,
-    elicitation: true, resourceMetadataUrl: metadata,
+    approvalUrl: (id) => `/approvals/${encodeURIComponent(id)}`, resourceMetadataUrl: metadata,
     getContext: createBearerContext((token) => sessions.get(`Bearer ${token}`) ?? null),
   });
   return { ...await listen(handler), runtime, db, deleted };

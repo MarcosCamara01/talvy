@@ -1,4 +1,5 @@
 import type { PageInspection } from "@talvy/benchmark";
+import { joinNames } from "../format.js";
 import { findOwners, isOwnerColumn, renderScope, type TableOwners } from "../row-scope.js";
 import type { IntrospectedColumn, IntrospectedTable } from "../types.js";
 import { listExposedColumns, type ScannedAllowlist, type ScannedEntity } from "./entities.js";
@@ -70,16 +71,6 @@ function openCheck(id: AuditCheckId) {
   };
 }
 
-function joinNames(names: readonly string[], limit = 6): string {
-  const shown = names.slice(0, limit);
-  const hidden = names.length - shown.length;
-  if (hidden > 0) {
-    return `${shown.join(", ")} and ${hidden} more`;
-  }
-  const last = shown.pop() ?? "";
-  return shown.length === 0 ? last : `${shown.join(", ")} and ${last}`;
-}
-
 const namesOf = (columns: readonly IntrospectedColumn[]): readonly string[] =>
   columns.map((column) => column.name);
 
@@ -117,7 +108,7 @@ function checkAllowlists({ entities, tables, reads }: ProjectScan): CheckResult 
       const risky = listRiskyNames(table.columns, table);
       if (risky.length > 0) {
         check.fail({
-          message: `Raw rows of ${table.exportName} let agents read ${joinNames(risky)}.`,
+          message: `Raw rows of ${table.exportName} let agents read ${joinNames(risky, 6)}.`,
           location: tableLocation(table),
           example: exposeExample(table.columns, table),
         });
@@ -157,8 +148,8 @@ function checkAllowlists({ entities, tables, reads }: ProjectScan): CheckResult 
     }
     check.fail({
       ...(hasCredential(columns, table)
-        ? { severity: "critical", message: `${label} lets agents read ${joinNames(risky)}.` }
-        : { message: `${label} exposes data that looks private (${joinNames(risky)}).` }),
+        ? { severity: "critical", message: `${label} lets agents read ${joinNames(risky, 6)}.` }
+        : { message: `${label} exposes data that looks private (${joinNames(risky, 6)}).` }),
       location,
       example: exposeExample(columns, table),
     });
@@ -192,13 +183,13 @@ function checkRoutes({ reads, unreadRoutes, unreadStyles }: ProjectScan): CheckR
       check.doubt(`This query on ${table.exportName} takes its columns from code this scan cannot follow.`, location);
     } else if (isInRoute) {
       check.fail({
-        message: `This query reads every column of ${table.exportName}, with ${joinNames(risky)}.`,
+        message: `This query reads every column of ${table.exportName}, with ${joinNames(risky, 6)}.`,
         location,
       });
     } else {
       const routes = [...(routesByQuery.get(query) ?? [])];
       check.doubt(
-        `This query reads every column of ${table.exportName}, with ${joinNames(risky)}. Check what ${joinNames(routes, 2)} ${routes.length === 1 ? "returns" : "return"}.`,
+        `This query reads every column of ${table.exportName}, with ${joinNames(risky, 6)}. Check what ${joinNames(routes, 2)} ${routes.length === 1 ? "returns" : "return"}.`,
         location,
       );
     }
@@ -266,7 +257,7 @@ function describeMissingScope(
 }
 
 function describeOwnedTable(table: IntrospectedTable, ownership: Ownership): string {
-  const names = joinNames(namesOf(ownership.columns));
+  const names = joinNames(namesOf(ownership.columns), 6);
   switch (ownership.kind) {
     case "parent":
       return `${table.exportName} has rows that belong to someone through another table (${names}).`;
@@ -301,7 +292,7 @@ function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOw
       check.doubt(`Check which rows of ${table.exportName} the route ${routerPath} can read. Its owner filter is unclear.`, location);
     } else {
       check.fail({
-        message: `The query on ${table.exportName} in ${routerPath} does not filter by its owner (${joinNames(names)}).`,
+        message: `The query on ${table.exportName} in ${routerPath} does not filter by its owner (${joinNames(names, 6)}).`,
         location,
       });
     }
@@ -360,7 +351,7 @@ function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOw
       return;
     }
 
-    const names = joinNames(namesOf(owner.columns));
+    const names = joinNames(namesOf(owner.columns), 6);
     const failure = { location, ...exampleFor(table) };
     const cannotFollow = `${label} filters its rows with code this scan cannot follow. Check that it uses ${names}.`;
 
@@ -396,7 +387,7 @@ function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOw
           check.pass();
           if (missed.length > 0) {
             check.note(
-              `${label} filters by ${joinNames(read)} but not by ${joinNames(missed)}. Check that you want that.`,
+              `${label} filters by ${joinNames(read, 6)} but not by ${joinNames(missed, 6)}. Check that you want that.`,
               location,
             );
           }
@@ -427,7 +418,7 @@ function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOw
     judge(entity, null, (owner, failure) => {
       check.fail({
         ...failure,
-        ...describeMissingScope(entity, joinNames(namesOf(owner.columns)), isCertain(owner)),
+        ...describeMissingScope(entity, joinNames(namesOf(owner.columns), 6), isCertain(owner)),
       });
     });
     if (entity.scope.kind === "denies") {
@@ -437,7 +428,7 @@ function checkScope({ entities, tables, reads }: ProjectScan, ownership: TableOw
 
     for (const relation of entity.relations) {
       judge(relation, entity.table, (owner, failure) => {
-        const names = joinNames(namesOf(owner.columns));
+        const names = joinNames(namesOf(owner.columns), 6);
         const parentReads =
           entity.table === null
             ? []
@@ -642,7 +633,7 @@ export function checkPage(page: PageInspection): readonly CheckResult[] {
     }
     fields.fail({
       severity: hasCredential(columns) ? "critical" : "warning",
-      message: `${entity.name} offers ${joinNames(risky)} to every agent that reads the manifest.`,
+      message: `${entity.name} offers ${joinNames(risky, 6)} to every agent that reads the manifest.`,
     });
   }
 
