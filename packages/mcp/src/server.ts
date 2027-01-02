@@ -466,16 +466,23 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
       TALVY_CHECK_TOOL,
       {
         description: "Tell what became of a [confirm] action, by its confirmationId. It never approves anything.",
-        inputSchema: checkInputSchema,
+        // Validate inside the handler after authentication so anonymous probes cannot distinguish talvy_check via schema errors.
+        inputSchema: z.looseObject({}),
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
-      async ({ confirmationId }): Promise<CallToolResult> => {
+      async (args): Promise<CallToolResult> => {
         try {
           const ctx = await config.resolveContext();
           if (!hasSession(ctx)) {
             throw new TalvyError("UNAUTHORIZED", "Authentication required");
           }
-          const report = toRecordPayload(await config.runtime.checkApproval(ctx, confirmationId));
+          const parsed = checkInputSchema.safeParse(args);
+          if (!parsed.success) {
+            throw new TalvyError("INVALID_INPUT", describeIssues(parsed.error));
+          }
+          const report = toRecordPayload(
+            await config.runtime.checkApproval(ctx, parsed.data.confirmationId),
+          );
           return { content: [{ type: "text", text: JSON.stringify(report) }], structuredContent: report };
         } catch (error) {
           return toToolErrorResult(error);

@@ -433,7 +433,7 @@ export function buildCompactToolDescriptors<
 ): readonly TalvyToolDescriptor[] {
   const publicOnly = options?.publicOnly === true;
   const visibleEntities = publicOnly
-    ? entities.filter((e) => e.access === "public")
+    ? entities.filter((e) => e.access === "public" && e.authorizeRead === undefined)
     : entities;
   const rawStandalone = options?.standaloneActions ?? [];
   const standaloneActions = publicOnly
@@ -561,7 +561,7 @@ export function buildEntityToolDescriptors<
   options?: BuildToolDescriptorOptions,
 ): readonly TalvyToolDescriptor[] {
   const publicOnly = options?.publicOnly === true;
-  if (publicOnly && entity.access !== "public") {
+  if (publicOnly && (entity.access !== "public" || entity.authorizeRead !== undefined)) {
     return [];
   }
   const descriptors: TalvyToolDescriptor[] = [];

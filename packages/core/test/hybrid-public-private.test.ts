@@ -551,7 +551,7 @@ describe("hybrid public + private fail-closed runtime", () => {
     expect(aliceOrders.rows).toEqual([["o1", 45000, "paid"]]);
   });
 
-  it("blocks anonymous private-relation exfiltration and blind oracles in actions, adapters, and error hints (P0-1)", async () => {
+  it("blocks anonymous private-relation exfiltration and blind oracles in actions, adapters, and error hints", async () => {
     const { runtime, products, productListSpy, productExpandSpy } = buildHybridEcommerceRuntime();
 
     // Anonymous executeAction with where targeting a private relation rejects with UNAUTHORIZED before listing rows.
@@ -679,7 +679,7 @@ describe("hybrid public + private fail-closed runtime", () => {
     }
   });
 
-  it("rejects invalid Authorization headers and UNAUTHORIZED getContext errors fail-closed across HTTP and discovery handlers (P0-2)", async () => {
+  it("rejects invalid Authorization headers and UNAUTHORIZED getContext errors fail-closed across HTTP and discovery handlers", async () => {
     const { runtime } = buildHybridEcommerceRuntime();
     const getContext = (req: Request): StoreCtx | null => {
       if (req.headers.get("authorization") === "Bearer alice") return customerCtx;
@@ -816,7 +816,7 @@ describe("hybrid public + private fail-closed runtime", () => {
     }
   });
 
-  it("denies manyToMany targetAuthorizeRead before parent rows are queried (P0-3)", async () => {
+  it("denies manyToMany targetAuthorizeRead before parent rows are queried", async () => {
     const parentListSpy = vi.fn();
     const throughSpy = vi.fn();
     const targetAuthSpy = vi.fn((ctx: StoreCtx) => ctx.role === "admin");
@@ -921,7 +921,7 @@ describe("hybrid public + private fail-closed runtime", () => {
     expect(throughSpy).not.toHaveBeenCalled();
   });
 
-  it("omits private lazy one-relation aggregates from discovery and sanitizes anonymous act tool validation errors (P1-1)", async () => {
+  it("omits private lazy one-relation aggregates from discovery and sanitizes anonymous act tool validation errors", async () => {
     const { runtime: compactRuntime } = buildHybridEcommerceRuntime({ toolMode: "compact" });
 
     // Private lazy one-relation aggregates are omitted from /llms.txt and createDiscoveryManifest for anonymous callers.
@@ -939,30 +939,63 @@ describe("hybrid public + private fail-closed runtime", () => {
     expect(anonLlms).not.toContain("privateSupplier");
     expect(anonLlms).not.toContain("internalCost");
 
-    // Entity-mode tools: invalid action calls never leak private action names in details or hints.
+    // Explicit publicOnly: true omits private entities even when an authenticated context is supplied.
+    const forcedPublicLlms = renderLlmsMarkdown(compactRuntime, customerCtx, {
+      name: "Hybrid Store",
+      publicOnly: true,
+    });
+    expect(forcedPublicLlms).toContain("`products`");
+    expect(forcedPublicLlms).not.toContain("orders");
+    expect(forcedPublicLlms).not.toContain("privateSupplier");
+
+    // Entity-mode tools: probing real private vs bogus action names returns uniform UNAUTHORIZED (zero oracle),
+    // and malformed non-string action inputs sanitize private action names out of details and hints.
     const { runtime: entityRuntime } = buildHybridEcommerceRuntime({ toolMode: "entity" });
-    const entityActErr = await entityRuntime
-      .callTool(null, "products_act", { action: "bogus" })
+    const entityPrivateActErr = await entityRuntime
+      .callTool(null, "products_act", { action: "archive_product", ids: ["p1"] })
       .catch((error: unknown) => error);
-    expect(entityActErr).toBeInstanceOf(TalvyError);
-    expect((entityActErr as TalvyError).code).toBe("INVALID_INPUT");
+    const entityBogusActErr = await entityRuntime
+      .callTool(null, "products_act", { action: "bogus", ids: ["p1"] })
+      .catch((error: unknown) => error);
+    expect(entityPrivateActErr).toBeInstanceOf(TalvyError);
+    expect(entityBogusActErr).toBeInstanceOf(TalvyError);
+    expect((entityPrivateActErr as TalvyError).code).toBe("UNAUTHORIZED");
+    expect((entityBogusActErr as TalvyError).code).toBe("UNAUTHORIZED");
+    expect((entityBogusActErr as TalvyError).message).toBe((entityPrivateActErr as TalvyError).message);
+
+    const entityMalformedActErr = await entityRuntime
+      .callTool(null, "products_act", { action: 123 })
+      .catch((error: unknown) => error);
+    expect(entityMalformedActErr).toBeInstanceOf(TalvyError);
+    expect((entityMalformedActErr as TalvyError).code).toBe("INVALID_INPUT");
     const serializedEntityActErr = JSON.stringify({
-      message: (entityActErr as TalvyError).message,
-      hint: (entityActErr as TalvyError).hint,
-      details: (entityActErr as TalvyError).details,
+      message: (entityMalformedActErr as TalvyError).message,
+      hint: (entityMalformedActErr as TalvyError).hint,
+      details: (entityMalformedActErr as TalvyError).details,
     });
     expect(serializedEntityActErr).toContain("estimate_shipping");
     expect(serializedEntityActErr).not.toContain("archive_product");
 
-    const standaloneActErr = await entityRuntime
+    const standalonePrivateActErr = await entityRuntime
+      .callTool(null, "talvy_act", { action: "export_all_orders" })
+      .catch((error: unknown) => error);
+    const standaloneBogusActErr = await entityRuntime
       .callTool(null, "talvy_act", { action: "bogus" })
       .catch((error: unknown) => error);
-    expect(standaloneActErr).toBeInstanceOf(TalvyError);
-    expect((standaloneActErr as TalvyError).code).toBe("INVALID_INPUT");
+    expect(standalonePrivateActErr).toBeInstanceOf(TalvyError);
+    expect(standaloneBogusActErr).toBeInstanceOf(TalvyError);
+    expect((standalonePrivateActErr as TalvyError).code).toBe("UNAUTHORIZED");
+    expect((standaloneBogusActErr as TalvyError).code).toBe("UNAUTHORIZED");
+
+    const standaloneMalformedActErr = await entityRuntime
+      .callTool(null, "talvy_act", { action: 123 })
+      .catch((error: unknown) => error);
+    expect(standaloneMalformedActErr).toBeInstanceOf(TalvyError);
+    expect((standaloneMalformedActErr as TalvyError).code).toBe("INVALID_INPUT");
     const serializedStandaloneActErr = JSON.stringify({
-      message: (standaloneActErr as TalvyError).message,
-      hint: (standaloneActErr as TalvyError).hint,
-      details: (standaloneActErr as TalvyError).details,
+      message: (standaloneMalformedActErr as TalvyError).message,
+      hint: (standaloneMalformedActErr as TalvyError).hint,
+      details: (standaloneMalformedActErr as TalvyError).details,
     });
     expect(serializedStandaloneActErr).toContain("calculate_tax");
     expect(serializedStandaloneActErr).not.toContain("export_all_orders");

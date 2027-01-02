@@ -1,5 +1,10 @@
 import { createClient } from "@libsql/client";
-import { createMemorySessionStore, createTalvyRuntime, type TalvyContext } from "@talvy/core";
+import {
+  createMemorySessionStore,
+  createTalvyRuntime,
+  defineAction,
+  type TalvyContext,
+} from "@talvy/core";
 import { drizzleEntity } from "@talvy/drizzle";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
@@ -53,6 +58,14 @@ async function createHybridRuntime() {
     table: ordersTable,
     expose: ["id", "totalCents"],
     scope: (ctx, t) => eq(t.tenantId, ctx.tenantId),
+    actions: {
+      refund: defineAction({
+        risk: "irreversible",
+        params: {},
+        authorize: () => true,
+        execute: async ({ ids }) => ({ refunded: ids }),
+      }),
+    },
   });
 
   const store = createMemorySessionStore();
@@ -307,5 +320,34 @@ describe("MCP HTTP hybrid public and private entities", () => {
     const bodyText = await res.text();
     expect(bodyText).toContain("products");
     expect(bodyText).not.toContain("orders");
+  });
+
+  it("does not expose talvy_check schema validation errors to anonymous callers when private irreversible actions exist", async () => {
+    const { runtime } = await createHybridRuntime();
+    const handler = createTalvyMcpHttpHandler({
+      name: "hybrid-check-guard",
+      version: "1.0.0",
+      runtime,
+      enableJsonResponse: true,
+      getContext: createBearerContext((token) => (token === "alice" ? aliceCtx : null)),
+    });
+    const { url } = await listen(handler);
+
+    const checkProbe = await rpc(url, "tools/call", {
+      name: "talvy_check",
+      arguments: {},
+    });
+    expect(checkProbe.status).toBe(200);
+    expect(checkProbe.body["error"]).toBeUndefined();
+    const probeResult = checkProbe.body["result"] as {
+      isError?: boolean;
+      content?: { text?: string }[];
+    };
+    expect(probeResult.isError).toBe(true);
+    const parsed = JSON.parse(probeResult.content?.[0]?.text ?? "{}") as {
+      error?: { code?: string };
+    };
+    expect(parsed.error?.code).toBe("UNAUTHORIZED");
+    expect(JSON.stringify(checkProbe.body)).not.toContain("confirmationId");
   });
 });
