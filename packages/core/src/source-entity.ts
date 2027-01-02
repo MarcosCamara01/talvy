@@ -3,8 +3,10 @@ import {
   authorizeRelationRead,
   defineEntity,
   resolveFilterConditions,
-  type ActionDefinition,
+  type AnyActionDefinition,
   type CompiledEntity,
+  type EntityAccess,
+  type EntityAdapter,
   type EntityConfig,
   type EntityExpandResult,
   type EntitySelectResult,
@@ -14,12 +16,15 @@ import {
   type RelationTarget,
   type OrderBySpec,
   type ParsedFilterCondition,
+  type ScopeContextFor,
 } from "./entity.js";
 import { TalvyError } from "./errors.js";
+import { hasSession } from "./http-security.js";
 import {
   findUndefinedField,
   getScopeRequest,
   isPlainScopeObject,
+  narrowScopeRequest,
   resolveScope,
   type ScopeQuestion,
   type ScopeRequest,
@@ -48,7 +53,7 @@ export type SourcePage = { readonly rows: readonly object[] } & (
   | { readonly totalCount?: number; readonly hasMore: boolean }
 );
 
-export interface SourceReadInput<TScope, TCtx extends TalvyContext, TTx> {
+export interface SourceReadInput<TScope, TCtx extends TalvyContext | null, TTx> {
   readonly ctx: TCtx;
   /** What `scope` returned for this caller. Your source must apply it, because Talvy cannot check that it did. */
   readonly scope: TScope;
@@ -56,12 +61,12 @@ export interface SourceReadInput<TScope, TCtx extends TalvyContext, TTx> {
   readonly tx?: TTx;
 }
 
-export interface SourceByIdsInput<TScope, TCtx extends TalvyContext, TTx>
+export interface SourceByIdsInput<TScope, TCtx extends TalvyContext | null, TTx>
   extends SourceReadInput<TScope, TCtx, TTx> {
   readonly ids: readonly EntityId[];
 }
 
-export interface SourceExpandInput<TScope, TCtx extends TalvyContext> {
+export interface SourceExpandInput<TScope, TCtx extends TalvyContext | null> {
   readonly ctx: TCtx;
   readonly scope: TScope;
   readonly relation: string;
@@ -70,11 +75,11 @@ export interface SourceExpandInput<TScope, TCtx extends TalvyContext> {
   readonly limitPerParent: number;
 }
 
-type LoadByIds<TScope, TCtx extends TalvyContext, TTx> = (
+type LoadByIds<TScope, TCtx extends TalvyContext | null, TTx> = (
   input: SourceByIdsInput<TScope, TCtx, TTx>,
 ) => Promise<readonly (object | null | undefined)[]>;
 
-type SourceReads<TScope, TCtx extends TalvyContext, TTx> =
+type SourceReads<TScope, TCtx extends TalvyContext | null, TTx> =
   | {
       /** Returns every row the caller may read. Talvy filters, sorts and pages them in memory. */
       readonly list: (input: SourceReadInput<TScope, TCtx, TTx>) => Promise<readonly object[]>;
@@ -100,7 +105,7 @@ type SourceReads<TScope, TCtx extends TalvyContext, TTx> =
 
 export type EntitySource<
   TScope = undefined,
-  TCtx extends TalvyContext = TalvyContext,
+  TCtx extends TalvyContext | null = TalvyContext,
   TTx = undefined,
 > = SourceReads<TScope, TCtx, TTx> & {
   /**
@@ -127,20 +132,41 @@ export interface SourceLink extends Readonly<Record<string, unknown>> {
   readonly targetId: EntityId;
 }
 
-export interface SourceManyToManyConfig<TScope, TCtx extends TalvyContext, TTx>
-  extends ManyToManyConfig<RelationTarget<TCtx> & Pick<CompiledEntity<Record<string, unknown>, TCtx, TTx>, "adapter" | "getPrimaryId">> {
+export interface SourceManyToManyConfig<
+  TScope,
+  TCtx extends TalvyContext,
+  TTx,
+  TRelAccess extends EntityAccess = "authenticated",
+> extends ManyToManyConfig<
+    RelationTarget<TCtx> & Pick<CompiledEntity<Record<string, unknown>, TCtx, TTx>, "adapter" | "getPrimaryId">
+  > {
+  readonly access?: TRelAccess;
   /** Return links for the requested parents. Talvy reads the target rows under their own scope. */
-  readonly through: (input: SourceByIdsInput<TScope, TCtx, TTx>) => Promise<readonly SourceLink[]>;
-  readonly scope?: (ctx: TCtx, link: SourceLink) => boolean;
+  readonly through: (
+    input: SourceByIdsInput<TScope, ScopeContextFor<TCtx, TRelAccess>, TTx>,
+  ) => Promise<readonly SourceLink[]>;
+  readonly scope?: (ctx: ScopeContextFor<TCtx, TRelAccess>, link: SourceLink) => boolean;
 }
+
+export type AnySourceManyToManyConfig<TScope, TCtx extends TalvyContext, TTx> =
+  | (SourceManyToManyConfig<TScope, TCtx, TTx, "authenticated"> & {
+      readonly access?: "authenticated";
+    })
+  | (SourceManyToManyConfig<TScope, TCtx, TTx, "public"> & {
+      readonly access: "public";
+    });
 
 export interface SourceEntityConfig<
   TShape extends z.ZodRawShape,
   TScope = undefined,
   TCtx extends TalvyContext = TalvyContext,
   TTx = undefined,
-> extends Omit<EntityConfig<TShape, Record<string, unknown>, TCtx, TTx>, "adapter" | "relations"> {
-  readonly relations?: Readonly<Record<string, RelationExposeConfig | SourceManyToManyConfig<TScope, TCtx, TTx>>>;
+  TAccess extends EntityAccess = "authenticated",
+> extends Omit<EntityConfig<TShape, Record<string, unknown>, TCtx, TTx, TAccess>, "adapter" | "relations"> {
+  readonly access?: TAccess;
+  readonly relations?: Readonly<
+    Record<string, RelationExposeConfig | AnySourceManyToManyConfig<TScope, TCtx, TTx>>
+  >;
   /**
    * Row-level scope, sync or async, in any form your source understands. Each read of the source receives it.
    *
@@ -152,14 +178,14 @@ export interface SourceEntityConfig<
    * a remote lookup with the other scopes of the same call.
    */
 
-  readonly scope?: ScopeQuestion<TScope | undefined, TCtx>;
-  readonly source: EntitySource<TScope, TCtx, TTx>;
+  readonly scope?: ScopeQuestion<TScope | undefined, ScopeContextFor<TCtx, TAccess>>;
+  readonly source: EntitySource<TScope, ScopeContextFor<TCtx, TAccess>, TTx>;
 }
 
 type SourceRow = Readonly<Record<string, unknown>>;
 
 type SourceActions<TCtx extends TalvyContext, TTx> = Readonly<
-  Record<string, ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
+  Record<string, AnyActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
 >;
 
 interface LoadedRow {
@@ -348,7 +374,7 @@ function aggregateRows(rows: readonly SourceRow[], aggregate: AggregateSpec): nu
   }
 }
 
-function toLoadByIds<TScope, TCtx extends TalvyContext, TTx>(
+function toLoadByIds<TScope, TCtx extends TalvyContext | null, TTx>(
   source: SourceReads<TScope, TCtx, TTx>,
 ): LoadByIds<TScope, TCtx, TTx> {
   return source.query !== undefined ? source.byIds : (source.byIds ?? source.list);
@@ -360,17 +386,33 @@ function toExternalActions<TCtx extends TalvyContext, TTx>(
   actions: SourceActions<TCtx, TTx>,
 ): SourceActions<TCtx, TTx> {
   return Object.fromEntries(
-    Object.entries(actions).map(([actionName, action]) => {
+    Object.entries(actions).map(([actionName, action]): [
+      string,
+      AnyActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>,
+    ] => {
       if (action.execution === "external") {
         return [actionName, action];
       }
-      const { execution, execute, ...rules } = action;
-      if (execution === "transaction") {
+      if (action.execution === "transaction") {
         throw new TalvyError(
           "INVALID_ENTITY",
           `Action "${actionName}" of entity "${entityName}" needs a transaction, and its source has no "runInTransaction"`,
         );
       }
+      if (action.access === "public") {
+        const { execution: _exec, execute, ...rules } = action;
+        return [
+          actionName,
+          {
+            ...rules,
+            access: "public",
+            execution: "external",
+            // Without runInTransaction TTx is undefined, and actions receive exactly that.
+            execute: (input) => execute({ ...input, tx: undefined as TTx }),
+          },
+        ];
+      }
+      const { execution: _exec, execute, ...rules } = action;
       return [
         actionName,
         {
@@ -406,25 +448,103 @@ export function createSourceEntity<
   TCtx extends TalvyContext = TalvyContext,
   TTx = undefined,
 >(
-  config: SourceEntityConfig<TShape, TScope, TCtx, TTx>,
+  config: SourceEntityConfig<TShape, TScope, TCtx, TTx, "public"> & { readonly access: "public" },
+): CompiledEntity<Record<string, unknown>, TCtx, TTx>;
+export function createSourceEntity<
+  TShape extends z.ZodRawShape,
+  TScope = undefined,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = undefined,
+>(
+  config: SourceEntityConfig<TShape, TScope, TCtx, TTx, "authenticated"> & {
+    readonly access?: "authenticated";
+  },
+): CompiledEntity<Record<string, unknown>, TCtx, TTx>;
+export function createSourceEntity<
+  TShape extends z.ZodRawShape,
+  TScope = undefined,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = undefined,
+>(
+  config:
+    | (SourceEntityConfig<TShape, TScope, TCtx, TTx, "public"> & { readonly access: "public" })
+    | (SourceEntityConfig<TShape, TScope, TCtx, TTx, "authenticated"> & {
+        readonly access?: "authenticated";
+      }),
 ): CompiledEntity<Record<string, unknown>, TCtx, TTx> {
-  const { scope: evaluateScope, source, ...entityConfig } = config;
   const { name } = config;
+  const isPublic = config.access === "public";
+  const evaluateScope: ScopeQuestion<TScope | undefined, TCtx | null> | undefined =
+    config.scope === undefined
+      ? undefined
+      : isPublic
+        ? config.scope
+        : (ctx, request) => {
+            if (!hasSession(ctx)) {
+              throw new TalvyError("UNAUTHORIZED", "Authentication required");
+            }
+            return config.scope!(ctx, narrowScopeRequest(request, ctx));
+          };
 
+  const rawSource = config.source;
   // The types already rule these out. JavaScript callers get the reason at startup instead of at the first read.
-  if ((source.list === undefined) === (source.query === undefined)) {
+  if ((rawSource.list === undefined) === (rawSource.query === undefined)) {
     throw new TalvyError("INVALID_ENTITY", `The source of entity "${name}" needs either "list" or "query"`);
   }
-  if (source.query !== undefined && source.byIds === undefined) {
+  if (rawSource.query !== undefined && rawSource.byIds === undefined) {
     throw new TalvyError("INVALID_ENTITY", `The source of entity "${name}" has "query", so it also needs "byIds"`);
   }
+
+  const requireSourceCtx = (ctx: TCtx | null): TCtx => {
+    if (!hasSession(ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+    return ctx;
+  };
+
+  const source: EntitySource<TScope, TCtx | null, TTx> = isPublic
+    ? config.source
+    : (() => {
+        const authSource = config.source;
+        const shared = {
+          ...(authSource.expand !== undefined
+            ? {
+                expand: (input: SourceExpandInput<TScope, TCtx | null>) =>
+                  authSource.expand!({ ...input, ctx: requireSourceCtx(input.ctx) }),
+              }
+            : {}),
+          ...(authSource.runInTransaction !== undefined
+            ? { runInTransaction: authSource.runInTransaction }
+            : {}),
+        };
+        if (authSource.query !== undefined) {
+          return {
+            ...shared,
+            query: (input: SourceReadInput<TScope, TCtx | null, TTx> & SourceQuery) =>
+              authSource.query({ ...input, ctx: requireSourceCtx(input.ctx) }),
+            byIds: (input: SourceByIdsInput<TScope, TCtx | null, TTx>) =>
+              authSource.byIds({ ...input, ctx: requireSourceCtx(input.ctx) }),
+          };
+        }
+        return {
+          ...shared,
+          list: (input: SourceReadInput<TScope, TCtx | null, TTx>) =>
+            authSource.list({ ...input, ctx: requireSourceCtx(input.ctx) }),
+          ...(authSource.byIds !== undefined
+            ? {
+                byIds: (input: SourceByIdsInput<TScope, TCtx | null, TTx>) =>
+                  authSource.byIds!({ ...input, ctx: requireSourceCtx(input.ctx) }),
+              }
+            : {}),
+        };
+      })();
 
   const invalidRows = (problem: string): TalvyError =>
     new TalvyError("INVALID_ENTITY", `The source of entity "${name}" returned ${problem}`, {
       hint: "Return an array with every match, and Talvy filters, sorts and pages it. Return { rows, totalCount } or { rows, hasMore } only when your backend applied where, orderBy, limit and offset.",
     });
 
-  const resolveSourceScope = async (request: ScopeRequest<TCtx>): Promise<TScope> => {
+  const resolveSourceScope = async (request: ScopeRequest<TCtx | null>): Promise<TScope> => {
     if (evaluateScope === undefined) {
       // Without a scope option TScope is undefined, and the source receives exactly that.
       return undefined as TScope;
@@ -446,9 +566,9 @@ export function createSourceEntity<
   };
 
   const toReadInput = async (
-    request: ScopeRequest<TCtx>,
+    request: ScopeRequest<TCtx | null>,
     tx: TTx | undefined,
-  ): Promise<SourceReadInput<TScope, TCtx, TTx>> => ({
+  ): Promise<SourceReadInput<TScope, TCtx | null, TTx>> => ({
     ctx: request.ctx,
     scope: await resolveSourceScope(request),
     ...(tx !== undefined ? { tx } : {}),
@@ -456,7 +576,7 @@ export function createSourceEntity<
 
   const loadByIds = toLoadByIds(source);
   const computed = Object.entries(config.computed ?? {});
-  const collections = new Map<string, SourceManyToManyConfig<TScope, TCtx, TTx>>();
+  const collections = new Map<string, AnySourceManyToManyConfig<TScope, TCtx, TTx>>();
   for (const [relation, definition] of Object.entries(config.relations ?? {})) {
     if (definition.kind === "manyToMany") collections.set(relation, definition);
   }
@@ -469,21 +589,35 @@ export function createSourceEntity<
   );
 
   const loadCollection = async (
-    relation: SourceManyToManyConfig<TScope, TCtx, TTx>,
+    relation: AnySourceManyToManyConfig<TScope, TCtx, TTx>,
     ids: readonly EntityId[],
-    request: ScopeRequest<TCtx>,
+    request: ScopeRequest<TCtx | null>,
     tx?: TTx,
   ) => {
-    const { target, scope } = relation;
+    const { target } = relation;
+    if (relation.access !== "public" && !hasSession(request.ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
     await authorizeRelationRead(target, request);
     const byParent = new Map<EntityId, SourceRow[]>();
     if (!ids.length) return byParent;
     const parents = new Set(ids);
-    const links = await relation.through({ ...(await toReadInput(request, tx)), ids });
+    const readInput = await toReadInput(request, tx);
+    const links =
+      relation.access === "public"
+        ? await relation.through({ ...readInput, ids })
+        : await relation.through({ ...readInput, ctx: requireSourceCtx(readInput.ctx), ids });
     const children = new Map<EntityId, Set<EntityId>>();
     const targetIds = new Set<EntityId>();
     for (const link of links) {
-      if (!parents.has(link.sourceId) || (scope && scope(request.ctx, link) !== true)) continue;
+      if (!parents.has(link.sourceId)) continue;
+      if (relation.scope !== undefined) {
+        const linkAllowed =
+          relation.access === "public"
+            ? relation.scope(request.ctx, link) === true
+            : hasSession(request.ctx) && relation.scope(request.ctx, link) === true;
+        if (!linkAllowed) continue;
+      }
       const linked = children.get(link.sourceId) ?? new Set<EntityId>();
       linked.add(link.targetId);
       children.set(link.sourceId, linked);
@@ -598,18 +732,63 @@ export function createSourceEntity<
     return { field: mapFilter.column, direction: mapFilter.ascending === false ? flipped : direction };
   };
 
-  const entity: CompiledEntity<Record<string, unknown>, TCtx, TTx> = defineEntity({
-    ...entityConfig,
-    ...(config.actions !== undefined && source.runInTransaction === undefined
-      ? { actions: toExternalActions(name, config.actions) }
-      : {}),
-    adapter: {
+  const assertSourceRelationPublic = (relName: string, request: ScopeRequest<TCtx | null>): void => {
+    if (hasSession(request.ctx)) {
+      return;
+    }
+    const meta = Object.prototype.hasOwnProperty.call(entity.relationMeta, relName)
+      ? entity.relationMeta[relName]
+      : undefined;
+    if (meta === undefined) {
+      return;
+    }
+    if (
+      meta.access !== "public" ||
+      (meta.manyToMany === true &&
+        (meta.targetAccess !== "public" || meta.targetAuthorizeRead !== undefined))
+    ) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+  };
+
+  const assertSourcePathPublic = (path: string, request: ScopeRequest<TCtx | null>): void => {
+    const dot = path.indexOf(".");
+    if (dot > 0) {
+      assertSourceRelationPublic(path.slice(0, dot), request);
+    }
+  };
+
+  const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx | null> = {
       async select(input): Promise<EntitySelectResult<Record<string, unknown>>> {
         const { filters, conditions, limit, offset = 0, aggregate, tx } = input;
         const request = getScopeRequest(input);
-        const collectionFilters = new Map<SourceManyToManyConfig<TScope, TCtx, TTx>, SourceCondition[]>();
+        const resolvedConditions = resolveFilterConditions(entity, filters, conditions);
+        if (!hasSession(request.ctx)) {
+          for (const condition of resolvedConditions) {
+            if (condition.relationName !== null) {
+              assertSourceRelationPublic(condition.relationName, request);
+            } else {
+              assertSourcePathPublic(condition.path, request);
+            }
+          }
+          assertSourcePathPublic(input.orderBy.field, request);
+          if (input.groupBy !== undefined) {
+            for (const path of input.groupBy) {
+              assertSourcePathPublic(path, request);
+            }
+          }
+          if (aggregate.kind !== "count") {
+            assertSourcePathPublic(aggregate.field, request);
+          }
+          if (input.fields !== undefined) {
+            for (const path of input.fields) {
+              assertSourcePathPublic(path, request);
+            }
+          }
+        }
+        const collectionFilters = new Map<AnySourceManyToManyConfig<TScope, TCtx, TTx>, SourceCondition[]>();
         const where: SourceCondition[] = [];
-        for (const condition of resolveFilterConditions(entity, filters, conditions)) {
+        for (const condition of resolvedConditions) {
           const relation = condition.relationName && collections.get(condition.relationName);
           if (!relation) {
             where.push(toSourceCondition(condition));
@@ -619,7 +798,12 @@ export function createSourceEntity<
           predicates.push({ field: condition.column, operator: condition.operator, value: condition.value });
           collectionFilters.set(relation, predicates);
         }
-        for (const { target } of collectionFilters.keys()) await authorizeRelationRead(target, request);
+        for (const relation of collectionFilters.keys()) {
+          if (relation.access !== "public" && !hasSession(request.ctx)) {
+            throw new TalvyError("UNAUTHORIZED", "Authentication required");
+          }
+          await authorizeRelationRead(relation.target, request);
+        }
         const query: SourceQuery = {
           where,
           orderBy: toSourceOrder(input.groupBy ? entity.defaultOrderBy : input.orderBy),
@@ -711,6 +895,17 @@ export function createSourceEntity<
       async expand({ parentIds, relations, limitPerParent, ...call }): Promise<EntityExpandResult> {
         const loadRelation = source.expand;
         const request = getScopeRequest(call);
+        if (!hasSession(request.ctx)) {
+          for (const relation of relations) {
+            assertSourceRelationPublic(relation, request);
+          }
+        }
+        for (const relation of relations) {
+          const collection = collections.get(relation);
+          if (collection !== undefined) {
+            await authorizeRelationRead(collection.target, request);
+          }
+        }
         const scope = await resolveSourceScope(request);
         const loaded = await Promise.all(
           relations.map(async (relation) => {
@@ -751,8 +946,30 @@ export function createSourceEntity<
         }
         return { expandedByParentId, sqlQueries: 0 };
       },
-    },
-  });
+  };
+
+  const actionsOption =
+    config.actions !== undefined && source.runInTransaction === undefined
+      ? { actions: toExternalActions(name, config.actions) }
+      : {};
+
+  let entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>;
+  if (config.access === "public") {
+    const { scope: _scope, source: _source, ...publicConfig } = config;
+    entity = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...publicConfig,
+      access: "public",
+      ...actionsOption,
+      adapter,
+    });
+  } else {
+    const { scope: _scope, source: _source, ...authConfig } = config;
+    entity = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...authConfig,
+      ...actionsOption,
+      adapter,
+    });
+  }
 
   if (entity.lazyRelationNames.some((name) => !collections.has(name)) && source.expand === undefined) {
     throw new TalvyError(

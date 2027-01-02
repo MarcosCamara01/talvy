@@ -957,7 +957,7 @@ describe("agent surface boundaries", () => {
     reg.dispose();
     reg.switchToStandardUi();
     button.click();
-    expect(remove).toHaveBeenCalledWith("click", reg.switchToStandardUi);
+    expect(remove).toHaveBeenCalledWith("click", expect.any(Function));
     expect(app.getAttribute("hidden")).toBe("until-found");
     expect(app.style.getPropertyPriority("display")).toBe("important");
     expect(changed.style.display).toBe("grid");

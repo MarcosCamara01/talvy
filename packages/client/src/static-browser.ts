@@ -1,39 +1,35 @@
 import {
-  TALVY_ROUTES,
   isTalvyError,
   talvyDiscoveryManifestSchema,
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
-import {
-  registerTalvyAgentSurface,
-  type TalvyAgentSurfaceMode,
-  type TalvyAgentSurfaceRegistration,
+import type {
+  TalvyAgentSurfaceMode,
+  TalvyAgentSurfaceRegistration,
 } from "./agent-surface.js";
 import {
+  acquireBrowserSurfaceHost,
+  createSliceRegistrationHandle,
+  resolveExplicitSurfaceTarget,
+  validateGlobalName,
+  waitForDocumentBody,
+} from "./browser-host.js";
+import {
   DEFAULT_HUMAN_QUERY_PARAM,
-  extractRequestInfo,
   isAutomatedBrowser,
   isHumanUiOverride,
   joinUrl,
-  jsonResponse,
-  parseUrlSafe,
 } from "./browser-utils.js";
 import {
-  createClientActionDiscoveryManifest,
-  createDelegatedSurfaceHandle,
-  deleteRegistrySurfaceHost,
   getDefaultClientActionRegistry,
   getMountedRegistryActionNames,
-  getRegistrySurfaceHost,
   markRegistryActionsMounted,
   registerClientActionBatch,
-  setRegistrySurfaceHost,
   unmarkRegistryActionsMounted,
   unregisterClientActionNames,
   validateClientActionDefinition,
   type AnyClientActionDefinition,
   type ClientActionRegistry,
-  type RegistrySurfaceHost,
 } from "./client-action-core.js";
 import { checkedUrl } from "./input.js";
 import {
@@ -106,20 +102,6 @@ function createInactiveStaticRegistration(
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
-}
-
-function mergeStaticManifestWithRegistry(
-  staticManifest: TalvyDiscoveryManifest,
-  registry: ClientActionRegistry,
-): TalvyDiscoveryManifest {
-  const clientActions = registry.toDiscoveryActions();
-  if (clientActions.length === 0) {
-    return staticManifest;
-  }
-  return {
-    ...staticManifest,
-    actions: [...(staticManifest.actions ?? []), ...clientActions],
-  };
 }
 
 async function fetchStaticManifestFailClosed(
@@ -282,21 +264,22 @@ export async function registerStaticTalvyBrowser(
         clientActions: registry,
       });
 
-      const registration = await registerTalvyWebMcp({
+      const rawRegistration = await registerTalvyWebMcp({
         mode: "compact",
         manifest: mergedManifest,
         endpoint: `${resolved.indexUrl.origin}${STATIC_TALVY_RPC_PREFIX}`,
         fetch: staticFetch,
         ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        humanQueryParam,
         modelContext,
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
       });
       if (isAborted(options.signal)) {
-        registration.dispose();
+        rawRegistration.dispose();
         rollback();
         return createInactiveStaticRegistration("disposed");
       }
-      if (!registration.supported) {
+      if (!rawRegistration.supported) {
         rollback();
         return createInactiveStaticRegistration("unauthenticated");
       }
@@ -306,10 +289,16 @@ export async function registerStaticTalvyBrowser(
         if (disposed) return;
         disposed = true;
         options.signal?.removeEventListener("abort", dispose);
-        registration.dispose();
+        rawRegistration.dispose();
         rollback();
       };
       options.signal?.addEventListener("abort", dispose, { once: true });
+
+      const registration: TalvyWebMcpRegistration = {
+        supported: rawRegistration.supported,
+        registeredTools: rawRegistration.registeredTools,
+        dispose,
+      };
 
       return {
         kind: "webmcp",
@@ -333,6 +322,10 @@ export async function registerStaticTalvyBrowser(
     return createInactiveStaticRegistration("not-webdriver");
   }
 
+  const globalName = validateGlobalName(options.globalName ?? DEFAULT_GLOBAL_NAME);
+  const mode: TalvyAgentSurfaceMode = options.mode ?? "surface";
+  resolveExplicitSurfaceTarget(mode, options.target);
+
   const registry = options.clientActions ?? getDefaultClientActionRegistry();
   const inlineActionNames = registerClientActionBatch(registry, options.actions);
 
@@ -340,17 +333,6 @@ export async function registerStaticTalvyBrowser(
   if (!resolved.ok) {
     unregisterClientActionNames(registry, inlineActionNames);
     return createInactiveStaticRegistration(resolved.reason);
-  }
-
-  const globalName = options.globalName ?? DEFAULT_GLOBAL_NAME;
-  const existingHost = getRegistrySurfaceHost<TalvyAgentSurfaceRegistration>(registry, globalName);
-  const reusingStandaloneHost = existingHost?.kind === "client-standalone";
-  if (reusingStandaloneHost) {
-    try {
-      await existingHost.surfacePromise;
-    } catch {
-      // Ignore failures from the superseded standalone surface.
-    }
   }
 
   if (isAborted(options.signal)) {
@@ -362,23 +344,27 @@ export async function registerStaticTalvyBrowser(
     return createInactiveStaticRegistration("human-override");
   }
 
-  if (reusingStandaloneHost) {
-    existingHost.disposeSurface();
-  }
+  const controller = new AbortController();
+  const onPreMountAbort = (): void => controller.abort();
+  options.signal?.addEventListener("abort", onPreMountAbort, { once: true });
 
-  let staticDisposed = false;
-  const extraManifestListeners = new Set<() => void>();
-  const notifyExtraListeners = (): void => {
-    for (const listener of [...extraManifestListeners]) {
-      try {
-        listener();
-      } catch {
-        // Listener failures must not disrupt manifest updates or disposal.
-      }
+  let target = resolveExplicitSurfaceTarget(mode, options.target);
+  if (mode === "surface" && options.target === undefined && target === null) {
+    target = await waitForDocumentBody(globalThis.document, controller.signal);
+    if (isAborted(options.signal) || controller.signal.aborted) {
+      options.signal?.removeEventListener("abort", onPreMountAbort);
+      unregisterClientActionNames(registry, inlineActionNames);
+      return createInactiveStaticRegistration("disposed");
     }
-  };
+    if (isHumanUiOverride(humanQueryParam)) {
+      options.signal?.removeEventListener("abort", onPreMountAbort);
+      unregisterClientActionNames(registry, inlineActionNames);
+      return createInactiveStaticRegistration("human-override");
+    }
+  }
+  options.signal?.removeEventListener("abort", onPreMountAbort);
 
-  const baseStaticFetch = createStaticTalvyFetch({
+  const staticFetch = createStaticTalvyFetch({
     indexUrl: resolved.indexUrl.href,
     ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
     ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
@@ -386,191 +372,47 @@ export async function registerStaticTalvyBrowser(
     clientActions: registry,
   });
 
-  const staticQueryPath = `${STATIC_TALVY_RPC_PREFIX}/${TALVY_ROUTES.query}`;
-  const staticFetch = ((
-    input: Parameters<typeof globalThis.fetch>[0],
-    init?: Parameters<typeof globalThis.fetch>[1],
-  ): Promise<Response> => {
-    if (staticDisposed) {
-      const { rawUrl, method } = extractRequestInfo(input, init);
-      const parsedUrl = parseUrlSafe(rawUrl, resolved.indexUrl.origin);
-      if (
-        parsedUrl !== null &&
-        method === "POST" &&
-        parsedUrl.origin === resolved.indexUrl.origin &&
-        parsedUrl.pathname === staticQueryPath
-      ) {
-        return Promise.resolve(
-          jsonResponse(
-            {
-              error: {
-                code: "FORBIDDEN",
-                message: "Client-only Talvy pages do not expose queryable entities",
-              },
-            },
-            403,
-          ),
-        );
-      }
-    }
-    return baseStaticFetch(input, init);
-  }) as typeof globalThis.fetch;
-
-  const surfaceController = new AbortController();
-  let resolvedSurfaceReg: TalvyAgentSurfaceRegistration | null = null;
-  let hostEntryRef: RegistrySurfaceHost<TalvyAgentSurfaceRegistration> | null =
-    reusingStandaloneHost ? existingHost : null;
-
-  const getManifest = (): TalvyDiscoveryManifest => {
-    if (staticDisposed) {
-      const name = hostEntryRef?.name;
-      const description = hostEntryRef?.description;
-      return createClientActionDiscoveryManifest(registry, {
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        rpcPrefix: STATIC_TALVY_RPC_PREFIX,
-      });
-    }
-    return mergeStaticManifestWithRegistry(resolved.manifest, registry);
-  };
-
-  const subscribeManifest = (listener: () => void): (() => void) => {
-    const unsubscribeRegistry = registry.subscribe(listener);
-    extraManifestListeners.add(listener);
-    return () => {
-      unsubscribeRegistry();
-      extraManifestListeners.delete(listener);
-    };
-  };
-
-  const surfacePromise = registerTalvyAgentSurface({
-    mode: options.mode ?? "surface",
-    manifest: getManifest(),
-    getManifest,
-    subscribeManifest,
-    endpoint: `${resolved.indexUrl.origin}${STATIC_TALVY_RPC_PREFIX}`,
-    fetch: staticFetch,
-    ...(options.title !== undefined ? { title: options.title } : {}),
-    globalName,
-    humanQueryParam,
-    skipWhenWebMcpSupported: false,
-    ...(options.target !== undefined ? { target: options.target } : {}),
-    ...(options.headers !== undefined ? { headers: options.headers } : {}),
-    ...(options.detectAutomatedBrowser !== undefined
-      ? { detectAutomatedBrowser: options.detectAutomatedBrowser }
-      : {}),
-    signal: surfaceController.signal,
-  }).then((reg) => {
-    resolvedSurfaceReg = reg;
-    if (surfaceController.signal.aborted) {
-      reg.dispose();
-      if (hostEntryRef !== null && hostEntryRef.currentRegistration === reg) {
-        hostEntryRef.currentRegistration = null;
-      }
-    } else if (hostEntryRef !== null) {
-      hostEntryRef.currentRegistration = reg;
-    }
-    return reg;
-  });
-
-  const disposeThisSurface = (): void => {
-    surfaceController.abort();
-    const current = resolvedSurfaceReg;
-    resolvedSurfaceReg = null;
-    if (hostEntryRef !== null && hostEntryRef.currentRegistration === current) {
-      hostEntryRef.currentRegistration = null;
-    }
-    current?.dispose();
-  };
-
-  let hostEntry: RegistrySurfaceHost<TalvyAgentSurfaceRegistration>;
-  if (reusingStandaloneHost) {
-    existingHost.kind = "static-combined";
-    existingHost.surfacePromise = surfacePromise;
-    existingHost.disposeSurface = disposeThisSurface;
-    hostEntry = existingHost;
-  } else {
-    const createdEntry: RegistrySurfaceHost<TalvyAgentSurfaceRegistration> = {
-      kind: "static-combined",
-      activeTokens: new Set<symbol>(),
-      currentRegistration: null,
-      handle: createDelegatedSurfaceHandle(() => createdEntry.currentRegistration),
-      surfacePromise,
-      disposeSurface: disposeThisSurface,
-    };
-    hostEntry = createdEntry;
-    hostEntryRef = createdEntry;
-    setRegistrySurfaceHost(registry, globalName, createdEntry);
-  }
-
-  const onPreMountAbort = (): void => {
-    if (hostEntry.activeTokens.size === 0) {
-      surfaceController.abort();
-    }
-  };
-  options.signal?.addEventListener("abort", onPreMountAbort, { once: true });
-
+  const host = acquireBrowserSurfaceHost(globalName);
+  let detach: () => void;
   try {
-    const registration = await surfacePromise;
-    options.signal?.removeEventListener("abort", onPreMountAbort);
-
-    if (isAborted(options.signal)) {
-      unregisterClientActionNames(registry, inlineActionNames);
-      if (hostEntry.activeTokens.size > 0) {
-        staticDisposed = true;
-        hostEntry.kind = "client-standalone";
-        notifyExtraListeners();
-      } else {
-        deleteRegistrySurfaceHost(registry, globalName, hostEntry);
-        hostEntry.disposeSurface();
-      }
-      return createInactiveStaticRegistration("disposed");
-    }
-
-    if (registration.state.kind === "inactive") {
-      unregisterClientActionNames(registry, inlineActionNames);
-      if (hostEntry.activeTokens.size === 0) {
-        deleteRegistrySurfaceHost(registry, globalName, hostEntry);
-      } else {
-        hostEntry.kind = "client-standalone";
-      }
-      const reason = registration.state.reason;
-      return createInactiveStaticRegistration(
-        reason === "webmcp-present" ? "unauthenticated" : reason,
-      );
-    }
-
-    let disposed = false;
-    const dispose = (): void => {
-      if (disposed) return;
-      disposed = true;
-      options.signal?.removeEventListener("abort", dispose);
-      unregisterClientActionNames(registry, inlineActionNames);
-      if (hostEntry.activeTokens.size > 0) {
-        staticDisposed = true;
-        hostEntry.kind = "client-standalone";
-        notifyExtraListeners();
-        return;
-      }
-      deleteRegistrySurfaceHost(registry, globalName, hostEntry);
-      hostEntry.disposeSurface();
-    };
-    options.signal?.addEventListener("abort", dispose, { once: true });
-
-    return {
-      kind: "agent-surface",
-      registration: hostEntry.handle,
-      dispose,
-    };
+    detach = host.attachStatic(
+      {
+        manifest: resolved.manifest,
+        rpcEndpoint: `${resolved.indexUrl.origin}${STATIC_TALVY_RPC_PREFIX}`,
+        fetch: staticFetch,
+        ...(options.headers !== undefined ? { headers: options.headers } : {}),
+        ...(options.title !== undefined ? { title: options.title } : {}),
+        mode,
+        target,
+        humanQueryParam,
+        clientActions: registry,
+      },
+      controller.signal,
+    );
   } catch (error) {
-    options.signal?.removeEventListener("abort", onPreMountAbort);
     unregisterClientActionNames(registry, inlineActionNames);
-    if (hostEntry.activeTokens.size === 0) {
-      deleteRegistrySurfaceHost(registry, globalName, hostEntry);
-      hostEntry.disposeSurface();
-    } else {
-      hostEntry.kind = "client-standalone";
-    }
     throw error;
   }
+
+  if (isAborted(options.signal) || controller.signal.aborted) {
+    detach();
+    unregisterClientActionNames(registry, inlineActionNames);
+    return createInactiveStaticRegistration("disposed");
+  }
+
+  function dispose(): void {
+    registration.dispose();
+  }
+  const registration = createSliceRegistrationHandle(host, detach, () => {
+    options.signal?.removeEventListener("abort", dispose);
+    controller.abort();
+    unregisterClientActionNames(registry, inlineActionNames);
+  });
+  options.signal?.addEventListener("abort", dispose, { once: true });
+
+  return {
+    kind: "agent-surface",
+    registration,
+    dispose,
+  };
 }

@@ -511,7 +511,8 @@ describe("standalone registerClientAction and registerClientActions", () => {
     expect(r1.kind).toBe("agent-surface");
     expect(r2.kind).toBe("agent-surface");
     if (r1.kind === "agent-surface" && r2.kind === "agent-surface") {
-      expect(r1.registration).toBe(r2.registration);
+      expect(r1.registration).not.toBe(r2.registration);
+      expect(r1.registration.api).toBe(r2.registration.api);
       expect((await r1.registration.api!.describe()).actions?.map((a) => a.name).sort()).toEqual([
         "getStatus",
         "setFilter",

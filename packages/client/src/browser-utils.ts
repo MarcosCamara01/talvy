@@ -10,6 +10,11 @@ export const TALVY_CONFIRMATION_REQUIRED_EVENT =
 export const DEFAULT_HUMAN_QUERY_PARAM = "talvy_ui";
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const MAX_JSON_DEPTH = 64;
+
+export interface IsJsonSafeOptions {
+  readonly allowUndefinedProperties?: boolean;
+}
 
 export interface SanitizeApprovalUrlOptions {
   /** Base URI of the document (defaults to `globalThis.document?.baseURI`). */
@@ -56,6 +61,112 @@ export function isPlainRecord(value: unknown): value is Readonly<Record<string, 
   }
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
+}
+
+function isReservedObjectKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
+function checkJsonSafe(
+  value: unknown,
+  allowUndefinedProperties: boolean,
+  ancestors: Set<object>,
+  depth: number,
+): boolean {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return true;
+  }
+  if (typeof value !== "object") {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+  if (depth >= MAX_JSON_DEPTH || ancestors.has(value)) {
+    return false;
+  }
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        return false;
+      }
+      for (let i = 0; i < value.length; i += 1) {
+        if (
+          !(i in value) ||
+          !checkJsonSafe(value[i], allowUndefinedProperties, ancestors, depth + 1)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (
+      !isPlainRecord(value) ||
+      Object.getOwnPropertySymbols(value).length > 0 ||
+      Object.getOwnPropertyNames(value).some((key) => isReservedObjectKey(key))
+    ) {
+      return false;
+    }
+    for (const [, item] of Object.entries(value)) {
+      if (item === undefined && allowUndefinedProperties) {
+        continue;
+      }
+      if (!checkJsonSafe(item, allowUndefinedProperties, ancestors, depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+export function isJsonSafe(value: unknown, options?: IsJsonSafeOptions): boolean {
+  return checkJsonSafe(value, options?.allowUndefinedProperties === true, new Set<object>(), 0);
+}
+
+function getSafeDocumentElement(): HTMLElement | null {
+  const doc = globalThis.document;
+  if (doc === undefined || doc === null || typeof HTMLElement === "undefined") {
+    return null;
+  }
+  const getter =
+    typeof Document !== "undefined"
+      ? Object.getOwnPropertyDescriptor(Document.prototype, "documentElement")?.get
+      : undefined;
+  let candidate: unknown;
+  try {
+    candidate = getter !== undefined ? getter.call(doc) : doc.documentElement;
+  } catch {
+    return null;
+  }
+  return candidate instanceof HTMLElement ? candidate : null;
+}
+
+export function setDocumentSurfaceDataset(value: string | undefined): void {
+  const root = getSafeDocumentElement();
+  if (root === null) {
+    return;
+  }
+  try {
+    if (value === undefined) {
+      delete root.dataset.talvySurface;
+    } else {
+      root.dataset.talvySurface = value;
+    }
+  } catch {
+    // Ignore restricted DOM environments.
+  }
+}
+
+export function getDocumentSurfaceDataset(): string | undefined {
+  const root = getSafeDocumentElement();
+  if (root === null) {
+    return undefined;
+  }
+  try {
+    return root.dataset.talvySurface;
+  } catch {
+    return undefined;
+  }
 }
 
 export function parseUrlSafe(raw: string, base?: string | URL): URL | null {

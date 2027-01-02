@@ -9,10 +9,13 @@ import {
   findUndefinedField,
   getScopeRequest,
   isPlainScopeObject,
+  narrowScopeRequest,
   resolveScope,
   type ActionDefinition,
+  type AnyActionDefinition,
   type CompiledEntity,
   type ComputedFieldConfig,
+  type EntityAccess,
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
@@ -29,6 +32,7 @@ import {
   type ScopeRequest,
   type TalvyContext,
 } from "@talvy/core";
+import { hasSession } from "@talvy/core/http";
 import { callDelegateMethod, invokeAggregate, invokeCount, invokeFindMany, isPlainRecord } from "./invoke.js";
 import type {
   PrismaClientLike,
@@ -53,25 +57,35 @@ export interface PrismaRelationTarget<TCtx extends TalvyContext> extends Relatio
     readonly client: object;
     readonly model: string | PrismaModelDelegate;
     readonly containsMode: PrismaContainsMode;
-    readonly resolveScope: (request: ScopeRequest) => Promise<readonly PrismaWhereInput[]>;
+    readonly resolveScope: (request: ScopeRequest<TalvyContext | null>) => Promise<readonly PrismaWhereInput[]>;
   };
 }
 
-export interface PrismaManyToManyConfig<TCtx extends TalvyContext = TalvyContext>
-  extends ManyToManyConfig<PrismaRelationTarget<TCtx>> {
-  /** Omit for an implicit list. For a join model, name the parent list and its to-one target field. */
-  readonly through?: {
-    readonly relation: string;
-    readonly target: string;
-    readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TCtx>;
-  };
-}
+export type PrismaManyToManyConfig<TCtx extends TalvyContext = TalvyContext> =
+  | (ManyToManyConfig<PrismaRelationTarget<TCtx>> & {
+      readonly access?: "authenticated";
+      /** Omit for an implicit list. For a join model, name the parent list and its to-one target field. */
+      readonly through?: {
+        readonly relation: string;
+        readonly target: string;
+        readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TCtx>;
+      };
+    })
+  | (ManyToManyConfig<PrismaRelationTarget<TCtx>> & {
+      readonly access: "public";
+      /** Omit for an implicit list. For a join model, name the parent list and its to-one target field. */
+      readonly through?: {
+        readonly relation: string;
+        readonly target: string;
+        readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TCtx | null>;
+      };
+    });
 
 export type PrismaRelationConfig<TCtx extends TalvyContext = TalvyContext> =
   | PrismaDirectRelationConfig
   | PrismaManyToManyConfig<TCtx>;
 
-interface PrismaDirectRelationConfig {
+interface PrismaDirectRelationBase {
   readonly kind?: never;
   readonly model: string | PrismaModelDelegate;
   readonly localKey: string;
@@ -81,21 +95,30 @@ interface PrismaDirectRelationConfig {
   readonly maxItemsPerParent?: number;
   readonly orderByField?: string;
   readonly expose: readonly string[];
-  /**
-   * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
-   * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
-   * Return `{}` to allow every row on purpose.
-   *
-   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
-   * a remote lookup with the other scopes of the same call.
-   */
-  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
 }
 
-export interface PrismaEntityConfig<
+type PrismaDirectRelationConfig =
+  | (PrismaDirectRelationBase & {
+      readonly access?: "authenticated";
+      /**
+       * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
+       * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
+       * Return `{}` to allow every row on purpose.
+       *
+       * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+       * a remote lookup with the other scopes of the same call.
+       */
+      readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
+    })
+  | (PrismaDirectRelationBase & {
+      readonly access: "public";
+      readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TalvyContext | null>;
+    });
+
+interface PrismaEntityBaseConfig<
   TShape extends z.ZodRawShape,
-  TCtx extends TalvyContext = TalvyContext,
-  TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
+  TCtx extends TalvyContext,
+  TTx extends PrismaTransactionClientLike,
 > {
   readonly name: string;
   readonly prisma: PrismaClientLike<TTx>;
@@ -107,15 +130,6 @@ export interface PrismaEntityConfig<
   readonly containsMode?: PrismaContainsMode;
   readonly privateColumns?: readonly string[];
   readonly relations?: Readonly<Record<string, PrismaRelationConfig<TCtx>>>;
-  /**
-   * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
-   * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
-   * Return `{}` to allow every row on purpose.
-   *
-   * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
-   * a remote lookup with the other scopes of the same call.
-   */
-  readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -125,11 +139,34 @@ export interface PrismaEntityConfig<
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
-  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
   readonly actions?: Readonly<
-    Record<string, ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
+    Record<string, AnyActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx>>
   >;
 }
+
+export type PrismaEntityConfig<
+  TShape extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx extends PrismaTransactionClientLike = PrismaTransactionClientLike,
+> =
+  | (PrismaEntityBaseConfig<TShape, TCtx, TTx> & {
+      readonly access?: "authenticated";
+      /**
+       * Row-level filter, sync or async. It must return a `where` object for every caller. `undefined`, `null`, a field set
+       * to `undefined` (Prisma ignores those), a thrown error or a rejected promise denies the read with `FORBIDDEN`.
+       * Return `{}` to allow every row on purpose.
+       *
+       * One query, tool call, action or approval asks it once, however many reads that takes. `request.once(lookup)` shares
+       * a remote lookup with the other scopes of the same call.
+       */
+      readonly scope?: ScopeQuestion<PrismaWhereInput | undefined>;
+      readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+    })
+  | (PrismaEntityBaseConfig<TShape, TCtx, TTx> & {
+      readonly access: "public";
+      readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TalvyContext | null>;
+      readonly authorizeRead?: never;
+    });
 
 interface CompiledPrismaRelation {
   readonly name: string;
@@ -142,7 +179,7 @@ interface CompiledPrismaRelation {
   readonly orderByField: string | undefined;
   readonly expose: readonly string[];
   /** Returns the checked scope, or `undefined` when the relation has no scope. */
-  readonly resolveScope: (request: ScopeRequest) => Promise<PrismaWhereInput | undefined>;
+  readonly resolveScope: (request: ScopeRequest<TalvyContext | null>) => Promise<PrismaWhereInput | undefined>;
 }
 
 interface ScopedPrismaRelation {
@@ -214,7 +251,7 @@ function resolvePrismaScope(owner: string, evaluate: () => unknown): Promise<Pri
 /** Separates relations Prisma may load inline from those that need their own scoped query, and checks each scope. */
 async function splitByScope(
   relations: readonly CompiledPrismaRelation[],
-  request: ScopeRequest,
+  request: ScopeRequest<TalvyContext | null>,
 ): Promise<{
   readonly inline: readonly CompiledPrismaRelation[];
   readonly scoped: readonly ScopedPrismaRelation[];
@@ -444,7 +481,34 @@ function compileRelation(
   const orderByField =
     relConfig.orderByField ??
     (cardinality === "many" && relConfig.expose.includes("id") ? "id" : undefined);
-  const scopeFn = relConfig.scope;
+
+  const relAccess: EntityAccess = relConfig.access ?? "authenticated";
+  const resolveScopeFn: (request: ScopeRequest<TalvyContext | null>) => Promise<PrismaWhereInput | undefined> = (() => {
+    if (relConfig.scope === undefined) {
+      if (relAccess === "public") {
+        return async () => undefined;
+      }
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return undefined;
+      };
+    }
+    if (relConfig.access === "public") {
+      const publicScope = relConfig.scope;
+      return (request) =>
+        resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => request.once(publicScope));
+    }
+    const authScope = relConfig.scope;
+    return (request) => {
+      if (!hasSession(request.ctx)) {
+        return Promise.reject(new TalvyError("UNAUTHORIZED", "Authentication required"));
+      }
+      const narrowed = narrowScopeRequest(request, request.ctx);
+      return resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => narrowed.once(authScope));
+    };
+  })();
 
   return {
     name: relName,
@@ -456,10 +520,7 @@ function compileRelation(
     maxItemsPerParent,
     orderByField,
     expose: [...relConfig.expose],
-    resolveScope: async (request) =>
-      scopeFn === undefined
-        ? undefined
-        : resolvePrismaScope(`relation "${relName}" of entity "${entityName}"`, () => request.once(scopeFn)),
+    resolveScope: resolveScopeFn,
   };
 }
 
@@ -506,8 +567,45 @@ export function definePrismaAction<
   TCtx extends TalvyContext = TalvyContext,
 >(
   _prisma: PrismaClientLike<TTx>,
-  def: ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx> & { readonly params: TParams },
-): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx> {
+  def: ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx, "public"> & {
+    readonly access: "public";
+    readonly params: TParams;
+  },
+): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx, "public"> & {
+  readonly access: "public";
+};
+export function definePrismaAction<
+  TTx extends PrismaTransactionClientLike,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+>(
+  _prisma: PrismaClientLike<TTx>,
+  def: ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx, "authenticated"> & {
+    readonly access?: "authenticated";
+    readonly params: TParams;
+  },
+): ActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx, "authenticated"> & {
+  readonly access?: "authenticated";
+};
+export function definePrismaAction<
+  TTx extends PrismaTransactionClientLike,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+>(
+  _prisma: PrismaClientLike<TTx>,
+  def:
+    | (ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx, "public"> & {
+        readonly access: "public";
+        readonly params: TParams;
+      })
+    | (ActionDefinition<Record<string, unknown>, TParams, TCtx, TTx, "authenticated"> & {
+        readonly access?: "authenticated";
+        readonly params: TParams;
+      }),
+): AnyActionDefinition<Record<string, unknown>, z.ZodRawShape, TCtx, TTx> {
+  if (def.access === "public") {
+    return defineAction<TParams, Record<string, unknown>, TCtx, TTx>(def);
+  }
   return defineAction<TParams, Record<string, unknown>, TCtx, TTx>(def);
 }
 
@@ -559,6 +657,7 @@ export function createPrismaEntity<
       compiledRelations.push(compiledRel);
       relationByName.set(relName, compiledRel);
       entityRelations[relName] = {
+        ...(relConfig.access !== undefined ? { access: relConfig.access } : {}),
         ...(compiledRel.targetKey === "id" && !relConfig.scope && config.expose.includes(compiledRel.localKey)
           ? { localIdField: compiledRel.localKey } : {}),
         expose: [...compiledRel.expose],
@@ -597,11 +696,33 @@ export function createPrismaEntity<
     return compiled;
   };
 
-  const scopeFn = config.scope;
-  const resolveRootScope = async (request: ScopeRequest): Promise<readonly PrismaWhereInput[]> =>
-    scopeFn === undefined
-      ? []
-      : [await resolvePrismaScope(`entity "${config.name}"`, () => request.once(scopeFn))];
+  const resolveRootScope: (request: ScopeRequest<TalvyContext | null>) => Promise<readonly PrismaWhereInput[]> = (() => {
+    if (config.access === "public") {
+      if (config.scope === undefined) {
+        return async () => [];
+      }
+      const publicScope = config.scope;
+      return async (request) => [
+        await resolvePrismaScope(`entity "${config.name}"`, () => request.once(publicScope)),
+      ];
+    }
+    if (config.scope === undefined) {
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return [];
+      };
+    }
+    const authScope = config.scope;
+    return async (request) => {
+      if (!hasSession(request.ctx)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
+      }
+      const narrowed = narrowScopeRequest(request, request.ctx);
+      return [await resolvePrismaScope(`entity "${config.name}"`, () => narrowed.once(authScope))];
+    };
+  })();
 
   const computeIntoDraft = (
     rawRow: Readonly<Record<string, unknown>>,
@@ -746,22 +867,43 @@ export function createPrismaEntity<
   };
 
   const collectionWhere = async (
-    { target, through }: PrismaManyToManyConfig<TCtx>,
-    request: ScopeRequest<TCtx>,
+    collection: PrismaManyToManyConfig<TCtx>,
+    request: ScopeRequest<TCtx | null>,
     predicates: readonly PrismaWhereInput[],
   ): Promise<PrismaWhereInput> => {
-    await authorizeRelationRead(target, request);
-    const targetScope = await target[prismaTarget].resolveScope(request);
+    if (collection.access !== "public" && !hasSession(request.ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+    await authorizeRelationRead(collection.target, request);
+    const targetScope = await collection.target[prismaTarget].resolveScope(request);
     const where = mergeWhereConditions([...targetScope, ...predicates]) ?? {};
+    if (collection.access === "public") {
+      const through = collection.through;
+      if (!through) return where;
+      const match = { [through.target]: { is: where } };
+      if (!through.scope) return match;
+      const publicScope = through.scope;
+      const linkScope = await resolvePrismaScope(`join model "${through.relation}"`, () =>
+        request.once(publicScope),
+      );
+      return { AND: [linkScope, match] };
+    }
+    const through = collection.through;
     if (!through) return where;
     const match = { [through.target]: { is: where } };
-    const scope = through.scope;
-    if (!scope) return match;
-    const linkScope = await resolvePrismaScope(`join model "${through.relation}"`, () => request.once(scope));
+    if (!through.scope) return match;
+    if (!hasSession(request.ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+    const authScope = through.scope;
+    const narrowed = narrowScopeRequest(request, request.ctx);
+    const linkScope = await resolvePrismaScope(`join model "${through.relation}"`, () =>
+      narrowed.once(authScope),
+    );
     return { AND: [linkScope, match] };
   };
 
-  const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx> = {
+  const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx | null> = {
     async select(input) {
       const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
       const request = getScopeRequest(input);
@@ -833,6 +975,9 @@ export function createPrismaEntity<
 
       let targetQueries = 0;
       for (const [name, { collection, predicates, literals }] of collectionFilters) {
+        if (collection.access !== "public" && !hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         const { target } = collection;
         if (literals.length) {
           // Prisma translates % and _ to LIKE wildcards. Verify literal matches before paging parents.
@@ -1650,7 +1795,7 @@ export function createPrismaEntity<
     },
   };
 
-  compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+  const baseEntityDefinition = {
     name: config.name,
     schema: config.schema,
     expose: config.expose,
@@ -1671,8 +1816,22 @@ export function createPrismaEntity<
     ...(config.compactPreview !== undefined
       ? { compactPreview: config.compactPreview }
       : {}),
-    ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
-  });
+  };
+
+  if (config.access === "public") {
+    const publicAuthorizeRead: never | undefined = config.authorizeRead;
+    compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      access: "public",
+      ...(publicAuthorizeRead !== undefined ? { authorizeRead: publicAuthorizeRead } : {}),
+    });
+  } else {
+    compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      ...(config.access !== undefined ? { access: config.access } : {}),
+      ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
+    });
+  }
 
   return Object.assign(compiled, {
     [prismaTarget]: { client: config.prisma, model: config.model, containsMode, resolveScope: resolveRootScope },
