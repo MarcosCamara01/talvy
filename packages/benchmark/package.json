@@ -46,7 +46,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "ai": "^7.1.20",
+    "ai": "^7.1.23",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
@@ -70,8 +70,8 @@
     }
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.128",
-    "@ai-sdk/openai": "^4.0.144",
+    "@ai-sdk/anthropic": "^4.0.129",
+    "@ai-sdk/openai": "^4.0.145",
     "@ai-sdk/openai-compatible": "^3.0.112",
     "@libsql/client": "^0.18.0",
     "@talvy/core": "workspace:*",

@@ -12,7 +12,7 @@
     "test:e2e": "node -e 'import(\"node:fs\").then(fs => { for (const db of [\"data/e2e.db\", \"data/e2e-benchmark.db\"]) for (const end of [\"\", \"-wal\", \"-shm\"]) fs.rmSync(db + end, { force: true }); })' && playwright test"
   },
   "dependencies": {
-    "@ai-sdk/react": "^4.0.216",
+    "@ai-sdk/react": "^4.0.219",
     "@libsql/client": "^0.18.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@talvy/ai-sdk": "workspace:*",
@@ -22,7 +22,7 @@
     "@talvy/mcp": "workspace:*",
     "@talvy/next": "workspace:*",
     "@talvy/react": "workspace:*",
-    "ai": "^7.1.20",
+    "ai": "^7.1.23",
     "drizzle-orm": "^0.45.4",
     "next": "^16.5.3",
     "react": "^19.3.1",

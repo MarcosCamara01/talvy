@@ -64,13 +64,13 @@
     }
   },
   "devDependencies": {
-    "@ai-sdk/react": "^4.0.216",
+    "@ai-sdk/react": "^4.0.219",
     "@libsql/client": "^0.18.0",
     "@talvy/drizzle": "workspace:*",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "ai": "^7.1.20",
+    "ai": "^7.1.23",
     "drizzle-orm": "^0.45.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
