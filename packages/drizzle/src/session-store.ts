@@ -50,6 +50,8 @@ import {
 } from "@talvy/core";
 import {
   detectDbDialect,
+  isMysqlDb,
+  isPgDb,
   type DrizzleDb,
   type DrizzleMysqlDb,
   type DrizzlePgDb,
@@ -1064,6 +1066,8 @@ function createReturningSessionStore(
   now: () => number,
   withWriteRetry: <T>(fn: () => Promise<T>) => Promise<T>,
 ): SessionStore {
+  // Dialect-erasure boundary: Drizzle's SQLite and PostgreSQL builders expose identical
+  // runtime insert/update/returning methods under separate dialect-branded classes.
   const db = rawDb as unknown as ReturningDialectExecutor;
   const { sessions, uiState, confirmations, uiEvents } = tables;
   return createDialectSessionStore({
@@ -1147,6 +1151,7 @@ export function createDrizzleMysqlSessionStore(
   options?: DrizzleSessionStoreOptions,
 ): SessionStore {
   return createDialectSessionStore({
+    // Dialect-erasure boundary: shares query logic across Drizzle's dialect-specific builders.
     db: db as unknown as DialectSessionExecutor,
     tables: {
       sessions: talvyMysqlSessions,
@@ -1233,14 +1238,6 @@ export function createDrizzleMysqlSessionStore(
       });
     },
   });
-}
-
-function isPgDb(db: DrizzleDb): db is DrizzlePgDb {
-  return "execute" in db && typeof db.execute === "function";
-}
-
-function isMysqlDb(db: DrizzleDb): db is DrizzleMysqlDb {
-  return "execute" in db && typeof db.execute === "function";
 }
 
 export function createDrizzleSessionStore(
