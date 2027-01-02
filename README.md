@@ -94,7 +94,7 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 | [Benchmarks](docs/benchmarks.md) | Full store, 15-entity scale, held-out freight, and support-desk benchmark tables |
 | [Freight v0.7 comparison](docs/freight-v0.7.md) | Measured v0.6 vs. v0.7 cost, latency, and error breakdown across all runners |
 | [Launch notes](docs/launch-notes.md) | Release notes backed by committed benchmark traces |
-| [Upgrading](docs/upgrading.md) | Release highlights and upgrade steps from v0.3 through v0.6 |
+| [Upgrading](docs/upgrading.md) | Release highlights and upgrade steps from v0.3 through 0.9.0 |
 | [Zod compatibility](docs/zod-compatibility.md) | Zod 3, Zod 4, and Standard Schema guidance |
 
 ## Packages
@@ -107,7 +107,7 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
 - `@talvy/next` (`packages/next`): Next.js App Router handlers (`createTalvyHandler`, `createTalvyWellKnownHandler`, `createDiscoveryHandler`) and `@talvy/next/client`.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools`, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`).
-- `@talvy/mcp` (`packages/mcp`): Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`) MCP server, placing UI cards in `_meta.talvyCard` and including cards when capabilities are unknown in `mcpApps: "auto"` mode, with `ui://talvy/entity/{name}` resources and opt-in elicitation.
+- `@talvy/mcp` (`packages/mcp`): Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`) MCP server, placing UI cards in `_meta.talvyCard` and including cards when capabilities are unknown in `mcpApps: "auto"` mode, with `ui://talvy/entity/{name}` resources and server-bound approval links.
 - `@talvy/cli` (`packages/cli`): `talvy init`, `talvy build --static`, `talvy mcp --static`, `talvy audit`, `talvy call`, `talvy benchmark`, and `talvy skill print` / `install`.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark runner (`defineBenchmark`, `runBenchmark`, `inspectPage`) comparing Playwright browsers, hand-written MCP servers, and Talvy.
 - Runnable examples: `examples/next-store`, `examples/hono-prisma`, `examples/express-drizzle`, `examples/static-blog`, and `examples/static-calculator`.

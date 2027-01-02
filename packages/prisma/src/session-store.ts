@@ -193,7 +193,6 @@ const MAX_CACHED_REF_SCOPES = 1000;
 const PRUNE_BATCH_SIZE = 500;
 const PRUNE_WRITE_CHUNK_SIZE = 400;
 const ACTIVE_LOOKUP_CHUNK_SIZE = 200;
-const REF_FAST_PROBE_LIMIT = 32;
 const SCOPED_SHORT_REF_PATTERN = /^(s:[a-f0-9]+:)r(\d+)$/;
 
 function isHigherShortRef(candidate: string, current: string): boolean {
@@ -201,16 +200,6 @@ function isHigherShortRef(candidate: string, current: string): boolean {
     candidate.length > current.length ||
     (candidate.length === current.length && candidate > current)
   );
-}
-
-function parseOptionalTimestamp(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "bigint") {
-    return Number(value);
-  }
-  return undefined;
 }
 
 function toRefRecord(raw: unknown): SelectionRefRecord {
@@ -750,7 +739,7 @@ export function createPrismaSessionStore(
       const refRangeStart = `${scopePrefix}r`;
       const refRangeEnd = `${scopePrefix}s`;
 
-      const scanMaxShortRefSeq = async (): Promise<number> => {
+      const readNextSeqFromDb = async (): Promise<number> => {
         let maxSeq = 0;
         let lastRefId: string | undefined;
         while (true) {
@@ -795,35 +784,6 @@ export function createPrismaSessionStore(
         return maxSeq + 1;
       };
 
-      const readNextSeqFromDb = async (forceBoundedScan = false): Promise<number> => {
-        if (forceBoundedScan) {
-          return scanMaxShortRefSeq();
-        }
-        const recentRows = await invokeFindMany(prisma.talvyRef, {
-          where: {
-            tenantId: key.tenantId,
-            userId: key.userId,
-            sessionId: key.sessionId,
-            refId: { gte: refRangeStart, lt: refRangeEnd },
-          },
-          select: { refId: true, createdAt: true },
-          orderBy: [{ createdAt: "desc" }, { refId: "desc" }],
-          take: REF_FAST_PROBE_LIMIT,
-        });
-        const recentIds = recentRows
-          .map((r) => (typeof r["refId"] === "string" ? r["refId"] : ""))
-          .filter((id) => id.length > 0);
-        if (recentRows.length < REF_FAST_PROBE_LIMIT) {
-          return nextShortRefSequence(recentIds);
-        }
-        const newestTs = parseOptionalTimestamp(recentRows[0]?.["createdAt"]);
-        const oldestTs = parseOptionalTimestamp(recentRows[recentRows.length - 1]?.["createdAt"]);
-        if (newestTs !== undefined && oldestTs !== undefined && newestTs > oldestTs) {
-          return nextShortRefSequence(recentIds);
-        }
-        return scanMaxShortRefSeq();
-      };
-
       const cachedSeq = nextSeqByScope.get(scopePrefix);
       let seq = cachedSeq ?? (await readNextSeqFromDb());
 
@@ -858,7 +818,7 @@ export function createPrismaSessionStore(
           };
         } catch (error) {
           if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
-            const refreshed = await readNextSeqFromDb(true);
+            const refreshed = await readNextSeqFromDb();
             seq = Math.max(seq + 1, refreshed);
             rememberNextSeq(scopePrefix, seq);
             continue;
