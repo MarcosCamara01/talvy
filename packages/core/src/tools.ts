@@ -9,6 +9,7 @@ import {
   optionalNormalized,
 } from "./normalize-input.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
+import { isPlainObject } from "./plain-object.js";
 import { reportsRowActions } from "./row-actions.js";
 import {
   ROW_ACTIONS_KEY,
@@ -21,14 +22,7 @@ import {
 
 export type TalvyToolMode = "compact" | "entity";
 
-export type TalvyToolKind =
-  | "query"
-  | "act"
-  | "describe"
-  | "select"
-  | "expand"
-  | "apply_selection"
-  | "commit";
+export type TalvyToolKind = "query" | "act" | "describe" | "select";
 
 export const DEFAULT_DESCRIBE_THRESHOLD = 12;
 export const MAX_BATCH_QUERIES = 10;
@@ -47,7 +41,6 @@ export interface TalvyToolDescriptor {
 }
 
 export interface BuildToolDescriptorOptions {
-  readonly compose?: boolean;
   readonly allowedEntities?: ReadonlySet<string>;
 }
 
@@ -178,10 +171,6 @@ function formatLazyRelationsDsl<
     return `${relName}{${meta.expose.join(",")}}`;
   });
   return `; include: ${relParts.join(", ")}`;
-}
-
-function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function formatCompactParamType(rawSchema: unknown): string {

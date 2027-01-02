@@ -1,6 +1,15 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { TalvyError } from "@talvy/core";
+import { TalvyError, assertSafeStaticSitePath } from "@talvy/core";
+
+export function normalizeBasePath(basePath: string | undefined): string {
+  if (basePath === undefined || basePath === "" || basePath === "/") {
+    return "";
+  }
+  const withLeading = basePath.startsWith("/") ? basePath : `/${basePath}`;
+  const withoutTrailing = withLeading.replace(/\/+$/, "");
+  return assertSafeStaticSitePath("basePath", withoutTrailing);
+}
 
 export function isPathInsideRoot(rootReal: string, targetPath: string): boolean {
   const rel = relative(rootReal, targetPath);

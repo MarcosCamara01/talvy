@@ -3,6 +3,7 @@ import { describeIssues } from "./arguments.js";
 import { TalvyError } from "./errors.js";
 import { canonicalizeJson } from "./json.js";
 import { normalizeActionParamsInput } from "./normalize-input.js";
+import { isPlainObject } from "./plain-object.js";
 
 type Params = Readonly<Record<string, unknown>>;
 
@@ -14,15 +15,6 @@ function isConvertedBy(params: Params, shape: z.ZodRawShape): boolean {
   if (source === undefined) return false;
   const names = Object.keys(shape);
   return names.length === Object.keys(source).length && names.every((name) => source[name] === shape[name]);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
-  );
 }
 
 /**
@@ -62,7 +54,7 @@ export function extractConfirmationRawParams(
     return null;
   }
   const normalized = normalizeActionParamsInput(schema, rawParams);
-  if (!isPlainRecord(normalized)) {
+  if (!isPlainObject(normalized)) {
     return null;
   }
   return { ...normalized };

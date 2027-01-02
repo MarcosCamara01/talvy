@@ -19,7 +19,7 @@ import {
   runSkillPrintCommand,
 } from "./commands/skill.js";
 
-const CLI_VERSION = "0.8.1";
+const CLI_VERSION = "0.9.0";
 
 const AUDIT_FLAGS = ["--format", "--dir", "--url", "--json", "--html", "--fail-under"] as const;
 
@@ -141,6 +141,67 @@ function parseStaticTargetFlag(
   return value;
 }
 
+interface StaticSharedFlags {
+  outDir?: string;
+  origin?: string;
+  basePath?: string;
+  name?: string;
+  description?: string;
+  headers?: StaticHeadersTarget;
+  edge?: StaticEdgeTarget;
+}
+
+const STATIC_STRING_FLAGS = new Map<
+  string,
+  "outDir" | "origin" | "basePath" | "name" | "description"
+>([
+  ["--out", "outDir"],
+  ["--origin", "origin"],
+  ["--base-path", "basePath"],
+  ["--name", "name"],
+  ["--description", "description"],
+]);
+
+function consumeOptionValue(
+  args: readonly string[],
+  index: number,
+  token: string,
+  flagName: string,
+): { readonly value: string; readonly consumed: number } | null {
+  if (token === flagName) {
+    return { value: readFlagValue(args, index, flagName), consumed: 1 };
+  }
+  if (token.startsWith(`${flagName}=`)) {
+    return { value: readInlineFlagValue(token, flagName), consumed: 0 };
+  }
+  return null;
+}
+
+function consumeStaticFlag(
+  args: readonly string[],
+  index: number,
+  token: string,
+  target: StaticSharedFlags,
+): number | null {
+  const eqIndex = token.indexOf("=");
+  const flag = eqIndex === -1 ? token : token.slice(0, eqIndex);
+  const stringKey = STATIC_STRING_FLAGS.get(flag);
+  if (stringKey !== undefined) {
+    target[stringKey] =
+      eqIndex === -1 ? readFlagValue(args, index, flag) : readInlineFlagValue(token, flag);
+    return eqIndex === -1 ? 1 : 0;
+  }
+  if (flag === "--headers" || flag === "--edge") {
+    const raw =
+      eqIndex === -1 ? readFlagValue(args, index, flag) : readInlineFlagValue(token, flag);
+    const parsed = parseStaticTargetFlag(flag, raw);
+    if (flag === "--headers") target.headers = parsed;
+    else target.edge = parsed;
+    return eqIndex === -1 ? 1 : 0;
+  }
+  return null;
+}
+
 export function parseCliArgs(
   argv: readonly string[],
   cwd = process.cwd(),
@@ -157,14 +218,8 @@ export function parseCliArgs(
 
   if (first === "build") {
     let dir: string | undefined;
-    let outDir: string | undefined;
-    let origin: string | undefined;
-    let basePath: string | undefined;
-    let name: string | undefined;
-    let description: string | undefined;
-    let headers: StaticHeadersTarget | undefined;
-    let edge: StaticEdgeTarget | undefined;
     let dryRun = false;
+    const staticOpts: StaticSharedFlags = {};
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
@@ -176,49 +231,20 @@ export function parseCliArgs(
       }
       if (token === "--dry-run") {
         dryRun = true;
-      } else if (token === "--static") {
-        dir = readFlagValue(rest, i, "--static");
-        i += 1;
-      } else if (token.startsWith("--static=")) {
-        dir = readInlineFlagValue(token, "--static");
-      } else if (token === "--out") {
-        outDir = readFlagValue(rest, i, "--out");
-        i += 1;
-      } else if (token.startsWith("--out=")) {
-        outDir = readInlineFlagValue(token, "--out");
-      } else if (token === "--origin") {
-        origin = readFlagValue(rest, i, "--origin");
-        i += 1;
-      } else if (token.startsWith("--origin=")) {
-        origin = readInlineFlagValue(token, "--origin");
-      } else if (token === "--base-path") {
-        basePath = readFlagValue(rest, i, "--base-path");
-        i += 1;
-      } else if (token.startsWith("--base-path=")) {
-        basePath = readInlineFlagValue(token, "--base-path");
-      } else if (token === "--name") {
-        name = readFlagValue(rest, i, "--name");
-        i += 1;
-      } else if (token.startsWith("--name=")) {
-        name = readInlineFlagValue(token, "--name");
-      } else if (token === "--description") {
-        description = readFlagValue(rest, i, "--description");
-        i += 1;
-      } else if (token.startsWith("--description=")) {
-        description = readInlineFlagValue(token, "--description");
-      } else if (token === "--headers") {
-        headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
-        i += 1;
-      } else if (token.startsWith("--headers=")) {
-        headers = parseStaticTargetFlag("--headers", readInlineFlagValue(token, "--headers"));
-      } else if (token === "--edge") {
-        edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
-        i += 1;
-      } else if (token.startsWith("--edge=")) {
-        edge = parseStaticTargetFlag("--edge", readInlineFlagValue(token, "--edge"));
-      } else {
-        throw new Error(`Unknown option for "talvy build": ${token}`);
+        continue;
       }
+      const staticDir = consumeOptionValue(rest, i, token, "--static");
+      if (staticDir !== null) {
+        dir = staticDir.value;
+        i += staticDir.consumed;
+        continue;
+      }
+      const consumed = consumeStaticFlag(rest, i, token, staticOpts);
+      if (consumed !== null) {
+        i += consumed;
+        continue;
+      }
+      throw new Error(`Unknown option for "talvy build": ${token}`);
     }
 
     if (dir === undefined || dir === "") {
@@ -230,13 +256,7 @@ export function parseCliArgs(
     return {
       kind: "build_static",
       dir,
-      ...(outDir !== undefined ? { outDir } : {}),
-      ...(origin !== undefined ? { origin } : {}),
-      ...(basePath !== undefined ? { basePath } : {}),
-      ...(name !== undefined ? { name } : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(headers !== undefined ? { headers } : {}),
-      ...(edge !== undefined ? { edge } : {}),
+      ...staticOpts,
       ...(dryRun ? { dryRun } : {}),
     };
   }
@@ -251,11 +271,10 @@ export function parseCliArgs(
       if (token === "--help" || token === "-h") {
         return { kind: "help" };
       }
-      if (token === "--static") {
-        dir = readFlagValue(rest, i, "--static");
-        i += 1;
-      } else if (token.startsWith("--static=")) {
-        dir = readInlineFlagValue(token, "--static");
+      const staticDir = consumeOptionValue(rest, i, token, "--static");
+      if (staticDir !== null) {
+        dir = staticDir.value;
+        i += staticDir.consumed;
       } else {
         throw new Error(`Unknown option for "talvy mcp": ${token}`);
       }
@@ -273,11 +292,10 @@ export function parseCliArgs(
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
       if (token === undefined) continue;
-      if (token === "--url") {
-        url = readFlagValue(rest, i, "--url");
-        i += 1;
-      } else if (token.startsWith("--url=")) {
-        url = readInlineFlagValue(token, "--url");
+      const urlOption = consumeOptionValue(rest, i, token, "--url");
+      if (urlOption !== null) {
+        url = urlOption.value;
+        i += urlOption.consumed;
       } else if (token.startsWith("-")) {
         throw new Error("Usage: talvy call <tool> '<JSON object>' --url <MCP endpoint>");
       } else {
@@ -300,13 +318,7 @@ export function parseCliArgs(
     let memory: boolean | undefined;
     let source = false;
     let staticMode = false;
-    let outDir: string | undefined;
-    let origin: string | undefined;
-    let basePath: string | undefined;
-    let name: string | undefined;
-    let description: string | undefined;
-    let headers: StaticHeadersTarget | undefined;
-    let edge: StaticEdgeTarget | undefined;
+    const staticOpts: StaticSharedFlags = {};
 
     for (let i = 0; i < rest.length; i += 1) {
       const token = rest[i];
@@ -318,65 +330,42 @@ export function parseCliArgs(
       }
       if (token === "--dry-run") {
         dryRun = true;
-      } else if (token === "--static") {
+        continue;
+      }
+      if (token === "--static") {
         staticMode = true;
-      } else if (token === "--out") {
-        outDir = readFlagValue(rest, i, "--out");
-        i += 1;
-      } else if (token.startsWith("--out=")) {
-        outDir = readInlineFlagValue(token, "--out");
-      } else if (token === "--origin") {
-        origin = readFlagValue(rest, i, "--origin");
-        i += 1;
-      } else if (token.startsWith("--origin=")) {
-        origin = readInlineFlagValue(token, "--origin");
-      } else if (token === "--base-path") {
-        basePath = readFlagValue(rest, i, "--base-path");
-        i += 1;
-      } else if (token.startsWith("--base-path=")) {
-        basePath = readInlineFlagValue(token, "--base-path");
-      } else if (token === "--name") {
-        name = readFlagValue(rest, i, "--name");
-        i += 1;
-      } else if (token.startsWith("--name=")) {
-        name = readInlineFlagValue(token, "--name");
-      } else if (token === "--description") {
-        description = readFlagValue(rest, i, "--description");
-        i += 1;
-      } else if (token.startsWith("--description=")) {
-        description = readInlineFlagValue(token, "--description");
-      } else if (token === "--headers") {
-        headers = parseStaticTargetFlag("--headers", readFlagValue(rest, i, "--headers"));
-        i += 1;
-      } else if (token.startsWith("--headers=")) {
-        headers = parseStaticTargetFlag("--headers", readInlineFlagValue(token, "--headers"));
-      } else if (token === "--edge") {
-        edge = parseStaticTargetFlag("--edge", readFlagValue(rest, i, "--edge"));
-        i += 1;
-      } else if (token.startsWith("--edge=")) {
-        edge = parseStaticTargetFlag("--edge", readInlineFlagValue(token, "--edge"));
-      } else if (token === "--no-skill") {
+        continue;
+      }
+      const staticConsumed = consumeStaticFlag(rest, i, token, staticOpts);
+      if (staticConsumed !== null) {
+        i += staticConsumed;
+        continue;
+      }
+      if (token === "--no-skill") {
         skill = false;
       } else if (token === "--memory" || token === "--database") {
         if (memory !== undefined && memory !== (token === "--memory")) throw new Error("Choose --memory or --database.");
         memory = token === "--memory";
       } else if (token === "--source") {
         source = true;
-      } else if (token === "--framework" || token.startsWith("--framework=")) {
-        const value = token === "--framework" ? readFlagValue(rest, i, token) : readInlineFlagValue(token, "--framework");
-        if (token === "--framework") i += 1;
-        if (value !== "next" && value !== "hono" && value !== "express") {
-          throw new Error("--framework must be next, hono or express.");
-        }
-        framework = value === "next" ? "nextjs" : value;
       } else if (token === "--yes" || token === "-y") {
         yes = true;
-      } else if (token === "--dir") {
-        dir = readFlagValue(rest, i, "--dir");
-        i += 1;
-      } else if (token.startsWith("--dir=")) {
-        dir = readInlineFlagValue(token, "--dir");
       } else {
+        const fwOption = consumeOptionValue(rest, i, token, "--framework");
+        if (fwOption !== null) {
+          i += fwOption.consumed;
+          if (fwOption.value !== "next" && fwOption.value !== "hono" && fwOption.value !== "express") {
+            throw new Error("--framework must be next, hono or express.");
+          }
+          framework = fwOption.value === "next" ? "nextjs" : fwOption.value;
+          continue;
+        }
+        const dirOption = consumeOptionValue(rest, i, token, "--dir");
+        if (dirOption !== null) {
+          dir = dirOption.value;
+          i += dirOption.consumed;
+          continue;
+        }
         throw new Error(`Unknown option for "talvy init": ${token}`);
       }
     }
@@ -388,26 +377,12 @@ export function parseCliArgs(
       return {
         kind: "init_static",
         dir,
-        ...(outDir !== undefined ? { outDir } : {}),
-        ...(origin !== undefined ? { origin } : {}),
-        ...(basePath !== undefined ? { basePath } : {}),
-        ...(name !== undefined ? { name } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(headers !== undefined ? { headers } : {}),
-        ...(edge !== undefined ? { edge } : {}),
+        ...staticOpts,
         ...(dryRun ? { dryRun } : {}),
       };
     }
 
-    if (
-      outDir !== undefined ||
-      origin !== undefined ||
-      basePath !== undefined ||
-      name !== undefined ||
-      description !== undefined ||
-      headers !== undefined ||
-      edge !== undefined
-    ) {
+    if (Object.keys(staticOpts).length > 0) {
       throw new Error("--out, --origin, --base-path, --name, --description, --headers, and --edge require --static.");
     }
 
@@ -484,38 +459,33 @@ export function parseCliArgs(
       }
       if (token === "--fail-on-regression") {
         failOnRegression = true;
-      } else if (token === "--config") {
-        configPath = readFlagValue(rest, i, "--config");
-        i += 1;
-      } else if (token.startsWith("--config=")) {
-        configPath = readInlineFlagValue(token, "--config");
-      } else if (token === "--out") {
-        outDir = readFlagValue(rest, i, "--out");
-        i += 1;
-      } else if (token.startsWith("--out=")) {
-        outDir = readInlineFlagValue(token, "--out");
-      } else if (token === "--repetitions") {
-        const raw = readFlagValue(rest, i, "--repetitions");
-        const parsed = Number(raw);
-        if (!Number.isInteger(parsed) || parsed < 1) {
-          throw new Error(
-            `Invalid --repetitions value "${raw}": expected a positive integer.`,
-          );
-        }
-        repetitions = parsed;
-        i += 1;
-      } else if (token.startsWith("--repetitions=")) {
-        const raw = readInlineFlagValue(token, "--repetitions");
-        const parsed = Number(raw);
-        if (!Number.isInteger(parsed) || parsed < 1) {
-          throw new Error(
-            `Invalid --repetitions value "${raw}": expected a positive integer.`,
-          );
-        }
-        repetitions = parsed;
-      } else {
-        throw new Error(`Unknown option for "talvy benchmark": ${token}`);
+        continue;
       }
+      const configOption = consumeOptionValue(rest, i, token, "--config");
+      if (configOption !== null) {
+        configPath = configOption.value;
+        i += configOption.consumed;
+        continue;
+      }
+      const outOption = consumeOptionValue(rest, i, token, "--out");
+      if (outOption !== null) {
+        outDir = outOption.value;
+        i += outOption.consumed;
+        continue;
+      }
+      const repsOption = consumeOptionValue(rest, i, token, "--repetitions");
+      if (repsOption !== null) {
+        const parsed = Number(repsOption.value);
+        if (!Number.isInteger(parsed) || parsed < 1) {
+          throw new Error(
+            `Invalid --repetitions value "${repsOption.value}": expected a positive integer.`,
+          );
+        }
+        repetitions = parsed;
+        i += repsOption.consumed;
+        continue;
+      }
+      throw new Error(`Unknown option for "talvy benchmark": ${token}`);
     }
 
     return {
@@ -564,17 +534,19 @@ export function parseCliArgs(
           dryRun = true;
         } else if (token === "--yes" || token === "-y") {
           yes = true;
-        } else if (token === "--target") {
-          target = readFlagValue(subRest, i, "--target");
-          i += 1;
-        } else if (token.startsWith("--target=")) {
-          target = readInlineFlagValue(token, "--target");
-        } else if (token === "--dir") {
-          dir = readFlagValue(subRest, i, "--dir");
-          i += 1;
-        } else if (token.startsWith("--dir=")) {
-          dir = readInlineFlagValue(token, "--dir");
         } else {
+          const targetOption = consumeOptionValue(subRest, i, token, "--target");
+          if (targetOption !== null) {
+            target = targetOption.value;
+            i += targetOption.consumed;
+            continue;
+          }
+          const dirOption = consumeOptionValue(subRest, i, token, "--dir");
+          if (dirOption !== null) {
+            dir = dirOption.value;
+            i += dirOption.consumed;
+            continue;
+          }
           throw new Error(`Unknown option for "talvy skill install": ${token}`);
         }
       }

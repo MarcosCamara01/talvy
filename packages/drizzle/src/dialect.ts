@@ -139,16 +139,6 @@ function asPgText(column: DrizzleColumn): SQL {
   return PG_TEXT_COLUMN_TYPES.has(column.columnType) ? sql`${column}` : sql`${column}::text`;
 }
 
-export function buildPgContainsCondition(column: PgColumn, value: string): SQL {
-  const pattern = `%${escapeLikePattern(value)}%`;
-  return sql`${asPgText(column)} ilike ${pattern} escape '\\'`;
-}
-
-export function buildMysqlContainsCondition(column: MySqlColumn, value: string): SQL {
-  const pattern = `%${escapeLikePattern(value)}%`;
-  return sql`lower(${column}) like lower(${pattern}) escape '\\\\'`;
-}
-
 export function buildContainsCondition(
   column: DrizzleColumn,
   value: string,
@@ -169,6 +159,14 @@ export function buildContainsCondition(
       return _exhaustive;
     }
   }
+}
+
+export function buildPgContainsCondition(column: PgColumn, value: string): SQL {
+  return buildContainsCondition(column, value, "postgresql");
+}
+
+export function buildMysqlContainsCondition(column: MySqlColumn, value: string): SQL {
+  return buildContainsCondition(column, value, "mysql");
 }
 
 export function isSqliteTable(table: unknown): table is SQLiteTable {
@@ -197,6 +195,27 @@ export function detectTableDialect(table: DrizzleTable): TalvySqlDialect {
     "INVALID_ENTITY",
     "Unable to detect Drizzle SQL dialect from table; pass sqliteTable, pgTable, or mysqlTable",
   );
+}
+
+export function isSqliteDb(db: DrizzleDb): db is DrizzleSqliteDb {
+  if (is(db, PgDatabase) || is(db, MySqlDatabase)) {
+    return false;
+  }
+  return is(db, BaseSQLiteDatabase) || ("run" in db && typeof db.run === "function");
+}
+
+export function isPgDb(db: DrizzleDb): db is DrizzlePgDb {
+  if (is(db, MySqlDatabase) || is(db, BaseSQLiteDatabase)) {
+    return false;
+  }
+  return is(db, PgDatabase) || ("execute" in db && typeof db.execute === "function");
+}
+
+export function isMysqlDb(db: DrizzleDb): db is DrizzleMysqlDb {
+  if (is(db, PgDatabase) || is(db, BaseSQLiteDatabase)) {
+    return false;
+  }
+  return is(db, MySqlDatabase) || ("execute" in db && typeof db.execute === "function");
 }
 
 export function detectDbDialect(db: DrizzleDb): TalvySqlDialect {

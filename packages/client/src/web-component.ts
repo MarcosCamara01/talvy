@@ -9,8 +9,13 @@ import {
   type TalvyTelemetry,
 } from "@talvy/core/client";
 import { z } from "zod";
+import {
+  isPlainRecord,
+  sanitizeDisplayText,
+  sanitizeOriginSafeApprovalUrl,
+} from "./browser-utils.js";
 import { createCardController, type CardController } from "./controller.js";
-import { isReservedKey, parseUrlSafe } from "./input.js";
+import { isReservedKey } from "./input.js";
 import { createMcpAppTransport } from "./mcp-bridge.js";
 import {
   getTalvyView,
@@ -44,7 +49,6 @@ type TalvyTransportMode = "http" | "mcp-app";
 const DEFAULT_ENDPOINT = "/api/talvy";
 const DEFAULT_TAG_NAME = "talvy-card";
 const DEFAULT_APPROVAL_BASE_URL = "/approvals";
-const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const actionsAttributeSchema = z.array(talvyDiscoveryActionSchema);
 
 const DEFAULT_STYLES = `
@@ -207,14 +211,6 @@ interface DefaultCardRenderOptions {
   readonly inlineConfirm: boolean;
 }
 
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stripBidiControls(value: string): string {
-  return value.replace(/\p{Bidi_Control}/gu, "");
-}
-
 function hashTokenParts(parts: readonly string[]): string {
   let hash = 0x811c9dc5;
   const text = parts.join("\0");
@@ -254,19 +250,6 @@ function buildUniqueToolName(
   }
   usedNames.add(candidate);
   return candidate;
-}
-
-function toSafeApprovalHref(raw: string, doc: Document): string | null {
-  const value = raw.trim();
-  if (CONTROL_CHAR_PATTERN.test(value) || value.includes("\\") || value.startsWith("//")) {
-    return null;
-  }
-  const parsed = value.startsWith("/") ? parseUrlSafe(value, doc.baseURI) : parseUrlSafe(value);
-  if (!parsed || !["http:", "https:"].includes(parsed.protocol) ||
-      parsed.username || parsed.password || parsed.origin !== doc.location?.origin) {
-    return null;
-  }
-  return value.startsWith("/") ? value : parsed.href;
 }
 
 function formatCellValue(value: unknown): string {
@@ -334,10 +317,10 @@ function extractActionParamFields(action: TalvyDiscoveryAction): readonly Action
       continue;
     }
     const schema = isPlainRecord(rawSchema) ? rawSchema : {};
-    const title = typeof schema["title"] === "string" ? stripBidiControls(schema["title"]) : name;
+    const title = typeof schema["title"] === "string" ? sanitizeDisplayText(schema["title"]) : name;
     const description =
       typeof schema["description"] === "string"
-        ? stripBidiControls(schema["description"])
+        ? sanitizeDisplayText(schema["description"])
         : title;
     fields.push({
       name,
@@ -400,9 +383,9 @@ function buildActionFormElement(
   usedToolNames: Set<string>,
   usedInputIds: Set<string>,
 ): HTMLFormElement {
-  const entityName = stripBidiControls(props.card.entity);
-  const actionLabel = stripBidiControls(action.name);
-  const rowSuffix = rowId !== undefined ? ` for ${stripBidiControls(String(rowId))}` : "";
+  const entityName = sanitizeDisplayText(props.card.entity);
+  const actionLabel = sanitizeDisplayText(action.name);
+  const rowSuffix = rowId !== undefined ? ` for ${sanitizeDisplayText(String(rowId))}` : "";
 
   const form = doc.createElement("form");
   form.className = "talvy-action-form";
@@ -421,7 +404,7 @@ function buildActionFormElement(
     form.setAttribute("toolname", buildUniqueToolName(rawParts, toolNameCounts, usedToolNames));
     const baseDescription =
       action.description !== undefined && action.description.trim() !== ""
-        ? stripBidiControls(action.description.trim())
+        ? sanitizeDisplayText(action.description.trim())
         : `Execute ${actionLabel}`;
     const approvalHint =
       action.risk === "irreversible" ? " Requires human approval." : "";
@@ -473,7 +456,7 @@ function buildActionFormElement(
       for (const optionValue of enumValues) {
         const opt = doc.createElement("option");
         opt.value = String(optionValue);
-        opt.textContent = stripBidiControls(String(optionValue));
+        opt.textContent = sanitizeDisplayText(String(optionValue));
         select.appendChild(opt);
       }
       control = select;
@@ -519,7 +502,7 @@ function buildActionFormElement(
   submitBtn.className = "talvy-action-submit";
   submitBtn.disabled = props.busy;
   submitBtn.textContent =
-    rowId !== undefined ? `${actionLabel} ${stripBidiControls(String(rowId))}` : actionLabel;
+    rowId !== undefined ? `${actionLabel} ${sanitizeDisplayText(String(rowId))}` : actionLabel;
   form.appendChild(submitBtn);
 
   if (action.risk === "irreversible") {
@@ -578,7 +561,7 @@ function renderDefaultCardView(
 
   const titleEl = doc.createElement("h3");
   titleEl.className = "talvy-title";
-  titleEl.textContent = stripBidiControls(props.card.entity);
+  titleEl.textContent = sanitizeDisplayText(props.card.entity);
   headerEl.appendChild(titleEl);
 
   const metaEl = doc.createElement("div");
@@ -629,13 +612,17 @@ function renderDefaultCardView(
     confirmBar.appendChild(labelEl);
 
     const summaryEl = doc.createElement("span");
-    summaryEl.textContent = stripBidiControls(pending.summary);
+    summaryEl.textContent = sanitizeDisplayText(pending.summary);
     confirmBar.appendChild(summaryEl);
 
     const approvalBase = options.approvalBaseUrl ?? DEFAULT_APPROVAL_BASE_URL;
     const target = pending.approvalUrl ?? `${approvalBase.replace(/\/+$/, "")}/${encodeURIComponent(pending.confirmationId)}`;
-    const approvalHref = toSafeApprovalHref(target, doc);
-    if (approvalHref !== null) {
+    const docOrigin = doc.location?.origin;
+    const approvalHref =
+      docOrigin !== undefined && docOrigin !== "" && docOrigin !== "null"
+        ? sanitizeOriginSafeApprovalUrl(target, docOrigin, { baseURI: doc.baseURI })
+        : undefined;
+    if (approvalHref !== undefined) {
       const approvalLink = doc.createElement("a");
       approvalLink.className = "talvy-approval-link";
       approvalLink.setAttribute("data-talvy-approval-link", pending.confirmationId);
@@ -700,7 +687,7 @@ function renderDefaultCardView(
     table.appendChild(thead);
 
     const tbody = doc.createElement("tbody");
-    const entityName = stripBidiControls(props.card.entity);
+    const entityName = sanitizeDisplayText(props.card.entity);
     const toolNameCounts = new Map<string, number>();
     if (hasActions && options.webMcpDeclarative) {
       props.card.rows.forEach((row, rowIndex) => {

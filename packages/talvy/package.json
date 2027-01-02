@@ -1,6 +1,6 @@
 {
   "name": "talvy",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "All of Talvy in one install. Gives AI agents typed, permission-checked access to the data of a TypeScript app.",
   "keywords": [
     "talvy",

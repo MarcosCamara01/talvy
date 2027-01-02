@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { joinNames } from "../format.js";
 import type { UnreadTable } from "../introspect-drizzle.js";
 import type { CodeIndex, ProjectFile } from "../source.js";
 import type { IntrospectedTable } from "../types.js";
@@ -42,11 +43,6 @@ const IMPORT_PATTERN = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']
 const TABLE_METHODS = new Set(["from", "innerJoin", "leftJoin", "rightJoin", "fullJoin", "insert", "update", "delete"]);
 
 const count = (amount: number, noun: string): string => `${amount} ${noun}${amount === 1 ? "" : "s"}`;
-
-export function listNames(names: readonly string[], limit = 4): string {
-  const shown = names.slice(0, limit).join(", ");
-  return names.length > limit ? `${shown} and ${names.length - limit} more` : shown;
-}
 
 function findUnreadOrms(files: readonly ProjectFile[], hasTables: boolean): readonly AuditGap[] {
   const imports = files.map((file) => ({
@@ -141,7 +137,7 @@ function findForeignTables(index: CodeIndex, tables: readonly IntrospectedTable[
   return [...missing].map(([module, { names, file }]) => ({
     area: "tables",
     blocksTotal: true,
-    message: `Queries use ${count(names.size, "table")} from ${module} (${listNames([...names])}), whose code this audit couldn't read.`,
+    message: `Queries use ${count(names.size, "table")} from ${module} (${joinNames([...names], 4)}), whose code this audit couldn't read.`,
     location: { file },
   }));
 }
@@ -204,7 +200,7 @@ export function findTableGaps(
     gaps.push({
       area: "tables",
       blocksTotal: true,
-      message: `${listNames(schemaNames)} can hold tables and ${schemaNames.length === 1 ? "is" : "are"} not installed. Install the dependencies and run the audit again.`,
+      message: `${joinNames(schemaNames, 4)} can hold tables and ${schemaNames.length === 1 ? "is" : "are"} not installed. Install the dependencies and run the audit again.`,
     });
   }
   const others = sources.missingPackages.filter((name) => !schemaNames.includes(name));
@@ -212,7 +208,7 @@ export function findTableGaps(
     gaps.push({
       area: "code",
       blocksTotal: false,
-      message: `${count(others.length, "package")} of your own ${others.length === 1 ? "is" : "are"} not installed, so ${others.length === 1 ? "its" : "their"} code was not read: ${listNames(others)}.`,
+      message: `${count(others.length, "package")} of your own ${others.length === 1 ? "is" : "are"} not installed, so ${others.length === 1 ? "its" : "their"} code was not read: ${joinNames(others, 4)}.`,
     });
   }
   const skippedPrisma = sources.skipped.filter((path) => path.endsWith(".prisma") || /(?:^|\/)prisma(?:\/|$)/.test(path));
@@ -221,14 +217,14 @@ export function findTableGaps(
     gaps.push({
       area: "tables",
       blocksTotal: true,
-      message: `Not read, because they are too large or closed to this user: ${listNames(skippedPrisma)}.`,
+      message: `Not read, because they are too large or closed to this user: ${joinNames(skippedPrisma, 4)}.`,
     });
   }
   if (skippedOther.length > 0) {
     gaps.push({
       area: "code",
       blocksTotal: false,
-      message: `Not read, because they are too large or closed to this user: ${listNames(skippedOther)}.`,
+      message: `Not read, because they are too large or closed to this user: ${joinNames(skippedOther, 4)}.`,
     });
   }
   return gaps;

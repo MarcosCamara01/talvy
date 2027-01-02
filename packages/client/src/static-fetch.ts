@@ -9,8 +9,16 @@ import {
   type StaticPageRecord,
   type StaticSiteIndex,
   type TalvyDiscoveryManifest,
-  type TalvyErrorCode,
 } from "@talvy/core/client";
+import {
+  createAbortError,
+  extractRequestInfo,
+  joinUrl,
+  jsonResponse,
+  parseUrlSafe,
+  readJsonRequestBody,
+  statusToErrorCode,
+} from "./browser-utils.js";
 import {
   assertJsonSafePlainObject,
   executeClientActionHttpBody,
@@ -31,24 +39,6 @@ export interface CreateStaticTalvyFetchOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
   readonly clientActions?: ClientActionRegistry | readonly AnyClientActionDefinition[];
-}
-
-function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
-  );
-}
-
-function joinUrl(baseUrl: string | undefined, path: string): string {
-  if (baseUrl === undefined || baseUrl.trim() === "" || /^https?:\/\//i.test(path)) {
-    return path;
-  }
-  const trimmedBase = baseUrl.replace(/\/+$/, "");
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  return `${trimmedBase}${normalizedPath}`;
 }
 
 export function isStaticDiscoveryManifest(manifest: TalvyDiscoveryManifest): boolean {
@@ -89,91 +79,6 @@ function normalizeStaticBasePath(basePath: string | undefined): string {
   }
   const withoutTrailing = basePath.replace(/\/+$/, "");
   return assertSafeStaticSitePath("basePath", withoutTrailing);
-}
-
-function statusToErrorCode(status: number): TalvyErrorCode {
-  switch (status) {
-    case 400:
-      return "INVALID_INPUT";
-    case 401:
-      return "UNAUTHORIZED";
-    case 403:
-      return "FORBIDDEN";
-    case 404:
-      return "NOT_FOUND";
-    case 409:
-      return "CONFLICT";
-    case 410:
-      return "CONFIRMATION_EXPIRED";
-    default:
-      return "INTERNAL_ERROR";
-  }
-}
-
-function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function createAbortError(signal: AbortSignal): unknown {
-  if (signal.reason !== undefined) {
-    return signal.reason;
-  }
-  return new DOMException("The operation was aborted.", "AbortError");
-}
-
-function extractRequestInfo(
-  input: Parameters<typeof globalThis.fetch>[0],
-  init: Parameters<typeof globalThis.fetch>[1],
-): {
-  readonly rawUrl: string;
-  readonly method: string;
-  readonly signal: AbortSignal | undefined;
-} {
-  const isRequest = typeof Request !== "undefined" && input instanceof Request;
-  const rawUrl =
-    typeof input === "string"
-      ? input
-      : input instanceof URL
-        ? input.href
-        : input.url;
-  const method = (init?.method ?? (isRequest ? input.method : "GET")).toUpperCase();
-  const signal = init?.signal ?? (isRequest ? input.signal : undefined);
-  return { rawUrl, method, signal: signal ?? undefined };
-}
-
-async function readJsonRequestBody(
-  input: Parameters<typeof globalThis.fetch>[0],
-  init: Parameters<typeof globalThis.fetch>[1],
-): Promise<Readonly<Record<string, unknown>>> {
-  let rawText: string;
-  const body = init?.body;
-  if (typeof body === "string") {
-    rawText = body;
-  } else if (body instanceof Uint8Array) {
-    rawText = new TextDecoder().decode(body);
-  } else if (body instanceof ArrayBuffer) {
-    rawText = new TextDecoder().decode(new Uint8Array(body));
-  } else if (ArrayBuffer.isView(body)) {
-    rawText = new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
-  } else if (body === undefined && typeof Request !== "undefined" && input instanceof Request) {
-    rawText = await input.clone().text();
-  } else {
-    throw new TalvyError("INVALID_INPUT", "Static Talvy query requires a JSON object body");
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (cause) {
-    throw new TalvyError("INVALID_INPUT", "Invalid JSON in static Talvy query body", { cause });
-  }
-  if (!isPlainRecord(parsed)) {
-    throw new TalvyError("INVALID_INPUT", "Static Talvy query body must be a plain JSON object");
-  }
-  return parsed;
 }
 
 export function createStaticTalvyFetch(
@@ -338,14 +243,8 @@ export function createStaticTalvyFetch(
     const resolveBase =
       resolvedBaseUrl?.href ?? globalThis.location?.href ?? resolvedIndexUrl.origin;
 
-    let requestUrl: URL;
-    try {
-      requestUrl = new URL(rawUrl, resolveBase);
-    } catch {
-      return getBaseFetch()(input, init);
-    }
-
-    if (method !== "POST" || !allowedOrigins.has(requestUrl.origin)) {
+    const requestUrl = parseUrlSafe(rawUrl, resolveBase);
+    if (requestUrl === null || method !== "POST" || !allowedOrigins.has(requestUrl.origin)) {
       return getBaseFetch()(input, init);
     }
 
@@ -378,7 +277,7 @@ export function createStaticTalvyFetch(
         );
       }
       try {
-        const rawBody = await readJsonRequestBody(input, init);
+        const rawBody = await readJsonRequestBody(input, init, "Client action request");
         const body = assertJsonSafePlainObject(
           rawBody,
           "Client action request body must be a plain JSON object",
@@ -414,7 +313,7 @@ export function createStaticTalvyFetch(
     }
 
     try {
-      const body = await readJsonRequestBody(input, init);
+      const body = await readJsonRequestBody(input, init, "Static Talvy query");
       if (signal?.aborted) {
         throw createAbortError(signal);
       }

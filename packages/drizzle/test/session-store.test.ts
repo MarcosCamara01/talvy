@@ -1,6 +1,8 @@
 import { createClient, type Client } from "@libsql/client";
+import { PGlite } from "@electric-sql/pglite";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/libsql";
+import { drizzle as drizzlePg } from "drizzle-orm/pglite";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -15,8 +17,10 @@ import {
   drizzleEntity,
   ensureTalvySessionStoreSchema,
   talvyConfirmations,
+  type DrizzleSessionStoreOptions,
   type DrizzleSqliteDb,
 } from "../src/index.js";
+import { createMockMysqlDb } from "./helpers/mock-mysql.js";
 
 const ordersTable = sqliteTable("orders", {
   id: integer("id").primaryKey(),
@@ -487,5 +491,38 @@ describe("createDrizzleSessionStore cross-instance persistence", () => {
       ttlMs: 1_000,
     });
     expect(nextRef.refId).toBe("r2");
+  });
+
+  it("rejects mismatched Drizzle dialect instances across SQLite, PostgreSQL, and MySQL", async () => {
+    const { db: sqliteDb } = await createSharedDb();
+    const pglite = new PGlite();
+    const pgDb = drizzlePg(pglite);
+    const { db: mysqlDb } = createMockMysqlDb(() => []);
+    const asSessionDb = (instance: unknown) =>
+      instance as Parameters<typeof createDrizzleSessionStore>[0];
+    const expectMismatch = (
+      instance: unknown,
+      dialect: NonNullable<DrizzleSessionStoreOptions["dialect"]>,
+      pattern: RegExp,
+    ) => {
+      expect(() => createDrizzleSessionStore(asSessionDb(instance), { dialect })).toThrowError(
+        expect.objectContaining({
+          code: "INVALID_INPUT",
+          message: expect.stringMatching(pattern),
+        }),
+      );
+    };
+
+    try {
+      expectMismatch(sqliteDb, "postgresql", /PostgreSQL session store requires/);
+      expectMismatch(sqliteDb, "mysql", /MySQL session store requires/);
+      // Both PgDatabase and MySqlDatabase expose `.execute()`; guards must distinguish them.
+      expectMismatch(pgDb, "mysql", /MySQL session store requires/);
+      expectMismatch(pgDb, "sqlite", /SQLite session store requires/);
+      expectMismatch(mysqlDb, "postgresql", /PostgreSQL session store requires/);
+      expectMismatch(mysqlDb, "sqlite", /SQLite session store requires/);
+    } finally {
+      await pglite.close();
+    }
   });
 });

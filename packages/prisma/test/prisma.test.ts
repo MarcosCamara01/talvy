@@ -38,6 +38,19 @@ interface RecordedCall {
   readonly args: unknown;
 }
 
+function compareScalar(actual: unknown, expected: unknown): number | null {
+  if (typeof actual === "number" && typeof expected === "number") {
+    return actual - expected;
+  }
+  if (typeof actual === "bigint" && typeof expected === "bigint") {
+    return actual < expected ? -1 : actual > expected ? 1 : 0;
+  }
+  if (typeof actual === "string" && typeof expected === "string") {
+    return actual < expected ? -1 : actual > expected ? 1 : 0;
+  }
+  return null;
+}
+
 function matchesWhere(
   row: Readonly<Record<string, unknown>>,
   where: PrismaWhereInput | undefined,
@@ -56,6 +69,16 @@ function matchesWhere(
       }
       continue;
     }
+    if (key === "OR" && Array.isArray(expected)) {
+      if (
+        !expected.some((cond) =>
+          matchesWhere(row, cond as PrismaWhereInput | undefined),
+        )
+      ) {
+        return false;
+      }
+      continue;
+    }
     const actual = row[key];
     if (
       typeof expected === "object" &&
@@ -66,17 +89,21 @@ function matchesWhere(
       if ("in" in opObj && Array.isArray(opObj["in"])) {
         if (!opObj["in"].includes(actual)) return false;
       }
-      if ("gte" in opObj && typeof opObj["gte"] === "number") {
-        if (typeof actual !== "number" || actual < opObj["gte"]) return false;
+      if ("gte" in opObj && opObj["gte"] !== undefined) {
+        const cmp = compareScalar(actual, opObj["gte"]);
+        if (cmp === null || cmp < 0) return false;
       }
-      if ("lte" in opObj && typeof opObj["lte"] === "number") {
-        if (typeof actual !== "number" || actual > opObj["lte"]) return false;
+      if ("lte" in opObj && opObj["lte"] !== undefined) {
+        const cmp = compareScalar(actual, opObj["lte"]);
+        if (cmp === null || cmp > 0) return false;
       }
-      if ("gt" in opObj && typeof opObj["gt"] === "number") {
-        if (typeof actual !== "number" || actual <= opObj["gt"]) return false;
+      if ("gt" in opObj && opObj["gt"] !== undefined) {
+        const cmp = compareScalar(actual, opObj["gt"]);
+        if (cmp === null || cmp <= 0) return false;
       }
-      if ("lt" in opObj && typeof opObj["lt"] === "number") {
-        if (typeof actual !== "number" || actual >= opObj["lt"]) return false;
+      if ("lt" in opObj && opObj["lt"] !== undefined) {
+        const cmp = compareScalar(actual, opObj["lt"]);
+        if (cmp === null || cmp >= 0) return false;
       }
       if ("contains" in opObj && typeof opObj["contains"] === "string") {
         if (typeof actual !== "string") return false;
@@ -128,9 +155,8 @@ function applyOrderBy(
         const bv = b[field];
         if (av === bv) continue;
         const cmp =
-          typeof av === "number" && typeof bv === "number"
-            ? av - bv
-            : String(av ?? "").localeCompare(String(bv ?? ""));
+          compareScalar(av, bv) ??
+          String(av ?? "").localeCompare(String(bv ?? ""));
         return dir === "desc" ? -cmp : cmp;
       }
     }
@@ -871,10 +897,31 @@ describe("@talvy/prisma", () => {
     const refFindManyCalls = calls.filter((c) => c.model === "talvyRef" && c.op === "findMany");
     expect(refFindManyCalls).toHaveLength(1);
 
+    const activeCtx: TalvyContext = {
+      ...acmeCtx,
+      sessionId: "sess_live_confirmation",
+    };
+    await store.getOrCreateSession(activeCtx);
+    await store.updateSession(activeCtx, { currentTurn: 9 });
+    const liveConfirmation = await store.createConfirmation(activeCtx, {
+      entity: "products",
+      action: "delete",
+      ids: [1],
+      params: {},
+      payloadHash: "hash_live",
+      summary: "Keep active session alive",
+      ttlMs: 5_000,
+    });
+
     // Advance to exact expiry cutoff and prune without crashing on missing talvyUiState.
     currentTime += 1_000;
     await expect(store.pruneExpired({ olderThanMs: 0 })).resolves.toBeUndefined();
     expect(await store.getRef(acmeCtx, "r3")).toBeNull();
     expect((await store.getOrCreateSession(acmeCtx)).currentTurn).toBe(0);
+    // Session with a live confirmation survives pruning (verifying OR active-session filter).
+    expect((await store.getOrCreateSession(activeCtx)).currentTurn).toBe(9);
+    expect(await store.getConfirmation(activeCtx, liveConfirmation.confirmationId)).toMatchObject({
+      status: "pending",
+    });
   });
 });

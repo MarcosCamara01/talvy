@@ -1,5 +1,6 @@
 import {
   SQL,
+  type Subquery,
   and,
   asc,
   desc,
@@ -20,19 +21,16 @@ import {
   alias as sqliteAlias,
   type SQLiteColumn,
   type SQLiteTable,
-  type SubqueryWithSelection as SqliteSubqueryWithSelection,
 } from "drizzle-orm/sqlite-core";
 import {
   alias as pgAlias,
   PgTable,
   type PgColumn,
-  type SubqueryWithSelection as PgSubqueryWithSelection,
 } from "drizzle-orm/pg-core";
 import {
   alias as mysqlAlias,
   type MySqlColumn,
   type MySqlTable,
-  type SubqueryWithSelection as MysqlSubqueryWithSelection,
 } from "drizzle-orm/mysql-core";
 import { z } from "zod";
 import {
@@ -412,47 +410,38 @@ interface DynamicSelect<TTable, TColumn>
   offset(offset: number): DynamicSelect<TTable, TColumn>;
 }
 
-interface DynamicSqliteWindowSelect {
-  leftJoin(table: SQLiteTable, on: SQL): DynamicSqliteWindowSelect;
-  innerJoin(table: SQLiteTable, on: SQL): DynamicSqliteWindowSelect;
-  where(where: SQL | undefined): DynamicSqliteWindowSelect;
-  orderBy(...columns: (SQLiteColumn | SQL | SQL.Aliased)[]): DynamicSqliteWindowSelect;
-  limit(limit: number): DynamicSqliteWindowSelect;
-  offset(offset: number): DynamicSqliteWindowSelect;
-  as<TAlias extends string>(
-    alias: TAlias,
-  ): SqliteSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
+interface DynamicSubqueryBuilder<
+  TTable,
+  TColumn,
+  TSubquery extends Subquery,
+> extends PromiseLike<Record<string, unknown>[]> {
+  leftJoin(table: TTable, on: SQL): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  innerJoin(table: TTable, on: SQL): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  where(where: SQL | undefined): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  orderBy(
+    ...columns: (TColumn | SQL | SQL.Aliased)[]
+  ): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  limit(limit: number): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  offset(offset: number): DynamicSubqueryBuilder<TTable, TColumn, TSubquery>;
+  as(alias: string): TSubquery;
 }
 
-interface DynamicPgWindowSelect {
-  leftJoin(table: PgTable, on: SQL): DynamicPgWindowSelect;
-  innerJoin(table: PgTable, on: SQL): DynamicPgWindowSelect;
-  where(where: SQL | undefined): DynamicPgWindowSelect;
-  orderBy(...columns: (PgColumn | SQL | SQL.Aliased)[]): DynamicPgWindowSelect;
-  limit(limit: number): DynamicPgWindowSelect;
-  offset(offset: number): DynamicPgWindowSelect;
-  as<TAlias extends string>(
-    alias: TAlias,
-  ): PgSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
-}
+type WindowSubquery = Subquery & {
+  readonly __v: SQL.Aliased<number | null>;
+};
 
-interface DynamicMysqlWindowSelect {
-  leftJoin(table: MySqlTable, on: SQL): DynamicMysqlWindowSelect;
-  innerJoin(table: MySqlTable, on: SQL): DynamicMysqlWindowSelect;
-  where(where: SQL | undefined): DynamicMysqlWindowSelect;
-  orderBy(...columns: (MySqlColumn | SQL | SQL.Aliased)[]): DynamicMysqlWindowSelect;
-  limit(limit: number): DynamicMysqlWindowSelect;
-  offset(offset: number): DynamicMysqlWindowSelect;
-  as<TAlias extends string>(
-    alias: TAlias,
-  ): MysqlSubqueryWithSelection<{ __v: SQL.Aliased<number | null> }, TAlias>;
-}
+type RankedSubquery<TColumn> = Subquery & {
+  readonly __talvy_rn: SQL.Aliased<number>;
+  readonly [key: string]: TColumn | SQL.Aliased | undefined;
+};
+
+type DrizzleAnyExecutor = DrizzleSqliteExecutor | DrizzlePgExecutor | DrizzleMysqlExecutor;
 
 interface DialectDriver<
   TTable extends DrizzleTable,
   TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
   TDb extends DrizzleDb,
-  TExecutor,
+  TExecutor extends DrizzleAnyExecutor,
   TTx extends DrizzleTx,
 > {
   readonly dialect: TalvySqlDialect;
@@ -464,34 +453,27 @@ interface DialectDriver<
     projection: Record<string, TColumn | SQL>,
     table: TTable,
   ): DynamicSelect<TTable, TColumn>;
+  selectWindowSubquery(
+    executor: TExecutor,
+    projection: { readonly __v: SQL.Aliased<number | null> },
+    table: TTable,
+  ): DynamicSubqueryBuilder<TTable, TColumn, WindowSubquery>;
+  selectRankedSubquery(
+    executor: TExecutor,
+    projection: Record<string, TColumn | SQL.Aliased> & { readonly __talvy_rn: SQL.Aliased<number> },
+    table: TTable,
+  ): DynamicSubqueryBuilder<TTable, TColumn, RankedSubquery<TColumn>>;
+  selectFromSubquery(
+    executor: TExecutor,
+    projection: Record<string, TColumn | SQL | SQL.Aliased>,
+    subquery: Subquery,
+  ): DynamicSelect<TTable, TColumn>;
   /** Like `selectDynamic`, and holds the rows until the transaction ends, so what `guard` saw stays true. */
   selectLocked(
     tx: TExecutor,
     projection: Record<string, TColumn | SQL>,
     table: TTable,
   ): DynamicSelect<TTable, TColumn>;
-  selectWindowAggregate(args: {
-    readonly executor: TExecutor;
-    readonly table: TTable;
-    readonly aggColumn: TColumn;
-    readonly joins: readonly ResolvedJoin<TTable>[];
-    readonly whereClause: SQL | undefined;
-    readonly orderClauses: readonly SQL[];
-    readonly limit: number;
-    readonly offset: number;
-    readonly kind: Exclude<AggregateSpec["kind"], "count">;
-  }): Promise<number | null>;
-  selectBoundedExpand(args: {
-    readonly db: TDb;
-    readonly table: TTable;
-    readonly projection: Record<string, TColumn>;
-    readonly whereClause: SQL;
-    readonly join?: { readonly table: TTable; readonly on: SQL };
-    readonly partitionCol: TColumn;
-    readonly orderCol: TColumn | undefined;
-    readonly limitPerParent: number;
-    readonly singleParent: boolean;
-  }): Promise<readonly Record<string, unknown>[]>;
   transaction<TResult>(
     db: TDb,
     fn: (tx: TTx) => Promise<TResult>,
@@ -721,6 +703,102 @@ function buildAggregateSql(
   }
 }
 
+async function selectWindowAggregate<
+  TTable extends DrizzleTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TDb extends DrizzleDb,
+  TExecutor extends DrizzleAnyExecutor,
+  TTx extends DrizzleTx,
+>(args: {
+  readonly driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>;
+  readonly executor: TExecutor;
+  readonly table: TTable;
+  readonly aggColumn: TColumn;
+  readonly joins: readonly ResolvedJoin<TTable>[];
+  readonly whereClause: SQL | undefined;
+  readonly orderClauses: readonly SQL[];
+  readonly limit: number;
+  readonly offset: number;
+  readonly kind: Exclude<AggregateSpec["kind"], "count">;
+}): Promise<number | null> {
+  let windowQuery = applyJoins(
+    args.driver.selectWindowSubquery(
+      args.executor,
+      { __v: sql<number | null>`${args.aggColumn}`.as("__v") },
+      args.table,
+    ),
+    args.joins,
+  );
+  if (args.whereClause !== undefined) {
+    windowQuery = windowQuery.where(args.whereClause);
+  }
+  windowQuery = windowQuery.orderBy(...args.orderClauses).limit(args.limit);
+  if (args.offset > 0) {
+    windowQuery = windowQuery.offset(args.offset);
+  }
+  const windowSubquery = windowQuery.as("__talvy_window");
+  const aggExpr = buildAggregateSql(args.kind, windowSubquery.__v);
+  const aggRows = await args.driver.selectFromSubquery(
+    args.executor,
+    { agg: aggExpr },
+    windowSubquery,
+  );
+  return parseNumericAggregate(aggRows[0]?.["agg"] ?? null);
+}
+
+async function selectBoundedExpand<
+  TTable extends DrizzleTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TDb extends DrizzleDb,
+  TExecutor extends DrizzleAnyExecutor,
+  TTx extends DrizzleTx,
+>(args: {
+  readonly driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>;
+  readonly db: TExecutor;
+  readonly table: TTable;
+  readonly projection: Record<string, TColumn>;
+  readonly whereClause: SQL;
+  readonly join?: { readonly table: TTable; readonly on: SQL };
+  readonly partitionCol: TColumn;
+  readonly orderCol: TColumn | undefined;
+  readonly limitPerParent: number;
+  readonly singleParent: boolean;
+}): Promise<readonly Record<string, unknown>[]> {
+  if (args.singleParent) {
+    let query = args.driver.selectDynamic(args.db, args.projection, args.table);
+    if (args.join) query = query.innerJoin(args.join.table, args.join.on);
+    query = query.where(args.whereClause);
+    if (args.orderCol !== undefined) {
+      query = query.orderBy(asc(args.orderCol));
+    }
+    return query.limit(args.limitPerParent);
+  }
+  const rnExpr =
+    args.orderCol !== undefined
+      ? sql<number>`row_number() over (partition by ${args.partitionCol} order by ${args.orderCol} asc)`.as("__talvy_rn")
+      : sql<number>`row_number() over (partition by ${args.partitionCol})`.as("__talvy_rn");
+  const innerProjection: Record<string, TColumn | SQL.Aliased> & {
+    readonly __talvy_rn: SQL.Aliased<number>;
+  } = {
+    ...args.projection,
+    __talvy_rn: rnExpr,
+  };
+  let inner = args.driver.selectRankedSubquery(args.db, innerProjection, args.table);
+  if (args.join) inner = inner.innerJoin(args.join.table, args.join.on);
+  const ranked = inner.where(args.whereClause).as("__talvy_exp");
+  const outerProjection: Record<string, TColumn | SQL | SQL.Aliased> = {};
+  for (const key of Object.keys(args.projection)) {
+    const col = ranked[key];
+    if (col !== undefined) {
+      outerProjection[key] = col;
+    }
+  }
+  return args.driver
+    .selectFromSubquery(args.db, outerProjection, ranked)
+    .where(lte(ranked.__talvy_rn, args.limitPerParent))
+    .orderBy(asc(ranked.__talvy_rn));
+}
+
 const sqliteDriver: DialectDriver<
   SQLiteTable,
   SQLiteColumn,
@@ -741,82 +819,18 @@ const sqliteDriver: DialectDriver<
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
   },
+  selectWindowSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectRankedSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectFromSubquery(executor, projection, subquery) {
+    return executor.select(projection).from(subquery).$dynamic();
+  },
   // SQLite has one writer. A transaction that read before another one wrote fails when it writes.
   selectLocked(tx, projection, table) {
     return tx.select(projection).from(table).$dynamic();
-  },
-  async selectWindowAggregate({
-    executor,
-    table,
-    aggColumn,
-    joins,
-    whereClause,
-    orderClauses,
-    limit,
-    offset,
-    kind,
-  }) {
-    let windowQuery: DynamicSqliteWindowSelect = applyJoins(
-      executor
-        .select({
-          __v: sql<number | null>`${aggColumn}`.as("__v"),
-        })
-        .from(table)
-        .$dynamic(),
-      joins,
-    );
-
-    if (whereClause !== undefined) {
-      windowQuery = windowQuery.where(whereClause);
-    }
-
-    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
-    if (offset > 0) {
-      windowQuery = windowQuery.offset(offset);
-    }
-
-    const windowSubquery = windowQuery.as("__talvy_window");
-
-    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null);
-  },
-  async selectBoundedExpand({
-    db,
-    table,
-    projection,
-    whereClause,
-    join,
-    partitionCol,
-    orderCol,
-    limitPerParent,
-    singleParent,
-  }) {
-    if (singleParent) {
-      let query = db.select(projection).from(table).$dynamic();
-      if (join) query.innerJoin(join.table, join.on);
-      query.where(whereClause);
-      if (orderCol !== undefined) {
-        query = query.orderBy(asc(orderCol));
-      }
-      return query.limit(limitPerParent);
-    }
-    const rnExpr =
-      orderCol !== undefined
-        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
-        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
-    if (join) inner.innerJoin(join.table, join.on);
-    const ranked = inner.where(whereClause).as("__talvy_exp");
-    const outerProjection: Record<string, unknown> = {};
-    for (const key of Object.keys(projection)) {
-      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
-    }
-    return db
-      .select(outerProjection as Record<string, SQLiteColumn>)
-      .from(ranked)
-      .where(lte(ranked.__talvy_rn, limitPerParent))
-      .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
     return reportConflict(
@@ -845,83 +859,19 @@ const pgDriver: DialectDriver<
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
   },
+  selectWindowSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectRankedSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectFromSubquery(executor, projection, subquery) {
+    return executor.select(projection).from(subquery).$dynamic();
+  },
   selectLocked(tx, projection, table) {
     const query = tx.select(projection).from(table).$dynamic();
     // PostgreSQL can't lock through every view. The alias leaves out the schema, which `of` doesn't accept.
     return is(table, PgTable) ? query.for("no key update", { of: pgAlias(table, getTableName(table)) }) : query;
-  },
-  async selectWindowAggregate({
-    executor,
-    table,
-    aggColumn,
-    joins,
-    whereClause,
-    orderClauses,
-    limit,
-    offset,
-    kind,
-  }) {
-    let windowQuery: DynamicPgWindowSelect = applyJoins(
-      executor
-        .select({
-          __v: sql<number | null>`${aggColumn}`.as("__v"),
-        })
-        .from(table)
-        .$dynamic(),
-      joins,
-    );
-
-    if (whereClause !== undefined) {
-      windowQuery = windowQuery.where(whereClause);
-    }
-
-    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
-    if (offset > 0) {
-      windowQuery = windowQuery.offset(offset);
-    }
-
-    const windowSubquery = windowQuery.as("__talvy_window");
-
-    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null);
-  },
-  async selectBoundedExpand({
-    db,
-    table,
-    projection,
-    whereClause,
-    join,
-    partitionCol,
-    orderCol,
-    limitPerParent,
-    singleParent,
-  }) {
-    if (singleParent) {
-      let query = db.select(projection).from(table).$dynamic();
-      if (join) query.innerJoin(join.table, join.on);
-      query.where(whereClause);
-      if (orderCol !== undefined) {
-        query = query.orderBy(asc(orderCol));
-      }
-      return query.limit(limitPerParent);
-    }
-    const rnExpr =
-      orderCol !== undefined
-        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
-        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
-    if (join) inner.innerJoin(join.table, join.on);
-    const ranked = inner.where(whereClause).as("__talvy_exp");
-    const outerProjection: Record<string, unknown> = {};
-    for (const key of Object.keys(projection)) {
-      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
-    }
-    return db
-      .select(outerProjection as Record<string, PgColumn>)
-      .from(ranked)
-      .where(lte(ranked.__talvy_rn, limitPerParent))
-      .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
     return reportConflict(
@@ -953,82 +903,18 @@ const mysqlDriver: DialectDriver<
   selectDynamic(executor, projection, table) {
     return executor.select(projection).from(table).$dynamic();
   },
+  selectWindowSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectRankedSubquery(executor, projection, table) {
+    return executor.select(projection).from(table).$dynamic();
+  },
+  selectFromSubquery(executor, projection, subquery) {
+    return executor.select(projection).from(subquery).$dynamic();
+  },
   // Without `of`, which MariaDB doesn't have, it also holds the joined rows.
   selectLocked(tx, projection, table) {
     return tx.select(projection).from(table).$dynamic().for("update");
-  },
-  async selectWindowAggregate({
-    executor,
-    table,
-    aggColumn,
-    joins,
-    whereClause,
-    orderClauses,
-    limit,
-    offset,
-    kind,
-  }) {
-    let windowQuery: DynamicMysqlWindowSelect = applyJoins(
-      executor
-        .select({
-          __v: sql<number | null>`${aggColumn}`.as("__v"),
-        })
-        .from(table)
-        .$dynamic(),
-      joins,
-    );
-
-    if (whereClause !== undefined) {
-      windowQuery = windowQuery.where(whereClause);
-    }
-
-    windowQuery = windowQuery.orderBy(...orderClauses).limit(limit);
-    if (offset > 0) {
-      windowQuery = windowQuery.offset(offset);
-    }
-
-    const windowSubquery = windowQuery.as("__talvy_window");
-
-    const aggExpr = buildAggregateSql(kind, windowSubquery.__v);
-    const aggRows = await executor.select({ agg: aggExpr }).from(windowSubquery);
-    return parseNumericAggregate(aggRows[0]?.agg ?? null);
-  },
-  async selectBoundedExpand({
-    db,
-    table,
-    projection,
-    whereClause,
-    join,
-    partitionCol,
-    orderCol,
-    limitPerParent,
-    singleParent,
-  }) {
-    if (singleParent) {
-      let query = db.select(projection).from(table).$dynamic();
-      if (join) query.innerJoin(join.table, join.on);
-      query.where(whereClause);
-      if (orderCol !== undefined) {
-        query = query.orderBy(asc(orderCol));
-      }
-      return query.limit(limitPerParent);
-    }
-    const rnExpr =
-      orderCol !== undefined
-        ? sql<number>`row_number() over (partition by ${partitionCol} order by ${orderCol} asc)`.as("__talvy_rn")
-        : sql<number>`row_number() over (partition by ${partitionCol})`.as("__talvy_rn");
-    const inner = db.select({ ...projection, __talvy_rn: rnExpr }).from(table).$dynamic();
-    if (join) inner.innerJoin(join.table, join.on);
-    const ranked = inner.where(whereClause).as("__talvy_exp");
-    const outerProjection: Record<string, unknown> = {};
-    for (const key of Object.keys(projection)) {
-      outerProjection[key] = (ranked as unknown as Record<string, unknown>)[key];
-    }
-    return db
-      .select(outerProjection as Record<string, MySqlColumn>)
-      .from(ranked)
-      .where(lte(ranked.__talvy_rn, limitPerParent))
-      .orderBy(asc(ranked.__talvy_rn));
   },
   async transaction(db, fn, options) {
     return reportConflict(
@@ -1044,7 +930,7 @@ function compileRelation<
   TTable extends DrizzleTable,
   TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
   TDb extends DrizzleDb,
-  TExecutor,
+  TExecutor extends DrizzleAnyExecutor,
   TTx extends DrizzleTx,
 >(
   driver: DialectDriver<TTable, TColumn, TDb, TExecutor, TTx>,
@@ -1214,7 +1100,7 @@ function compileDrizzleEntityWithDriver<
   TTable extends DrizzleTable,
   TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
   TDb extends DrizzleDb,
-  TExecutor,
+  TExecutor extends DrizzleAnyExecutor,
   TTx extends DrizzleTx,
   TShape extends z.ZodRawShape,
   TCtx extends TalvyContext,
@@ -1829,7 +1715,8 @@ function compileDrizzleEntityWithDriver<
               : aggregate.kind
           : aggregate.kind;
 
-      const rawTotal = await driver.selectWindowAggregate({
+      const rawTotal = await selectWindowAggregate({
+        driver,
         executor,
         table: config.table,
         aggColumn,
@@ -2007,8 +1894,9 @@ function compileDrizzleEntityWithDriver<
             ? Math.min(limitPerParent ?? rel.maxItemsPerParent, rel.maxItemsPerParent)
             : 1;
 
-        const rawRows = await driver.selectBoundedExpand({
-          db: config.db,
+        const rawRows = await selectBoundedExpand({
+          driver,
+          db: asExecutor(config.db),
           table: rel.rawTable,
           projection: expandProjection,
           whereClause: expandWhere,

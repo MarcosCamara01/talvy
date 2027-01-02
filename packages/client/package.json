@@ -1,6 +1,6 @@
 {
   "name": "@talvy/client",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Browser client for Talvy. Queries, actions and confirmations without a model call, the <talvy-card> element, and WebMCP tools.",
   "keywords": [
     "talvy",

@@ -7,6 +7,7 @@ export type PrismaOrderByInput =
 export interface PrismaFindManyArgs {
   readonly where?: PrismaWhereInput;
   readonly select?: PrismaSelectInput;
+  readonly distinct?: readonly string[];
   readonly orderBy?: PrismaOrderByInput;
   readonly skip?: number;
   readonly take?: number;
