@@ -101,6 +101,7 @@ describe("@talvy/react untrusted payload hardening", () => {
     }
 
     const untrustedCard = makeCard({
+      aggregate: { kind: "sum", field: "amount\u202E" },
       rows: [
         {
           id: "inv-1",
@@ -108,6 +109,12 @@ describe("@talvy/react untrusted payload hardening", () => {
           vbUrl: "vbscript:msgbox(1)",
           dataHtml: "data:text/html,<script>alert(1)</script>",
           dataSvg: "data:image/svg+xml;base64,PHN2Zz4=",
+          dataDoubleSemi: "data:text/html;;base64,PHN2Zz4=",
+          dataQuotedCharset: 'data:text/html;charset="utf-8 ",<svg onload=alert(1)>',
+          dataSlashParam: "data:image/svg+xml;a/b=1,<svg onload=alert(1)>",
+          dataSpaceSemi: "data:text/html; ,<script>alert(1)</script>",
+          dataBareComma: "data:,<script>alert(1)</script>",
+          dataLeadingSemi: "data:;base64,PHN2Zz4=",
           safeUrl: "https://example.com/invoices/1",
           relativeUrl: "/invoices/1",
           prose: "Data: revenue grew, costs fell",
@@ -122,11 +129,18 @@ describe("@talvy/react untrusted payload hardening", () => {
     );
 
     expect(capturedCard).not.toBeNull();
+    expect(capturedCard!.aggregate).toEqual({ kind: "sum", field: "amount" });
     const row = capturedCard!.rows[0] as Record<string, unknown>;
     expect(row["jsUrl"]).toBe("");
     expect(row["vbUrl"]).toBe("");
     expect(row["dataHtml"]).toBe("");
     expect(row["dataSvg"]).toBe("");
+    expect(row["dataDoubleSemi"]).toBe("");
+    expect(row["dataQuotedCharset"]).toBe("");
+    expect(row["dataSlashParam"]).toBe("");
+    expect(row["dataSpaceSemi"]).toBe("");
+    expect(row["dataBareComma"]).toBe("");
+    expect(row["dataLeadingSemi"]).toBe("");
     expect(row["safeUrl"]).toBe("https://example.com/invoices/1");
     expect(row["relativeUrl"]).toBe("/invoices/1");
     expect(row["prose"]).toBe("Data: revenue grew, costs fell");

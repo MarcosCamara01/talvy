@@ -45,8 +45,9 @@ export interface TalvyFetchHandlerConfig<
   /** Who is signed in, read from the session of the request and never from its body. `null` answers with a 401. */
   readonly getContext: (req: TRequest) => Promise<TCtx | null> | TCtx | null;
   /**
-   * Origins that may send a POST besides the server's own. The own origin comes from the URL and the `Host` header, so
-   * behind a proxy that ends TLS and forwards plain HTTP, list the public origin here.
+   * Exclusive allowlist of origins permitted to send state-changing requests. When supplied, only listed origins are
+   * accepted (blocking DNS rebinding via the `Host` header, and requiring the public origin to be listed behind a
+   * TLS-terminating proxy). When omitted, the server's own origin from the URL and `Host` header is accepted.
    */
   readonly allowedOrigins?: readonly string[];
   /** Rejects a POST without an `Origin` header too. Browsers always send one. */

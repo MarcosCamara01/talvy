@@ -69,8 +69,9 @@ export interface TalvyMcpHttpConfig<TCtx extends TalvyContext = TalvyContext> {
   readonly getContext: (req: Request) => Promise<TCtx | null> | TCtx | null;
   readonly appEndpoint?: string;
   /**
-   * Origins that may call this MCP endpoint besides the server's own. The own origin comes from the URL and the `Host`
-   * header, so behind a proxy that ends TLS and forwards plain HTTP, list the public origin here.
+   * Exclusive allowlist of origins permitted to call this MCP endpoint. When supplied, only listed origins are
+   * accepted (blocking DNS rebinding via the `Host` header). When omitted, the server's own origin from the URL and
+   * `Host` header is accepted.
    */
   readonly allowedOrigins?: readonly string[];
   /** Rejects non-GET requests without an `Origin` header too. Defaults to `false` so non-browser MCP clients work. */
@@ -206,7 +207,10 @@ export function createTalvyMcpHttpHandler<
     if (!isAllowedMcpOrigin(req, config.allowedOrigins, config.requireOrigin)) {
       return toErrorResponse(
         new TalvyError("FORBIDDEN", "Cross-origin request rejected", {
-          hint: "Send requests from a same-origin page or add the origin to allowedOrigins in the handler config.",
+          hint:
+            config.allowedOrigins !== undefined
+              ? "Add the request origin to allowedOrigins in the handler config."
+              : "Send requests from a same-origin page or configure allowedOrigins in the handler config.",
         }),
         undefined,
       );

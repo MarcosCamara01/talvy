@@ -170,11 +170,56 @@ function isBrowserModelContext(candidate: unknown): candidate is BrowserModelCon
   if (typeof candidate !== "object" || candidate === null) {
     return false;
   }
-  const hasRegister =
-    "registerTool" in candidate && typeof candidate.registerTool === "function";
-  const hasProvide =
-    "provideContext" in candidate && typeof candidate.provideContext === "function";
-  return hasRegister || hasProvide;
+  try {
+    if (
+      (typeof globalThis.Node === "function" && candidate instanceof globalThis.Node) ||
+      (typeof globalThis.Window === "function" && candidate instanceof globalThis.Window) ||
+      candidate === globalThis ||
+      Reflect.get(candidate, "window") === candidate
+    ) {
+      return false;
+    }
+    const hasRegister =
+      "registerTool" in candidate && typeof candidate.registerTool === "function";
+    const hasProvide =
+      "provideContext" in candidate && typeof candidate.provideContext === "function";
+    return hasRegister || hasProvide;
+  } catch {
+    return false;
+  }
+}
+
+function readDocumentModelContext(): unknown {
+  try {
+    const doc: unknown = globalThis.document;
+    if (typeof doc !== "object" || doc === null) {
+      return undefined;
+    }
+    if (typeof globalThis.Document === "function" && doc instanceof globalThis.Document) {
+      const protoGetter = Object.getOwnPropertyDescriptor(
+        globalThis.Document.prototype,
+        "modelContext",
+      )?.get;
+      if (typeof protoGetter === "function") {
+        return protoGetter.call(doc);
+      }
+    }
+    return Reflect.get(doc, "modelContext");
+  } catch {
+    return undefined;
+  }
+}
+
+function readNavigatorModelContext(): unknown {
+  try {
+    const nav: unknown = globalThis.navigator;
+    if (typeof nav !== "object" || nav === null) {
+      return undefined;
+    }
+    return Reflect.get(nav, "modelContext");
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -188,12 +233,13 @@ export function getModelContext(
     return override !== null && isBrowserModelContext(override) ? override : null;
   }
   // Chrome 150 moved `modelContext` from navigator to document, and Chrome 152 removed the old name.
-  for (const host of [globalThis.document, globalThis.navigator]) {
-    const candidate: unknown =
-      typeof host === "object" && host !== null ? Reflect.get(host, "modelContext") : undefined;
-    if (isBrowserModelContext(candidate)) {
-      return candidate;
-    }
+  const docCandidate = readDocumentModelContext();
+  if (isBrowserModelContext(docCandidate)) {
+    return docCandidate;
+  }
+  const navCandidate = readNavigatorModelContext();
+  if (isBrowserModelContext(navCandidate)) {
+    return navCandidate;
   }
   return null;
 }

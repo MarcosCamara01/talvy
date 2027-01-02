@@ -755,6 +755,70 @@ describe("@talvy/client/webmcp", () => {
     expect(getModelContext(null)).toBeNull();
   });
 
+  it("hardens getModelContext() against DOM clobbering and cross-origin WindowProxy SecurityError", () => {
+    const navCtx = createChromeModelContext().context;
+    vi.stubGlobal("navigator", { modelContext: navCtx });
+
+    // Cross-origin <iframe name="modelContext"> WindowProxy throwing SecurityError on has/get/getPrototypeOf
+    const crossOriginFrame = new Proxy(
+      {},
+      {
+        has() {
+          throw new DOMException("Blocked a frame with origin", "SecurityError");
+        },
+        get() {
+          throw new DOMException("Blocked a frame with origin", "SecurityError");
+        },
+        getPrototypeOf() {
+          throw new DOMException("Blocked a frame with origin", "SecurityError");
+        },
+      },
+    );
+    vi.stubGlobal("document", { modelContext: crossOriginFrame });
+    expect(() => getModelContext()).not.toThrow();
+    expect(getModelContext()).toBe(navCtx);
+
+    // DOM Node instances (plain <form name="modelContext"> or one with an injected registerTool property) are rejected
+    class FakeNode {}
+    class FakeWindow {}
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("Window", FakeWindow);
+
+    const plainNode = new FakeNode();
+    vi.stubGlobal("document", { modelContext: plainNode });
+    expect(getModelContext()).toBe(navCtx);
+
+    const clobberedForm = Object.assign(new FakeNode(), {
+      registerTool: vi.fn(),
+      provideContext: vi.fn(),
+    });
+    vi.stubGlobal("document", { modelContext: clobberedForm });
+    expect(getModelContext()).toBe(navCtx);
+    expect(getModelContext(clobberedForm as unknown as BrowserModelContext)).toBeNull();
+
+    const clobberedWindow = Object.assign(new FakeWindow(), {
+      registerTool: vi.fn(),
+    });
+    vi.stubGlobal("document", { modelContext: clobberedWindow });
+    expect(getModelContext()).toBe(navCtx);
+
+    // Document.prototype getter bypasses named-property shadowing on Document instances
+    const realDocCtx = createChromeModelContext().context;
+    class FakeDocument {
+      get modelContext(): unknown {
+        return realDocCtx;
+      }
+    }
+    vi.stubGlobal("Document", FakeDocument);
+    const shadowedDoc = new FakeDocument();
+    Object.defineProperty(shadowedDoc, "modelContext", {
+      configurable: true,
+      value: clobberedForm,
+    });
+    vi.stubGlobal("document", shadowedDoc);
+    expect(getModelContext()).toBe(realDocCtx);
+  });
+
   it("keeps compact reads columnar, suppresses malformed responses and aborts in-flight calls", async () => {
     const page = createChromeModelContext();
     const fetch = vi.fn<typeof globalThis.fetch>()

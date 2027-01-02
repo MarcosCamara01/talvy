@@ -506,10 +506,47 @@ interface ParsedMediaRange {
   readonly q: number;
 }
 
+function stripQuotedStrings(input: string): string {
+  if (!input.includes('"')) {
+    return input;
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < input.length) {
+    if (input.charCodeAt(i) !== 34) {
+      i += 1;
+      continue;
+    }
+    if (i > cursor) {
+      parts.push(input.slice(cursor, i));
+    }
+    parts.push('""');
+    i += 1;
+    while (i < input.length) {
+      const code = input.charCodeAt(i);
+      if (code === 92) {
+        i += 2;
+        continue;
+      }
+      if (code === 34) {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    cursor = i;
+  }
+  if (cursor < input.length) {
+    parts.push(input.slice(cursor));
+  }
+  return parts.join("");
+}
+
 function parseAcceptMediaRanges(acceptHeader: string): readonly ParsedMediaRange[] {
   const ranges: ParsedMediaRange[] = [];
   // Quoted parameter values can contain commas, semicolons and escaped quotes.
-  const unquoted = acceptHeader.replace(/"(?:[^"\\]|\\.)*(?:"|$)/g, '""');
+  const unquoted = stripQuotedStrings(acceptHeader);
   for (const part of unquoted.split(",")) {
     const segments = part
       .split(";")

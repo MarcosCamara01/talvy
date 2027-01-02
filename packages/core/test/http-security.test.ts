@@ -40,6 +40,51 @@ describe("@talvy/core validateOrigin hardening", () => {
     expect(validateOrigin(req, ["ws://app.talvy.dev"])).toBe(false);
   });
 
+  it("treats explicit allowedOrigins as an exclusive allowlist to block DNS rebinding while preserving default same-origin fallback", () => {
+    const dnsRebindReq = new Request("http://127.0.0.1:3000/api/talvy/query", {
+      method: "POST",
+      headers: {
+        host: "evil.rebind.test:3000",
+        origin: "http://evil.rebind.test:3000",
+      },
+    });
+    expect(
+      validateOrigin(dnsRebindReq, ["http://127.0.0.1:3000"], { requireOrigin: true }),
+    ).toBe(false);
+    expect(validateOrigin(dnsRebindReq, ["http://127.0.0.1:3000"])).toBe(false);
+    expect(validateOrigin(dnsRebindReq, [])).toBe(false);
+
+    const unlistedOwnOriginReq = new Request("http://127.0.0.1:3000/api/talvy/query", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:3000" },
+    });
+    expect(validateOrigin(unlistedOwnOriginReq, ["http://127.0.0.1:3000"], { requireOrigin: true })).toBe(true);
+    expect(validateOrigin(unlistedOwnOriginReq, ["https://app.talvy.dev"])).toBe(false);
+    expect(validateOrigin(unlistedOwnOriginReq, [])).toBe(false);
+
+    const sameOriginRefererReq = new Request("http://127.0.0.1:3000/api/talvy/query", {
+      method: "POST",
+      headers: {
+        host: "evil.rebind.test:3000",
+        referer: "http://evil.rebind.test:3000/page",
+      },
+    });
+    expect(validateOrigin(sameOriginRefererReq, ["http://127.0.0.1:3000"])).toBe(false);
+    expect(validateOrigin(sameOriginRefererReq, [])).toBe(false);
+
+    const unlistedOwnRefererReq = new Request("http://127.0.0.1:3000/api/talvy/query", {
+      method: "POST",
+      headers: { referer: "http://127.0.0.1:3000/dashboard" },
+    });
+    expect(validateOrigin(unlistedOwnRefererReq, ["https://app.talvy.dev"])).toBe(false);
+    expect(validateOrigin(unlistedOwnRefererReq, ["http://127.0.0.1:3000"])).toBe(true);
+
+    // Omitting allowedOrigins preserves the server's own origin and Host fallback.
+    expect(validateOrigin(unlistedOwnOriginReq)).toBe(true);
+    expect(validateOrigin(unlistedOwnRefererReq)).toBe(true);
+    expect(validateOrigin(dnsRebindReq)).toBe(true);
+  });
+
   it("handles IPv6 hosts and default ports accurately", () => {
     expect(
       validateOrigin(

@@ -484,6 +484,9 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(prefersMarkdown("text/markdown;q")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=1;q=0")).toBe(false);
     expect(prefersMarkdown('text/html;note="a, text/markdown, b"')).toBe(false);
+    expect(prefersMarkdown('text/html;note="a \\"quoted\\", text/markdown"')).toBe(false);
+    expect(prefersMarkdown('text/html;note="trail\\\\", text/markdown;q=1')).toBe(true);
+    expect(prefersMarkdown('text/markdown;note="a \\"b\\";q=0, text/html"')).toBe(true);
     expect(prefersMarkdown('text/markdown;note="a;q=0;b"')).toBe(true);
     expect(prefersMarkdown("text/markdown;q=0.1, text/*;q=1")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0.1, */*;q=1, text/html;q=0")).toBe(true);
@@ -506,6 +509,12 @@ describe("auth-safe zero-context discovery helpers", () => {
     });
     expect(prefersMarkdown(req)).toBe(true);
     expect(prefersMarkdown(new Headers({ accept: "text/html" }))).toBe(false);
+
+    // Adversarial quoted-escape Accept header stays linear-time (no ReDoS).
+    const adversarial = '\\"'.repeat(25_000) + "\\";
+    const start = performance.now();
+    expect(prefersMarkdown(adversarial)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(25);
   });
 
   it("renders zero entity, action, column, or tenant leakage when ctx is null and rich Markdown v2 when authenticated", () => {

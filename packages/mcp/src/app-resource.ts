@@ -325,7 +325,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           response && response.headers && typeof response.headers.get === "function"
             ? String(response.headers.get("content-type") || "")
             : "";
-        var expectsJson = contentType === "" || /\bjson\b/i.test(contentType);
+        var expectsJson = contentType === "" || /\\bjson\\b/i.test(contentType);
 
         if (typeof response.text === "function") {
           return response.text().then(function (text) {

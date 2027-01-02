@@ -11,8 +11,7 @@ const CLOSE_ISOLATE = "\u2069";
 const ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
 const HAS_ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const UNSAFE_SCRIPT_SCHEME = /^(?:javascript|vbscript):/i;
-const UNSAFE_DATA_URI =
-  /^data:\s*(?:[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)?(?:\s*;\s*[a-z0-9_.+-]+(?:=[^,;\s]+)?)*\s*,/i;
+const UNSAFE_DATA_URI = /^data:(?:\s*,|[^,;/]*[;/][^,]*,)/i;
 
 /** Removes bidi overrides/embeddings and unmatched isolates while preserving closed isolates and RTL text. */
 export function stripUnsafeBidi(text: string): string {
@@ -171,6 +170,22 @@ function sanitizeDiscoveryAction(
   };
 }
 
+function sanitizeAggregate(
+  aggregate: CardDescriptor["aggregate"],
+): CardDescriptor["aggregate"] {
+  if (
+    typeof aggregate !== "object" ||
+    aggregate === null ||
+    aggregate.kind === "count"
+  ) {
+    return aggregate;
+  }
+  return {
+    ...aggregate,
+    field: typeof aggregate.field === "string" ? sanitizeString(aggregate.field) : "",
+  };
+}
+
 export function sanitizeCardDescriptor<TRow>(
   card: CardDescriptor<TRow>,
 ): CardDescriptor<TRow> {
@@ -185,6 +200,8 @@ export function sanitizeCardDescriptor<TRow>(
     typeof card.query === "object" && card.query !== null && !Array.isArray(card.query)
       ? sanitizeRecord(card.query, seen)
       : {};
+  const aggregate =
+    card.aggregate !== undefined ? sanitizeAggregate(card.aggregate) : card.aggregate;
   const actions = Array.isArray(card.actions)
     ? card.actions.map((action) => sanitizeDiscoveryAction(action, seen))
     : undefined;
@@ -195,6 +212,7 @@ export function sanitizeCardDescriptor<TRow>(
     query,
     rows,
     ids,
+    aggregate,
     ...(typeof card.ref === "string" ? { ref: sanitizeString(card.ref) } : {}),
     ...(card.pendingConfirmation !== undefined
       ? { pendingConfirmation: sanitizePendingConfirmation(card.pendingConfirmation) }
