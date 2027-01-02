@@ -1,6 +1,6 @@
 {
   "name": "@talvy/cli",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Command line for Talvy. Creates entities from a Drizzle or Prisma schema, audits an app, runs benchmarks and installs the coding-agent skill.",
   "keywords": [
     "talvy",
