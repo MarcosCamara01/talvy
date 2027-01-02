@@ -4,11 +4,17 @@ import { omitCard } from "./card.js";
 import {
   buildDiscoveryLinkHeader,
   buildWwwAuthenticateHeader,
+  resolveUnauthorizedWwwAuthenticate,
   type DiscoveryLinkHeaderOptions,
 } from "./discovery.js";
 import { TalvyError } from "./errors.js";
 import { readBodyText } from "./http-body.js";
-import { hasSession, toErrorResponse, validateOrigin } from "./http-security.js";
+import {
+  hasSession,
+  inspectAuthorizationHeader,
+  toErrorResponse,
+  validateOrigin,
+} from "./http-security.js";
 import { toSerializableResult } from "./json-result.js";
 import {
   TALVY_ROUTES,
@@ -492,6 +498,7 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
     config.resourceMetadataUrl,
     config.discoveryLinkHeader,
   );
+  const authKind = inspectAuthorizationHeader(req);
   const isHead = req.method.toUpperCase() === "HEAD";
   try {
     const method = req.method.toUpperCase();
@@ -510,6 +517,7 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
 
     const canServeAnonymous =
       ctx === null &&
+      authKind === "none" &&
       config.runtime.hasPublicSurface &&
       (route === TALVY_ROUTES.query ||
         route === TALVY_ROUTES.expand ||
@@ -535,12 +543,20 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
     return await answerPost(config, ctx, route, req);
   } catch (error) {
     const response = toErrorResponse(error);
-    if (response.status === 401 && Object.keys(challengeHeaders).length > 0) {
+    if (response.status === 401) {
       const headers = new Headers(response.headers);
-      for (const [key, value] of Object.entries(challengeHeaders)) {
-        headers.set(key, value);
-      }
       headers.set("cache-control", "no-store");
+      const wwwAuthenticate = resolveUnauthorizedWwwAuthenticate(authKind, {
+        ...(config.resourceMetadataUrl !== undefined
+          ? { resourceMetadataUrl: config.resourceMetadataUrl }
+          : {}),
+      });
+      if (wwwAuthenticate !== undefined) {
+        headers.set("www-authenticate", wwwAuthenticate);
+      }
+      if (challengeHeaders["link"] !== undefined) {
+        headers.set("link", challengeHeaders["link"]);
+      }
       return new Response(isHead ? null : response.body, {
         status: response.status,
         statusText: response.statusText,

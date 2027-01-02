@@ -3,7 +3,7 @@ import { z } from "zod";
 import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
-import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
+import { IDENTIFIER_PATTERN, assertValidActionAccess, compileAction } from "./compile-action.js";
 import { TalvyError } from "./errors.js";
 import { hasSession } from "./http-security.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
@@ -271,7 +271,7 @@ export interface ActionRules<
 > {
   /** Whether anonymous callers may execute this action. Defaults to `"authenticated"`. */
   readonly access?: TAccess;
-  readonly risk: ActionRisk;
+  readonly risk: TAccess extends "public" ? "reversible" : ActionRisk;
   readonly description?: string;
   readonly discoverable?: boolean;
   readonly params?: TParams;
@@ -406,6 +406,7 @@ export function defineAction<
         readonly params: TParams;
       }),
 ): AnyActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
+  assertValidActionAccess("action", def.access, def.risk);
   const strictSchema = z.strictObject(def.params);
   const parseTyped = (rawParams: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
     parseActionParams(strictSchema, rawParams);
@@ -593,19 +594,7 @@ export async function authorizeRelationRead<TCtx extends TalvyContext>(
   request: ScopeRequest<TCtx | null>,
 ): Promise<void> {
   if (!hasSession(request.ctx)) {
-    if (target.access !== "public") {
-      throw new TalvyError("UNAUTHORIZED", "Authentication required");
-    }
-    if (target.authorizeRead === undefined) {
-      return;
-    }
-    let allowed = false;
-    try {
-      allowed = (await request.once(target.authorizeRead)) === true;
-    } catch {
-      allowed = false;
-    }
-    if (!allowed) {
+    if (target.access !== "public" || target.authorizeRead !== undefined) {
       throw new TalvyError("UNAUTHORIZED", "Authentication required");
     }
     return;
@@ -677,7 +666,7 @@ export interface EntityConfig<
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
-  readonly authorizeRead?: (ctx: ScopeContextFor<TCtx, TAccess>) => boolean | Promise<boolean>;
+  readonly authorizeRead?: TAccess extends "public" ? never : (ctx: TCtx) => boolean | Promise<boolean>;
 }
 
 export interface CompiledEntity<
@@ -1108,6 +1097,15 @@ export function defineEntity<
     );
   }
   const entityAccess: EntityAccess = rawAccess;
+  if (entityAccess === "public" && config.authorizeRead !== undefined) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" cannot combine access: "public" with authorizeRead`,
+      {
+        hint: 'Use access: "authenticated" for entities gated by authorizeRead, or use scope(ctx) to filter public rows.',
+      },
+    );
+  }
 
   if (!(config.schema instanceof z.ZodObject)) {
     throw new TalvyError(
@@ -1732,7 +1730,7 @@ export function defineEntity<
   const isPublicRelationMeta = (meta: CompiledRelationMetadata<TCtx> | undefined): boolean =>
     meta !== undefined &&
     meta.access === "public" &&
-    (!meta.manyToMany || meta.targetAccess === "public");
+    (!meta.manyToMany || (meta.targetAccess === "public" && meta.targetAuthorizeRead === undefined));
 
   const isPublicFieldMetadata = (field: FieldMetadata): boolean =>
     field.relationName === null || isPublicRelationMeta(getOwnProperty(relationMeta, field.relationName));
@@ -1899,9 +1897,14 @@ export function defineEntity<
 
   const filterablePaths = Object.keys(whereAllowedOpsByField).filter((path) => whereAllowedOpsByField[path]?.length);
   const relationFilters = new Map<string, string | undefined>();
+  const publicRelationFilters = new Map<string, string | undefined>();
   for (const relation of Object.values(relationMeta)) {
+    const isPublicRel = isPublicRelationMeta(relation);
     if (relation.manyToMany) {
       relationFilters.set(relation.name, undefined);
+      if (isPublicRel) {
+        publicRelationFilters.set(relation.name, undefined);
+      }
       continue;
     }
     if (relation.cardinality !== "one") continue;
@@ -1910,6 +1913,9 @@ export function defineEntity<
     const alias = !relation.expose.includes("id") && localId && getOwnProperty(whereAllowedOpsByField, localId)?.length
       ? localId : undefined;
     relationFilters.set(relation.name, alias);
+    if (isPublicRel) {
+      publicRelationFilters.set(relation.name, alias);
+    }
   }
 
   const parseConditions = (
@@ -1993,8 +1999,13 @@ export function defineEntity<
     return conditions;
   };
 
-  const parseWhere = (where: unknown, options?: ParseQueryOptions) =>
-    parseConditions(normalizeWhereInput(where, relationFilters), options?.publicOnly === true);
+  const parseWhere = (where: unknown, options?: ParseQueryOptions) => {
+    const publicOnly = options?.publicOnly === true;
+    return parseConditions(
+      normalizeWhereInput(where, publicOnly ? publicRelationFilters : relationFilters),
+      publicOnly,
+    );
+  };
 
   const parseRequestedFields = (
     rawFields: unknown,
@@ -2191,7 +2202,10 @@ export function defineEntity<
     const rawWhere =
       Object.prototype.hasOwnProperty.call(candidate, "where") &&
       getOwnProperty(filterRules, "where") === undefined
-        ? normalizeWhereInput(candidate["where"], relationFilters)
+        ? normalizeWhereInput(
+            candidate["where"],
+            publicOnly ? publicRelationFilters : relationFilters,
+          )
         : undefined;
     const rawFields =
       Object.prototype.hasOwnProperty.call(candidate, "fields") &&
@@ -2594,12 +2608,11 @@ export function defineEntity<
       ? config.adapter
       : wrapAuthenticatedAdapter(config.adapter);
 
+  const authRead = config.authorizeRead;
   const compiledAuthorizeRead: ((ctx: TCtx | null) => boolean | Promise<boolean>) | undefined =
-    config.authorizeRead === undefined
+    authRead === undefined
       ? undefined
-      : config.access === "public"
-        ? config.authorizeRead
-        : (ctx) => (hasSession(ctx) ? config.authorizeRead!(ctx) : false);
+      : (ctx) => (hasSession(ctx) ? authRead(ctx) : false);
 
   return {
     name: config.name,

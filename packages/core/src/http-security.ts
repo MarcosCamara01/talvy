@@ -7,6 +7,28 @@ export function hasSession<TCtx extends TalvyContext>(ctx: TCtx | null): ctx is 
     Array.isArray(ctx.roles) && ctx.roles.every((role) => typeof role === "string");
 }
 
+export type AuthorizationHeaderKind = "none" | "bearer" | "other";
+
+/**
+ * Classifies an incoming HTTP `Authorization` header so hybrid public+private endpoints
+ * fail closed (`401`) on invalid credentials instead of downgrading to anonymous access.
+ */
+export function inspectAuthorizationHeader(req: Request | undefined): AuthorizationHeaderKind {
+  const raw = req?.headers.get("authorization");
+  if (raw === null || raw === undefined) {
+    return "none";
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return "none";
+  }
+  return /^Bearer(?:\s|$)/i.test(trimmed) ? "bearer" : "other";
+}
+
+export function hasAuthorizationHeader(req: Request | undefined): boolean {
+  return inspectAuthorizationHeader(req) !== "none";
+}
+
 export interface ValidateOriginOptions {
   readonly requireOrigin?: boolean;
 }

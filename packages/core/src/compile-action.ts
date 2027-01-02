@@ -27,7 +27,11 @@ type AnyExternalActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx exten
       readonly access: "public";
     });
 
-function assertValidActionAccess(actionName: string, access: unknown, risk: string): EntityAccess {
+export function assertValidActionAccess(
+  actionName: string,
+  access: unknown,
+  risk: unknown,
+): EntityAccess {
   const resolved: unknown = access ?? "authenticated";
   if (resolved !== "authenticated" && resolved !== "public") {
     throw new TalvyError(
