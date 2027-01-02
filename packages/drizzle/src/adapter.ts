@@ -46,6 +46,7 @@ import {
   type AggregateSpec,
   type CompiledEntity,
   type ComputedFieldConfig,
+  type EntityAccess,
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
@@ -216,7 +217,7 @@ export type DrizzleEntityConfig<
         table: TTable,
         request: ScopeRequest<TalvyContext | null>,
       ) => ScopeResult<SQL>;
-      readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+      readonly authorizeRead?: never;
     });
 
 export type DrizzlePgRelationConfig<TRelTable extends PgTable = PgTable, TCtx extends TalvyContext = TalvyContext> =
@@ -296,7 +297,7 @@ export type DrizzlePgEntityConfig<
         table: TTable,
         request: ScopeRequest<TalvyContext | null>,
       ) => ScopeResult<SQL>;
-      readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+      readonly authorizeRead?: never;
     });
 
 export type DrizzleMysqlRelationConfig<TRelTable extends MySqlTable = MySqlTable, TCtx extends TalvyContext = TalvyContext> =
@@ -376,7 +377,7 @@ export type DrizzleMysqlEntityConfig<
         table: TTable,
         request: ScopeRequest<TalvyContext | null>,
       ) => ScopeResult<SQL>;
-      readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+      readonly authorizeRead?: never;
     });
 
 interface GenericDirectRelationBase<TRelTable extends DrizzleTable> {
@@ -470,10 +471,10 @@ type GenericEntityConfig<
         table: TTable,
         request: ScopeRequest<TalvyContext | null>,
       ) => ScopeResult<SQL>;
-      readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+      readonly authorizeRead?: never;
     });
 
-interface CompiledDrizzleRelation<TTable, TColumn> {
+interface CompiledDrizzleRelation<TTable, TColumn, TCtx extends TalvyContext = TalvyContext> {
   readonly through?: { readonly table: TTable; readonly source: TColumn; readonly on: SQL };
   readonly name: string;
   readonly cardinality: RelationCardinality;
@@ -492,9 +493,9 @@ interface CompiledDrizzleRelation<TTable, TColumn> {
   readonly aliasedColumns: Readonly<Record<string, TColumn>>;
   readonly expose: readonly string[];
   /** The checked scope over `aliasedTable`, or `undefined` when the relation has no scope. */
-  readonly resolveAliasedScope: (request: ScopeRequest<TalvyContext | null>) => Promise<SQL | undefined>;
+  readonly resolveAliasedScope: (request: ScopeRequest<TCtx | null>) => Promise<SQL | undefined>;
   /** The checked scope over `rawTable`, or `undefined` when the relation has no scope. */
-  readonly resolveRawScope: (request: ScopeRequest<TalvyContext | null>) => Promise<SQL | undefined>;
+  readonly resolveRawScope: (request: ScopeRequest<TCtx | null>) => Promise<SQL | undefined>;
 }
 
 interface ResolvedJoin<TTable> {
@@ -675,9 +676,13 @@ async function resolveSqlScope(owner: string, evaluate: () => unknown): Promise<
   return sql`(${scope})`;
 }
 
-function resolveJoins<TTable, TColumn extends SQLiteColumn | PgColumn | MySqlColumn>(
-  relations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
-  request: ScopeRequest<TalvyContext | null>,
+function resolveJoins<
+  TTable,
+  TColumn extends SQLiteColumn | PgColumn | MySqlColumn,
+  TCtx extends TalvyContext = TalvyContext,
+>(
+  relations: readonly CompiledDrizzleRelation<TTable, TColumn, TCtx>[],
+  request: ScopeRequest<TCtx | null>,
 ): Promise<readonly ResolvedJoin<TTable>[]> {
   return Promise.all(
     relations.map(async (rel) => {
@@ -717,10 +722,10 @@ function applyJoins<
   return query;
 }
 
-function buildSelectProjection<TTable, TColumn>(
+function buildSelectProjection<TTable, TColumn, TCtx extends TalvyContext = TalvyContext>(
   baseExpose: readonly string[],
   baseColumns: Readonly<Record<string, TColumn>>,
-  activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+  activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn, TCtx>[],
   options?: {
     readonly keyCol?: TColumn;
     readonly sourceColumns?: readonly string[];
@@ -1157,11 +1162,20 @@ function compileRelation<
     }
   }
 
+  const relAccess: EntityAccess = relConfig.access ?? "authenticated";
   const toScopeResolver = (
     table: TTable,
   ): ((request: ScopeRequest<TalvyContext | null>) => Promise<SQL | undefined>) => {
     if (relConfig.scope === undefined) {
-      return async () => undefined;
+      if (relAccess === "public") {
+        return async () => undefined;
+      }
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return undefined;
+      };
     }
     if (relConfig.access === "public") {
       const scopeFn = relConfig.scope;
@@ -1202,8 +1216,8 @@ function compileRelation<
   };
 }
 
-function getParentLookupKey<TTable, TColumn>(
-  rel: CompiledDrizzleRelation<TTable, TColumn>,
+function getParentLookupKey<TTable, TColumn, TCtx extends TalvyContext = TalvyContext>(
+  rel: CompiledDrizzleRelation<TTable, TColumn, TCtx>,
   keyName: string,
   parentId: EntityId,
   parentKeyLookup: ReadonlyMap<string, ReadonlyMap<string, EntityId | null>>,
@@ -1281,8 +1295,8 @@ function compileDrizzleEntityWithDriver<
     }
   }
 
-  const compiledRelations: CompiledDrizzleRelation<TTable, TColumn>[] = [];
-  const relationByName = new Map<string, CompiledDrizzleRelation<TTable, TColumn>>();
+  const compiledRelations: CompiledDrizzleRelation<TTable, TColumn, TCtx>[] = [];
+  const relationByName = new Map<string, CompiledDrizzleRelation<TTable, TColumn, TCtx>>();
   const entityRelations: Record<string, RelationExposeConfig | ManyToManyConfig<RelationTarget<TCtx>>> = {};
 
   if (config.relations !== undefined) {
@@ -1296,7 +1310,7 @@ function compileDrizzleEntityWithDriver<
         continue;
       }
       if (relConfig.kind === "manyToMany") {
-        const { target, through, scope } = relConfig;
+        const { target, through } = relConfig;
         const sqlInfo = target[sqlTarget];
         if (!sqlInfo || sqlInfo.db !== config.db || detectTableDialect(through) !== driver.dialect) {
           throw new TalvyError("INVALID_ENTITY", `Relation "${relName}" needs a target and join table on the same database`);
@@ -1316,10 +1330,10 @@ function compileDrizzleEntityWithDriver<
         const resolveLinkScope = async (
           request: ScopeRequest<TalvyContext | null>,
         ): Promise<SQL | undefined> => {
-          if (relConfig.scope === undefined) {
-            return undefined;
-          }
           if (relConfig.access === "public") {
+            if (relConfig.scope === undefined) {
+              return undefined;
+            }
             const publicScope = relConfig.scope;
             const askLink: ScopeQuestion<unknown, TalvyContext | null> = (ctx, req) =>
               publicScope(ctx, through, req);
@@ -1328,15 +1342,19 @@ function compileDrizzleEntityWithDriver<
           if (!hasSession(request.ctx)) {
             throw new TalvyError("UNAUTHORIZED", "Authentication required");
           }
+          if (relConfig.scope === undefined) {
+            return undefined;
+          }
           const authScope = relConfig.scope;
           const askLink: ScopeQuestion<unknown> = (ctx, req) => authScope(ctx, through, req);
           const narrowed = narrowScopeRequest(request, request.ctx);
           return resolveSqlScope(`join table for "${relName}"`, () => narrowed.once(askLink));
         };
-        const linked: CompiledDrizzleRelation<TTable, TColumn> = {
+        const linked: CompiledDrizzleRelation<TTable, TColumn, TCtx> = {
           ...rel,
           through: { table: through, source, on: eq(destination, rel.rawTargetCol) },
           resolveRawScope: async (request) => {
+            await authorizeRelationRead(target, request);
             const link = await resolveLinkScope(request);
             return and(...await sqlInfo.resolveScope(request), link);
           },
@@ -1435,7 +1453,7 @@ function compileDrizzleEntityWithDriver<
   const hydrateRow = (
     rawRow: Readonly<Record<string, unknown>>,
     entity: CompiledEntity<Record<string, unknown>, TCtx, TTx>,
-    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn, TCtx>[],
   ): Record<string, unknown> => {
     const hydrated: Record<string, unknown> = {};
     for (const colName of config.expose) {
@@ -1466,7 +1484,7 @@ function compileDrizzleEntityWithDriver<
     requestedBaseCols: readonly string[],
     requestedComputedNames: readonly string[],
     requestedRelColumns: ReadonlyMap<string, readonly string[]>,
-    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn>[],
+    activeRelations: readonly CompiledDrizzleRelation<TTable, TColumn, TCtx>[],
   ): Record<string, unknown> => {
     const hydrated: Record<string, unknown> = {};
     for (const colName of requestedBaseCols) {
@@ -1506,16 +1524,24 @@ function compileDrizzleEntityWithDriver<
   };
 
   const resolveRootScope: (request: ScopeRequest<TalvyContext | null>) => Promise<readonly SQL[]> = (() => {
-    if (config.scope === undefined) {
-      return async () => [];
-    }
     if (config.access === "public") {
+      if (config.scope === undefined) {
+        return async () => [];
+      }
       const publicScope = config.scope;
       const askRootScope: ScopeQuestion<unknown, TalvyContext | null> = (ctx, request) =>
         publicScope(ctx, config.table, request);
       return async (request) => [
         await resolveSqlScope(`entity "${config.name}"`, () => request.once(askRootScope)),
       ];
+    }
+    if (config.scope === undefined) {
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return [];
+      };
     }
     const authScope = config.scope;
     const askRootScope: ScopeQuestion<unknown> = (ctx, request) =>
@@ -1529,15 +1555,6 @@ function compileDrizzleEntityWithDriver<
     };
   })();
 
-  const resolveReadScope = async (
-    rel: CompiledDrizzleRelation<TTable, TColumn>,
-    request: ScopeRequest<TCtx | null>,
-  ) => {
-    const declaration = entityRelations[rel.name];
-    if (declaration?.kind === "manyToMany") await authorizeRelationRead(declaration.target, request);
-    return rel.resolveRawScope(request);
-  };
-
   const adapter: EntityAdapter<Record<string, unknown>, TTx, TCtx | null> = {
     async select(input) {
       const { filters, conditions: inputConditions, fields, orderBy, limit, offset = 0, aggregate, tx } = input;
@@ -1545,7 +1562,7 @@ function compileDrizzleEntityWithDriver<
       const entity = requireCompiled();
       const executor = asExecutor(tx ?? config.db);
       const rootConditions: SQL[] = [...(await resolveRootScope(request))];
-      const collectionConditions = new Map<CompiledDrizzleRelation<TTable, TColumn>, SQL[]>();
+      const collectionConditions = new Map<CompiledDrizzleRelation<TTable, TColumn, TCtx>, SQL[]>();
       const referencedRelations = new Set<string>();
       const resolvedConditions = resolveFilterConditions(entity, filters, inputConditions);
 
@@ -1631,7 +1648,7 @@ function compileDrizzleEntityWithDriver<
       for (const [rel, predicates] of collectionConditions) {
         const link = rel.through;
         if (!link) throw new TalvyError("INVALID_ENTITY", "Missing join table");
-        const scope = await resolveReadScope(rel, request);
+        const scope = await rel.resolveRawScope(request);
         rootConditions.push(sql`${baseKeyCol} in (select ${link.source} from ${link.table}
           inner join ${rel.rawTable} on ${link.on} where ${and(scope, ...predicates)})`);
       }
@@ -1939,7 +1956,7 @@ function compileDrizzleEntityWithDriver<
               `Unknown relation "${relName}" for entity "${config.name}"`,
             );
           }
-          return { rel, scope: await resolveReadScope(rel, request) };
+          return { rel, scope: await rel.resolveRawScope(request) };
         }),
       );
 
@@ -2195,18 +2212,20 @@ function compileDrizzleEntityWithDriver<
       : {}),
   };
 
-  compiled =
-    config.access === "public"
-      ? defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
-          ...baseEntityDefinition,
-          access: "public",
-          ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
-        })
-      : defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
-          ...baseEntityDefinition,
-          ...(config.access !== undefined ? { access: config.access } : {}),
-          ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
-        });
+  if (config.access === "public") {
+    const publicAuthorizeRead: never | undefined = config.authorizeRead;
+    compiled = defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      access: "public",
+      ...(publicAuthorizeRead !== undefined ? { authorizeRead: publicAuthorizeRead } : {}),
+    });
+  } else {
+    compiled = defineEntity<z.ZodRawShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      ...(config.access !== undefined ? { access: config.access } : {}),
+      ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
+    });
+  }
 
   return Object.assign(compiled, {
     [sqlTarget]: { table: config.table, db: config.db, resolveScope: resolveRootScope },

@@ -15,6 +15,7 @@ import {
   type AnyActionDefinition,
   type CompiledEntity,
   type ComputedFieldConfig,
+  type EntityAccess,
   type EntityAdapter,
   type EntityExpandResult,
   type EntityId,
@@ -164,7 +165,7 @@ export type PrismaEntityConfig<
   | (PrismaEntityBaseConfig<TShape, TCtx, TTx> & {
       readonly access: "public";
       readonly scope?: ScopeQuestion<PrismaWhereInput | undefined, TalvyContext | null>;
-      readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+      readonly authorizeRead?: never;
     });
 
 interface CompiledPrismaRelation {
@@ -481,9 +482,18 @@ function compileRelation(
     relConfig.orderByField ??
     (cardinality === "many" && relConfig.expose.includes("id") ? "id" : undefined);
 
+  const relAccess: EntityAccess = relConfig.access ?? "authenticated";
   const resolveScopeFn: (request: ScopeRequest<TalvyContext | null>) => Promise<PrismaWhereInput | undefined> = (() => {
     if (relConfig.scope === undefined) {
-      return async () => undefined;
+      if (relAccess === "public") {
+        return async () => undefined;
+      }
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return undefined;
+      };
     }
     if (relConfig.access === "public") {
       const publicScope = relConfig.scope;
@@ -853,6 +863,9 @@ export function createPrismaEntity<
     request: ScopeRequest<TCtx | null>,
     predicates: readonly PrismaWhereInput[],
   ): Promise<PrismaWhereInput> => {
+    if (collection.access !== "public" && !hasSession(request.ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
     await authorizeRelationRead(collection.target, request);
     const targetScope = await collection.target[prismaTarget].resolveScope(request);
     const where = mergeWhereConditions([...targetScope, ...predicates]) ?? {};
@@ -954,6 +967,9 @@ export function createPrismaEntity<
 
       let targetQueries = 0;
       for (const [name, { collection, predicates, literals }] of collectionFilters) {
+        if (collection.access !== "public" && !hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         const { target } = collection;
         if (literals.length) {
           // Prisma translates % and _ to LIKE wildcards. Verify literal matches before paging parents.
@@ -1794,18 +1810,20 @@ export function createPrismaEntity<
       : {}),
   };
 
-  compiled =
-    config.access === "public"
-      ? defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
-          ...baseEntityDefinition,
-          access: "public",
-          ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
-        })
-      : defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
-          ...baseEntityDefinition,
-          ...(config.access !== undefined ? { access: config.access } : {}),
-          ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
-        });
+  if (config.access === "public") {
+    const publicAuthorizeRead: never | undefined = config.authorizeRead;
+    compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      access: "public",
+      ...(publicAuthorizeRead !== undefined ? { authorizeRead: publicAuthorizeRead } : {}),
+    });
+  } else {
+    compiled = defineEntity<TShape, Record<string, unknown>, TCtx, TTx>({
+      ...baseEntityDefinition,
+      ...(config.access !== undefined ? { access: config.access } : {}),
+      ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
+    });
+  }
 
   return Object.assign(compiled, {
     [prismaTarget]: { client: config.prisma, model: config.model, containsMode, resolveScope: resolveRootScope },
