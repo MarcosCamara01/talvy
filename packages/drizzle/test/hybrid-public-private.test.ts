@@ -414,7 +414,7 @@ describe("Drizzle hybrid public and private entities (SQLite)", () => {
     expect(authOrders.card.rows).toEqual([{ id: 200, totalCents: 19900, status: "paid" }]);
   });
 
-  it("blocks unscoped private lazy one-relation filters and direct adapter access anonymously (P0-1)", async () => {
+  it("blocks unscoped private lazy one-relation filters and direct adapter access anonymously", async () => {
     const { products, runtime, store } = await createSqliteHybridFixture();
     const storeWrites = spyStoreWrites(store);
 
@@ -469,7 +469,7 @@ describe("Drizzle hybrid public and private entities (SQLite)", () => {
     expectZeroStoreWrites(storeWrites);
   });
 
-  it("blocks unscoped private many-to-many relations targeting a public entity anonymously (P0-1)", async () => {
+  it("blocks unscoped private many-to-many relations targeting a public entity anonymously", async () => {
     const { products, runtime, store } = await createSqliteHybridFixture();
     const storeWrites = spyStoreWrites(store);
 
@@ -540,7 +540,7 @@ describe("Drizzle hybrid public and private entities (SQLite)", () => {
     ]);
   });
 
-  it("rejects public entities with authorizeRead at compile time and runtime, and rejects eager non-public relations on public entities (P0-3)", () => {
+  it("rejects public entities with authorizeRead at compile time and runtime, and rejects eager non-public relations on public entities", () => {
     const client = createClient({ url: ":memory:" });
     openClients.push(client);
     const db = drizzle(client);
@@ -808,7 +808,7 @@ describe("Drizzle hybrid public and private entities (PostgreSQL / PGlite)", () 
     ]);
   }, 30000);
 
-  it("rejects public PostgreSQL entities with authorizeRead at compile time and runtime (P0-3)", () => {
+  it("rejects public PostgreSQL entities with authorizeRead at compile time and runtime", () => {
     const client = new PGlite();
     openPgClients.push(client);
     const db = drizzlePg(client);

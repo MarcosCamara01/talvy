@@ -142,9 +142,59 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
     }
   }
 
+  const descriptorEntities = [...readableEntities];
+  const descriptorEntitySet = new Set(descriptorEntities);
+  // Evaluate unregistered many-to-many targets so relation filtering honors target access and authorizeRead.
+  for (const entityName of readableEntities) {
+    const entity = runtime.getEntity(entityName);
+    if (entity === undefined) {
+      continue;
+    }
+    for (const rel of Object.values(entity.relationMeta)) {
+      if (
+        rel.manyToMany !== true ||
+        rel.targetEntity === undefined ||
+        runtime.entities.has(rel.targetEntity) ||
+        descriptorEntitySet.has(rel.targetEntity)
+      ) {
+        continue;
+      }
+      if (!authenticated) {
+        if (
+          rel.access === "public" &&
+          rel.targetAccess === "public" &&
+          rel.targetAuthorizeRead === undefined
+        ) {
+          descriptorEntitySet.add(rel.targetEntity);
+          descriptorEntities.push(rel.targetEntity);
+        }
+        continue;
+      }
+      if (rel.targetAuthorizeRead === undefined) {
+        descriptorEntitySet.add(rel.targetEntity);
+        descriptorEntities.push(rel.targetEntity);
+        continue;
+      }
+      try {
+        const decision = rel.targetAuthorizeRead(ctx);
+        if (decision === true) {
+          descriptorEntitySet.add(rel.targetEntity);
+          descriptorEntities.push(rel.targetEntity);
+        } else if (isPromiseLike(decision)) {
+          void Promise.resolve(decision).catch(() => undefined);
+        }
+      } catch {
+        // Fail closed when target authorizeRead throws.
+      }
+    }
+  }
+
   const effectiveEntities = includeStandalone
     ? [...readableEntities, STANDALONE_ENTITY]
     : readableEntities;
+  const effectiveDescriptorEntities = includeStandalone
+    ? [...descriptorEntities, STANDALONE_ENTITY]
+    : descriptorEntities;
   const applyEntityFilter = input.entities !== undefined || filteredByAuth || publicOnly;
   const allowedEntities = applyEntityFilter ? new Set(effectiveEntities) : undefined;
   const tools: TalvyAiToolSet = {};
@@ -152,7 +202,7 @@ export function talvyToAiTools<TCtx extends TalvyContext = TalvyContext>(
   for (const descriptor of runtime.getToolDescriptors(
     applyEntityFilter || publicOnly
       ? {
-          ...(applyEntityFilter ? { entities: effectiveEntities } : {}),
+          ...(applyEntityFilter ? { entities: effectiveDescriptorEntities } : {}),
           ...(publicOnly ? { publicOnly: true } : {}),
         }
       : undefined,

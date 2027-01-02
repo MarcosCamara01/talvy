@@ -139,4 +139,78 @@ describe("AI SDK hybrid public and private tools", () => {
 
     expect(talvyToAiTools({ runtime: privateOnlyRuntime, ctx: null })).toEqual({});
   });
+
+  it("keeps unregistered public many-to-many targets visible in anonymous AI SDK tools", async () => {
+    const client = createClient({ url: ":memory:" });
+    openClients.push(client);
+
+    await client.executeMultiple(`
+      CREATE TABLE aisdk_m2m_products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, published INTEGER NOT NULL);
+      CREATE TABLE aisdk_m2m_tags (id INTEGER PRIMARY KEY, label TEXT NOT NULL, visible INTEGER NOT NULL);
+      CREATE TABLE aisdk_m2m_links (product_id INTEGER NOT NULL, tag_id INTEGER NOT NULL);
+      INSERT INTO aisdk_m2m_products VALUES (1, 'Lamp', 1);
+      INSERT INTO aisdk_m2m_tags VALUES (10, 'featured', 1), (11, 'internal', 0);
+      INSERT INTO aisdk_m2m_links VALUES (1, 10), (1, 11);
+    `);
+
+    const m2mProducts = sqliteTable("aisdk_m2m_products", {
+      id: integer("id").primaryKey(),
+      name: text("name").notNull(),
+      published: integer("published").notNull(),
+    });
+    const m2mTags = sqliteTable("aisdk_m2m_tags", {
+      id: integer("id").primaryKey(),
+      label: text("label").notNull(),
+      visible: integer("visible").notNull(),
+    });
+    const m2mLinks = sqliteTable("aisdk_m2m_links", {
+      productId: integer("product_id").notNull(),
+      tagId: integer("tag_id").notNull(),
+    });
+
+    const db = drizzle(client);
+    const tags = drizzleEntity({
+      name: "tags",
+      access: "public",
+      db,
+      table: m2mTags,
+      expose: ["id", "label"],
+      scope: (_ctx, t) => eq(t.visible, 1),
+    });
+    const products = drizzleEntity({
+      name: "products",
+      access: "public",
+      db,
+      table: m2mProducts,
+      expose: ["id", "name"],
+      scope: (_ctx, t) => eq(t.published, 1),
+      relations: {
+        tags: {
+          kind: "manyToMany",
+          access: "public",
+          target: tags,
+          through: m2mLinks,
+          sourceKey: "productId",
+          targetKey: "tagId",
+        },
+      },
+    });
+
+    // Only products is registered in the runtime; tags is an unregistered M2M target.
+    const runtime = createTalvyRuntime({
+      entities: [products],
+      store: createMemorySessionStore(),
+    });
+    const anonTools = talvyToAiTools({ runtime, ctx: null });
+    expect(anonTools["talvy_query"]?.description).toContain("tags");
+
+    const result = await anonTools["talvy_query"]?.execute?.(
+      { entity: "products", include: ["tags"] },
+      { toolCallId: "tc-m2m", messages: [], context: {} },
+    );
+    expect(result).toMatchObject({
+      cols: ["id", "name", "tags"],
+      rows: [[1, "Lamp", { cols: ["id", "label"], rows: [[10, "featured"]] }]],
+    });
+  });
 });

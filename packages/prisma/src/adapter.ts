@@ -697,14 +697,22 @@ export function createPrismaEntity<
   };
 
   const resolveRootScope: (request: ScopeRequest<TalvyContext | null>) => Promise<readonly PrismaWhereInput[]> = (() => {
-    if (config.scope === undefined) {
-      return async () => [];
-    }
     if (config.access === "public") {
+      if (config.scope === undefined) {
+        return async () => [];
+      }
       const publicScope = config.scope;
       return async (request) => [
         await resolvePrismaScope(`entity "${config.name}"`, () => request.once(publicScope)),
       ];
+    }
+    if (config.scope === undefined) {
+      return async (request) => {
+        if (!hasSession(request.ctx)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+        return [];
+      };
     }
     const authScope = config.scope;
     return async (request) => {

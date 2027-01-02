@@ -1055,7 +1055,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
       : ["bearer", "cookie"];
 
   const authenticated = hasSession(ctx);
-  const publicOnly = !authenticated && runtime.hasPublicSurface;
+  const publicOnly = options.publicOnly === true || (!authenticated && runtime.hasPublicSurface);
 
   if (!authenticated && !publicOnly) {
     return renderUnauthorizedMarkdown(options, paths);

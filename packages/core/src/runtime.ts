@@ -2871,6 +2871,33 @@ export function createTalvyRuntime<TCtx extends TalvyContext = TalvyContext>(
               }
             }
           }
+          if (descriptor.kind === "act" && typeof rawInput["action"] === "string") {
+            const requestedAction = rawInput["action"];
+            if (descriptor.entity === STANDALONE_ENTITY) {
+              const candidate = standaloneActions.get(requestedAction);
+              if (
+                candidate === undefined ||
+                candidate.access !== "public" ||
+                candidate.risk !== "reversible"
+              ) {
+                throw new TalvyError("UNAUTHORIZED", "Authentication required");
+              }
+            } else if (descriptor.entity !== "*") {
+              const targetEntity = entityMap.get(descriptor.entity);
+              const candidate =
+                targetEntity !== undefined &&
+                Object.prototype.hasOwnProperty.call(targetEntity.actions, requestedAction)
+                  ? targetEntity.actions[requestedAction]
+                  : undefined;
+              if (
+                candidate === undefined ||
+                candidate.access !== "public" ||
+                candidate.risk !== "reversible"
+              ) {
+                throw new TalvyError("UNAUTHORIZED", "Authentication required");
+              }
+            }
+          }
         }
       }
       const { details, hint } = await sanitizeToolValidationError(effectiveCtx, descriptor, parsed.error);
