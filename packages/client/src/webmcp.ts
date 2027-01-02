@@ -279,6 +279,10 @@ interface WebMcpCompositionState {
     readonly controller: AbortController;
     readonly tool: WebMcpToolDefinition;
   } | null;
+  queryToolGeneration: number;
+  queryToolBusy: boolean;
+  queryToolQueue: Promise<void>;
+  inFlightQueryController: AbortController | null;
   readonly providedGroups: Map<symbol, readonly WebMcpToolDefinition[]>;
 }
 
@@ -303,6 +307,10 @@ function getOrCreateCompositionState(modelContext: BrowserModelContext): WebMcpC
       compactBackend: null,
       compactStatic: null,
       sharedQueryTool: null,
+      queryToolGeneration: 0,
+      queryToolBusy: false,
+      queryToolQueue: Promise.resolve(),
+      inFlightQueryController: null,
       providedGroups: new Map(),
     };
     hosts.set(modelContext, state);
@@ -439,8 +447,7 @@ function buildComposedCompactQueryTool(
         if (data.batch !== undefined) {
           const backendIndexed: { readonly index: number; readonly item: Readonly<Record<string, unknown>> }[] = [];
           const staticIndexed: { readonly index: number; readonly item: Readonly<Record<string, unknown>> }[] = [];
-          for (let i = 0; i < data.batch.length; i += 1) {
-            const item = data.batch[i]!;
+          for (const [i, item] of data.batch.entries()) {
             const name = typeof item["entity"] === "string" ? item["entity"] : "";
             const owner = ownerByEntity.get(name) ?? backend ?? staticSlice;
             if (owner === backend) {
@@ -471,16 +478,19 @@ function buildComposedCompactQueryTool(
                 ? staticRes["results"]
                 : [];
             const mergedResults: unknown[] = new Array(data.batch.length);
-            for (let i = 0; i < backendIndexed.length; i += 1) {
-              mergedResults[backendIndexed[i]!.index] = backendResults[i];
+            for (const [idx, entry] of backendIndexed.entries()) {
+              mergedResults[entry.index] = backendResults[idx];
             }
-            for (let i = 0; i < staticIndexed.length; i += 1) {
-              mergedResults[staticIndexed[i]!.index] = staticResults[i];
+            for (const [idx, entry] of staticIndexed.entries()) {
+              mergedResults[entry.index] = staticResults[idx];
             }
             return { results: mergedResults };
           }
         }
-        const entityName = data.entity!;
+        const entityName = data.entity;
+        if (entityName === undefined) {
+          throw new TalvyError("INVALID_INPUT", 'Specify either "entity" or "batch" for "talvy_query"');
+        }
         const owner = ownerByEntity.get(entityName);
         if (owner === undefined) {
           throw new TalvyError("INVALID_INPUT", `Unknown entity "${entityName}"`);
@@ -494,53 +504,271 @@ function buildComposedCompactQueryTool(
   );
 }
 
+type StartedQueryToolRegistration =
+  | { readonly kind: "sync"; readonly registered: boolean }
+  | {
+      readonly kind: "async";
+      readonly promise: Promise<void>;
+      readonly controller: AbortController;
+      readonly tool: WebMcpToolDefinition;
+    };
+
+function clearSharedQueryTool(
+  modelContext: BrowserModelContext,
+  state: WebMcpCompositionState,
+  active: Set<string>,
+): void {
+  if (state.sharedQueryTool !== null) {
+    state.sharedQueryTool.controller.abort();
+    state.sharedQueryTool = null;
+  }
+  active.delete("talvy_query");
+  if (typeof modelContext.registerTool === "function") {
+    removeTools(modelContext, ["talvy_query"]);
+  } else {
+    flushProvideContextTools(modelContext, state);
+  }
+}
+
+async function awaitAsyncQueryTool(
+  modelContext: BrowserModelContext,
+  state: WebMcpCompositionState,
+  active: Set<string>,
+  myGeneration: number,
+  attachingSignal: AbortSignal | undefined,
+  promise: Promise<void>,
+  controller: AbortController,
+  tool: WebMcpToolDefinition,
+): Promise<{ readonly hasError: boolean; readonly error?: unknown }> {
+  try {
+    await promise;
+  } catch (error) {
+    if (state.inFlightQueryController === controller) {
+      state.inFlightQueryController = null;
+    }
+    controller.abort();
+    if (state.sharedQueryTool === null) {
+      removeTools(modelContext, ["talvy_query"]);
+    }
+    if (myGeneration === state.queryToolGeneration) {
+      return { hasError: true, error };
+    }
+    return { hasError: false };
+  }
+
+  if (state.inFlightQueryController === controller) {
+    state.inFlightQueryController = null;
+  }
+  if (myGeneration !== state.queryToolGeneration || attachingSignal?.aborted === true) {
+    controller.abort();
+    if (state.sharedQueryTool === null) {
+      removeTools(modelContext, ["talvy_query"]);
+    }
+    return { hasError: false };
+  }
+  state.sharedQueryTool = { controller, tool };
+  active.add("talvy_query");
+  return { hasError: false };
+}
+
 async function syncSharedCompactQueryTool(
   modelContext: BrowserModelContext,
   state: WebMcpCompositionState,
   active: Set<string>,
   attachingSignal?: AbortSignal,
 ): Promise<boolean> {
-  if (state.sharedQueryTool !== null) {
-    state.sharedQueryTool.controller.abort();
-    if (typeof modelContext.registerTool === "function") {
-      removeTools(modelContext, ["talvy_query"]);
-    }
-    state.sharedQueryTool = null;
-  }
+  const myGeneration = ++state.queryToolGeneration;
+  state.inFlightQueryController?.abort();
 
-  const nextController = new AbortController();
-  const nextTool = buildComposedCompactQueryTool(
-    state.compactBackend,
-    state.compactStatic,
-    nextController.signal,
-  );
-
-  if (nextTool === null) {
-    active.delete("talvy_query");
-    flushProvideContextTools(modelContext, state);
+  // Tear down immediately when no compact slice remains so synchronous dispose stays deterministic.
+  if (state.compactBackend === null && state.compactStatic === null) {
+    clearSharedQueryTool(modelContext, state, active);
     return false;
   }
 
-  if (typeof modelContext.registerTool === "function") {
-    attachingSignal?.throwIfAborted();
-    const answer = modelContext.registerTool(nextTool, { signal: nextController.signal });
-    if (answer !== undefined) {
-      await answer;
+  const registerTool = modelContext.registerTool;
+  if (typeof registerTool !== "function") {
+    if (state.sharedQueryTool !== null) {
+      state.sharedQueryTool.controller.abort();
+      state.sharedQueryTool = null;
     }
-    if (attachingSignal?.aborted === true) {
-      nextController.abort();
-      removeTools(modelContext, ["talvy_query"]);
-      attachingSignal.throwIfAborted();
+    const nextController = new AbortController();
+    const nextTool = buildComposedCompactQueryTool(
+      state.compactBackend,
+      state.compactStatic,
+      nextController.signal,
+    );
+    if (nextTool === null) {
+      active.delete("talvy_query");
+      flushProvideContextTools(modelContext, state);
+      return false;
     }
     state.sharedQueryTool = { controller: nextController, tool: nextTool };
     active.add("talvy_query");
+    flushProvideContextTools(modelContext, state);
     return true;
   }
 
-  state.sharedQueryTool = { controller: nextController, tool: nextTool };
-  active.add("talvy_query");
-  flushProvideContextTools(modelContext, state);
-  return true;
+  const startRegistration = (): StartedQueryToolRegistration => {
+    if (myGeneration !== state.queryToolGeneration) {
+      return { kind: "sync", registered: false };
+    }
+    if (attachingSignal?.aborted === true) {
+      attachingSignal.throwIfAborted();
+    }
+    if (state.sharedQueryTool !== null) {
+      state.sharedQueryTool.controller.abort();
+      removeTools(modelContext, ["talvy_query"]);
+      state.sharedQueryTool = null;
+      active.delete("talvy_query");
+    }
+
+    const nextController = new AbortController();
+    const nextTool = buildComposedCompactQueryTool(
+      state.compactBackend,
+      state.compactStatic,
+      nextController.signal,
+    );
+    if (nextTool === null) {
+      active.delete("talvy_query");
+      return { kind: "sync", registered: false };
+    }
+
+    const answer = registerTool.call(modelContext, nextTool, { signal: nextController.signal });
+    if (answer === undefined) {
+      if (myGeneration !== state.queryToolGeneration || attachingSignal?.aborted === true) {
+        nextController.abort();
+        if (state.sharedQueryTool === null) {
+          removeTools(modelContext, ["talvy_query"]);
+        }
+        if (attachingSignal?.aborted === true) {
+          attachingSignal.throwIfAborted();
+        }
+        return { kind: "sync", registered: false };
+      }
+      state.sharedQueryTool = { controller: nextController, tool: nextTool };
+      active.add("talvy_query");
+      return { kind: "sync", registered: true };
+    }
+
+    state.inFlightQueryController = nextController;
+    return {
+      kind: "async",
+      promise: Promise.resolve(answer),
+      controller: nextController,
+      tool: nextTool,
+    };
+  };
+
+  // Synchronous fast path when idle and registerTool returns undefined.
+  if (!state.queryToolBusy) {
+    const started = startRegistration();
+    if (started.kind === "sync") {
+      if (myGeneration !== state.queryToolGeneration) {
+        while (state.queryToolBusy) {
+          await state.queryToolQueue;
+        }
+        if (attachingSignal?.aborted === true) {
+          attachingSignal.throwIfAborted();
+        }
+        return state.sharedQueryTool !== null;
+      }
+      return started.registered;
+    }
+
+    state.queryToolBusy = true;
+    let outcome: { readonly hasError: boolean; readonly error?: unknown } = { hasError: false };
+    const task = (async () => {
+      outcome = await awaitAsyncQueryTool(
+        modelContext,
+        state,
+        active,
+        myGeneration,
+        attachingSignal,
+        started.promise,
+        started.controller,
+        started.tool,
+      );
+    })();
+    const queueTail = task.finally(() => {
+      if (state.queryToolQueue === queueTail) {
+        state.queryToolBusy = false;
+      }
+    });
+    state.queryToolQueue = queueTail;
+
+    await queueTail;
+    if (outcome.hasError) {
+      throw outcome.error;
+    }
+    if (attachingSignal?.aborted === true) {
+      attachingSignal.throwIfAborted();
+    }
+    if (myGeneration !== state.queryToolGeneration) {
+      while (state.queryToolBusy) {
+        await state.queryToolQueue;
+      }
+      if (attachingSignal?.aborted === true) {
+        attachingSignal.throwIfAborted();
+      }
+    }
+    return state.sharedQueryTool !== null && attachingSignal?.aborted !== true;
+  }
+
+  // Busy path: serialize onto queryToolQueue so two async registerTool("talvy_query") calls never overlap.
+  let outcome: { readonly hasError: boolean; readonly error?: unknown } = { hasError: false };
+  const previousQueue = state.queryToolQueue;
+  const runAfterPrevious = async (): Promise<void> => {
+    await previousQueue;
+    if (myGeneration !== state.queryToolGeneration || attachingSignal?.aborted === true) {
+      return;
+    }
+    let started: StartedQueryToolRegistration;
+    try {
+      started = startRegistration();
+    } catch (error) {
+      if (myGeneration === state.queryToolGeneration) {
+        outcome = { hasError: true, error };
+      }
+      return;
+    }
+    if (started.kind === "sync") {
+      return;
+    }
+    outcome = await awaitAsyncQueryTool(
+      modelContext,
+      state,
+      active,
+      myGeneration,
+      attachingSignal,
+      started.promise,
+      started.controller,
+      started.tool,
+    );
+  };
+  const queueTail = runAfterPrevious().finally(() => {
+    if (state.queryToolQueue === queueTail) {
+      state.queryToolBusy = false;
+    }
+  });
+  state.queryToolQueue = queueTail;
+
+  await queueTail;
+  if (outcome.hasError) {
+    throw outcome.error;
+  }
+  if (attachingSignal?.aborted === true) {
+    attachingSignal.throwIfAborted();
+  }
+  if (myGeneration !== state.queryToolGeneration) {
+    while (state.queryToolBusy) {
+      await state.queryToolQueue;
+    }
+    if (attachingSignal?.aborted === true) {
+      attachingSignal.throwIfAborted();
+    }
+  }
+  return state.sharedQueryTool !== null && attachingSignal?.aborted !== true;
 }
 
 async function addTools(

@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import {
   STATIC_SITE_INDEX_VERSION,
+  TALVY_SOURCE_HEADER,
+  TALVY_WEBMCP_SOURCE,
+  TalvyError,
   createStaticDiscoveryManifest,
+  type PendingConfirmationView,
   type StaticSiteIndex,
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
@@ -10,6 +14,7 @@ import { z } from "zod";
 import {
   createClientActionRegistry,
   defineClientAction,
+  getDefaultClientActionRegistry,
   registerClientActions,
   registerStaticTalvyBrowser,
   registerTalvyAgentSurface,
@@ -669,5 +674,808 @@ describe("Unified browser composition host", () => {
     expect(badge?.textContent).toBe("");
     expect(badge?.hidden).toBe(true);
     reg.dispose();
+  });
+
+  it("scopes client and static registration handles to their own slice, cleans up listeners/registry, and blocks disposed switchToStandardUi", async () => {
+    const backendFetch = createBackendFetchMock(() => fullBackendManifest);
+    const staticFetch = createStaticFetchMock();
+    const clientRegistry = createClientActionRegistry();
+    const staticRegistry = createClientActionRegistry();
+
+    const calcShipping = defineClientAction({
+      name: "calcShipping",
+      description: "Calculate shipping",
+      readOnly: true,
+      inputSchema: z.object({ kg: z.number().positive() }),
+      execute: ({ kg }) => ({ cents: kg * 100 }),
+    });
+    const toggleHelp = defineClientAction({
+      name: "toggleHelp",
+      description: "Toggle help drawer",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ open: true }),
+    });
+
+    const clientController = new AbortController();
+    const staticController = new AbortController();
+    const clientRemoveSpy = vi.spyOn(clientController.signal, "removeEventListener");
+    const staticRemoveSpy = vi.spyOn(staticController.signal, "removeEventListener");
+
+    const backendReg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        fetch: backendFetch,
+      }),
+    );
+    const staticReg = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: staticFetch,
+        clientActions: staticRegistry,
+        actions: [toggleHelp],
+        signal: staticController.signal,
+      }),
+    );
+    const clientReg = track(
+      await registerClientActions([calcShipping], {
+        registry: clientRegistry,
+        signal: clientController.signal,
+      }),
+    );
+
+    expect(staticReg.kind).toBe("agent-surface");
+    expect(clientReg.kind).toBe("agent-surface");
+    if (staticReg.kind !== "agent-surface" || clientReg.kind !== "agent-surface") {
+      throw new Error("Expected agent-surface registrations");
+    }
+
+    expect(clientRegistry.has("calcShipping")).toBe(true);
+    expect(staticRegistry.has("toggleHelp")).toBe(true);
+
+    // Disposing clientReg.registration only detaches the client slice and removes its registry entry + abort listener.
+    clientReg.registration.dispose();
+    expect(clientReg.registration.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(clientReg.registration.api).toBeNull();
+    expect(clientRegistry.has("calcShipping")).toBe(false);
+    expect(clientRemoveSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(backendReg.state.kind).toBe("surface-active");
+    expect((await backendReg.api!.describe()).entities.map((e) => e.name)).toEqual([
+      "products",
+      "orders",
+      "pages",
+    ]);
+
+    // A disposed slice handle cannot switch remaining active slices to human UI.
+    clientReg.registration.switchToStandardUi();
+    expect(backendReg.state.kind).toBe("surface-active");
+    expect(document.documentElement.dataset.talvySurface).toBe("surface");
+    expect(document.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+
+    // Disposing staticReg.registration only detaches static slice, cleans up inline actions + listener, and keeps backend alive.
+    staticReg.registration.dispose();
+    expect(staticReg.registration.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(staticReg.registration.api).toBeNull();
+    expect(staticRegistry.has("toggleHelp")).toBe(false);
+    expect(staticRemoveSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+    expect(backendReg.state.kind).toBe("surface-active");
+    expect((await backendReg.api!.describe()).entities.map((e) => e.name)).toEqual([
+      "products",
+      "orders",
+    ]);
+
+    staticReg.registration.switchToStandardUi();
+    expect(backendReg.state.kind).toBe("surface-active");
+    expect(document.documentElement.dataset.talvySurface).toBe("surface");
+
+    // Backend query still succeeds after sibling handles were disposed.
+    const productRes = await backendReg.api!.query({ entity: "products" });
+    expect(productRes["rows"]).toEqual([[1, "Backpack"]]);
+
+    // Aborting a slice's AbortSignal runs the same single-slice teardown without touching sibling backend.
+    const abortableController = new AbortController();
+    const abortableClient = track(
+      await registerClientActions([calcShipping], {
+        registry: clientRegistry,
+        signal: abortableController.signal,
+      }),
+    );
+    expect(clientRegistry.has("calcShipping")).toBe(true);
+    abortableController.abort();
+    expect(clientRegistry.has("calcShipping")).toBe(false);
+    if (abortableClient.kind === "agent-surface") {
+      expect(abortableClient.registration.state).toEqual({ kind: "inactive", reason: "disposed" });
+      expect(abortableClient.registration.api).toBeNull();
+    }
+    expect(backendReg.state.kind).toBe("surface-active");
+
+    backendReg.dispose();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it("coalesces concurrent refresh() on unauthenticated registration and respects AbortSignal disposal", async () => {
+    let signedIn = false;
+    let releaseManifest: (() => void) | null = null;
+    let discoveryCalls = 0;
+
+    const delayedFetch = vi.fn<typeof globalThis.fetch>(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/talvy.json")) {
+        discoveryCalls += 1;
+        if (!signedIn) {
+          return jsonResponse({ error: { code: "UNAUTHORIZED", message: "Sign in" } }, 401);
+        }
+        await new Promise<void>((resolve) => {
+          releaseManifest = resolve;
+        });
+        return jsonResponse(fullBackendManifest);
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const reg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        fetch: delayedFetch,
+      }),
+    );
+    expect(reg.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+    expect(discoveryCalls).toBe(1);
+
+    // Concurrent refresh() calls coalesce into a single activation without throwing duplicate errors.
+    signedIn = true;
+    const p1 = reg.refresh();
+    const p2 = reg.refresh();
+    await vi.waitFor(() => {
+      expect(releaseManifest).not.toBeNull();
+    });
+    expect(discoveryCalls).toBe(2);
+    releaseManifest!();
+    await Promise.all([p1, p2]);
+
+    expect(reg.state.kind).toBe("surface-active");
+    expect(document.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+    expect((await reg.api!.describe()).entities.map((e) => e.name)).toEqual(["products", "orders"]);
+    reg.dispose();
+
+    // Unauthenticated registration wired to AbortSignal transitions to disposed on abort.
+    signedIn = false;
+    const controller = new AbortController();
+    const abortReg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        fetch: delayedFetch,
+        signal: controller.signal,
+      }),
+    );
+    expect(abortReg.state).toEqual({ kind: "inactive", reason: "unauthenticated" });
+    const callsBeforeAbort = discoveryCalls;
+    controller.abort();
+    expect(abortReg.state).toEqual({ kind: "inactive", reason: "disposed" });
+    expect(abortReg.api).toBeNull();
+    await abortReg.refresh();
+    expect(discoveryCalls).toBe(callsBeforeAbort);
+  });
+
+  it("enforces fail-closed auth revocation on sign-out, aborts in-flight RPC, blocks stale refresh resurrection, and restores identity on re-sign-in", async () => {
+    let manifestResponseMode: "full" | "unauthorized" | "slow-full" = "full";
+    let releaseSlowRefresh: (() => void) | null = null;
+    let queryAborted = false;
+    let blockNextQuery = false;
+    const seenPostHeaders: Headers[] = [];
+
+    const authFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/.well-known/talvy.json")) {
+        if (manifestResponseMode === "unauthorized") {
+          return jsonResponse({ error: { code: "UNAUTHORIZED", message: "Signed out" } }, 401);
+        }
+        if (manifestResponseMode === "slow-full") {
+          // Intentionally ignore abort signal to verify monotonic generation prevents resurrection.
+          await new Promise<void>((resolve) => {
+            releaseSlowRefresh = resolve;
+          });
+          return jsonResponse(fullBackendManifest);
+        }
+        return jsonResponse(fullBackendManifest);
+      }
+
+      if (init?.method === "POST") {
+        seenPostHeaders.push(new Headers(init.headers));
+      }
+
+      if (url.endsWith("/api/talvy/query")) {
+        if (blockNextQuery) {
+          blockNextQuery = false;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              queryAborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }
+        return jsonResponse({ entity: "orders", cols: ["id", "status"], rows: [[101, "paid"]] });
+      }
+      if (url.endsWith("/api/talvy/confirmations")) {
+        return jsonResponse({ confirmationId: "conf_1", status: "pending" });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const staticReg = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: createClientActionRegistry(),
+      }),
+    );
+    const localAction = defineClientAction({
+      name: "localPing",
+      description: "Ping local client action",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ pong: true }),
+    });
+    const clientReg = track(
+      await registerClientActions([localAction], {
+        registry: createClientActionRegistry(),
+      }),
+    );
+
+    const reg = track(
+      await registerTalvyAgentSurface({
+        baseUrl: ORIGIN,
+        identity: "alice@example.com",
+        headers: { Authorization: "Bearer secret-token" },
+        fetch: authFetch,
+      }),
+    );
+
+    const badge = document.querySelector(
+      '[data-talvy-agent-surface="js-pure"] header span',
+    ) as HTMLElement | null;
+    expect(badge?.textContent).toBe("alice@example.com");
+    expect(badge?.hidden).toBe(false);
+
+    // Start an in-flight backend query and a slow pre-sign-out refresh before sign-out.
+    blockNextQuery = true;
+    const inFlightQuery = reg.api!.query({ entity: "orders" });
+
+    manifestResponseMode = "slow-full";
+    const slowRefresh = reg.refresh();
+    await vi.waitFor(() => {
+      expect(releaseSlowRefresh).not.toBeNull();
+    });
+
+    // Fast 401 sign-out refresh overtakes the slow refresh and revokes the session.
+    manifestResponseMode = "unauthorized";
+    await reg.refresh();
+
+    await expect(inFlightQuery).rejects.toThrow();
+    expect(queryAborted).toBe(true);
+    expect(badge?.textContent).toBe("");
+    expect(badge?.hidden).toBe(true);
+
+    // Slow pre-sign-out refresh resolving late MUST NOT resurrect stale authenticated entities.
+    releaseSlowRefresh!();
+    await slowRefresh;
+    expect((await reg.api!.describe()).entities.map((e) => e.name)).toEqual(["pages"]);
+    expect(badge?.textContent).toBe("");
+    expect(badge?.hidden).toBe(true);
+
+    // After sign-out, query(), batch query, act(), and check() fail closed locally with UNAUTHORIZED and 0 POSTs.
+    const postCountAtSignOut = seenPostHeaders.length;
+    const revokedError = await reg.api!.query({ entity: "orders" }).catch((err: unknown) => err);
+    expect(revokedError).toBeInstanceOf(TalvyError);
+    expect(revokedError).toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      reg.api!.query({ batch: [{ entity: "pages" }, { entity: "orders" }] }),
+    ).rejects.toMatchObject({
+      name: "TalvyError",
+      code: "UNAUTHORIZED",
+    });
+    await expect(
+      reg.api!.act({ entity: "orders", action: "refund", ids: [101] }),
+    ).rejects.toMatchObject({
+      name: "TalvyError",
+      code: "UNAUTHORIZED",
+    });
+    await expect(reg.api!.act({ action: "serverOnlyAction" })).rejects.toMatchObject({
+      name: "TalvyError",
+      code: "UNAUTHORIZED",
+    });
+    await expect(reg.api!.check("conf_1")).rejects.toMatchObject({
+      name: "TalvyError",
+      code: "UNAUTHORIZED",
+    });
+    expect(seenPostHeaders.length).toBe(postCountAtSignOut);
+
+    // Sibling public static pages and local client actions keep working while backend is revoked.
+    const staticPageRes = await reg.api!.query({ entity: "pages", where: { id: "shipping" } });
+    expect(JSON.stringify(staticPageRes)).toContain("Shipping Policy");
+    const localRes = await reg.api!.act({ action: "localPing" });
+    expect(localRes["result"]).toMatchObject({ status: "executed", data: { pong: true } });
+    expect(seenPostHeaders.length).toBe(postCountAtSignOut);
+
+    // Re-sign-in refresh restores entities, configured headers, fresh RPC signal, and identity badge.
+    manifestResponseMode = "full";
+    await reg.refresh();
+    expect((await reg.api!.describe()).entities.map((e) => e.name)).toEqual([
+      "products",
+      "orders",
+      "pages",
+    ]);
+    expect(badge?.textContent).toBe("alice@example.com");
+    expect(badge?.hidden).toBe(false);
+
+    const restoredQuery = await reg.api!.query({ entity: "orders" });
+    expect(restoredQuery["rows"]).toEqual([[101, "paid"]]);
+    expect(seenPostHeaders[seenPostHeaders.length - 1]?.get("authorization")).toBe(
+      "Bearer secret-token",
+    );
+    const checkRes = await reg.api!.check("conf_1");
+    expect(checkRes).toEqual({ confirmationId: "conf_1", status: "pending" });
+
+    reg.dispose();
+    staticReg.dispose();
+    clientReg.dispose();
+  });
+
+  it("prevents orphaned talvy_query tools during async registerTool dispose race and serializes concurrent startup", async () => {
+    const activeNamesSymbol = Symbol.for("talvy.webMcpActiveNames.v1");
+
+    // 1. Dispose race: r2.dispose(); r1.dispose(); resolveSlow() leaves 0 orphaned tools and clean active set.
+    const raceTools = new Map<string, WebMcpToolDefinition>();
+    let delayNextQueryRegister = false;
+    let resolveSlowRegister: (() => void) | null = null;
+    const raceContext: BrowserModelContext = {
+      registerTool(tool) {
+        if (tool.name === "talvy_query" && delayNextQueryRegister) {
+          delayNextQueryRegister = false;
+          return new Promise<void>((resolve) => {
+            resolveSlowRegister = () => {
+              // Simulate a slow host that inserts the tool right as its promise resolves.
+              raceTools.set(tool.name, tool);
+              resolve();
+            };
+          });
+        }
+        raceTools.set(tool.name, tool);
+      },
+      unregisterTool(name) {
+        raceTools.delete(name);
+      },
+    };
+
+    const r1 = track(
+      await registerTalvyWebMcp({
+        mode: "compact",
+        manifest: fullBackendManifest,
+        baseUrl: ORIGIN,
+        fetch: createBackendFetchMock(() => fullBackendManifest),
+        modelContext: raceContext,
+      }),
+    );
+    const r2 = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: createClientActionRegistry(),
+        modelContext: raceContext,
+      }),
+    );
+    expect(raceTools.has("talvy_query")).toBe(true);
+
+    delayNextQueryRegister = true;
+    r2.dispose();
+    expect(resolveSlowRegister).not.toBeNull();
+    r1.dispose();
+    resolveSlowRegister!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(raceTools.has("talvy_query")).toBe(false);
+    expect(raceTools.size).toBe(0);
+    const activeMap = Reflect.get(globalThis, activeNamesSymbol) as
+      | WeakMap<BrowserModelContext, Set<string>>
+      | undefined;
+    expect(activeMap?.get(raceContext)?.has("talvy_query")).toBe(false);
+
+    // 2. Concurrent startup with async registerTool serializes cleanly without overlapping talvy_query registrations.
+    const concurrentTools = new Map<string, WebMcpToolDefinition>();
+    let inFlightQueryRegisters = 0;
+    let maxConcurrentQueryRegisters = 0;
+    let rejectFirstSuperseded = true;
+
+    const asyncContext: BrowserModelContext = {
+      async registerTool(tool, opts) {
+        if (tool.name === "talvy_query") {
+          inFlightQueryRegisters += 1;
+          maxConcurrentQueryRegisters = Math.max(
+            maxConcurrentQueryRegisters,
+            inFlightQueryRegisters,
+          );
+          if (concurrentTools.has("talvy_query")) {
+            inFlightQueryRegisters -= 1;
+            throw new Error("Overlapping duplicate talvy_query registration");
+          }
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          inFlightQueryRegisters -= 1;
+          if (opts?.signal?.aborted && rejectFirstSuperseded) {
+            rejectFirstSuperseded = false;
+            throw new DOMException("Superseded", "AbortError");
+          }
+        }
+        concurrentTools.set(tool.name, tool);
+        opts?.signal?.addEventListener("abort", () => {
+          if (concurrentTools.get(tool.name) === tool) {
+            concurrentTools.delete(tool.name);
+          }
+        });
+      },
+      unregisterTool(name) {
+        concurrentTools.delete(name);
+      },
+    };
+
+    const [cBackend, cStatic] = await Promise.all([
+      registerTalvyWebMcp({
+        mode: "compact",
+        manifest: fullBackendManifest,
+        baseUrl: ORIGIN,
+        fetch: createBackendFetchMock(() => fullBackendManifest),
+        modelContext: asyncContext,
+      }),
+      registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: createClientActionRegistry(),
+        modelContext: asyncContext,
+      }),
+    ]);
+    track(cBackend);
+    track(cStatic);
+
+    expect(maxConcurrentQueryRegisters).toBe(1);
+    expect(cBackend.supported).toBe(true);
+    expect(cBackend.registeredTools).toContain("talvy_query");
+    expect(cStatic.kind).toBe("webmcp");
+    if (cStatic.kind === "webmcp") {
+      expect(cStatic.registration.registeredTools).toContain("talvy_query");
+    }
+
+    const composedQuery = concurrentTools.get("talvy_query");
+    expect(composedQuery?.description).toContain("products");
+    expect(composedQuery?.description).toContain("orders");
+    expect(composedQuery?.description).toContain("pages");
+
+    const composedBatch = (await composedQuery!.execute({
+      batch: [{ entity: "products" }, { entity: "pages" }],
+    })) as { results: Record<string, unknown>[] };
+    expect(composedBatch.results[0]).toMatchObject({ entity: "products", rows: [[1, "Backpack"]] });
+    expect(JSON.stringify(composedBatch.results[1])).toContain("Shipping Policy");
+
+    cBackend.dispose();
+    cStatic.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(concurrentTools.size).toBe(0);
+    expect(activeMap?.get(asyncContext)?.has("talvy_query")).toBe(false);
+  });
+
+  it("migrates DOM surface cleanly across slotA -> slotB -> slotA and restores vacated siblings", async () => {
+    document.body.innerHTML =
+      "<div id='slotA'><div id='a-ui'>Slot A UI</div></div><div id='slotB'><div id='b-ui'>Slot B UI</div></div>";
+    const slotA = document.getElementById("slotA") as HTMLElement;
+    const slotB = document.getElementById("slotB") as HTMLElement;
+    const aUi = document.getElementById("a-ui") as HTMLElement;
+    const bUi = document.getElementById("b-ui") as HTMLElement;
+
+    const clientReg = track(
+      await registerClientActions(
+        [
+          defineClientAction({
+            name: "slotPing",
+            description: "Ping",
+            readOnly: true,
+            inputSchema: z.object({}),
+            execute: () => ({ ok: true }),
+          }),
+        ],
+        {
+          registry: createClientActionRegistry(),
+          target: slotA,
+        },
+      ),
+    );
+
+    expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+    expect(slotB.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+    expect(aUi.hidden).toBe(true);
+    expect(bUi.hidden).toBe(false);
+
+    // Attaching backend on slotB migrates surface to slotB and restores slotA's hidden siblings.
+    const backendReg = track(
+      await registerTalvyAgentSurface({
+        manifest: publicBackendManifest,
+        baseUrl: ORIGIN,
+        fetch: createBackendFetchMock(() => publicBackendManifest),
+        target: slotB,
+      }),
+    );
+
+    expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+    expect(slotB.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+    expect(aUi.hidden).toBe(false);
+    expect(bUi.hidden).toBe(true);
+
+    // Disposing backend migrates surface back to slotA and restores slotB's hidden siblings.
+    backendReg.dispose();
+    expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(1);
+    expect(slotB.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+    expect(aUi.hidden).toBe(true);
+    expect(bUi.hidden).toBe(false);
+
+    // Disposing client slice unmounts completely and restores slotA's siblings.
+    clientReg.dispose();
+    expect(slotA.querySelectorAll("[data-talvy-agent-surface]").length).toBe(0);
+    expect(aUi.hidden).toBe(false);
+    expect(bUi.hidden).toBe(false);
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
+  it("anchors default client action registry and mounted WebMCP registry actions on globalThis via Symbol.for", async () => {
+    const defaultRegistry = getDefaultClientActionRegistry();
+    const defaultRegistryMap = Reflect.get(
+      globalThis,
+      Symbol.for("talvy.defaultClientActionRegistry.v1"),
+    ) as WeakMap<object, unknown> | undefined;
+    expect(defaultRegistryMap).toBeInstanceOf(WeakMap);
+    expect(defaultRegistryMap?.get(window)).toBe(defaultRegistry);
+
+    const registered = new Map<string, WebMcpToolDefinition>();
+    const context: BrowserModelContext = {
+      registerTool(tool) {
+        registered.set(tool.name, tool);
+      },
+      unregisterTool(name) {
+        registered.delete(name);
+      },
+    };
+    const customRegistry = createClientActionRegistry();
+    const crossBundleAction = defineClientAction({
+      name: "crossBundleTool",
+      description: "Cross-bundle tool",
+      readOnly: true,
+      inputSchema: z.object({}),
+      execute: () => ({ ok: true }),
+    });
+
+    const reg = track(
+      await registerClientActions([crossBundleAction], {
+        registry: customRegistry,
+        modelContext: context,
+      }),
+    );
+
+    const mountedMap = Reflect.get(
+      globalThis,
+      Symbol.for("talvy.mountedRegistryActions.v1"),
+    ) as WeakMap<object, WeakMap<object, Set<string>>> | undefined;
+    expect(mountedMap).toBeInstanceOf(WeakMap);
+    expect(mountedMap?.get(context)?.get(customRegistry)?.has("crossBundleTool")).toBe(true);
+
+    reg.dispose();
+    expect(mountedMap?.get(context)?.get(customRegistry)?.has("crossBundleTool")).toBe(false);
+  });
+
+  it("handles irreversible backend actions in composed browser host and composed WebMCP without exposing confirm", async () => {
+    const manifestWithDelete: TalvyDiscoveryManifest = {
+      ...fullBackendManifest,
+      entities: fullBackendManifest.entities.map((entity) =>
+        entity.name === "orders"
+          ? {
+              ...entity,
+              actions: [
+                ...entity.actions,
+                {
+                  name: "deleteOrder",
+                  risk: "irreversible",
+                  description: "Permanently delete an order",
+                  paramsSchema: {
+                    type: "object",
+                    properties: { reason: { type: "string" } },
+                    required: ["reason"],
+                    additionalProperties: false,
+                  },
+                },
+              ],
+            }
+          : entity,
+      ),
+    };
+
+    const recordedSources: { readonly url: string; readonly source: string | null }[] = [];
+    const irreversibleFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      recordedSources.push({
+        url,
+        source: new Headers(init?.headers).get(TALVY_SOURCE_HEADER),
+      });
+      if (url.endsWith("/api/talvy/action")) {
+        return jsonResponse({
+          approvalUrl: "/approve/conf_del_101",
+          result: {
+            status: "awaiting_human_confirmation",
+            done: false,
+            confirmation: {
+              confirmationId: "conf_del_101",
+              entity: "orders",
+              action: "deleteOrder",
+              summary: "Delete order 101",
+              ids: [101],
+              total: null,
+              expiresAt: "2027-01-02T06:00:00.000Z",
+            },
+          },
+        });
+      }
+      if (url.endsWith("/api/talvy/confirmations")) {
+        return jsonResponse({
+          confirmationId: "conf_del_101",
+          status: "pending",
+          entity: "orders",
+          action: "deleteOrder",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const helperAction = defineClientAction({
+      name: "formatOrderId",
+      description: "Format order ID",
+      readOnly: true,
+      inputSchema: z.object({ id: z.number() }),
+      execute: ({ id }) => ({ formatted: `ORD-${id}` }),
+    });
+
+    // 1. Composed browser host (backend + static + clientActions).
+    const hostConfirmations: PendingConfirmationView[] = [];
+    const hostBackend = track(
+      await registerTalvyAgentSurface({
+        manifest: manifestWithDelete,
+        baseUrl: ORIGIN,
+        fetch: irreversibleFetch,
+        onConfirmationRequired: (confirmation) => {
+          hostConfirmations.push(confirmation);
+        },
+      }),
+    );
+    const hostStatic = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: createClientActionRegistry(),
+      }),
+    );
+    const hostClient = track(
+      await registerClientActions([helperAction], {
+        registry: createClientActionRegistry(),
+      }),
+    );
+
+    const api = hostBackend.api!;
+    expect("confirm" in api).toBe(false);
+
+    const stagedHost = await api.act({
+      entity: "orders",
+      action: "deleteOrder",
+      ids: [101],
+      params: { reason: "duplicate" },
+    });
+    expect(stagedHost["result"]).toMatchObject({
+      status: "awaiting_human_confirmation",
+      done: false,
+      confirmation: { confirmationId: "conf_del_101" },
+    });
+    expect(stagedHost["approvalUrl"]).toBe(`${ORIGIN}/approve/conf_del_101`);
+    expect(hostConfirmations).toHaveLength(1);
+    expect(hostConfirmations[0]?.confirmationId).toBe("conf_del_101");
+
+    const checkedHost = await api.check("conf_del_101");
+    expect(checkedHost).toMatchObject({
+      confirmationId: "conf_del_101",
+      status: "pending",
+    });
+
+    hostBackend.dispose();
+    hostStatic.dispose();
+    hostClient.dispose();
+
+    // 2. Composed WebMCP (backend + static + clientActions).
+    const webMcpTools = new Map<string, WebMcpToolDefinition>();
+    const webMcpContext: BrowserModelContext = {
+      registerTool(tool) {
+        webMcpTools.set(tool.name, tool);
+      },
+      unregisterTool(name) {
+        webMcpTools.delete(name);
+      },
+    };
+    const webMcpConfirmations: PendingConfirmationView[] = [];
+    const wmBackend = track(
+      await registerTalvyWebMcp({
+        mode: "compact",
+        manifest: manifestWithDelete,
+        baseUrl: ORIGIN,
+        fetch: irreversibleFetch,
+        modelContext: webMcpContext,
+        onConfirmationRequired: (confirmation) => {
+          webMcpConfirmations.push(confirmation);
+        },
+      }),
+    );
+    const wmStatic = track(
+      await registerStaticTalvyBrowser({
+        baseUrl: ORIGIN,
+        manifestUrl: "/.well-known/talvy-static.json",
+        fetch: createStaticFetchMock(),
+        clientActions: createClientActionRegistry(),
+        modelContext: webMcpContext,
+      }),
+    );
+    const wmClient = track(
+      await registerClientActions([helperAction], {
+        registry: createClientActionRegistry(),
+        modelContext: webMcpContext,
+      }),
+    );
+
+    expect([...webMcpTools.keys()].sort()).toEqual([
+      "formatOrderId",
+      "talvy_act",
+      "talvy_check",
+      "talvy_query",
+    ]);
+    expect(webMcpTools.has("confirm")).toBe(false);
+
+    const stagedWebMcp = (await webMcpTools.get("talvy_act")!.execute({
+      entity: "orders",
+      action: "deleteOrder",
+      ids: [101],
+      params: { reason: "duplicate" },
+    })) as Record<string, unknown>;
+    expect(stagedWebMcp["result"]).toMatchObject({
+      status: "awaiting_human_confirmation",
+      done: false,
+      confirmation: { confirmationId: "conf_del_101" },
+    });
+    expect(webMcpConfirmations).toHaveLength(1);
+    expect(webMcpConfirmations[0]?.confirmationId).toBe("conf_del_101");
+
+    const checkedWebMcp = await webMcpTools.get("talvy_check")!.execute({
+      confirmationId: "conf_del_101",
+    });
+    expect(checkedWebMcp).toMatchObject({
+      confirmationId: "conf_del_101",
+      status: "pending",
+    });
+
+    const actionCalls = recordedSources.filter((entry) => entry.url.endsWith("/api/talvy/action"));
+    const checkCalls = recordedSources.filter((entry) =>
+      entry.url.endsWith("/api/talvy/confirmations"),
+    );
+    expect(actionCalls).toHaveLength(2);
+    expect(checkCalls).toHaveLength(2);
+    for (const call of [...actionCalls, ...checkCalls]) {
+      expect(call.source).toBe(TALVY_WEBMCP_SOURCE);
+    }
+
+    wmBackend.dispose();
+    wmStatic.dispose();
+    wmClient.dispose();
   });
 });

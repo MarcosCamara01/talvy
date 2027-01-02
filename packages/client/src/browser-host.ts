@@ -67,7 +67,7 @@ export interface BackendSurfaceSliceInput {
   readonly fetch: typeof globalThis.fetch;
   readonly headers?: Readonly<Record<string, string>>;
   readonly title?: string;
-  identity?: string | undefined;
+  readonly identity?: string | undefined;
   readonly mode: TalvyAgentSurfaceMode;
   readonly target: HTMLElement | null;
   readonly humanQueryParam: string;
@@ -75,7 +75,7 @@ export interface BackendSurfaceSliceInput {
   readonly approvalUrl?: (confirmationId: string) => string;
   readonly getManifest?: () => TalvyDiscoveryManifest;
   readonly subscribeManifest?: (listener: () => void) => () => void;
-  readonly refetchManifest?: () => Promise<TalvyDiscoveryManifest | null>;
+  readonly refetchManifest?: (signal?: AbortSignal) => Promise<TalvyDiscoveryManifest | null>;
 }
 
 export interface StaticSurfaceSliceInput {
@@ -119,18 +119,21 @@ interface InternalBackendSlice {
   manifest: TalvyDiscoveryManifest;
   readonly rpcEndpoint: string;
   readonly fetch: typeof globalThis.fetch;
-  readonly headers?: Readonly<Record<string, string>>;
+  readonly configuredHeaders?: Readonly<Record<string, string>>;
+  activeHeaders: Readonly<Record<string, string>> | undefined;
   readonly title?: string;
-  identity?: string | undefined;
+  readonly configuredIdentity?: string;
+  authStatus: "active" | "revoked";
   readonly mode: TalvyAgentSurfaceMode;
   readonly target: HTMLElement | null;
   readonly humanQueryParam: string;
   readonly onConfirmationRequired?: (confirmation: PendingConfirmationView) => void;
   readonly approvalUrl?: (confirmationId: string) => string;
   readonly getManifest?: () => TalvyDiscoveryManifest;
-  readonly refetchManifest?: () => Promise<TalvyDiscoveryManifest | null>;
+  readonly refetchManifest?: (signal?: AbortSignal) => Promise<TalvyDiscoveryManifest | null>;
   readonly unsubscribeManifest?: () => void;
   readonly abortController: AbortController;
+  rpcAbortController: AbortController;
 }
 
 interface InternalStaticSlice {
@@ -727,6 +730,7 @@ function normalizeQueryPayload(request: Readonly<Record<string, unknown>>): Reco
 function resolveActionWirePayload(
   request: Readonly<Record<string, unknown>>,
   manifest: TalvyDiscoveryManifest,
+  backendRevoked = false,
 ): Record<string, unknown> {
   const input = request["input"] ?? {};
   const params = request["params"] ?? {};
@@ -761,18 +765,22 @@ function resolveActionWirePayload(
   const matches = manifest.entities.filter((entry) =>
     entry.actions.some((candidate) => candidate.name === action),
   );
+  const singleMatch = matches.length === 1 ? matches[0] : undefined;
   const hasTopLevelTarget = [...TARGET_KEYS].some((key) => request[key] !== undefined);
   if (!entity) {
     if (hasTopLevelTarget && matches.length > 0) {
-      if (matches.length === 1) entity = matches[0]!.name;
+      if (singleMatch !== undefined) entity = singleMatch.name;
     } else if (hasStandalone(action)) {
       entity = STANDALONE_ENTITY;
-    } else if (matches.length === 1) {
-      entity = matches[0]!.name;
+    } else if (singleMatch !== undefined) {
+      entity = singleMatch.name;
     }
   }
   const isStandalone = entity === STANDALONE_ENTITY;
   if (isStandalone ? !hasStandalone(action) : !matches.some((entry) => entry.name === entity)) {
+    if (backendRevoked) {
+      throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
+    }
     throw new TalvyError("INVALID_INPUT", "Unknown or ambiguous action");
   }
 
@@ -856,12 +864,7 @@ function reportActionResponse(
 }
 
 async function postJsonToSlice(
-  slice: {
-    readonly rpcEndpoint: string;
-    readonly fetch: typeof globalThis.fetch;
-    readonly headers?: Readonly<Record<string, string>>;
-    readonly abortController: AbortController;
-  },
+  slice: InternalBackendSlice | InternalStaticSlice,
   hostSignal: AbortSignal,
   route: typeof TALVY_ROUTES.query | typeof TALVY_ROUTES.action | typeof TALVY_ROUTES.confirmations,
   body: Readonly<Record<string, unknown>>,
@@ -869,7 +872,16 @@ async function postJsonToSlice(
   if (hostSignal.aborted || slice.abortController.signal.aborted) {
     throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
   }
-  const requestHeaders = new Headers(slice.headers);
+  if ("authStatus" in slice && slice.authStatus === "revoked") {
+    throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
+  }
+  const rpcSignal =
+    "rpcAbortController" in slice ? slice.rpcAbortController.signal : slice.abortController.signal;
+  if (rpcSignal.aborted) {
+    throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
+  }
+  const sliceHeaders = "activeHeaders" in slice ? slice.activeHeaders : slice.headers;
+  const requestHeaders = new Headers(sliceHeaders);
   requestHeaders.set("Content-Type", "application/json");
   requestHeaders.set("Accept", "application/json");
   requestHeaders.set(TALVY_SOURCE_HEADER, TALVY_WEBMCP_SOURCE);
@@ -878,10 +890,17 @@ async function postJsonToSlice(
     method: "POST",
     credentials: "same-origin",
     redirect: "error",
-    signal: slice.abortController.signal,
+    signal: rpcSignal,
     headers: requestHeaders,
     body: JSON.stringify(body),
   });
+
+  if (hostSignal.aborted || slice.abortController.signal.aborted) {
+    throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
+  }
+  if ("authStatus" in slice && (slice.authStatus === "revoked" || rpcSignal.aborted)) {
+    throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
+  }
 
   if (!response.ok) {
     throw await parseErrorResponse(response);
@@ -899,6 +918,9 @@ async function postJsonToSlice(
 
   if (hostSignal.aborted || slice.abortController.signal.aborted) {
     throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
+  }
+  if ("authStatus" in slice && (slice.authStatus === "revoked" || rpcSignal.aborted)) {
+    throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
   }
 
   if (!isPlainRecord(payload)) {
@@ -931,6 +953,8 @@ export class SharedBrowserSurfaceHost {
   private apiInstance: TalvyWindowApi | null = null;
   private switchedToHuman = false;
   private tornDown = false;
+  private refreshGeneration = 0;
+  private activeRefreshAbort: AbortController | null = null;
 
   constructor(anchor: object, globalName: string) {
     this.anchor = anchor;
@@ -1098,7 +1122,9 @@ export class SharedBrowserSurfaceHost {
   }
 
   private getEffectiveIdentity(): string | undefined {
-    return this.backend?.identity;
+    return this.backend !== null && this.backend.authStatus === "active"
+      ? this.backend.configuredIdentity
+      : undefined;
   }
 
   private getEffectiveHumanQueryParam(): string {
@@ -1125,15 +1151,19 @@ export class SharedBrowserSurfaceHost {
     return null;
   }
 
-  private resolveQueryOwner(entityName: string): "backend" | "static" | "none" {
-    if (this.backend !== null && this.backend.manifest.entities.some((e) => e.name === entityName)) {
+  private resolveQueryOwner(entityName: string): "backend" | "static" | "backend-revoked" | "none" {
+    if (
+      this.backend !== null &&
+      this.backend.authStatus === "active" &&
+      this.backend.manifest.entities.some((e) => e.name === entityName)
+    ) {
       return "backend";
     }
     if (this.staticSlice !== null && this.staticSlice.manifest.entities.some((e) => e.name === entityName)) {
       return "static";
     }
     if (this.backend !== null) {
-      return "backend";
+      return this.backend.authStatus === "active" ? "backend" : "backend-revoked";
     }
     if (this.staticSlice !== null) {
       return "static";
@@ -1173,6 +1203,8 @@ export class SharedBrowserSurfaceHost {
               backendIndexed.push({ index: i, item });
             } else if (owner === "static") {
               staticIndexed.push({ index: i, item });
+            } else if (owner === "backend-revoked") {
+              throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
             } else {
               throw new TalvyError(
                 "FORBIDDEN",
@@ -1200,11 +1232,11 @@ export class SharedBrowserSurfaceHost {
             const backendResults = Array.isArray(backendRes["results"]) ? backendRes["results"] : [];
             const staticResults = Array.isArray(staticRes["results"]) ? staticRes["results"] : [];
             const mergedResults: unknown[] = new Array(items.length);
-            for (let i = 0; i < backendIndexed.length; i += 1) {
-              mergedResults[backendIndexed[i]!.index] = backendResults[i];
+            for (const [idx, entry] of backendIndexed.entries()) {
+              mergedResults[entry.index] = backendResults[idx];
             }
-            for (let i = 0; i < staticIndexed.length; i += 1) {
-              mergedResults[staticIndexed[i]!.index] = staticResults[i];
+            for (const [idx, entry] of staticIndexed.entries()) {
+              mergedResults[entry.index] = staticResults[idx];
             }
             return { results: mergedResults };
           }
@@ -1217,6 +1249,9 @@ export class SharedBrowserSurfaceHost {
         }
         if (owner === "static" && this.staticSlice !== null) {
           return postJsonToSlice(this.staticSlice, this.hostController.signal, TALVY_ROUTES.query, normalized);
+        }
+        if (owner === "backend-revoked") {
+          throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
         }
         throw new TalvyError(
           "FORBIDDEN",
@@ -1232,13 +1267,18 @@ export class SharedBrowserSurfaceHost {
           throw new TalvyError("INVALID_INPUT", "Action request must be a plain JSON object");
         }
         const manifest = this.currentManifest ?? this.buildMergedManifest();
-        const wireBody = resolveActionWirePayload(request, manifest);
+        const backendRevoked = this.backend !== null && this.backend.authStatus === "revoked";
+        const wireBody = resolveActionWirePayload(request, manifest, backendRevoked);
 
         const isStandalone = wireBody["entity"] === undefined;
         const actionName = typeof wireBody["action"] === "string" ? wireBody["action"] : "";
+        const entityName = typeof wireBody["entity"] === "string" ? wireBody["entity"] : "";
+        const backend = this.backend;
+        const backendActive = backend !== null && backend.authStatus === "active";
+
         const hasBackendStandaloneAction =
-          this.backend !== null &&
-          (this.backend.manifest.actions ?? []).some((action) => action.name === actionName);
+          backendActive &&
+          (backend.manifest.actions ?? []).some((action) => action.name === actionName);
         if (isStandalone && actionName.length > 0 && !hasBackendStandaloneAction) {
           const localRegistry = this.findClientActionRegistry(actionName);
           if (localRegistry !== null) {
@@ -1250,9 +1290,19 @@ export class SharedBrowserSurfaceHost {
           }
         }
 
-        if (this.backend !== null) {
+        const ownedByActiveBackend =
+          backendActive &&
+          (isStandalone
+            ? hasBackendStandaloneAction
+            : backend.manifest.entities.some(
+                (entry) =>
+                  entry.name === entityName &&
+                  entry.actions.some((action) => action.name === actionName),
+              ));
+
+        if (ownedByActiveBackend && backend !== null) {
           const rawResponse = await postJsonToSlice(
-            this.backend,
+            backend,
             this.hostController.signal,
             TALVY_ROUTES.action,
             wireBody,
@@ -1265,15 +1315,26 @@ export class SharedBrowserSurfaceHost {
           }
           return reportActionResponse(
             parsed.data,
-            this.backend.rpcEndpoint,
-            this.backend.onConfirmationRequired,
-            this.backend.approvalUrl,
+            backend.rpcEndpoint,
+            backend.onConfirmationRequired,
+            backend.approvalUrl,
           );
         }
 
-        if (this.staticSlice !== null) {
+        const staticSlice = this.staticSlice;
+        const ownedByStatic =
+          staticSlice !== null &&
+          (isStandalone
+            ? (staticSlice.manifest.actions ?? []).some((action) => action.name === actionName)
+            : staticSlice.manifest.entities.some(
+                (entry) =>
+                  entry.name === entityName &&
+                  entry.actions.some((action) => action.name === actionName),
+              ));
+
+        if (ownedByStatic && staticSlice !== null) {
           const rawResponse = await postJsonToSlice(
-            this.staticSlice,
+            staticSlice,
             this.hostController.signal,
             TALVY_ROUTES.action,
             wireBody,
@@ -1285,6 +1346,10 @@ export class SharedBrowserSurfaceHost {
             });
           }
           return { ...parsed.data };
+        }
+
+        if (backendRevoked) {
+          throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
         }
 
         throw new TalvyError("INVALID_INPUT", `Unknown action "${actionName}"`);
@@ -1306,6 +1371,9 @@ export class SharedBrowserSurfaceHost {
           throw new TalvyError("INVALID_INPUT", "confirmationId must be a non-empty string");
         }
         if (this.backend !== null) {
+          if (this.backend.authStatus === "revoked") {
+            throw new TalvyError("UNAUTHORIZED", "Talvy backend session is no longer authenticated");
+          }
           return postJsonToSlice(
             this.backend,
             this.hostController.signal,
@@ -1484,13 +1552,20 @@ export class SharedBrowserSurfaceHost {
 
     if (!this.switchedToHuman) {
       const target = this.getPreferredTarget();
+      if (this.surfaceElement !== null && this.mountedTarget !== target) {
+        if (target !== null) {
+          const owner = getActiveTargets().get(target);
+          if (owner !== undefined && owner !== this) {
+            throw new TalvyError("INVALID_INPUT", "Talvy global or surface target is already registered");
+          }
+        }
+        this.restoreDom();
+      }
       if (this.surfaceElement === null && target !== null) {
         const mounted = this.mountDom(manifest, target, attachingSignal);
         if (!mounted) {
           return false;
         }
-      } else if (this.surfaceElement !== null && target === null) {
-        this.restoreDom();
       }
     }
 
@@ -1525,6 +1600,9 @@ export class SharedBrowserSurfaceHost {
       return;
     }
     this.tornDown = true;
+    this.refreshGeneration += 1;
+    this.activeRefreshAbort?.abort();
+    this.activeRefreshAbort = null;
     this.state = Object.freeze({ kind: "inactive", reason: "disposed" });
     this.hostController.abort();
     this.restoreDom();
@@ -1583,75 +1661,70 @@ export class SharedBrowserSurfaceHost {
     }
   };
 
-  private disposeAllSlices(): void {
-    const backend = this.backend;
-    if (backend !== null) {
-      this.backend = null;
-      backend.abortController.abort();
-      backend.unsubscribeManifest?.();
-    }
-    const staticSlice = this.staticSlice;
-    if (staticSlice !== null) {
-      this.staticSlice = null;
-      staticSlice.abortController.abort();
-      staticSlice.unsubscribeManifest?.();
-      if (staticSlice.clientActions !== undefined) {
-        this.unsubscribeRegistry(staticSlice.clientActions);
-      }
-    }
-    for (const slice of [...this.clientActions.values()]) {
-      this.clientActions.delete(slice.token);
-      this.unsubscribeRegistry(slice.registry);
-    }
-    this.teardownIfEmpty();
-  }
-
-  readonly sharedHandle: TalvyAgentSurfaceRegistration = (() => {
-    const self = this;
-    return {
-      get state() {
-        return self.state;
-      },
-      get api() {
-        return self.apiInstance;
-      },
-      get switchToStandardUi() {
-        return self.switchToStandardUi;
-      },
-      refresh: () => self.refreshBackend(),
-      dispose: () => {
-        self.disposeAllSlices();
-      },
-    };
-  })();
-
   async refreshBackend(): Promise<void> {
     if (this.tornDown || this.backend === null) {
       return;
     }
-    if (this.backend.refetchManifest !== undefined) {
-      const fetched = await this.backend.refetchManifest();
-      if (this.tornDown || this.backend === null) {
+    const slice = this.backend;
+    if (slice.refetchManifest !== undefined) {
+      const generation = ++this.refreshGeneration;
+      this.activeRefreshAbort?.abort();
+      const refreshAbort = new AbortController();
+      this.activeRefreshAbort = refreshAbort;
+
+      const onSliceAbort = (): void => {
+        refreshAbort.abort();
+      };
+      if (slice.abortController.signal.aborted) {
+        refreshAbort.abort();
+      } else {
+        slice.abortController.signal.addEventListener("abort", onSliceAbort, { once: true });
+      }
+
+      let fetched: TalvyDiscoveryManifest | null;
+      try {
+        fetched = await slice.refetchManifest(refreshAbort.signal);
+      } finally {
+        slice.abortController.signal.removeEventListener("abort", onSliceAbort);
+        if (this.activeRefreshAbort === refreshAbort) {
+          this.activeRefreshAbort = null;
+        }
+      }
+
+      if (
+        generation !== this.refreshGeneration ||
+        this.tornDown ||
+        this.backend !== slice ||
+        refreshAbort.signal.aborted
+      ) {
         return;
       }
+
       if (fetched !== null) {
-        this.backend.manifest = fetched;
+        if (slice.authStatus === "revoked" || slice.rpcAbortController.signal.aborted) {
+          slice.rpcAbortController = new AbortController();
+        }
+        slice.authStatus = "active";
+        slice.activeHeaders = slice.configuredHeaders;
+        slice.manifest = fetched;
       } else {
         // Fail closed when a refresh indicates the caller lost access (e.g. sign-out).
-        this.backend.identity = undefined;
-        this.backend.manifest = {
-          ...this.backend.manifest,
+        slice.authStatus = "revoked";
+        slice.activeHeaders = undefined;
+        slice.rpcAbortController.abort();
+        slice.manifest = {
+          ...slice.manifest,
           entities: [],
-          ...(this.backend.manifest.actions !== undefined ? { actions: [] } : {}),
+          ...(slice.manifest.actions !== undefined ? { actions: [] } : {}),
         };
       }
       this.syncView();
       return;
     }
-    if (this.backend.getManifest !== undefined) {
-      const parsed = talvyDiscoveryManifestSchema.safeParse(this.backend.getManifest());
-      if (parsed.success && !this.tornDown && this.backend !== null) {
-        this.backend.manifest = parsed.data;
+    if (slice.getManifest !== undefined) {
+      const parsed = talvyDiscoveryManifestSchema.safeParse(slice.getManifest());
+      if (parsed.success && !this.tornDown && this.backend === slice) {
+        slice.manifest = parsed.data;
         this.syncView();
       }
     }
@@ -1683,9 +1756,11 @@ export class SharedBrowserSurfaceHost {
       manifest: input.manifest,
       rpcEndpoint: input.rpcEndpoint,
       fetch: input.fetch,
-      ...(input.headers !== undefined ? { headers: input.headers } : {}),
+      ...(input.headers !== undefined ? { configuredHeaders: input.headers } : {}),
+      activeHeaders: input.headers,
       ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.identity !== undefined ? { identity: input.identity } : {}),
+      ...(input.identity !== undefined ? { configuredIdentity: input.identity } : {}),
+      authStatus: "active",
       mode: input.mode,
       target: input.target,
       humanQueryParam: input.humanQueryParam,
@@ -1696,6 +1771,7 @@ export class SharedBrowserSurfaceHost {
       ...(input.getManifest !== undefined ? { getManifest: input.getManifest } : {}),
       ...(input.refetchManifest !== undefined ? { refetchManifest: input.refetchManifest } : {}),
       abortController: sliceAbort,
+      rpcAbortController: new AbortController(),
       ...(input.subscribeManifest !== undefined
         ? {
             unsubscribeManifest: input.subscribeManifest(() => {
@@ -1737,7 +1813,11 @@ export class SharedBrowserSurfaceHost {
       return;
     }
     this.backend = null;
+    this.refreshGeneration += 1;
+    this.activeRefreshAbort?.abort();
+    this.activeRefreshAbort = null;
     slice.abortController.abort();
+    slice.rpcAbortController.abort();
     slice.unsubscribeManifest?.();
     if (this.hasAnySlice()) {
       this.syncView();
@@ -1941,7 +2021,11 @@ export function createSliceRegistrationHandle(
     get api() {
       return disposed ? null : host.getApi();
     },
-    switchToStandardUi: host.switchToStandardUi,
+    switchToStandardUi() {
+      if (!disposed) {
+        host.switchToStandardUi();
+      }
+    },
     async refresh() {
       if (!disposed) {
         await host.refreshBackend();

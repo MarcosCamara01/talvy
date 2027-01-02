@@ -9,6 +9,7 @@ import type {
 } from "./agent-surface.js";
 import {
   acquireBrowserSurfaceHost,
+  createSliceRegistrationHandle,
   resolveExplicitSurfaceTarget,
   validateGlobalName,
   waitForDocumentBody,
@@ -393,20 +394,19 @@ export async function registerStaticTalvyBrowser(
     return createInactiveStaticRegistration("disposed");
   }
 
-  let disposed = false;
-  const dispose = (): void => {
-    if (disposed) return;
-    disposed = true;
+  function dispose(): void {
+    registration.dispose();
+  }
+  const registration = createSliceRegistrationHandle(host, detach, () => {
     options.signal?.removeEventListener("abort", dispose);
     controller.abort();
     unregisterClientActionNames(registry, inlineActionNames);
-    detach();
-  };
+  });
   options.signal?.addEventListener("abort", dispose, { once: true });
 
   return {
     kind: "agent-surface",
-    registration: host.sharedHandle,
+    registration,
     dispose,
   };
 }
