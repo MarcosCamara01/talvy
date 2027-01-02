@@ -3,11 +3,12 @@ import { z } from "zod";
 import { parseActionParams } from "./action-params.js";
 import { describeIssues } from "./arguments.js";
 import type { OptimizationConfig } from "./budget.js";
-import { IDENTIFIER_PATTERN, compileAction } from "./compile-action.js";
+import { IDENTIFIER_PATTERN, assertValidActionAccess, compileAction } from "./compile-action.js";
 import { TalvyError } from "./errors.js";
+import { hasSession } from "./http-security.js";
 import { MAX_QUERY_OFFSET } from "./pagination.js";
 import { isNonArrayObject } from "./plain-object.js";
-import type { ScopeRequest } from "./scope.js";
+import { narrowScopeRequest, type ScopeRequest } from "./scope.js";
 import {
   ROW_ACTIONS_KEY,
   type ActionRisk,
@@ -40,6 +41,17 @@ const MAX_IN_FILTER_VALUES = 200;
 export type OrderDirection = "asc" | "desc";
 
 export type RelationCardinality = "one" | "many";
+
+export type EntityAccess = "authenticated" | "public";
+
+export type ScopeContextFor<
+  TCtx extends TalvyContext,
+  TAccess extends EntityAccess = "authenticated",
+> = TAccess extends "public" ? TCtx | null : TCtx;
+
+export interface ParseQueryOptions {
+  readonly publicOnly?: boolean;
+}
 
 export interface OrderBySpec {
   readonly field: string;
@@ -138,7 +150,7 @@ export interface ParsedFilterQuery {
   readonly aggregateName: string;
 }
 
-export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+export interface EntitySelectInput<TTx = unknown, TCtx extends TalvyContext | null = TalvyContext> {
   readonly ctx: TCtx;
   /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
   readonly request?: ScopeRequest<TCtx>;
@@ -171,7 +183,7 @@ export interface EntitySelectResult<TRow> {
   readonly hasMore?: boolean;
 }
 
-export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext | null = TalvyContext> {
   readonly ctx: TCtx;
   /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
   readonly request?: ScopeRequest<TCtx>;
@@ -179,7 +191,7 @@ export interface EntityLoadByIdsInput<TTx = unknown, TCtx extends TalvyContext =
   readonly tx?: TTx;
 }
 
-export interface EntityExpandInput<TCtx extends TalvyContext = TalvyContext> {
+export interface EntityExpandInput<TCtx extends TalvyContext | null = TalvyContext> {
   readonly ctx: TCtx;
   /** The call that this read serves. Pass it to scopes with `getScopeRequest`, so they can share what they asked. */
   readonly request?: ScopeRequest<TCtx>;
@@ -199,7 +211,11 @@ export interface EntityTransactionOptions {
   readonly isolation?: "serializable";
 }
 
-export interface EntityAdapter<TRow, TTx = unknown, TCtx extends TalvyContext = TalvyContext> {
+export interface EntityAdapter<
+  TRow,
+  TTx = unknown,
+  TCtx extends TalvyContext | null = TalvyContext,
+> {
   select(input: EntitySelectInput<TTx, TCtx>): Promise<EntitySelectResult<TRow>>;
   loadByIds(input: EntityLoadByIdsInput<TTx, TCtx>): Promise<readonly TRow[]>;
   transaction<TResult>(
@@ -216,14 +232,14 @@ export type GuardResult =
 export interface ActionCallbackInput<
   TRow,
   TParams extends z.ZodRawShape,
-  TCtx extends TalvyContext,
+  TCtx extends TalvyContext | null,
 > {
   readonly ctx: TCtx;
   readonly rows: readonly TRow[];
   readonly params: z.infer<z.ZodObject<TParams>>;
 }
 
-export interface ActionAvailabilityInput<TRow, TCtx extends TalvyContext> {
+export interface ActionAvailabilityInput<TRow, TCtx extends TalvyContext | null> {
   readonly ctx: TCtx;
   readonly row: TRow;
 }
@@ -231,7 +247,7 @@ export interface ActionAvailabilityInput<TRow, TCtx extends TalvyContext> {
 export interface ActionExecuteInput<
   TRow,
   TParams extends z.ZodRawShape,
-  TCtx extends TalvyContext,
+  TCtx extends TalvyContext | null,
   TTx,
 > {
   readonly ctx: TCtx;
@@ -247,8 +263,15 @@ export interface ActionExecuteInput<
 }
 
 /** What an action declares, whoever executes it. */
-export interface ActionRules<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext> {
-  readonly risk: ActionRisk;
+export interface ActionRules<
+  TRow,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TAccess extends EntityAccess = "authenticated",
+> {
+  /** Whether anonymous callers may execute this action. Defaults to `"authenticated"`. */
+  readonly access?: TAccess;
+  readonly risk: TAccess extends "public" ? "reversible" : ActionRisk;
   readonly description?: string;
   readonly discoverable?: boolean;
   readonly params?: TParams;
@@ -260,21 +283,32 @@ export interface ActionRules<TRow, TParams extends z.ZodRawShape, TCtx extends T
    * This is a hint and grants nothing. `authorize` and `guard` still decide every execution, so repeat in
    * `guard` any rule that must hold. A predicate that throws hides the action for that row.
    */
-  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
+  readonly available?: (
+    input: ActionAvailabilityInput<TRow, ScopeContextFor<TCtx, TAccess>>,
+  ) => boolean | Promise<boolean>;
   readonly authorize: (
-    input: ActionCallbackInput<TRow, TParams, TCtx>,
+    input: ActionCallbackInput<TRow, TParams, ScopeContextFor<TCtx, TAccess>>,
   ) => boolean | Promise<boolean>;
   readonly guard?: (
-    input: ActionCallbackInput<TRow, TParams, TCtx>,
+    input: ActionCallbackInput<TRow, TParams, ScopeContextFor<TCtx, TAccess>>,
   ) => GuardResult | Promise<GuardResult>;
-  readonly summarize?: (input: ActionCallbackInput<TRow, TParams, TCtx>) => string;
+  readonly summarize?: (
+    input: ActionCallbackInput<TRow, TParams, ScopeContextFor<TCtx, TAccess>>,
+  ) => string;
 }
 
 /** Runs in a transaction of the adapter, which undoes everything when `execute` throws. */
-export interface TransactionActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext, TTx>
-  extends ActionRules<TRow, TParams, TCtx> {
+export interface TransactionActionDefinition<
+  TRow,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TTx,
+  TAccess extends EntityAccess = "authenticated",
+> extends ActionRules<TRow, TParams, TCtx, TAccess> {
   readonly execution?: "transaction";
-  readonly execute: (input: ActionExecuteInput<TRow, TParams, TCtx, TTx>) => Promise<unknown>;
+  readonly execute: (
+    input: ActionExecuteInput<TRow, TParams, ScopeContextFor<TCtx, TAccess>, TTx>,
+  ) => Promise<unknown>;
 }
 
 /**
@@ -284,8 +318,12 @@ export interface TransactionActionDefinition<TRow, TParams extends z.ZodRawShape
  * `authorize` and `guard` run right before `execute`, but nothing holds the rows still. The service has to refuse by
  * itself what must never happen.
  */
-export interface ExternalActionDefinition<TRow, TParams extends z.ZodRawShape, TCtx extends TalvyContext>
-  extends ActionRules<TRow, TParams, TCtx> {
+export interface ExternalActionDefinition<
+  TRow,
+  TParams extends z.ZodRawShape,
+  TCtx extends TalvyContext,
+  TAccess extends EntityAccess = "authenticated",
+> extends ActionRules<TRow, TParams, TCtx, TAccess> {
   readonly execution: "external";
   /**
    * Throw a `TalvyError` when you know that nothing happened, for example because the service answered with a 4xx.
@@ -294,7 +332,9 @@ export interface ExternalActionDefinition<TRow, TParams extends z.ZodRawShape, T
    *
    * Talvy sets no time limit. Give the call one, shorter than that of your host.
    */
-  readonly execute: (input: Omit<ActionExecuteInput<TRow, TParams, TCtx, never>, "tx">) => Promise<unknown>;
+  readonly execute: (
+    input: Omit<ActionExecuteInput<TRow, TParams, ScopeContextFor<TCtx, TAccess>, never>, "tx">,
+  ) => Promise<unknown>;
   /**
    * Set it when the service changes every row of a call or none, for example because it takes all `ids` in one request.
    * A `TalvyError` then means that nothing happened to any of them. With a request per row, the service may have
@@ -308,7 +348,23 @@ export type ActionDefinition<
   TParams extends z.ZodRawShape = z.ZodRawShape,
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
-> = TransactionActionDefinition<TRow, TParams, TCtx, TTx> | ExternalActionDefinition<TRow, TParams, TCtx>;
+  TAccess extends EntityAccess = "authenticated",
+> =
+  | TransactionActionDefinition<TRow, TParams, TCtx, TTx, TAccess>
+  | ExternalActionDefinition<TRow, TParams, TCtx, TAccess>;
+
+export type AnyActionDefinition<
+  TRow,
+  TParams extends z.ZodRawShape = z.ZodRawShape,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+> =
+  | (ActionDefinition<TRow, TParams, TCtx, TTx, "authenticated"> & {
+      readonly access?: "authenticated";
+    })
+  | (ActionDefinition<TRow, TParams, TCtx, TTx, "public"> & {
+      readonly access: "public";
+    });
 
 export function defineAction<
   TParams extends z.ZodRawShape,
@@ -316,16 +372,109 @@ export function defineAction<
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
 >(
-  def: ActionDefinition<TRow, TParams, TCtx, TTx> & { readonly params: TParams },
-): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
+  def: ActionDefinition<TRow, TParams, TCtx, TTx, "public"> & {
+    readonly access: "public";
+    readonly params: TParams;
+  },
+): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx, "public"> & { readonly access: "public" };
+export function defineAction<
+  TParams extends z.ZodRawShape,
+  TRow = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+>(
+  def: ActionDefinition<TRow, TParams, TCtx, TTx, "authenticated"> & {
+    readonly access?: "authenticated";
+    readonly params: TParams;
+  },
+): ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx, "authenticated"> & {
+  readonly access?: "authenticated";
+};
+export function defineAction<
+  TParams extends z.ZodRawShape,
+  TRow = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+>(
+  def:
+    | (ActionDefinition<TRow, TParams, TCtx, TTx, "public"> & {
+        readonly access: "public";
+        readonly params: TParams;
+      })
+    | (ActionDefinition<TRow, TParams, TCtx, TTx, "authenticated"> & {
+        readonly access?: "authenticated";
+        readonly params: TParams;
+      }),
+): AnyActionDefinition<TRow, z.ZodRawShape, TCtx, TTx> {
+  assertValidActionAccess("action", def.access, def.risk);
   const strictSchema = z.strictObject(def.params);
   const parseTyped = (rawParams: Readonly<Record<string, unknown>>): z.infer<z.ZodObject<TParams>> =>
     parseActionParams(strictSchema, rawParams);
 
+  if (def.access === "public") {
+    const guardFn = def.guard;
+    const summarizeFn = def.summarize;
+
+    const rules: ActionRules<TRow, z.ZodRawShape, TCtx, "public"> & { readonly access: "public" } = {
+      access: "public",
+      risk: def.risk,
+      ...(def.description !== undefined ? { description: def.description } : {}),
+      ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
+      params: def.params,
+      ...(def.available !== undefined ? { available: def.available } : {}),
+      authorize: (input) =>
+        def.authorize({
+          ctx: input.ctx,
+          rows: input.rows,
+          params: parseTyped(input.params),
+        }),
+      ...(guardFn !== undefined
+        ? {
+            guard: (input) =>
+              guardFn({
+                ctx: input.ctx,
+                rows: input.rows,
+                params: parseTyped(input.params),
+              }),
+          }
+        : {}),
+      ...(summarizeFn !== undefined
+        ? {
+            summarize: (input) =>
+              summarizeFn({
+                ctx: input.ctx,
+                rows: input.rows,
+                params: parseTyped(input.params),
+              }),
+          }
+        : {}),
+    };
+
+    const result: ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx, "public"> & {
+      readonly access: "public";
+    } =
+      def.execution === "external"
+        ? {
+            ...rules,
+            execution: "external",
+            ...(def.allOrNothing !== undefined ? { allOrNothing: def.allOrNothing } : {}),
+            execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+          }
+        : {
+            ...rules,
+            ...(def.execution !== undefined ? { execution: def.execution } : {}),
+            execute: (input) => def.execute({ ...input, params: parseTyped(input.params) }),
+          };
+    return result;
+  }
+
   const guardFn = def.guard;
   const summarizeFn = def.summarize;
 
-  const rules: ActionRules<TRow, z.ZodRawShape, TCtx> = {
+  const rules: ActionRules<TRow, z.ZodRawShape, TCtx, "authenticated"> & {
+    readonly access?: "authenticated";
+  } = {
+    ...(def.access !== undefined ? { access: def.access } : {}),
     risk: def.risk,
     ...(def.description !== undefined ? { description: def.description } : {}),
     ...(def.discoverable !== undefined ? { discoverable: def.discoverable } : {}),
@@ -373,13 +522,13 @@ export function defineAction<
       };
 }
 
-export interface CompiledActionCallbackInput<TRow, TCtx extends TalvyContext> {
+export interface CompiledActionCallbackInput<TRow, TCtx extends TalvyContext | null> {
   readonly ctx: TCtx;
   readonly rows: readonly TRow[];
   readonly params: Readonly<Record<string, unknown>>;
 }
 
-export interface CompiledActionExecuteInput<TRow, TCtx extends TalvyContext, TTx> {
+export interface CompiledActionExecuteInput<TRow, TCtx extends TalvyContext | null, TTx> {
   readonly ctx: TCtx;
   readonly rows: readonly TRow[];
   readonly ids: readonly EntityId[];
@@ -390,30 +539,33 @@ export interface CompiledActionExecuteInput<TRow, TCtx extends TalvyContext, TTx
 
 export interface CompiledActionRules<TRow, TCtx extends TalvyContext> {
   readonly name: string;
+  readonly access: EntityAccess;
   readonly risk: ActionRisk;
   readonly description?: string;
   readonly discoverable: boolean;
   readonly paramSchema: z.ZodObject<z.ZodRawShape>;
-  readonly available?: (input: ActionAvailabilityInput<TRow, TCtx>) => boolean | Promise<boolean>;
+  readonly available?: (
+    input: ActionAvailabilityInput<TRow, TCtx | null>,
+  ) => boolean | Promise<boolean>;
   readonly authorize: (
-    input: CompiledActionCallbackInput<TRow, TCtx>,
+    input: CompiledActionCallbackInput<TRow, TCtx | null>,
   ) => boolean | Promise<boolean>;
   readonly guard?: (
-    input: CompiledActionCallbackInput<TRow, TCtx>,
+    input: CompiledActionCallbackInput<TRow, TCtx | null>,
   ) => GuardResult | Promise<GuardResult>;
-  readonly summarize?: (input: CompiledActionCallbackInput<TRow, TCtx>) => string;
+  readonly summarize?: (input: CompiledActionCallbackInput<TRow, TCtx | null>) => string;
 }
 
 export interface CompiledTransactionAction<TRow, TCtx extends TalvyContext, TTx>
   extends CompiledActionRules<TRow, TCtx> {
   readonly execution: "transaction";
-  readonly execute: (input: CompiledActionExecuteInput<TRow, TCtx, TTx>) => Promise<unknown>;
+  readonly execute: (input: CompiledActionExecuteInput<TRow, TCtx | null, TTx>) => Promise<unknown>;
 }
 
 export interface CompiledExternalAction<TRow, TCtx extends TalvyContext> extends CompiledActionRules<TRow, TCtx> {
   readonly execution: "external";
   readonly allOrNothing?: boolean;
-  readonly execute: (input: Omit<CompiledActionExecuteInput<TRow, TCtx, never>, "tx">) => Promise<unknown>;
+  readonly execute: (input: Omit<CompiledActionExecuteInput<TRow, TCtx | null, never>, "tx">) => Promise<unknown>;
 }
 
 export type CompiledAction<
@@ -424,11 +576,12 @@ export type CompiledAction<
 
 export type RelationTarget<TCtx extends TalvyContext = TalvyContext> = Pick<
   CompiledEntity<Record<string, unknown>, TCtx>,
-  "name" | "key" | "expose" | "exposedSchema" | "filterOperators" | "authorizeRead"
+  "name" | "access" | "key" | "expose" | "exposedSchema" | "filterOperators" | "authorizeRead"
 >;
 
 export interface ManyToManyConfig<TTarget> {
   readonly kind: "manyToMany";
+  readonly access?: EntityAccess;
   readonly target: TTarget;
   /** A subset of the target's exposed columns. Defaults to all of them. */
   readonly expose?: readonly string[];
@@ -438,8 +591,14 @@ export interface ManyToManyConfig<TTarget> {
 
 export async function authorizeRelationRead<TCtx extends TalvyContext>(
   target: RelationTarget<TCtx>,
-  request: ScopeRequest<TCtx>,
+  request: ScopeRequest<TCtx | null>,
 ): Promise<void> {
+  if (!hasSession(request.ctx)) {
+    if (target.access !== "public" || target.authorizeRead !== undefined) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+    return;
+  }
   if (target.authorizeRead === undefined) {
     return;
   }
@@ -456,6 +615,7 @@ export async function authorizeRelationRead<TCtx extends TalvyContext>(
 
 export interface RelationExposeConfig {
   readonly kind?: never;
+  readonly access?: EntityAccess;
   /** Optional exposed foreign key of an unscoped to-one relation. */
   readonly localIdField?: string;
   readonly expose: readonly string[];
@@ -465,10 +625,12 @@ export interface RelationExposeConfig {
 }
 
 export interface CompiledRelationMetadata<TCtx extends TalvyContext = TalvyContext> {
+  readonly access: EntityAccess;
   readonly manyToMany?: true;
   readonly targetEntity?: string;
-  readonly targetAuthorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
-  readonly authorizeRead?: (request: ScopeRequest<TCtx>) => Promise<void>;
+  readonly targetAccess?: EntityAccess;
+  readonly targetAuthorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
+  readonly authorizeRead?: (request: ScopeRequest<TCtx | null>) => Promise<void>;
   readonly name: string;
   readonly expose: readonly string[];
   readonly lazy: boolean;
@@ -482,16 +644,19 @@ export interface EntityConfig<
   TRow extends Readonly<Record<string, unknown>> = Record<string, unknown>,
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
+  TAccess extends EntityAccess = "authenticated",
 > {
   readonly name: string;
+  /** Whether anonymous callers may access this entity. Defaults to `"authenticated"`. */
+  readonly access?: TAccess;
   readonly schema: z.ZodObject<TShape>;
   readonly expose: readonly (keyof TShape & string)[];
   readonly key?: keyof TShape & string;
   readonly computed?: Readonly<Record<string, ComputedFieldConfig>>;
   readonly privateColumns?: readonly string[];
   readonly relations?: Readonly<Record<string, RelationExposeConfig | ManyToManyConfig<RelationTarget<TCtx>>>>;
-  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
-  readonly actions?: Readonly<Record<string, ActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
+  readonly adapter: EntityAdapter<TRow, TTx, ScopeContextFor<TCtx, TAccess>>;
+  readonly actions?: Readonly<Record<string, AnyActionDefinition<TRow, z.ZodRawShape, TCtx, TTx>>>;
   readonly maxRows?: number;
   readonly defaultLimit?: number;
   readonly defaultOrderBy?: OrderBySpec;
@@ -501,7 +666,7 @@ export interface EntityConfig<
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
-  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly authorizeRead?: TAccess extends "public" ? never : (ctx: TCtx) => boolean | Promise<boolean>;
 }
 
 export interface CompiledEntity<
@@ -510,6 +675,7 @@ export interface CompiledEntity<
   TTx = unknown,
 > {
   readonly name: string;
+  readonly access: EntityAccess;
   readonly description?: string;
   readonly key: string;
   readonly keyKind: "string" | "number" | "integer";
@@ -534,12 +700,12 @@ export interface CompiledEntity<
   readonly actionSchemas: Readonly<Record<string, z.ZodObject<z.ZodRawShape>>>;
   readonly actions: Readonly<Record<string, CompiledAction<TRow, TCtx, TTx>>>;
   readonly actionNames: readonly string[];
-  readonly adapter: EntityAdapter<TRow, TTx, TCtx>;
+  readonly adapter: EntityAdapter<TRow, TTx, TCtx | null>;
   readonly optimization?: OptimizationConfig;
   readonly compactPreview?: (
     row: Readonly<Record<string, unknown>>,
   ) => Readonly<Record<string, unknown>>;
-  readonly authorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
+  readonly authorizeRead?: (ctx: TCtx | null) => boolean | Promise<boolean>;
   parseRow(raw: unknown): Record<string, unknown>;
   parseProjectedRow(raw: unknown, fields: readonly string[]): Record<string, unknown>;
   parseExpandedRelation(
@@ -547,10 +713,10 @@ export interface CompiledEntity<
     raw: unknown,
     fields?: readonly string[],
   ): Record<string, unknown> | readonly Record<string, unknown>[] | null;
-  parseWhere(where: unknown): readonly ParsedFilterCondition[];
-  parseFilter(input?: unknown): ParsedFilterQuery;
-  parseAggregate(name?: string): AggregateSpec;
-  parseOrderBy(raw?: string | OrderBySpec): OrderBySpec;
+  parseWhere(where: unknown, options?: ParseQueryOptions): readonly ParsedFilterCondition[];
+  parseFilter(input?: unknown, options?: ParseQueryOptions): ParsedFilterQuery;
+  parseAggregate(name?: string, options?: ParseQueryOptions): AggregateSpec;
+  parseOrderBy(raw?: string | OrderBySpec, options?: ParseQueryOptions): OrderBySpec;
   getPrimaryId(row: Readonly<Record<string, unknown>>): EntityId;
 }
 
@@ -837,16 +1003,107 @@ function getOwnProperty<T>(record: Readonly<Record<string, T>>, key: string): T 
   return record[key];
 }
 
+function wrapAuthenticatedAdapter<
+  TRow,
+  TTx,
+  TCtx extends TalvyContext,
+>(adapter: EntityAdapter<TRow, TTx, TCtx>): EntityAdapter<TRow, TTx, TCtx | null> {
+  const requireCtx = (ctx: TCtx | null): TCtx => {
+    if (!hasSession(ctx)) {
+      throw new TalvyError("UNAUTHORIZED", "Authentication required");
+    }
+    return ctx;
+  };
+  return {
+    select(input) {
+      const ctx = requireCtx(input.ctx);
+      const { request, ...rest } = input;
+      return adapter.select({
+        ...rest,
+        ctx,
+        ...(request !== undefined ? { request: narrowScopeRequest(request, ctx) } : {}),
+      });
+    },
+    loadByIds(input) {
+      const ctx = requireCtx(input.ctx);
+      const { request, ...rest } = input;
+      return adapter.loadByIds({
+        ...rest,
+        ctx,
+        ...(request !== undefined ? { request: narrowScopeRequest(request, ctx) } : {}),
+      });
+    },
+    transaction(fn, options) {
+      return adapter.transaction(fn, options);
+    },
+    ...(adapter.expand !== undefined
+      ? {
+          expand: (input) => {
+            const ctx = requireCtx(input.ctx);
+            const { request, ...rest } = input;
+            return adapter.expand!({
+              ...rest,
+              ctx,
+              ...(request !== undefined ? { request: narrowScopeRequest(request, ctx) } : {}),
+            });
+          },
+        }
+      : {}),
+  };
+}
+
 export function defineEntity<
   TShape extends z.ZodRawShape,
   TRow extends Readonly<Record<string, unknown>> = Record<string, unknown>,
   TCtx extends TalvyContext = TalvyContext,
   TTx = unknown,
->(config: EntityConfig<TShape, TRow, TCtx, TTx>): CompiledEntity<TRow, TCtx, TTx> {
+>(
+  config: EntityConfig<TShape, TRow, TCtx, TTx, "public"> & { readonly access: "public" },
+): CompiledEntity<TRow, TCtx, TTx>;
+export function defineEntity<
+  TShape extends z.ZodRawShape,
+  TRow extends Readonly<Record<string, unknown>> = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+>(
+  config: EntityConfig<TShape, TRow, TCtx, TTx, "authenticated"> & {
+    readonly access?: "authenticated";
+  },
+): CompiledEntity<TRow, TCtx, TTx>;
+export function defineEntity<
+  TShape extends z.ZodRawShape,
+  TRow extends Readonly<Record<string, unknown>> = Record<string, unknown>,
+  TCtx extends TalvyContext = TalvyContext,
+  TTx = unknown,
+>(
+  config:
+    | (EntityConfig<TShape, TRow, TCtx, TTx, "public"> & { readonly access: "public" })
+    | (EntityConfig<TShape, TRow, TCtx, TTx, "authenticated"> & {
+        readonly access?: "authenticated";
+      }),
+): CompiledEntity<TRow, TCtx, TTx> {
   if (typeof config.name !== "string" || !IDENTIFIER_PATTERN.test(config.name)) {
     throw new TalvyError(
       "INVALID_ENTITY",
       `Entity name "${String(config.name)}" must match ${IDENTIFIER_PATTERN.source}`,
+    );
+  }
+
+  const rawAccess: unknown = config.access ?? "authenticated";
+  if (rawAccess !== "authenticated" && rawAccess !== "public") {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" access must be "authenticated" or "public"`,
+    );
+  }
+  const entityAccess: EntityAccess = rawAccess;
+  if (entityAccess === "public" && config.authorizeRead !== undefined) {
+    throw new TalvyError(
+      "INVALID_ENTITY",
+      `Entity "${config.name}" cannot combine access: "public" with authorizeRead`,
+      {
+        hint: 'Use access: "authenticated" for entities gated by authorizeRead, or use scope(ctx) to filter public rows.',
+      },
     );
   }
 
@@ -1128,6 +1385,24 @@ export function defineEntity<
         );
       }
 
+      const rawRelAccess: unknown = relationConfig.access ?? "authenticated";
+      if (rawRelAccess !== "authenticated" && rawRelAccess !== "public") {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" relation "${relationName}" access must be "authenticated" or "public"`,
+        );
+      }
+      const relAccess: EntityAccess = rawRelAccess;
+      if (entityAccess === "public" && !lazy && relAccess !== "public") {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Eager relation "${relationName}" on public entity "${config.name}" must explicitly declare access: "public"`,
+          {
+            hint: 'Set access: "public" on this relation if the joined table is safe for anonymous callers, or set lazy: true so it stays gated behind authentication.',
+          },
+        );
+      }
+
       const cardinality: RelationCardinality = relationConfig.kind === "manyToMany" ? "many" : relationConfig.cardinality ?? "one";
       if (cardinality !== "one" && cardinality !== "many") {
         throw new TalvyError(
@@ -1258,11 +1533,13 @@ export function defineEntity<
       if (!target) exposedShape[relationName] = prunedRelationSchema;
       relationsMap[relationName] = [...expose];
       relationMeta[relationName] = {
+        access: relAccess,
         ...(target ? {
           manyToMany: true,
           targetEntity: target.name,
+          targetAccess: target.access,
           ...(target.authorizeRead !== undefined ? { targetAuthorizeRead: target.authorizeRead } : {}),
-          authorizeRead: (request: ScopeRequest<TCtx>) => authorizeRelationRead(target, request),
+          authorizeRead: (request: ScopeRequest<TCtx | null>) => authorizeRelationRead(target, request),
         } : {}),
         name: relationName,
         expose: [...expose],
@@ -1450,33 +1727,44 @@ export function defineEntity<
     }
   }
 
-  const parseOrderBy = (raw?: string | OrderBySpec): OrderBySpec => {
+  const isPublicRelationMeta = (meta: CompiledRelationMetadata<TCtx> | undefined): boolean =>
+    meta !== undefined &&
+    meta.access === "public" &&
+    (!meta.manyToMany || (meta.targetAccess === "public" && meta.targetAuthorizeRead === undefined));
+
+  const isPublicFieldMetadata = (field: FieldMetadata): boolean =>
+    field.relationName === null || isPublicRelationMeta(getOwnProperty(relationMeta, field.relationName));
+
+  const parseOrderBy = (raw?: string | OrderBySpec, options?: ParseQueryOptions): OrderBySpec => {
+    const publicOnly = options?.publicOnly === true;
     if (raw === undefined) {
       return defaultOrderBy;
     }
+    let resolved: OrderBySpec | undefined;
     if (typeof raw === "string") {
-      const resolved = orderByLookup.get(raw);
-      if (resolved === undefined) {
-        throw new TalvyError(
-          "INVALID_INPUT",
-          `Invalid orderBy "${raw}" for entity "${config.name}"`,
-        );
-      }
-      return resolved;
-    }
-    if (
+      resolved = orderByLookup.get(raw);
+    } else if (
       typeof raw === "object" &&
       raw !== null &&
       (raw.direction === "asc" || raw.direction === "desc")
     ) {
-      const lookupKey = `${raw.field}:${raw.direction}`;
-      const resolved = orderByLookup.get(lookupKey);
-      if (resolved !== undefined) {
-        return resolved;
+      resolved = orderByLookup.get(`${raw.field}:${raw.direction}`);
+    }
+    if (resolved !== undefined) {
+      const resolvedField = getOwnProperty(fields, resolved.field);
+      if (publicOnly && resolvedField !== undefined && !isPublicFieldMetadata(resolvedField)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
       }
+      return resolved;
+    }
+    if (typeof raw === "string") {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Invalid orderBy "${raw}" for entity "${config.name}"`,
+      );
     }
     const exposedPaths = fieldList
-      .filter(isSortableOrAggregatable)
+      .filter((field) => isSortableOrAggregatable(field) && (!publicOnly || isPublicFieldMetadata(field)))
       .map((field) => field.path)
       .join(", ");
     throw new TalvyError(
@@ -1488,19 +1776,36 @@ export function defineEntity<
     );
   };
 
-  const parseAggregate = (name?: string): AggregateSpec => {
+  const parseAggregate = (name?: string, options?: ParseQueryOptions): AggregateSpec => {
+    const publicOnly = options?.publicOnly === true;
     if (name === undefined) {
       return { kind: "count" };
     }
     const spec = getOwnProperty(aggregateSpecs, name);
     if (spec === undefined) {
+      const visibleAggNames = publicOnly
+        ? aggregateNames.filter((aggName) => {
+            const aggSpec = getOwnProperty(aggregateSpecs, aggName);
+            if (aggSpec === undefined || aggSpec.kind === "count") {
+              return true;
+            }
+            const field = getOwnProperty(fields, aggSpec.field);
+            return field !== undefined && isPublicFieldMetadata(field);
+          })
+        : aggregateNames;
       throw new TalvyError(
         "INVALID_INPUT",
         `Unknown aggregate "${name}" for entity "${config.name}"`,
         {
-          hint: `Use one of the valid aggregates for "${config.name}": ${aggregateNames.join(", ")}.`,
+          hint: `Use one of the valid aggregates for "${config.name}": ${visibleAggNames.join(", ")}.`,
         },
       );
+    }
+    if (publicOnly && spec.kind !== "count") {
+      const field = getOwnProperty(fields, spec.field);
+      if (field !== undefined && !isPublicFieldMetadata(field)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
+      }
     }
     return spec;
   };
@@ -1592,9 +1897,14 @@ export function defineEntity<
 
   const filterablePaths = Object.keys(whereAllowedOpsByField).filter((path) => whereAllowedOpsByField[path]?.length);
   const relationFilters = new Map<string, string | undefined>();
+  const publicRelationFilters = new Map<string, string | undefined>();
   for (const relation of Object.values(relationMeta)) {
+    const isPublicRel = isPublicRelationMeta(relation);
     if (relation.manyToMany) {
       relationFilters.set(relation.name, undefined);
+      if (isPublicRel) {
+        publicRelationFilters.set(relation.name, undefined);
+      }
       continue;
     }
     if (relation.cardinality !== "one") continue;
@@ -1603,16 +1913,39 @@ export function defineEntity<
     const alias = !relation.expose.includes("id") && localId && getOwnProperty(whereAllowedOpsByField, localId)?.length
       ? localId : undefined;
     relationFilters.set(relation.name, alias);
+    if (isPublicRel) {
+      publicRelationFilters.set(relation.name, alias);
+    }
   }
 
-  const parseConditions = (where: Readonly<Record<string, unknown>>): readonly ParsedFilterCondition[] => {
+  const parseConditions = (
+    where: Readonly<Record<string, unknown>>,
+    publicOnly = false,
+  ): readonly ParsedFilterCondition[] => {
     const conditions: ParsedFilterCondition[] = [];
+    const visibleFilterablePaths = publicOnly
+      ? filterablePaths.filter((path) => {
+          const field = filterField(path);
+          return field !== undefined && isPublicFieldMetadata(field);
+        })
+      : filterablePaths;
 
     for (const [fieldPath, rawSpec] of Object.entries(where)) {
       if (rawSpec === undefined) {
         throw new TalvyError("INVALID_INPUT", `Missing filter value for "${fieldPath}"`);
       }
       const field = filterField(fieldPath);
+      if (publicOnly && field !== undefined && !isPublicFieldMetadata(field)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
+      }
+      const dotIdx = fieldPath.indexOf(".");
+      if (publicOnly && dotIdx > 0) {
+        const relName = fieldPath.slice(0, dotIdx);
+        const relMeta = getOwnProperty(relationMeta, relName);
+        if (relMeta !== undefined && !isPublicRelationMeta(relMeta)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
+      }
       const allowedOps = getOwnProperty(whereAllowedOpsByField, fieldPath);
       if (field === undefined || allowedOps === undefined || allowedOps.length === 0) {
         throw new TalvyError(
@@ -1620,8 +1953,8 @@ export function defineEntity<
           `Field "${fieldPath}" cannot be filtered on entity "${config.name}"`,
           {
             hint:
-              filterablePaths.length > 0
-                ? `Filterable fields for "${config.name}": ${filterablePaths.join(", ")}.`
+              visibleFilterablePaths.length > 0
+                ? `Filterable fields for "${config.name}": ${visibleFilterablePaths.join(", ")}.`
                 : `Entity "${config.name}" does not allow filtering.`,
           },
         );
@@ -1666,10 +1999,17 @@ export function defineEntity<
     return conditions;
   };
 
-  const parseWhere = (where: unknown) => parseConditions(normalizeWhereInput(where, relationFilters));
+  const parseWhere = (where: unknown, options?: ParseQueryOptions) => {
+    const publicOnly = options?.publicOnly === true;
+    return parseConditions(
+      normalizeWhereInput(where, publicOnly ? publicRelationFilters : relationFilters),
+      publicOnly,
+    );
+  };
 
   const parseRequestedFields = (
     rawFields: unknown,
+    publicOnly = false,
   ): {
     readonly baseFields: readonly string[];
     readonly relationFields: Readonly<Record<string, readonly string[]>>;
@@ -1688,7 +2028,9 @@ export function defineEntity<
     const relFieldLists = new Map<string, string[]>();
     const autoInclude: string[] = [];
     const seenAutoInclude = new Set<string>();
-    const validFieldPaths = fieldList.map((f) => f.path);
+    const validFieldPaths = fieldList
+      .filter((f) => !publicOnly || isPublicFieldMetadata(f))
+      .map((f) => f.path);
 
     for (const entry of rawFields) {
       if (typeof entry !== "string" || entry.length === 0) {
@@ -1703,6 +2045,9 @@ export function defineEntity<
         const relName = entry.slice(0, dotIndex);
         const relCol = entry.slice(dotIndex + 1);
         const relMeta = getOwnProperty(relationMeta, relName);
+        if (publicOnly && relMeta !== undefined && !isPublicRelationMeta(relMeta)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         if (relMeta !== undefined && relMeta.lazy && relMeta.expose.includes(relCol)) {
           let set = relFieldSets.get(relName);
           let list = relFieldLists.get(relName);
@@ -1728,7 +2073,11 @@ export function defineEntity<
         }
       }
 
-      if (getOwnProperty(fields, entry) !== undefined) {
+      const directField = getOwnProperty(fields, entry);
+      if (directField !== undefined) {
+        if (publicOnly && !isPublicFieldMetadata(directField)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         if (seenBase.has(entry)) {
           throw new TalvyError(
             "INVALID_INPUT",
@@ -1742,6 +2091,9 @@ export function defineEntity<
 
       const directRelation = getOwnProperty(relationMeta, entry);
       if (directRelation !== undefined) {
+        if (publicOnly && !isPublicRelationMeta(directRelation)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         if (directRelation.lazy) {
           if (!seenAutoInclude.has(entry)) {
             seenAutoInclude.add(entry);
@@ -1776,6 +2128,7 @@ export function defineEntity<
 
   const parseInclude = (
     rawInclude: unknown,
+    publicOnly = false,
   ): {
     readonly lazy: readonly string[];
     readonly eager: readonly string[];
@@ -1789,7 +2142,12 @@ export function defineEntity<
     const lazy: string[] = [];
     const eager: string[] = [];
     const seen = new Set<string>();
-    const allRelationNames = Object.keys(relationMeta);
+    const allRelationNames = Object.keys(relationMeta).filter(
+      (name) => !publicOnly || isPublicRelationMeta(getOwnProperty(relationMeta, name)),
+    );
+    const visibleLazyNames = lazyRelationNames.filter(
+      (name) => !publicOnly || isPublicRelationMeta(getOwnProperty(relationMeta, name)),
+    );
     for (const item of rawInclude) {
       if (typeof item !== "string" || item.length === 0) {
         throw new TalvyError(
@@ -1810,13 +2168,16 @@ export function defineEntity<
           `Relation "${item}" is not a declared relation on entity "${config.name}"`,
           {
             hint:
-              lazyRelationNames.length > 0
-                ? `Lazy relations for "${config.name}": ${lazyRelationNames.join(", ")}.`
+              visibleLazyNames.length > 0
+                ? `Lazy relations for "${config.name}": ${visibleLazyNames.join(", ")}.`
                 : allRelationNames.length > 0
                   ? `Declared relations for "${config.name}": ${allRelationNames.join(", ")}.`
                   : `Entity "${config.name}" has no relations.`,
           },
         );
+      }
+      if (publicOnly && !isPublicRelationMeta(meta)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
       }
       seen.add(item);
       if (meta.lazy) {
@@ -1828,7 +2189,8 @@ export function defineEntity<
     return { lazy, eager };
   };
 
-  const parseFilter = (input?: unknown): ParsedFilterQuery => {
+  const parseFilter = (input?: unknown, options?: ParseQueryOptions): ParsedFilterQuery => {
+    const publicOnly = options?.publicOnly === true;
     const candidate = normalizeQueryInput(input === undefined ? {} : input);
     if (!isNonArrayObject(candidate)) {
       throw new TalvyError(
@@ -1840,7 +2202,10 @@ export function defineEntity<
     const rawWhere =
       Object.prototype.hasOwnProperty.call(candidate, "where") &&
       getOwnProperty(filterRules, "where") === undefined
-        ? normalizeWhereInput(candidate["where"], relationFilters)
+        ? normalizeWhereInput(
+            candidate["where"],
+            publicOnly ? publicRelationFilters : relationFilters,
+          )
         : undefined;
     const rawFields =
       Object.prototype.hasOwnProperty.call(candidate, "fields") &&
@@ -1883,17 +2248,26 @@ export function defineEntity<
 
     const parsed = filterSchema.safeParse(flatCandidate);
     if (!parsed.success) {
-      const issueSummary = describeIssues(parsed.error);
-      const optionsSummary = `Options: where, fields${lazyRelationNames.length > 0 ? ", include" : ""}, orderBy, limit (1..${maxRows}), offset, aggregate, groupBy.`;
+      const visibleLazyNames = publicOnly
+        ? lazyRelationNames.filter((name) => isPublicRelationMeta(getOwnProperty(relationMeta, name)))
+        : lazyRelationNames;
+      const visibleFilterable = publicOnly
+        ? filterablePaths.filter((path) => {
+            const field = filterField(path);
+            return field !== undefined && isPublicFieldMetadata(field);
+          })
+        : filterablePaths;
+      const issueSummary = publicOnly ? undefined : describeIssues(parsed.error);
+      const optionsSummary = `Options: where, fields${visibleLazyNames.length > 0 ? ", include" : ""}, orderBy, limit (1..${maxRows}), offset, aggregate, groupBy.`;
       const filterHint =
-        filterablePaths.length > 0
-          ? `Use structured where with fields: ${filterablePaths.join(", ")}. ${optionsSummary}`
+        visibleFilterable.length > 0
+          ? `Use structured where with fields: ${visibleFilterable.join(", ")}. ${optionsSummary}`
           : optionsSummary;
       throw new TalvyError(
         "INVALID_INPUT",
         `Invalid query filter for entity "${config.name}"`,
         {
-          details: parsed.error.issues,
+          ...(publicOnly ? {} : { details: parsed.error.issues }),
           hint: issueSummary !== undefined ? `${issueSummary} ${filterHint}` : filterHint,
         },
       );
@@ -1906,15 +2280,18 @@ export function defineEntity<
       if (RESERVED_FILTER_KEYS.has(paramName) || value === undefined) {
         continue;
       }
-      filters[paramName] = value;
       const rule = getOwnProperty(filterRules, paramName);
       const field = rule !== undefined ? filterField(rule.path) : undefined;
+      if (publicOnly && field !== undefined && !isPublicFieldMetadata(field)) {
+        throw new TalvyError("UNAUTHORIZED", "Authentication required");
+      }
+      filters[paramName] = value;
       if (rule !== undefined && field !== undefined) {
         flatConditions.push(buildCondition(field, rule.operator, value));
       }
     }
 
-    const whereConditions = rawWhere !== undefined ? parseConditions(rawWhere) : [];
+    const whereConditions = rawWhere !== undefined ? parseConditions(rawWhere, publicOnly) : [];
     // A card repeats its query, and `patchQuery` replaces the flat names. What has no free flat name stays in `where`.
     const where: Record<string, Record<string, unknown>> = {};
     for (const [path, spec] of Object.entries(rawWhere ?? {})) {
@@ -1953,7 +2330,7 @@ export function defineEntity<
     let relationFields: Readonly<Record<string, readonly string[]>> | undefined;
     let autoInclude: readonly string[] = [];
     if (rawFields !== undefined) {
-      const resolved = parseRequestedFields(rawFields);
+      const resolved = parseRequestedFields(rawFields, publicOnly);
       parsedFields = resolved.baseFields;
       if (Object.keys(resolved.relationFields).length > 0) {
         relationFields = resolved.relationFields;
@@ -1963,7 +2340,7 @@ export function defineEntity<
 
     let include: readonly string[] | undefined;
     if (rawInclude !== undefined) {
-      const explicitInclude = parseInclude(rawInclude);
+      const explicitInclude = parseInclude(rawInclude, publicOnly);
       if (parsedFields !== undefined && explicitInclude.eager.length > 0) {
         const mergedFields = [...parsedFields];
         const fieldSet = new Set(mergedFields);
@@ -2021,18 +2398,21 @@ export function defineEntity<
 
     const rawAggregate = data["aggregate"];
     const aggregateName = typeof rawAggregate === "string" ? rawAggregate : "count";
-    const aggregate = parseAggregate(aggregateName);
+    const aggregate = parseAggregate(aggregateName, options);
 
     const groupBy = z.array(z.string()).optional().parse(data["groupBy"]);
     let orderBy: OrderBySpec;
     if (groupBy === undefined) {
-      orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined);
+      orderBy = parseOrderBy(typeof rawOrderBy === "string" ? rawOrderBy : undefined, options);
     } else {
       if (parsedFields || rawInclude !== undefined || limitPerParent !== undefined || new Set(groupBy).size !== groupBy.length) {
         throw new TalvyError("INVALID_INPUT", "Use distinct groupBy fields without fields or include");
       }
       for (const path of groupBy) {
         const field = getOwnProperty(fields, path);
+        if (publicOnly && field !== undefined && !isPublicFieldMetadata(field)) {
+          throw new TalvyError("UNAUTHORIZED", "Authentication required");
+        }
         if (!field || field.computed || path === "count" || path === aggregateName) {
           throw new TalvyError("INVALID_INPUT", `Cannot group by "${path}"`);
         }
@@ -2223,8 +2603,20 @@ export function defineEntity<
     );
   };
 
+  const compiledAdapter: EntityAdapter<TRow, TTx, TCtx | null> =
+    config.access === "public"
+      ? config.adapter
+      : wrapAuthenticatedAdapter(config.adapter);
+
+  const authRead = config.authorizeRead;
+  const compiledAuthorizeRead: ((ctx: TCtx | null) => boolean | Promise<boolean>) | undefined =
+    authRead === undefined
+      ? undefined
+      : (ctx) => (hasSession(ctx) ? authRead(ctx) : false);
+
   return {
     name: config.name,
+    access: entityAccess,
     ...(config.description !== undefined ? { description: config.description } : {}),
     key: keyName,
     keyKind,
@@ -2249,10 +2641,10 @@ export function defineEntity<
     actionSchemas,
     actions: compiledActions,
     actionNames,
-    adapter: config.adapter,
+    adapter: compiledAdapter,
     ...(config.optimization !== undefined ? { optimization: config.optimization } : {}),
     ...(config.compactPreview !== undefined ? { compactPreview: config.compactPreview } : {}),
-    ...(config.authorizeRead !== undefined ? { authorizeRead: config.authorizeRead } : {}),
+    ...(compiledAuthorizeRead !== undefined ? { authorizeRead: compiledAuthorizeRead } : {}),
     parseRow,
     parseProjectedRow,
     parseExpandedRelation,

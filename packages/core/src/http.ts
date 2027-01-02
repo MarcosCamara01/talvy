@@ -8,6 +8,7 @@ export {
   prefersMarkdown,
   renderLlmsMarkdown,
   renderTalvyHeadLinks,
+  resolveUnauthorizedWwwAuthenticate,
   type BuildMcpServerCardOptions,
   type BuildOAuthProtectedResourceOptions,
   type BuildWwwAuthenticateOptions,
@@ -19,6 +20,7 @@ export {
   type McpServerCard,
   type OAuthProtectedResourceMetadata,
   type RenderLlmsMarkdownOptions,
+  type ResolveAuthChallengeOptions,
 } from "./discovery.js";
 export {
   answerTalvyRequest,
@@ -27,9 +29,12 @@ export {
   type TalvyFetchHandlerConfig,
 } from "./http-handler.js";
 export {
+  hasAuthorizationHeader,
   hasSession,
+  inspectAuthorizationHeader,
   toErrorResponse,
   validateOrigin,
+  type AuthorizationHeaderKind,
   type ValidateOriginOptions,
 } from "./http-security.js";
 export {
