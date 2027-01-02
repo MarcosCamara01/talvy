@@ -15,9 +15,12 @@ import {
 } from "@talvy/core/client";
 import {
   emitConfirmationRequired,
+  getDocumentSurfaceDataset,
+  isJsonSafe,
   isPlainRecord,
   sanitizeDisplayText,
   sanitizeOriginSafeApprovalUrl,
+  setDocumentSurfaceDataset,
 } from "./browser-utils.js";
 import {
   CLIENT_TALVY_RPC_PREFIX,
@@ -164,7 +167,6 @@ interface InternalClientActionsSlice {
 
 const SKIP_HIDE_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
 const VALID_JS_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const MAX_JSON_DEPTH = 64;
 const TARGET_KEYS = new Set(["id", "ids", "ref", "where", "expect"]);
 const ACTION_KEYS = new Set(["action", "entity", "input", "params", ...TARGET_KEYS]);
 
@@ -301,96 +303,6 @@ function getHostAnchor(): object {
   return globalThis.window ?? globalThis.document ?? globalThis;
 }
 
-function getSafeDocumentElement(): HTMLElement | null {
-  const doc = globalThis.document;
-  if (doc === undefined || doc === null || typeof HTMLElement === "undefined") {
-    return null;
-  }
-  const getter =
-    typeof Document !== "undefined"
-      ? Object.getOwnPropertyDescriptor(Document.prototype, "documentElement")?.get
-      : undefined;
-  let candidate: unknown;
-  try {
-    candidate = getter !== undefined ? getter.call(doc) : doc.documentElement;
-  } catch {
-    return null;
-  }
-  return candidate instanceof HTMLElement ? candidate : null;
-}
-
-export function setDocumentSurfaceDataset(value: string | undefined): void {
-  const root = getSafeDocumentElement();
-  if (root === null) {
-    return;
-  }
-  try {
-    if (value === undefined) {
-      delete root.dataset.talvySurface;
-    } else {
-      root.dataset.talvySurface = value;
-    }
-  } catch {
-    // Ignore restricted DOM environments.
-  }
-}
-
-export function getDocumentSurfaceDataset(): string | undefined {
-  const root = getSafeDocumentElement();
-  if (root === null) {
-    return undefined;
-  }
-  try {
-    return root.dataset.talvySurface;
-  } catch {
-    return undefined;
-  }
-}
-
-function isJsonSafe(value: unknown, ancestors = new Set<object>(), depth = 0): boolean {
-  if (value === null || typeof value === "string" || typeof value === "boolean") {
-    return true;
-  }
-  if (typeof value !== "object") {
-    return typeof value === "number" && Number.isFinite(value);
-  }
-  if (depth >= MAX_JSON_DEPTH || ancestors.has(value)) {
-    return false;
-  }
-  ancestors.add(value);
-  try {
-    if (Array.isArray(value)) {
-      if (Object.getOwnPropertySymbols(value).length > 0) {
-        return false;
-      }
-      for (let i = 0; i < value.length; i += 1) {
-        if (!(i in value) || !isJsonSafe(value[i], ancestors, depth + 1)) {
-          return false;
-        }
-      }
-      return true;
-    }
-    if (
-      !isPlainRecord(value) ||
-      Object.getOwnPropertySymbols(value).length > 0 ||
-      Object.getOwnPropertyNames(value).some((key) => isReservedKey(key))
-    ) {
-      return false;
-    }
-    for (const [, item] of Object.entries(value)) {
-      if (item === undefined) {
-        continue;
-      }
-      if (!isJsonSafe(item, ancestors, depth + 1)) {
-        return false;
-      }
-    }
-    return true;
-  } finally {
-    ancestors.delete(value);
-  }
-}
-
 function collectManifestActions(manifest: TalvyDiscoveryManifest): readonly ActionCatalogEntry[] {
   const entries: ActionCatalogEntry[] = [];
   for (const entity of manifest.entities) {
@@ -500,10 +412,11 @@ export function formatAgentSurfaceGuide(
   const actions = collectManifestActions(manifest);
 
   if (manifest.transport === "client" && entities.length === 0) {
-    if (actions.length > 0) {
+    const firstAction = actions[0];
+    if (firstAction !== undefined) {
       const actionList = actions.map((entry) => formatClientActionSignature(entry.action)).join(", ");
       const line1 = `${apiName} | Client actions: ${actionList}`;
-      const line2 = `await ${apiName}.act(${exampleJson(buildSampleActionPayload(actions[0]!))})`;
+      const line2 = `await ${apiName}.act(${exampleJson(buildSampleActionPayload(firstAction))})`;
       const line3 = `await ${apiName}.describe()`;
       return [line1, line2, line3].join("\n");
     }
@@ -694,7 +607,10 @@ function normalizeAggregateValue(raw: unknown): unknown {
   const trimmed = raw.trim();
   const fnMatch = /^(sum|avg|min|max)\(\s*([A-Za-z0-9_.]+)\s*\)$/i.exec(trimmed);
   if (fnMatch !== null) {
-    return `${fnMatch[1]!.toLowerCase()}_${fnMatch[2]!}`;
+    const [, fn, field] = fnMatch;
+    if (fn !== undefined && field !== undefined) {
+      return `${fn.toLowerCase()}_${field}`;
+    }
   }
   if (/^count\(\s*\*?\s*\)$/i.test(trimmed)) {
     return "count";
@@ -1184,7 +1100,7 @@ export class SharedBrowserSurfaceHost {
         if (this.tornDown || this.hostController.signal.aborted) {
           throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
         }
-        if (!isPlainRecord(request) || !isJsonSafe(request)) {
+        if (!isPlainRecord(request) || !isJsonSafe(request, { allowUndefinedProperties: true })) {
           throw new TalvyError("INVALID_INPUT", "Query request must be a plain JSON object");
         }
         const normalized = normalizeQueryPayload(request);
@@ -1263,7 +1179,7 @@ export class SharedBrowserSurfaceHost {
         if (this.tornDown || this.hostController.signal.aborted) {
           throw new TalvyError("FORBIDDEN", "Talvy agent surface has been disposed");
         }
-        if (!isPlainRecord(request) || !isJsonSafe(request)) {
+        if (!isPlainRecord(request) || !isJsonSafe(request, { allowUndefinedProperties: true })) {
           throw new TalvyError("INVALID_INPUT", "Action request must be a plain JSON object");
         }
         const manifest = this.currentManifest ?? this.buildMergedManifest();

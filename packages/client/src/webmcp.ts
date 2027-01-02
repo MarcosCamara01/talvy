@@ -5,10 +5,8 @@ import {
   TALVY_SOURCE_HEADER,
   TALVY_WEBMCP_SOURCE,
   TalvyError,
-  TalvyPostCommitError,
   describeIssues,
   entityIdSchema,
-  isTalvyError,
   talvyActionResponseSchema,
   strictArguments,
   talvyDiscoveryManifestSchema,
@@ -29,15 +27,7 @@ import {
   joinUrl,
   sanitizeOriginSafeApprovalUrl,
 } from "./browser-utils.js";
-import { getDocumentSurfaceDataset, setDocumentSurfaceDataset } from "./browser-host.js";
 import { checkedUrl, isReservedKey } from "./input.js";
-import {
-  createClientReceiptId,
-  markRegistryActionsMounted,
-  unmarkRegistryActionsMounted,
-  type AnyClientActionDefinition,
-  type ClientActionRegistry,
-} from "./client-action-core.js";
 import {
   createTalvyClient,
   getTalvyClientInternals,
@@ -52,6 +42,19 @@ import {
   isStaticDiscoveryManifest,
   resolveStaticUrl,
 } from "./static-fetch.js";
+import {
+  acquireWebMcpDataset,
+  addTools,
+  answerErrors,
+  flushProvideContextTools,
+  getActiveNamesMap,
+  getOrCreateCompositionState,
+  releaseWebMcpDataset,
+  removeTools,
+  type CompactQuerySlice,
+  type CompactTransportExecutor,
+  type WebMcpCompositionState,
+} from "./webmcp-internal.js";
 
 export { TALVY_CONFIRMATION_REQUIRED_EVENT };
 
@@ -247,114 +250,6 @@ export function getModelContext(
     return navCandidate;
   }
   return null;
-}
-
-const WEBMCP_ACTIVE_NAMES_KEY = Symbol.for("talvy.webMcpActiveNames.v1");
-const WEBMCP_HOSTS_KEY = Symbol.for("talvy.webMcpHost.v1");
-
-function getActiveNamesMap(): WeakMap<BrowserModelContext, Set<string>> {
-  const existing: unknown = Reflect.get(globalThis, WEBMCP_ACTIVE_NAMES_KEY);
-  if (existing instanceof WeakMap) {
-    return existing as WeakMap<BrowserModelContext, Set<string>>;
-  }
-  const created = new WeakMap<BrowserModelContext, Set<string>>();
-  Reflect.set(globalThis, WEBMCP_ACTIVE_NAMES_KEY, created);
-  return created;
-}
-
-interface CompactQuerySlice {
-  readonly kind: "backend" | "static";
-  readonly manifest: TalvyDiscoveryManifest;
-  readonly executor: CompactTransportExecutor;
-  readonly signal: AbortSignal;
-}
-
-interface WebMcpCompositionState {
-  activeRegistrations: number;
-  ownsDataset: boolean;
-  previousDataset: string | undefined;
-  compactBackend: CompactQuerySlice | null;
-  compactStatic: CompactQuerySlice | null;
-  sharedQueryTool: {
-    readonly controller: AbortController;
-    readonly tool: WebMcpToolDefinition;
-  } | null;
-  queryToolGeneration: number;
-  queryToolBusy: boolean;
-  queryToolQueue: Promise<void>;
-  inFlightQueryController: AbortController | null;
-  readonly providedGroups: Map<symbol, readonly WebMcpToolDefinition[]>;
-}
-
-function getCompositionHostsMap(): WeakMap<BrowserModelContext, WebMcpCompositionState> {
-  const existing: unknown = Reflect.get(globalThis, WEBMCP_HOSTS_KEY);
-  if (existing instanceof WeakMap) {
-    return existing as WeakMap<BrowserModelContext, WebMcpCompositionState>;
-  }
-  const created = new WeakMap<BrowserModelContext, WebMcpCompositionState>();
-  Reflect.set(globalThis, WEBMCP_HOSTS_KEY, created);
-  return created;
-}
-
-function getOrCreateCompositionState(modelContext: BrowserModelContext): WebMcpCompositionState {
-  const hosts = getCompositionHostsMap();
-  let state = hosts.get(modelContext);
-  if (state === undefined) {
-    state = {
-      activeRegistrations: 0,
-      ownsDataset: false,
-      previousDataset: undefined,
-      compactBackend: null,
-      compactStatic: null,
-      sharedQueryTool: null,
-      queryToolGeneration: 0,
-      queryToolBusy: false,
-      queryToolQueue: Promise.resolve(),
-      inFlightQueryController: null,
-      providedGroups: new Map(),
-    };
-    hosts.set(modelContext, state);
-  }
-  return state;
-}
-
-function acquireWebMcpDataset(state: WebMcpCompositionState): void {
-  state.activeRegistrations += 1;
-  if (state.activeRegistrations === 1) {
-    const current = getDocumentSurfaceDataset();
-    if (current === undefined) {
-      state.ownsDataset = true;
-      state.previousDataset = current;
-      setDocumentSurfaceDataset("webmcp");
-    }
-  }
-}
-
-function releaseWebMcpDataset(state: WebMcpCompositionState): void {
-  state.activeRegistrations = Math.max(0, state.activeRegistrations - 1);
-  if (state.activeRegistrations === 0 && state.ownsDataset) {
-    state.ownsDataset = false;
-    if (getDocumentSurfaceDataset() === "webmcp") {
-      setDocumentSurfaceDataset(state.previousDataset);
-    }
-  }
-}
-
-function flushProvideContextTools(
-  modelContext: BrowserModelContext,
-  state: WebMcpCompositionState,
-): void {
-  if (typeof modelContext.registerTool === "function") {
-    return;
-  }
-  const allTools: WebMcpToolDefinition[] = [];
-  if (state.sharedQueryTool !== null) {
-    allTools.push(state.sharedQueryTool.tool);
-  }
-  for (const group of state.providedGroups.values()) {
-    allTools.push(...group);
-  }
-  modelContext.provideContext?.({ tools: allTools });
 }
 
 function buildComposedCompactQueryTool(
@@ -771,64 +666,6 @@ async function syncSharedCompactQueryTool(
   return state.sharedQueryTool !== null && attachingSignal?.aborted !== true;
 }
 
-async function addTools(
-  modelContext: BrowserModelContext,
-  tools: readonly WebMcpToolDefinition[],
-  names: string[],
-  signal: AbortSignal,
-  provideGroupToken?: symbol,
-): Promise<void> {
-  signal.throwIfAborted();
-  if (typeof modelContext.registerTool !== "function") {
-    const state = getOrCreateCompositionState(modelContext);
-    if (provideGroupToken !== undefined) {
-      state.providedGroups.set(provideGroupToken, tools);
-      flushProvideContextTools(modelContext, state);
-    } else {
-      modelContext.provideContext?.({ tools });
-    }
-    names.push(...tools.map((tool) => tool.name));
-    return;
-  }
-  const active = getActiveNamesMap().get(modelContext);
-  for (const tool of tools) {
-    const answer = modelContext.registerTool(tool, { signal });
-    if (answer !== undefined) await answer;
-    if (signal.aborted) {
-      if (!active?.has(tool.name)) removeTools(modelContext, [tool.name]);
-      signal.throwIfAborted();
-    }
-    names.push(tool.name);
-  }
-}
-
-function removeTools(
-  modelContext: BrowserModelContext,
-  names: readonly string[],
-  provideGroupToken?: symbol,
-): void {
-  if (typeof modelContext.unregisterTool === "function") {
-    for (const name of names) {
-      try {
-        modelContext.unregisterTool(name);
-      } catch {
-        // The tool is already gone, and the other tools still have to go.
-      }
-    }
-  } else if (typeof modelContext.registerTool !== "function") {
-    if (provideGroupToken !== undefined) {
-      const state = getOrCreateCompositionState(modelContext);
-      const existed = state.providedGroups.delete(provideGroupToken);
-      if (existed || names.length > 0) {
-        flushProvideContextTools(modelContext, state);
-      }
-    } else if (names.length > 0) {
-      // clearContext() would also drop what other scripts provided.
-      modelContext.provideContext?.({ tools: [] });
-    }
-  }
-}
-
 function mergeHeaders(
   base: Readonly<Record<string, string>> | undefined,
   override: Readonly<Record<string, string>> | undefined,
@@ -1114,48 +951,6 @@ function describeActionTool(
   };
 }
 
-function isJsonArgument(value: unknown, ancestors = new Set<object>()): boolean {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value !== "object") return typeof value === "number" && Number.isFinite(value);
-  if (ancestors.has(value)) return false;
-  ancestors.add(value);
-  const valid = Array.isArray(value)
-    ? Object.getOwnPropertySymbols(value).length === 0 &&
-      value.every((item: unknown) => isJsonArgument(item, ancestors))
-    : (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
-      Object.getOwnPropertySymbols(value).length === 0 &&
-      Object.getOwnPropertyNames(value).every((key) => !isReservedKey(key)) &&
-      Object.entries(value).every(([, item]) => isJsonArgument(item, ancestors));
-  ancestors.delete(value);
-  return valid;
-}
-
-/** Browsers report a tool that throws as failed and drop the reason, so an agent could not correct its call. */
-function answerErrors(tool: WebMcpToolDefinition, signal: AbortSignal): WebMcpToolDefinition {
-  return {
-    ...tool,
-    async execute(input) {
-      try {
-        if (signal.aborted) throw new TalvyError("FORBIDDEN", "Tool registration ended");
-        if (!input || typeof input !== "object" || Array.isArray(input) || !isJsonArgument(input)) {
-          throw new TalvyError("INVALID_INPUT", "Expected an object with valid argument names");
-        }
-        const result = await tool.execute(input);
-        if (signal.aborted) throw new TalvyError("FORBIDDEN", "Tool registration ended");
-        return result;
-      } catch (error) {
-        if (error instanceof TalvyPostCommitError) {
-          return { isError: true, ...error.toPublicJson() };
-        }
-        if (isTalvyError(error) && error.code !== "INTERNAL_ERROR" && error.httpStatus < 500) {
-          return { isError: true, ...error.toPublicJson() };
-        }
-        return { isError: true, error: { code: "INTERNAL_ERROR", message: "Internal server error" } };
-      }
-    },
-  };
-}
-
 function formatCompactActionSummary(action: TalvyDiscoveryAction): string {
   const props = isPlainRecord(action.paramsSchema["properties"])
     ? action.paramsSchema["properties"]
@@ -1249,63 +1044,16 @@ async function postCompactEndpoint(
   return payload;
 }
 
-interface CompactTransportExecutor {
-  readonly query: (data: Readonly<Record<string, unknown>>) => Promise<unknown>;
-  readonly act: (data: TalvyActionInput) => Promise<TalvyActionResponse>;
-  readonly check: (data: { readonly confirmationId: string }) => Promise<unknown>;
-}
-
 function buildCompactToolsForManifest(
   manifest: TalvyDiscoveryManifest,
   rpcEndpoint: string,
-  executor: CompactTransportExecutor,
+  executor: Pick<CompactTransportExecutor, "act" | "check">,
   signal: AbortSignal,
   onConfirmationRequired: ((confirmation: PendingConfirmationView) => void) | undefined,
   approvalUrlBuilder: ((confirmationId: string) => string) | undefined,
 ): readonly WebMcpToolDefinition[] {
   const normalizedRpc = rpcEndpoint.replace(/\/+$/, "");
-  const entityNames = manifest.entities.map((entity) => entity.name);
   const entityByName = new Map(manifest.entities.map((entity) => [entity.name, entity]));
-  const hasAnyLazy = manifest.entities.some((entity) => entity.lazyRelations.length > 0);
-
-  const entityCatalogLines = manifest.entities.map((entity) => {
-    const lazySuffix =
-      entity.lazyRelations.length > 0 ? `; include: ${entity.lazyRelations.join(",")}` : "";
-    const aggSuffix =
-      entity.aggregates.length > 0 ? `; agg: ${entity.aggregates.join("|")}` : "";
-    return `- ${entity.name}: ${entity.exposedFields.join(",")}${lazySuffix}${aggSuffix}`;
-  });
-
-  const queryDescription = [
-    `Query 1 entity or batch:[{entity,...}]. Combine where, orderBy, limit, fields${hasAnyLazy ? ", include" : ""} in 1 call. Page with offset if hasMore.`,
-    "where:{f:v|null|{eq,gt,gte,lt,lte,contains,in,isNull}} aggregate:count|sum_f|avg_f|min_f|max_f (single string, never array; use groupBy:[f,...] for all matches).",
-    COMPACT_QUERY_OPERATOR_NOTE,
-    ...entityCatalogLines,
-  ].join("\n");
-
-  const queryProperties: Record<string, unknown> = {
-    entity: entityNames.length > 0 ? { type: "string", enum: entityNames } : { type: "string" },
-    where: { type: "object", additionalProperties: true },
-    fields: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
-    ...(hasAnyLazy
-      ? {
-          include: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
-          limitPerParent: { type: "integer", minimum: 1, maximum: 100 },
-          ref: { type: "string", minLength: 1 },
-        }
-      : {}),
-    orderBy: { type: "string" },
-    limit: { type: "integer", minimum: 1 },
-    offset: { type: "integer", minimum: 0, maximum: MAX_QUERY_OFFSET },
-    aggregate: { type: "string" },
-    groupBy: { type: "array", minItems: 1, maxItems: 5, items: { type: "string", minLength: 1 } },
-    batch: {
-      type: "array",
-      minItems: 1,
-      maxItems: 10,
-      items: { type: "object", additionalProperties: true },
-    },
-  };
 
   const entitiesWithActions = manifest.entities.filter((entity) => entity.actions.length > 0);
   const standaloneActions = manifest.actions ?? [];
@@ -1369,39 +1117,6 @@ function buildCompactToolsForManifest(
     (isStaticTransport && entitiesWithActions.length === 0 && standaloneActions.length > 0);
 
   const tools: WebMcpToolDefinition[] = [];
-
-  if (manifest.entities.length > 0) {
-    tools.push({
-      name: "talvy_query",
-      description: queryDescription,
-      inputSchema: {
-        type: "object",
-        properties: queryProperties,
-        additionalProperties: false,
-      },
-      annotations: { readOnlyHint: true, destructiveHint: false },
-      async execute(input) {
-        const parsed = compactQueryToolInputSchema.safeParse(input);
-        if (!parsed.success) {
-          throw new TalvyError("INVALID_INPUT", 'Invalid arguments for "talvy_query"', {
-            details: parsed.error.issues,
-            hint: describeIssues(parsed.error),
-          });
-        }
-        const data = parsed.data;
-        if (data.entity === undefined && data.batch === undefined) {
-          throw new TalvyError("INVALID_INPUT", 'Specify either "entity" or "batch" for "talvy_query"');
-        }
-        if (data.entity !== undefined && !entityByName.has(data.entity)) {
-          throw new TalvyError("INVALID_INPUT", `Unknown entity "${data.entity}"`);
-        }
-        return executor.query(
-          // A bare { entity } selects the legacy card response on the shared RPC route.
-          Object.keys(data).length === 1 && data.entity !== undefined ? { ...data, where: {} } : data,
-        );
-      },
-    });
-  }
 
   const isReadOnlyStatic =
     isStaticTransport &&
@@ -1638,103 +1353,6 @@ function buildToolsForManifest(
   return tools.map((tool) => answerErrors(tool, signal));
 }
 
-/** @internal */
-export async function registerWebMcpClientActionTools(options: {
-  readonly actions: readonly AnyClientActionDefinition[];
-  readonly registry: ClientActionRegistry;
-  readonly modelContext: BrowserModelContext;
-  readonly signal?: AbortSignal;
-}): Promise<TalvyWebMcpRegistration> {
-  const { actions, registry, modelContext } = options;
-  const activeNamesMap = getActiveNamesMap();
-  const active = activeNamesMap.get(modelContext) ?? new Set<string>();
-  activeNamesMap.set(modelContext, active);
-  const compState = getOrCreateCompositionState(modelContext);
-  const provideGroupToken = Symbol("webmcp-client-actions");
-  const reserved = new Set<string>();
-  const names: string[] = [];
-  const registration = new AbortController();
-  let acquiredDataset = false;
-
-  const dispose = (): void => {
-    if (!registration.signal.aborted) {
-      options.signal?.removeEventListener("abort", dispose);
-      registration.abort();
-      for (const name of reserved) {
-        active.delete(name);
-      }
-      unmarkRegistryActionsMounted(modelContext, registry, [...reserved]);
-      removeTools(modelContext, names, provideGroupToken);
-      if (acquiredDataset) {
-        acquiredDataset = false;
-        releaseWebMcpDataset(compState);
-      }
-    }
-  };
-
-  if (options.signal?.aborted === true) {
-    dispose();
-  } else {
-    options.signal?.addEventListener("abort", dispose, { once: true });
-  }
-
-  try {
-    registration.signal.throwIfAborted();
-    const tools: WebMcpToolDefinition[] = actions.map((action) =>
-      answerErrors(
-        {
-          name: action.name,
-          description: action.description,
-          inputSchema: structuredClone(action.paramsSchema) as Readonly<Record<string, unknown>>,
-          annotations: {
-            readOnlyHint: action.readOnly,
-            destructiveHint: action.destructive,
-          },
-          async execute(input) {
-            const data = await registry.execute(action.name, input);
-            return {
-              result: {
-                status: "executed",
-                done: true,
-                receiptId: createClientReceiptId(),
-                entity: STANDALONE_ENTITY,
-                action: action.name,
-                ids: [],
-                data,
-              },
-            };
-          },
-        },
-        registration.signal,
-      ),
-    );
-
-    for (const { name } of tools) {
-      if (active.has(name)) {
-        throw new TalvyError("INVALID_INPUT", `Duplicate tool "${name}"`);
-      }
-      active.add(name);
-      reserved.add(name);
-    }
-    markRegistryActionsMounted(modelContext, registry, [...reserved]);
-    await addTools(modelContext, tools, names, registration.signal, provideGroupToken);
-    registration.signal.throwIfAborted();
-    if (names.length > 0) {
-      acquireWebMcpDataset(compState);
-      acquiredDataset = true;
-    }
-    return { supported: true, registeredTools: [...names], dispose };
-  } catch (error) {
-    const wasCancelled = registration.signal.aborted;
-    names.reverse();
-    dispose();
-    if (wasCancelled) {
-      return { supported: true, registeredTools: [], dispose };
-    }
-    throw error;
-  }
-}
-
 export async function registerTalvyWebMcp(
   options: RegisterTalvyWebMcpOptions = {},
 ): Promise<TalvyWebMcpRegistration> {
@@ -1949,7 +1567,7 @@ export async function registerTalvyWebMcp(
         };
       }
 
-      const builtCompactTools = buildCompactToolsForManifest(
+      tools = buildCompactToolsForManifest(
         manifest,
         rpcEndpoint,
         executor,
@@ -1973,9 +1591,6 @@ export async function registerTalvyWebMcp(
           executor,
           signal: registration.signal,
         };
-        tools = builtCompactTools.filter((tool) => tool.name !== "talvy_query");
-      } else {
-        tools = builtCompactTools;
       }
     } else {
       if (isStaticDiscoveryManifest(manifest) || manifest.endpoints.rpc === undefined) {

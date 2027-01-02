@@ -35,10 +35,10 @@ import {
 } from "./client-action-core.js";
 import {
   getModelContext,
-  registerWebMcpClientActionTools,
   type BrowserModelContext,
   type TalvyWebMcpRegistration,
 } from "./webmcp.js";
+import { registerWebMcpClientActionTools } from "./webmcp-internal.js";
 
 export {
   CLIENT_TALVY_RPC_PREFIX,

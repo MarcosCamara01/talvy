@@ -6,6 +6,7 @@ import {
   type TalvyErrorCode,
 } from "@talvy/core/client";
 import { z } from "zod";
+import { parseUrlSafe } from "./browser-utils.js";
 import {
   talvyActionResponseSchema,
   talvyQueryResponseSchema,
@@ -88,6 +89,17 @@ function parseRpcResult<T>(
     );
   }
   return parsed.data;
+}
+
+function isValidHttpOrigin(value: string): boolean {
+  const parsed = parseUrlSafe(value);
+  return (
+    parsed !== null &&
+    (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+    parsed.origin === value &&
+    parsed.username === "" &&
+    parsed.password === ""
+  );
 }
 
 export function createMcpAppTransport(
@@ -196,7 +208,7 @@ export function createMcpAppTransport(
         ),
       );
     }
-    if (!targetOrigin || targetOrigin === "*" || targetOrigin === "null") {
+    if (!targetOrigin || !isValidHttpOrigin(targetOrigin)) {
       return Promise.reject(
         new TalvyError(
           "INVALID_INPUT",

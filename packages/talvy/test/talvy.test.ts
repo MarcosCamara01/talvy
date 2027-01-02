@@ -88,4 +88,16 @@ describe("talvy", () => {
     expect(run("--version")).toMatchObject({ status: 0, stdout: `${readManifest("cli").version}\n` });
     expect(run("no-such-command").status).toBe(1);
   });
+
+  it("does not export internal WebMCP helpers from talvy/client/webmcp", () => {
+    const script = `
+      const mod = await import("talvy/client/webmcp");
+      console.log(JSON.stringify("registerWebMcpClientActionTools" in mod));
+    `;
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: packageDir,
+      encoding: "utf8",
+    });
+    expect(JSON.parse(output)).toBe(false);
+  });
 });

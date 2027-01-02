@@ -14,6 +14,8 @@ import {
   TALVY_WEBMCP_SOURCE,
   type TalvyDiscoveryManifest,
 } from "../src/protocol.js";
+import * as clientRoot from "../src/index.js";
+import * as webmcpEntry from "../src/webmcp.js";
 import {
   TALVY_CONFIRMATION_REQUIRED_EVENT,
   getModelContext,
@@ -585,13 +587,21 @@ describe("@talvy/client/webmcp", () => {
       }] },
       modelContext: context, client: createTalvyClient({ transport }),
     });
+    const sparseIds: unknown[] = [1];
+    sparseIds.length = 3;
+    let deeplyNested: Record<string, unknown> = { leaf: 1 };
+    for (let i = 0; i < 70; i += 1) {
+      deeplyNested = { child: deeplyNested };
+    }
     const invalid: [string, Record<string, unknown>][] = [
       ["products_select", { category: undefined }],
       ["products_select", { category: { prototype: {} } }],
+      ["products_select", { category: deeplyNested }],
       ["products_select", { unknown: true }],
       ["products_select", { limit: -1 }],
       ["products_select", { orderBy: "private" }],
       ["products_expand", { relations: ["private"] }],
+      ["products_addToCart", { ids: sparseIds }],
       ["products_addToCart", { params: { quantity: "one" } }],
       ["products_deleteProduct", { ids: [1] }],
       ["digest", { year: "now" }],
@@ -1211,18 +1221,11 @@ describe("@talvy/client/webmcp", () => {
   });
 
   it("skips talvy_query when entities is empty, skips talvy_check without irreversible actions, caches schemas, and wraps invalid JSON schemas", async () => {
-    let schemaReads = 0;
-    const trackedSchema: Record<string, unknown> = {
+    const mutableSchema: Record<string, unknown> = {
       type: "object",
       required: ["message"],
+      properties: { message: { type: "string" } },
     };
-    Object.defineProperty(trackedSchema, "properties", {
-      enumerable: true,
-      get() {
-        schemaReads += 1;
-        return { message: { type: "string" } };
-      },
-    });
 
     const reversibleOnlyManifest: TalvyDiscoveryManifest = {
       ...sampleManifest,
@@ -1232,7 +1235,7 @@ describe("@talvy/client/webmcp", () => {
           name: "ping",
           description: "Ping backend",
           risk: "reversible",
-          paramsSchema: trackedSchema,
+          paramsSchema: mutableSchema,
         },
       ],
     };
@@ -1259,12 +1262,25 @@ describe("@talvy/client/webmcp", () => {
     expect(page.tools.has("talvy_query")).toBe(false);
     expect(page.tools.has("talvy_check")).toBe(false);
 
-    const readsAfterRegister = schemaReads;
-    expect(readsAfterRegister).toBeGreaterThan(0);
-    await page.tools.get("talvy_act")?.execute({ action: "ping", params: { message: "one" } });
-    await page.tools.get("talvy_act")?.execute({ action: "ping", params: { message: "two" } });
-    // Cached per action: paramsSchema is not recompiled on execute.
-    expect(schemaReads).toBe(readsAfterRegister);
+    const actTool = page.tools.get("talvy_act");
+    await expect(
+      actTool?.execute({ action: "ping", params: { message: "one" } }),
+    ).resolves.toMatchObject({ result: { status: "executed", action: "ping" } });
+    await expect(
+      actTool?.execute({ action: "ping", params: { message: 123 } }),
+    ).resolves.toMatchObject({ isError: true, error: { code: "INVALID_INPUT" } });
+
+    // Mutate the original schema after registration; validation must keep using the schema compiled at registration time.
+    mutableSchema["properties"] = {
+      message: { $ref: "#/definitions/doesNotExist", type: "number" },
+    };
+
+    await expect(
+      actTool?.execute({ action: "ping", params: { message: "two" } }),
+    ).resolves.toMatchObject({ result: { status: "executed", action: "ping" } });
+    await expect(
+      actTool?.execute({ action: "ping", params: { message: 123 } }),
+    ).resolves.toMatchObject({ isError: true, error: { code: "INVALID_INPUT" } });
     reg.dispose();
 
     // Wrap z.fromJSONSchema failures into TalvyError("INVALID_INPUT").
@@ -1296,6 +1312,11 @@ describe("@talvy/client/webmcp", () => {
       name: "TalvyError",
       code: "INVALID_INPUT",
     });
+  });
+
+  it("does not export internal WebMCP helpers from @talvy/client/webmcp or @talvy/client", () => {
+    expect("registerWebMcpClientActionTools" in webmcpEntry).toBe(false);
+    expect("registerWebMcpClientActionTools" in clientRoot).toBe(false);
   });
 
   it("rejects client-transport manifests in entity mode unless routed through a custom client fetch", async () => {
