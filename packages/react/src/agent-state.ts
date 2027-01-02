@@ -1,5 +1,5 @@
 import type { TalvyClient } from "@talvy/client";
-import type { UiState } from "@talvy/core/client";
+import { isTalvyError, type UiState } from "@talvy/core/client";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTalvy } from "./context.js";
 
@@ -133,6 +133,16 @@ export function useAgentState<T>(
   const { client } = useTalvy();
   const [loadFailure, setLoadFailure] = useState<Failure | null>(null);
   const [changeFailure, setChangeFailure] = useState<Failure | null>(null);
+  const [unauthenticatedTarget, setUnauthenticatedTarget] = useState<{
+    readonly client: TalvyClient;
+    readonly key: string;
+  } | null>(null);
+  const [localFallback, setLocalFallback] = useState<{
+    readonly client: TalvyClient;
+    readonly key: string;
+    readonly value: T;
+  } | null>(null);
+  const unauthenticatedRef = useRef(false);
 
   const mountedRef = useRef(true);
   const writeSeqRef = useRef(0);
@@ -141,7 +151,7 @@ export function useAgentState<T>(
   // Like `useState`, only the first initial value of a key per session counts. An inline `[]` is a new object on every render.
   const reader = useMemo(() => createReader(key, initialValue, options?.parse), [client, key]);
 
-  const value = useSyncExternalStore(
+  const remoteValue = useSyncExternalStore(
     client.subscribe,
     () => reader.read(readUiStateSnapshot(client)),
     () => reader.initialValue,
@@ -151,18 +161,33 @@ export function useAgentState<T>(
     () => readUiStateLoaded(client),
     () => false,
   );
+  const isUnauthenticated =
+    !isLoaded &&
+    unauthenticatedTarget !== null &&
+    unauthenticatedTarget.client === client &&
+    unauthenticatedTarget.key === key;
+  const value =
+    !isLoaded && localFallback !== null && localFallback.client === client && localFallback.key === key
+      ? localFallback.value
+      : remoteValue;
 
   useEffect(() => {
     mountedRef.current = true;
     activeTargetRef.current = { client, key };
     writeSeqRef.current += 1;
+    unauthenticatedRef.current = false;
     let cancelled = false;
 
     if (!readUiStateLoaded(client)) {
       client.getUiState().catch((cause: unknown) => {
-        if (!cancelled) {
-          setLoadFailure({ client, key, message: messageOf(cause) });
+        if (cancelled) return;
+        if (isTalvyError(cause) && cause.code === "UNAUTHORIZED") {
+          // On public pages without a session, degrade gracefully to local React state without a sticky error.
+          unauthenticatedRef.current = true;
+          setUnauthenticatedTarget({ client, key });
+          return;
         }
+        setLoadFailure({ client, key, message: messageOf(cause) });
       });
     }
 
@@ -177,6 +202,17 @@ export function useAgentState<T>(
       setChangeFailure(null);
       const seq = writeSeqRef.current + 1;
       writeSeqRef.current = seq;
+      if (unauthenticatedRef.current && !readUiStateLoaded(client)) {
+        setLocalFallback((prev) => {
+          const current =
+            prev !== null && prev.client === client && prev.key === key
+              ? prev.value
+              : reader.read(readUiStateSnapshot(client));
+          const changed = isUpdater(next) ? next(current) : next;
+          return { client, key, value: changed };
+        });
+        return;
+      }
       const changed = isUpdater(next) ? next(reader.read(readUiStateSnapshot(client))) : next;
       client.setUiState(key, changed).catch((cause: unknown) => {
         if (
@@ -185,6 +221,12 @@ export function useAgentState<T>(
           activeTargetRef.current.client === client &&
           activeTargetRef.current.key === key
         ) {
+          if (isTalvyError(cause) && cause.code === "UNAUTHORIZED") {
+            unauthenticatedRef.current = true;
+            setUnauthenticatedTarget({ client, key });
+            setLocalFallback({ client, key, value: changed });
+            return;
+          }
           setChangeFailure({ client, key, message: messageOf(cause) });
         }
       });
@@ -198,6 +240,9 @@ export function useAgentState<T>(
   return [
     value,
     setValue,
-    { isLoading: !isLoaded && loadError === null, error: messageFor(changeFailure) ?? loadError },
+    {
+      isLoading: !isLoaded && !isUnauthenticated && loadError === null,
+      error: messageFor(changeFailure) ?? loadError,
+    },
   ];
 }
