@@ -1,7 +1,87 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sessionRefScopePrefix, type SessionKey } from "@talvy/core";
-import { createPrismaSessionStore } from "../src/index.js";
-import { openRealPrisma, type RealPrisma } from "./helpers/real-client.js";
+import {
+  createPrismaSessionStore,
+  type PrismaSessionStoreClient,
+  type PrismaSessionStoreTx,
+} from "../src/index.js";
+import { openRealPrisma, type RealPrisma, type RealPrismaClient } from "./helpers/real-client.js";
+
+interface ObservedPrismaCall {
+  readonly model: string;
+  readonly method: string;
+  readonly args: unknown;
+}
+
+const SESSION_MODELS = [
+  "talvySession",
+  "talvyRef",
+  "talvyLedgerEntry",
+  "talvyUiEvent",
+  "talvyConfirmation",
+  "talvyUiState",
+] as const;
+
+function wrapModelDelegate<T extends object>(
+  model: string,
+  delegate: T,
+  calls: ObservedPrismaCall[],
+): T {
+  return new Proxy(delegate, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof prop !== "string" || typeof value !== "function") {
+        return value;
+      }
+      return (...args: readonly unknown[]) => {
+        calls.push({ model, method: prop, args: args[0] });
+        return Reflect.apply(value, target, args);
+      };
+    },
+  });
+}
+
+function wrapSessionDelegates<T extends PrismaSessionStoreTx>(
+  target: T,
+  calls: ObservedPrismaCall[],
+): PrismaSessionStoreTx {
+  return {
+    talvySession: wrapModelDelegate(SESSION_MODELS[0], target.talvySession, calls),
+    talvyRef: wrapModelDelegate(SESSION_MODELS[1], target.talvyRef, calls),
+    talvyLedgerEntry: wrapModelDelegate(SESSION_MODELS[2], target.talvyLedgerEntry, calls),
+    talvyUiEvent: wrapModelDelegate(SESSION_MODELS[3], target.talvyUiEvent, calls),
+    talvyConfirmation: wrapModelDelegate(SESSION_MODELS[4], target.talvyConfirmation, calls),
+    talvyUiState: wrapModelDelegate(SESSION_MODELS[5], target.talvyUiState, calls),
+  };
+}
+
+/**
+ * Observes Prisma delegate invocations synchronously at the store-to-Prisma boundary so raw setup/assertion
+ * `$queryRawUnsafe` calls and async `$on("query")` event delivery can never contaminate call assertions.
+ */
+function observeRealPrismaSessionClient(client: RealPrismaClient): {
+  readonly client: PrismaSessionStoreClient<PrismaSessionStoreTx>;
+  readonly calls: ObservedPrismaCall[];
+} {
+  const calls: ObservedPrismaCall[] = [];
+  const wrapped: PrismaSessionStoreClient<PrismaSessionStoreTx> = {
+    ...wrapSessionDelegates(client, calls),
+    $transaction(fn, options) {
+      return client.$transaction((tx) => fn(wrapSessionDelegates(tx, calls)), options);
+    },
+  };
+  return { client: wrapped, calls };
+}
+
+function expectBoundedBatchTake(call: ObservedPrismaCall, maxTake = 500): void {
+  const take =
+    typeof call.args === "object" && call.args !== null && "take" in call.args
+      ? Reflect.get(call.args, "take")
+      : undefined;
+  expect(typeof take).toBe("number");
+  expect(take).toBeGreaterThan(0);
+  expect(take).toBeLessThanOrEqual(maxTake);
+}
 
 let real: RealPrisma;
 
@@ -62,7 +142,8 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       refTuples,
     );
 
-    const store = createPrismaSessionStore(real.client, { now: () => t0 + 10_000 });
+    const observed = observeRealPrismaSessionClient(real.client);
+    const store = createPrismaSessionStore(observed.client, { now: () => t0 + 10_000 });
 
     // First prune scrubs all 550 expired refs into tombstones across multiple cursor batches.
     await store.pruneExpired({ olderThanMs: 1_000 });
@@ -76,18 +157,22 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
     expect(Number(countsAfterFirst[0]?.scrubbed)).toBe(totalSessions);
 
     // Second prune on 550 already-scrubbed tombstones must terminate with bounded SELECTs and 0 UPDATE/DELETEs.
-    const queryStart = real.queries.length;
+    const callStart = observed.calls.length;
     await store.pruneExpired({ olderThanMs: 1_000 });
-    const secondPassQueries = real.queries.slice(queryStart);
+    const secondPassCalls = observed.calls.slice(callStart);
 
-    const refSelects = secondPassQueries.filter((q) => /^SELECT .*talvy_refs/.test(q));
-    const refUpdates = secondPassQueries.filter((q) => /^UPDATE .*talvy_refs/.test(q));
-    const refDeletes = secondPassQueries.filter((q) => /^DELETE .*talvy_refs/.test(q));
+    const refSelects = secondPassCalls.filter((c) => c.model === "talvyRef" && c.method === "findMany");
+    const refUpdates = secondPassCalls.filter(
+      (c) => c.model === "talvyRef" && (c.method === "update" || c.method === "updateMany"),
+    );
+    const refDeletes = secondPassCalls.filter(
+      (c) => c.model === "talvyRef" && (c.method === "delete" || c.method === "deleteMany"),
+    );
 
     expect(refSelects.length).toBeGreaterThanOrEqual(2);
     expect(refSelects.length).toBeLessThanOrEqual(4);
-    for (const sql of refSelects) {
-      expect(sql).toMatch(/\bLIMIT\b/i);
+    for (const call of refSelects) {
+      expectBoundedBatchTake(call);
     }
     expect(refUpdates).toHaveLength(0);
     expect(refDeletes).toHaveLength(0);
@@ -248,15 +333,18 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       uiStateTuples,
     );
 
-    const store = createPrismaSessionStore(real.client, { now: () => cutoff + 1_000 });
-    const queryStart = real.queries.length;
+    const observed = observeRealPrismaSessionClient(real.client);
+    const store = createPrismaSessionStore(observed.client, { now: () => cutoff + 1_000 });
+    const callStart = observed.calls.length;
     await store.pruneExpired({ olderThanMs: 1_000 });
-    const pruneQueries = real.queries.slice(queryStart);
+    const pruneCalls = observed.calls.slice(callStart);
 
-    const sessionSelects = pruneQueries.filter((q) => /^SELECT .*talvy_sessions/.test(q));
+    const sessionSelects = pruneCalls.filter(
+      (c) => c.model === "talvySession" && c.method === "findMany",
+    );
     expect(sessionSelects.length).toBeGreaterThanOrEqual(2);
-    for (const sql of sessionSelects) {
-      expect(sql).toMatch(/\bLIMIT\b/i);
+    for (const call of sessionSelects) {
+      expectBoundedBatchTake(call);
     }
 
     const remainingActive = await real.client.$queryRawUnsafe<
@@ -306,8 +394,9 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       largeTuples,
     );
 
-    const coldLarge = createPrismaSessionStore(real.client, { now: () => t0 + 10_000 });
-    const startLarge = real.queries.length;
+    const observedLarge = observeRealPrismaSessionClient(real.client);
+    const coldLarge = createPrismaSessionStore(observedLarge.client, { now: () => t0 + 10_000 });
+    const startLarge = observedLarge.calls.length;
     const savedLarge = await coldLarge.saveRef(largeKey, {
       entity: "orders",
       ids: [601],
@@ -315,13 +404,13 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       createdTurn: 601,
       ttlMs: 5_000,
     });
-    const largeRefSelects = real.queries
+    const largeRefSelects = observedLarge.calls
       .slice(startLarge)
-      .filter((q) => /^SELECT .*talvy_refs/.test(q));
+      .filter((c) => c.model === "talvyRef" && c.method === "findMany");
     expect(savedLarge.refId).toBe("r601");
     expect(largeRefSelects).toHaveLength(2);
-    for (const sql of largeRefSelects) {
-      expect(sql).toMatch(/\bLIMIT\b/i);
+    for (const call of largeRefSelects) {
+      expectBoundedBatchTake(call);
     }
 
     // 2. Clock skew + pruned gap: r1..r32 have newer createdAt than tombstone r34, and r33 was deleted.
@@ -346,8 +435,9 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       skewTuples,
     );
 
-    const coldSkewGap = createPrismaSessionStore(real.client, { now: () => t0 + 20_000 });
-    const startSkew = real.queries.length;
+    const observedSkew = observeRealPrismaSessionClient(real.client);
+    const coldSkewGap = createPrismaSessionStore(observedSkew.client, { now: () => t0 + 20_000 });
+    const startSkew = observedSkew.calls.length;
     const savedSkew = await coldSkewGap.saveRef(skewGapKey, {
       entity: "orders",
       ids: [35],
@@ -355,11 +445,15 @@ describe("@talvy/prisma real SQLite session store pruning and cold-start saveRef
       createdTurn: 35,
       ttlMs: 5_000,
     });
-    const skewSelects = real.queries
+    const skewSelects = observedSkew.calls
       .slice(startSkew)
-      .filter((q) => /^SELECT .*talvy_refs/.test(q));
+      .filter((c) => c.model === "talvyRef" && c.method === "findMany");
     expect(savedSkew.refId).toBe("r35");
     expect(skewSelects).toHaveLength(1);
-    expect(skewSelects[0]).toMatch(/\bLIMIT\b/i);
+    const firstSkewSelect = skewSelects[0];
+    expect(firstSkewSelect).toBeDefined();
+    if (firstSkewSelect !== undefined) {
+      expectBoundedBatchTake(firstSkewSelect);
+    }
   }, 30_000);
 });
