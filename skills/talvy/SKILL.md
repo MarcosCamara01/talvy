@@ -59,7 +59,7 @@ Every integration needs `@talvy/core`, `zod` 4.5 or later and, for a database, `
 | Web components, WebMCP | `@talvy/client` |
 | Benchmarks | `@talvy/benchmark` (dev) |
 
-`talvy` installs all runtime packages at once (everything above except `@talvy/benchmark`), under paths such as `talvy/drizzle/pg` and `talvy/next`.
+`talvy` exposes all eight runtime libraries under subpaths such as `talvy/drizzle/pg` and `talvy/next`. It also bundles the `talvy` CLI through `@talvy/cli`, which transitively pulls `@talvy/benchmark`.
 
 All `@talvy/*` packages share one version. Update them together. The server and the browser check each other's messages strictly, so a mix of versions can fail.
 
@@ -230,7 +230,7 @@ Use `npx @talvy/cli call talvy_query '{"entity":"products","limit":1}' --url htt
 - **Every tenant or user table needs a `scope`.** Without one, everyone's rows come back. Take the value from `ctx.tenantId` or `ctx.userId`, which `getTalvyContext` guarantees.
 - **A `scope` has to return a condition for every caller.** It can be async and ask a permission service. On `undefined`, `null`, Prisma's `{ orgId: undefined }`, an error or a rejected promise, Talvy answers `FORBIDDEN` before it reads anything. For a role that may read every row, return `` sql`1 = 1` `` with Drizzle or `{}` with Prisma.
 - **Relations don't inherit the parent's scope.** Give each one its own, using the `table` argument rather than the imported table, because joins are aliased.
-- **Hybrid public and private entities.** Entities, relations, and actions default to `access: "authenticated"`. Set `access: "public"` only on public catalog items or public reversible actions; `scope(ctx, ...)` then receives `ctx === null` for anonymous callers, reads stay stateless with no session `ref`, and `risk: "irreversible"` or `authorizeRead` are rejected on public definitions.
+- **Hybrid public and private entities.** Entities, relations, and actions default to `access: "authenticated"`. Set `access: "public"` only on public catalog data or public reversible actions. `defineEntity`, `defineAction`, and `defineStandaloneAction` reject `risk: "irreversible"` and `authorizeRead` on `access: "public"` definitions at both TypeScript compile time and definition time. Anonymous reads and public actions pass `ctx === null` to `scope(ctx, ...)`, run statelessly with zero `SessionStore` writes, and issue no session `ref`. Any non-empty invalid `Authorization` header fails closed with HTTP `401`, `Cache-Control: no-store`, and `WWW-Authenticate` instead of downgrading to anonymous access.
 - **Repeat the tenant condition inside `execute`.** `tx` is the raw ORM transaction. Nothing scopes it for you.
 - **Mark an action `irreversible` when a person couldn't undo it from the UI:** deleting, paying, refunding, sending something to a third party. Talvy then stages it, and a human has to approve. If you're unsure, choose `irreversible`.
 - **Write `summarize` with real names and amounts.** It is the only text the person reads before approving.

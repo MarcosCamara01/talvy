@@ -356,7 +356,7 @@ test("approvals can be refused and cross-tenant calls fail closed", async ({ pag
 
   await gate.getByRole("button", { name: "Refuse and cancel" }).click();
   await expect(gate.getByRole("status")).toContainText("200 refused");
-  await gate.getByRole("button", { name: "Replay cancelled token" }).click();
+  await gate.getByRole("button", { name: "Replay refused token" }).click();
   await expect(gate.getByRole("status")).toContainText("400 CONFIRMATION_INVALID");
 
   await gate.getByRole("button", { name: "Start over" }).click();

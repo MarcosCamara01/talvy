@@ -141,7 +141,7 @@ export function receiptFor(state: ApprovalState, tenant: TenantId): ReceiptLog {
     case "cancelled_refused":
       return {
         code: "400 CONFIRMATION_INVALID",
-        detail: `Confirmation ${spec.tokenId} was cancelled. Stage a fresh confirmation to run again.`,
+        detail: `Confirmation ${spec.tokenId} was refused. Stage a fresh confirmation to run again.`,
         tone: "bad",
       };
     default: {

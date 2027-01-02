@@ -13,7 +13,7 @@ const PACKAGES = [
   { name: "next", does: "App Router handler with server-side auth", needs: "client, core" },
   { name: "ai-sdk", does: "Tools, prompt building and result checks for the Vercel AI SDK", needs: "core, react" },
   { name: "mcp", does: "MCP server over HTTP and stdio", needs: "core" },
-  { name: "cli", does: "Writes entities from your schema, audits an app and installs the agent skill", needs: "benchmark" },
+  { name: "cli", does: "Scaffolds apps and static sites, audits any site and installs the agent skill", needs: "core, mcp, benchmark" },
   { name: "benchmark", does: "Runs your tasks through a browser and through Talvy, side by side", needs: "ai, MCP SDK" },
 ] as const;
 
@@ -36,7 +36,7 @@ export function Packages(): ReactElement {
     <section id="packages" className="section">
       <header className="section-head">
         <h2>Ten packages. Take the ones you need.</h2>
-        <p className="lead">The core depends on zod and nothing else. <code>talvy</code> installs all nine runtime packages at once.</p>
+        <p className="lead">The core depends on zod and nothing else. <code>talvy</code> bundles the runtime libraries and CLI in one install.</p>
       </header>
       <div className="row stack-picker" role="group" aria-label="Your stack">
         {STACKS.map((s, i) => (

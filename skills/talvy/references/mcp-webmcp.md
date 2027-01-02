@@ -106,6 +106,8 @@ export async function deleteMcpToken(owner: { orgId: string; userId: string }, i
 - Tools that only read say so with `readOnlyHint`. Clients that ask before every write, such as ChatGPT, run those without asking.
 - **UI cards stay out of model context.** `_talvyCard` is stripped from both `content` and `structuredContent`, placed in `_meta.talvyCard`, and omitted in auto mode when known client capabilities lack MCP Apps support. When capabilities are unknown, auto mode includes the card. MCP resource listing and reads check each entity's `authorizeRead` before exposing its UI resource.
 - **Leave `optimization.deduplicate` off.** Conversations can share one login session. With it on, unchanged rows from an earlier conversation are moved into `seenIds` instead of `rows`.
+- **`allowedOrigins` is an exclusive allowlist.** When configured on `createTalvyMcpHttpHandler`, it checks both `POST` and `GET` requests and blocks DNS rebinding via the `Host` header.
+- **Invalid credentials fail closed on hybrid runtimes.** Any non-empty invalid `Authorization` header returns HTTP `401` with `Cache-Control: no-store` and `WWW-Authenticate` instead of downgrading to anonymous public access.
 
 Check it without a client. Both headers are required:
 
@@ -386,7 +388,7 @@ A browser action returns `result.confirmation.confirmationId`. MCP returns `stru
 - Visitors only have it if the site takes part in Chrome's WebMCP origin trial. Tell the user that they need a token for their domain. Everywhere else the component does nothing, and the result says `supported: false`.
 - Talvy registers on `document.modelContext`, tested up to Chromium 161. The WebMCP draft is moving that to `window.toolManager`. If a newer browser reports `supported: false`, look for an update of `@talvy/client`.
 - When a call fails, the agent gets `{ isError: true, error: { code, message, hint } }`, so it can correct itself.
-- Tools are named per action here (`products_archive`), unlike MCP and the AI SDK (`talvy_act` or `products_act` with `action: "archive"`).
+- In `mode: "entity"`, tools are named per action (`products_archive`), unlike MCP and the AI SDK (`talvy_act` or `products_act` with `action: "archive"`). In `mode: "compact"`, WebMCP registers `talvy_query`, `talvy_act`, and `talvy_check`.
 - Cards and lists on the page don't notice what an agent changes. Reload them after a write; [web-components.md](web-components.md#webmcp-without-react) shows one way.
 - Some page has to handle `onConfirmationRequired`. Otherwise irreversible actions stay staged until they expire.
 
@@ -394,7 +396,9 @@ A browser action returns `result.confirmation.confirmationId`. MCP returns `stru
 
 Call `registerTalvyAgentSurface` from `@talvy/client` for automated browsers without WebMCP. By default it requires `navigator.webdriver === true`, respects `?talvy_ui=human`, and skips browsers with a supported WebMCP host on `document` or `navigator`. A `401` from `/.well-known/talvy.json` leaves the page unchanged. Supplying `manifest` skips that request.
 
-When active, it attaches a frozen `window.talvy` API with `describe`, `query`, `act`, and read-only `check`. It never exposes `confirm`. Each RPC sends `x-talvy-source: webmcp`. Use direct URLs without redirects. By default it hides existing HTML children of the current document's target (usually `document.body`) in place, except scripts, styles, templates and noscript elements. It adds a three-line guide from `formatAgentSurfaceGuide` and a **Switch to standard UI** button. Switching restores the page and keeps the API active. Use `mode: "api-only"` to leave the DOM untouched. Abort the signal or call `dispose()` on teardown before reusing the global name or mounted target.
+When active, it attaches a frozen `window.talvy` API with `describe`, `query`, `act`, and read-only `check`. It never exposes `confirm`. Each RPC sends `x-talvy-source: webmcp`. Use direct URLs without redirects. By default it hides existing HTML children of the current document's target (usually `document.body`) in place, except scripts, styles, templates, and noscript elements. It adds a three-line guide from `formatAgentSurfaceGuide` and a **Switch to standard UI** button. Switching restores the page and keeps the API active. Use `mode: "api-only"` to leave the DOM untouched.
+
+Independent calls to `registerTalvyAgentSurface`, `registerStaticTalvyBrowser`, and `registerClientActions` compose concurrently through one document-scoped host on `window.talvy` and WebMCP. After an SPA sign-in or sign-out, call `await registration.refresh()` to re-fetch the manifest and update live auth state in place. When a session ends, refresh fails closed and revokes backend access. Calling `registration.dispose()` or aborting `signal` tears down only that registration's slice without disturbing sibling slices on the shared host. The `document.documentElement.dataset.talvySurface` attribute tracks the active mode as `"surface"`, `"api-only"`, or `"human"`.
 
 ```ts
 import { registerTalvyAgentSurface } from "@talvy/client";

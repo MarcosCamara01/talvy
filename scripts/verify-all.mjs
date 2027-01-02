@@ -36,8 +36,11 @@ function walk(dir, out = []) {
 }
 
 function checkHygiene() {
-  const folders = ["apps", "docs", "examples", "packages", "skills"];
-  const files = [join(ROOT, "README.md"), ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
+  const folders = ["apps", "docs", "examples", "packages", "scripts", "skills"];
+  const rootFiles = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CHANGELOG.md"]
+    .map((name) => join(ROOT, name))
+    .filter((file) => existsSync(file));
+  const files = [...rootFiles, ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
   const violations = [];
   try {
     const tracked = execSync("git ls-files", { cwd: ROOT, encoding: "utf8" })
@@ -52,12 +55,15 @@ function checkHygiene() {
     // Skip git-only check outside a git checkout.
   }
   for (const file of files) {
-    const rel = relative(ROOT, file);
+    const rel = relative(ROOT, file).replaceAll("\\", "/");
     const lines = readFileSync(file, "utf8").split("\n");
     lines.forEach((line, idx) => {
-      for (const re of SPANISH_PATTERNS) {
-        if (re.test(line)) {
-          violations.push(`${rel}:${idx + 1}: non-English text detected`);
+      // Skip Spanish regex literals defined in this script; still check narrating comments and home paths.
+      if (rel !== "scripts/verify-all.mjs") {
+        for (const re of SPANISH_PATTERNS) {
+          if (re.test(line)) {
+            violations.push(`${rel}:${idx + 1}: non-English text detected`);
+          }
         }
       }
       if (NARRATING_COMMENT.test(line)) {

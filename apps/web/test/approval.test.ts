@@ -16,7 +16,7 @@ describe("approval state machine", () => {
     expect(receiptFor(replayed, "org_acme").code).toBe("409 CONFIRMATION_CONSUMED");
   });
 
-  it("cancels cleanly and rejects replaying a cancelled confirmation", () => {
+  it("refuses cleanly and rejects replaying a refused confirmation", () => {
     const cancelled: ApprovalState = { kind: "cancelled", actionId: "void_invoice" };
     expect(boardPhaseFor(cancelled, "org_acme")).toBe("refused");
     expect(receiptFor(cancelled, "org_acme")).toMatchObject({
@@ -25,7 +25,9 @@ describe("approval state machine", () => {
     });
 
     const replayed: ApprovalState = { kind: "cancelled_refused", actionId: "void_invoice" };
-    expect(receiptFor(replayed, "org_acme").code).toBe("400 CONFIRMATION_INVALID");
+    const replayedReceipt = receiptFor(replayed, "org_acme");
+    expect(replayedReceipt.code).toBe("400 CONFIRMATION_INVALID");
+    expect(replayedReceipt.detail).toContain("was refused");
   });
 
   it("enforces fail-closed tenant isolation for another organization", () => {

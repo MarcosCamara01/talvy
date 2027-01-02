@@ -34,7 +34,7 @@ const reg = await registerClientActions([convertTemp], {
 - `name` must match `^[A-Za-z][A-Za-z0-9_-]{0,127}$` and cannot be a reserved key or `confirm`, `talvy_query`, `talvy_act`, or `talvy_check`.
 - `readOnly: true` and `destructive: true` are mutually exclusive.
 - `execute` must return pure JSON (`string`, finite `number`, `boolean`, `null`, plain array, or plain object without `undefined`, symbols, or cycles).
-- Call `reg.dispose()` or abort `signal` to unregister actions and clean up the standalone host when no registrations remain.
+- Call `reg.dispose()`, call `reg.registration.dispose()` on an active handle, or abort `signal` to tear down only that registration's client-action slice without disturbing sibling backend or static slices on `window.talvy`. The shared host cleans up only when no slices remain.
 
 ## Combined static and backend composition
 
