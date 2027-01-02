@@ -208,15 +208,54 @@ const NAMED_ENTITIES: Readonly<Record<string, string>> = {
   middot: "\u00b7",
 };
 
-const HIDDEN_CLASSES = new Set([
+const ALWAYS_HIDDEN_CLASSES = new Set([
   "sr-only",
   "visually-hidden",
-  "hidden",
-  "d-none",
-  "invisible",
-  "opacity-0",
   "screen-reader-text",
 ]);
+
+const RESPONSIVE_DISPLAY_SHOW_PATTERN =
+  /^(?:sm|md|lg|xl|2xl):(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-row|table-cell|contents)$|^d-(?:sm|md|lg|xl|xxl)-(?:block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-row|table-cell)$/;
+const RESPONSIVE_VISIBLE_SHOW_PATTERN = /^(?:sm|md|lg|xl|2xl):visible$/;
+const RESPONSIVE_OPACITY_SHOW_PATTERN = /^(?:sm|md|lg|xl|2xl):opacity-(?:[1-9]\d*|100)$/;
+
+function hasHiddenClassName(className: string): boolean {
+  const tokens = className.toLowerCase().split(/\s+/).filter((token) => token !== "");
+  if (tokens.length === 0) {
+    return false;
+  }
+  let hasDisplayHide = false;
+  let hasDisplayShow = false;
+  let hasInvisible = false;
+  let hasVisibleShow = false;
+  let hasOpacityZero = false;
+  let hasOpacityShow = false;
+
+  for (const token of tokens) {
+    if (ALWAYS_HIDDEN_CLASSES.has(token)) {
+      return true;
+    }
+    if (token === "hidden" || token === "d-none") {
+      hasDisplayHide = true;
+    } else if (RESPONSIVE_DISPLAY_SHOW_PATTERN.test(token)) {
+      hasDisplayShow = true;
+    } else if (token === "invisible") {
+      hasInvisible = true;
+    } else if (RESPONSIVE_VISIBLE_SHOW_PATTERN.test(token)) {
+      hasVisibleShow = true;
+    } else if (token === "opacity-0") {
+      hasOpacityZero = true;
+    } else if (RESPONSIVE_OPACITY_SHOW_PATTERN.test(token)) {
+      hasOpacityShow = true;
+    }
+  }
+
+  return (
+    (hasDisplayHide && !hasDisplayShow) ||
+    (hasInvisible && !hasVisibleShow) ||
+    (hasOpacityZero && !hasOpacityShow)
+  );
+}
 
 const CSS_NUMBER_UNIT_PATTERN = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)([a-z%]*)$/;
 
@@ -969,12 +1008,8 @@ function isHiddenElement(node: ElementNode): boolean {
     return true;
   }
   const className = node.attrs["class"];
-  if (className !== undefined) {
-    for (const token of className.toLowerCase().split(/\s+/)) {
-      if (HIDDEN_CLASSES.has(token)) {
-        return true;
-      }
-    }
+  if (className !== undefined && hasHiddenClassName(className)) {
+    return true;
   }
   const style = node.attrs["style"];
   if (style !== undefined && hasHiddenInlineStyle(style)) {

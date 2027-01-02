@@ -482,7 +482,10 @@ export async function answerTalvyRequest<TCtx extends TalvyContext, TRequest ext
 
     if (!validateOrigin(req, config.allowedOrigins, config)) {
       throw new TalvyError("FORBIDDEN", "Cross-origin request rejected", {
-        hint: "Send requests from a same-origin page or add the origin to allowedOrigins in the handler config.",
+        hint:
+          config.allowedOrigins !== undefined
+            ? "Add the request origin to allowedOrigins in the handler config."
+            : "Send requests from a same-origin page or configure allowedOrigins in the handler config.",
       });
     }
     const route = toRoute(segment);

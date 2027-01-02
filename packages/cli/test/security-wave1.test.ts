@@ -378,7 +378,9 @@ describe("CLI and static security/correctness regressions", () => {
       '<div style="width: 1px; height: 1px; overflow: hidden">SECRET_1PX_BOX</div>',
       '<div style="clip: rect(1px, 1px, 1px, 1px)">SECRET_CLIP_1PX</div>',
       '<div class="hidden">SECRET_CLASS_HIDDEN</div>',
+      '<div class="hidden md:block">VISIBLE_RESPONSIVE_TAILWIND</div>',
       '<div class="d-none">SECRET_CLASS_DNONE</div>',
+      '<div class="d-none d-lg-flex">VISIBLE_RESPONSIVE_BOOTSTRAP</div>',
       '<div class="invisible">SECRET_CLASS_INVISIBLE</div>',
       '<div class="opacity-0">SECRET_CLASS_OPACITY0</div>',
       '<div class="screen-reader-text">SECRET_CLASS_SR</div>',
@@ -422,6 +424,8 @@ describe("CLI and static security/correctness regressions", () => {
     expect(markdown).toContain("## Gradient Heading");
     expect(markdown).toContain(`Safe text with ${zwjEmoji}.`);
     expect(markdown).toContain("VISIBLE_OPEN_DIALOG");
+    expect(markdown).toContain("VISIBLE_RESPONSIVE_TAILWIND");
+    expect(markdown).toContain("VISIBLE_RESPONSIVE_BOOTSTRAP");
 
     // 5,000 nested <div>s: visible text preserved AND hidden element at depth 5,000 stripped
     const depth = 5000;
