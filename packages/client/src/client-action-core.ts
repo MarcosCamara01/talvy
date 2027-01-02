@@ -11,10 +11,6 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { z } from "zod";
-import type {
-  TalvyAgentSurfaceRegistration,
-  TalvyAgentSurfaceState,
-} from "./agent-surface.js";
 import {
   createAbortError,
   extractRequestInfo,
@@ -1002,59 +998,6 @@ export function createClientActionsFetch(
   }) as typeof globalThis.fetch;
 }
 
-export interface RegistrySurfaceHost<TSurfaceRegistration = unknown> {
-  kind: "client-standalone" | "static-combined";
-  surfacePromise: Promise<TSurfaceRegistration>;
-  readonly activeTokens: Set<symbol>;
-  currentRegistration: TSurfaceRegistration | null;
-  readonly handle: TSurfaceRegistration;
-  name?: string;
-  description?: string;
-  disposeSurface(): void;
-}
-
-const surfaceHostsByRegistry = new WeakMap<
-  ClientActionRegistry,
-  Map<string, RegistrySurfaceHost>
->();
-
-export function getRegistrySurfaceHost<TSurfaceRegistration = unknown>(
-  registry: ClientActionRegistry,
-  globalName: string,
-): RegistrySurfaceHost<TSurfaceRegistration> | undefined {
-  return surfaceHostsByRegistry.get(registry)?.get(globalName) as
-    | RegistrySurfaceHost<TSurfaceRegistration>
-    | undefined;
-}
-
-export function setRegistrySurfaceHost<TSurfaceRegistration = unknown>(
-  registry: ClientActionRegistry,
-  globalName: string,
-  host: RegistrySurfaceHost<TSurfaceRegistration>,
-): void {
-  let byGlobal = surfaceHostsByRegistry.get(registry);
-  if (byGlobal === undefined) {
-    byGlobal = new Map<string, RegistrySurfaceHost>();
-    surfaceHostsByRegistry.set(registry, byGlobal);
-  }
-  byGlobal.set(globalName, host as RegistrySurfaceHost);
-}
-
-export function deleteRegistrySurfaceHost(
-  registry: ClientActionRegistry,
-  globalName: string,
-  expected?: RegistrySurfaceHost,
-): void {
-  const byGlobal = surfaceHostsByRegistry.get(registry);
-  if (byGlobal === undefined) {
-    return;
-  }
-  if (expected !== undefined && byGlobal.get(globalName) !== expected) {
-    return;
-  }
-  byGlobal.delete(globalName);
-}
-
 const mountedRegistryActionsByContext = new WeakMap<
   object,
   WeakMap<ClientActionRegistry, Set<string>>
@@ -1118,29 +1061,6 @@ export function registerClientActionBatch(
     throw error;
   }
   return added;
-}
-
-export function createDelegatedSurfaceHandle(
-  getCurrent: () => TalvyAgentSurfaceRegistration | null,
-): TalvyAgentSurfaceRegistration {
-  const disposedState: TalvyAgentSurfaceState = Object.freeze({
-    kind: "inactive",
-    reason: "disposed",
-  });
-  return {
-    get state() {
-      return getCurrent()?.state ?? disposedState;
-    },
-    get api() {
-      return getCurrent()?.api ?? null;
-    },
-    switchToStandardUi() {
-      getCurrent()?.switchToStandardUi();
-    },
-    dispose() {
-      getCurrent()?.dispose();
-    },
-  };
 }
 
 export function unmarkRegistryActionsMounted(
