@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  TalvyCardElement,
   createTalvyClient,
   type TalvyClient,
   type TalvyClientSnapshot,
@@ -9,6 +10,8 @@ import {
 import type { CardDescriptor, UiState } from "@talvy/core/client";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TalvyCard,
@@ -98,6 +101,7 @@ describe("@talvy/react untrusted payload hardening", () => {
     }
 
     const untrustedCard = makeCard({
+      aggregate: { kind: "sum", field: "amount\u202E" },
       rows: [
         {
           id: "inv-1",
@@ -105,6 +109,12 @@ describe("@talvy/react untrusted payload hardening", () => {
           vbUrl: "vbscript:msgbox(1)",
           dataHtml: "data:text/html,<script>alert(1)</script>",
           dataSvg: "data:image/svg+xml;base64,PHN2Zz4=",
+          dataDoubleSemi: "data:text/html;;base64,PHN2Zz4=",
+          dataQuotedCharset: 'data:text/html;charset="utf-8 ",<svg onload=alert(1)>',
+          dataSlashParam: "data:image/svg+xml;a/b=1,<svg onload=alert(1)>",
+          dataSpaceSemi: "data:text/html; ,<script>alert(1)</script>",
+          dataBareComma: "data:,<script>alert(1)</script>",
+          dataLeadingSemi: "data:;base64,PHN2Zz4=",
           safeUrl: "https://example.com/invoices/1",
           relativeUrl: "/invoices/1",
           prose: "Data: revenue grew, costs fell",
@@ -119,11 +129,18 @@ describe("@talvy/react untrusted payload hardening", () => {
     );
 
     expect(capturedCard).not.toBeNull();
+    expect(capturedCard!.aggregate).toEqual({ kind: "sum", field: "amount" });
     const row = capturedCard!.rows[0] as Record<string, unknown>;
     expect(row["jsUrl"]).toBe("");
     expect(row["vbUrl"]).toBe("");
     expect(row["dataHtml"]).toBe("");
     expect(row["dataSvg"]).toBe("");
+    expect(row["dataDoubleSemi"]).toBe("");
+    expect(row["dataQuotedCharset"]).toBe("");
+    expect(row["dataSlashParam"]).toBe("");
+    expect(row["dataSpaceSemi"]).toBe("");
+    expect(row["dataBareComma"]).toBe("");
+    expect(row["dataLeadingSemi"]).toBe("");
     expect(row["safeUrl"]).toBe("https://example.com/invoices/1");
     expect(row["relativeUrl"]).toBe("/invoices/1");
     expect(row["prose"]).toBe("Data: revenue grew, costs fell");
@@ -654,5 +671,279 @@ describe("@talvy/react useAgentState hardening", () => {
 
     expect(result.current[0]).toEqual(["b-1"]);
     expect(result.current[2]).toEqual({ isLoading: false, error: null });
+  });
+});
+
+describe("@talvy/react Wave 1 regressions", () => {
+  it("preserves safe approvalUrl and sanitizes unsafe approvalUrl and card.actions metadata", () => {
+    const client = createTalvyClient({ transport: makeMockTransport() });
+    const captured: CardDescriptor[] = [];
+
+    function CaptureView({ card }: EntityViewProps) {
+      captured.push(card);
+      return <div data-testid="captured">{card.entity}</div>;
+    }
+
+    const cardWithSafeApproval = makeCard({
+      pendingConfirmation: {
+        confirmationId: "conf-safe",
+        entity: "invoices",
+        action: "approve",
+        summary: "Approve invoice",
+        ids: ["inv-1"],
+        total: 250,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+        approvalUrl: "/approvals/conf-safe",
+      },
+      actions: [
+        {
+          name: "refund\u202EOrder",
+          description: "Refund \u202E100\u202C",
+          risk: "irreversible",
+          paramsSchema: JSON.parse(
+            '{"type":"object","__proto__":{"polluted":true},"properties":{"reason":{"type":"string","title":"Reason\\u202E"}}}',
+          ) as Record<string, unknown>,
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <TalvyProvider client={client} views={[defineEntityView("invoices", CaptureView)]}>
+        <TalvyCard card={cardWithSafeApproval} />
+      </TalvyProvider>,
+    );
+
+    const firstCaptured = captured.at(-1);
+    expect(firstCaptured?.pendingConfirmation?.approvalUrl).toBe("/approvals/conf-safe");
+    expect(firstCaptured?.actions?.[0]?.name).toBe("refundOrder");
+    expect(firstCaptured?.actions?.[0]?.description).toBe("Refund 100");
+    expect(
+      Object.prototype.hasOwnProperty.call(firstCaptured?.actions?.[0]?.paramsSchema ?? {}, "__proto__"),
+    ).toBe(false);
+    expect(
+      ((firstCaptured?.actions?.[0]?.paramsSchema?.["properties"] as Record<string, Record<string, unknown>>)
+        ?.["reason"]?.["title"]),
+    ).toBe("Reason");
+
+    // Unsafe approval URLs are stripped cleanly instead of preserved.
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "//evil.example/steal",
+      "https://user:pass@example.com/approvals/1",
+      "data:text/html,<script>alert(1)</script>",
+    ]) {
+      rerender(
+        <TalvyProvider client={client} views={[defineEntityView("invoices", CaptureView)]}>
+          <TalvyCard
+            card={makeCard({
+              pendingConfirmation: {
+                confirmationId: `conf-${badUrl}`,
+                entity: "invoices",
+                action: "approve",
+                summary: "Approve",
+                ids: ["inv-1"],
+                total: 250,
+                expiresAt: "2099-01-01T00:00:00.000Z",
+                approvalUrl: badUrl,
+              },
+            })}
+          />
+        </TalvyProvider>,
+      );
+      expect(captured.at(-1)?.pendingConfirmation?.approvalUrl).toBeUndefined();
+    }
+  });
+
+  it("keeps outcome_unknown and guard_rejected warning banners visible inside <talvy-card> fallback after talvy-card-change", async () => {
+    const confirmMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        result: {
+          status: "outcome_unknown" as const,
+          done: false as const,
+          receiptId: "rcpt-unknown",
+          entity: "invoices",
+          action: "approve",
+          ids: ["inv-1"],
+          reason: "Gateway timed out after commit",
+        },
+        sqlQueries: 1,
+      })
+      .mockResolvedValueOnce({
+        result: {
+          status: "guard_rejected" as const,
+          done: false as const,
+          reason: "Invoice status changed before approval",
+          total: null,
+        },
+        card: makeCard({ rows: [{ id: "inv-1", vendor: "Acme", amount: 999 }], total: 999 }),
+        sqlQueries: 1,
+      });
+
+    const client = createTalvyClient({
+      transport: makeMockTransport({ confirm: confirmMock }),
+    });
+    const onCardChange = vi.fn<(next: CardDescriptor) => void>();
+
+    const initialCard = makeCard({
+      pendingConfirmation: {
+        confirmationId: "conf-warn-1",
+        entity: "invoices",
+        action: "approve",
+        summary: "Approve invoice inv-1",
+        ids: ["inv-1"],
+        total: 250,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    });
+
+    const { container, rerender } = render(
+      <TalvyProvider client={client}>
+        <TalvyCard card={initialCard} onCardChange={onCardChange} />
+      </TalvyProvider>,
+    );
+
+    const cardEl = container.querySelector("talvy-card");
+    expect(cardEl).not.toBeNull();
+    cardEl!.setAttribute("inline-confirm", "");
+    cardEl!.shadowRoot?.querySelector<HTMLButtonElement>("[data-talvy-confirm]")?.click();
+
+    await waitFor(() => {
+      expect(cardEl!.shadowRoot?.querySelector("[data-talvy-error]")?.textContent).toBe(
+        "Gateway timed out after commit",
+      );
+    });
+    expect(onCardChange).toHaveBeenCalledTimes(1);
+
+    // Also verify guard_rejected with an updated card keeps its warning banner visible.
+    const secondCard = makeCard({
+      ref: "ref-2",
+      pendingConfirmation: {
+        confirmationId: "conf-warn-2",
+        entity: "invoices",
+        action: "approve",
+        summary: "Approve invoice inv-1 again",
+        ids: ["inv-1"],
+        total: 250,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    });
+    rerender(
+      <TalvyProvider client={client}>
+        <TalvyCard card={secondCard} onCardChange={onCardChange} />
+      </TalvyProvider>,
+    );
+    const secondEl = container.querySelector("talvy-card")!;
+    secondEl.setAttribute("inline-confirm", "");
+    secondEl.shadowRoot?.querySelector<HTMLButtonElement>("[data-talvy-confirm]")?.click();
+
+    await waitFor(() => {
+      expect(secondEl.shadowRoot?.querySelector("[data-talvy-error]")?.textContent).toBe(
+        "Invoice status changed before approval",
+      );
+    });
+  });
+
+  it("hydrates SSR output without hydration mismatch before upgrading to <talvy-card>", async () => {
+    const client = createTalvyClient({ transport: makeMockTransport() });
+    const card = makeCard({ entity: "shipments" });
+    const tree = (
+      <TalvyProvider client={client}>
+        <TalvyCard card={card} />
+      </TalvyProvider>
+    );
+
+    const ssrHtml = renderToString(tree);
+    expect(ssrHtml).toContain("data-talvy-fallback");
+
+    const container = document.createElement("div");
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    const recoverableErrors: unknown[] = [];
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      await act(async () => {
+        root = hydrateRoot(container, tree, {
+          onRecoverableError(error) {
+            recoverableErrors.push(error);
+          },
+        });
+      });
+
+      expect(recoverableErrors).toEqual([]);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      await waitFor(() => {
+        expect(container.querySelector("talvy-card")).not.toBeNull();
+      });
+    } finally {
+      await act(async () => {
+        root?.unmount();
+      });
+      container.remove();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("mounts cross-bundle <talvy-card> elements via duck typing when instanceof TalvyCardElement is false", async () => {
+    const client = createTalvyClient({ transport: makeMockTransport() });
+    const card = makeCard({ entity: "orders" });
+    const assignedCards: Array<CardDescriptor | null> = [];
+    const assignedClients: Array<TalvyClient | null> = [];
+
+    const originalCreateElement = Document.prototype.createElement;
+    const createElementSpy = vi.spyOn(document, "createElement").mockImplementation(function (
+      this: Document,
+      tagName: string,
+      options?: ElementCreationOptions,
+    ) {
+      if (tagName.toLowerCase() === "talvy-card") {
+        // Simulate a <talvy-card> upgraded by a separate bundle copy of @talvy/client.
+        const foreignEl = originalCreateElement.call(this, "talvy-card", options);
+        Object.setPrototypeOf(foreignEl, HTMLElement.prototype);
+        let currentCard: CardDescriptor | null = null;
+        let currentClient: TalvyClient | null = null;
+        Object.defineProperties(foreignEl, {
+          card: {
+            configurable: true,
+            get: () => currentCard,
+            set: (next: CardDescriptor | null) => {
+              currentCard = next;
+              assignedCards.push(next);
+            },
+          },
+          client: {
+            configurable: true,
+            get: () => currentClient,
+            set: (next: TalvyClient | null) => {
+              currentClient = next;
+              assignedClients.push(next);
+            },
+          },
+        });
+        expect(TalvyCardElement !== undefined && foreignEl instanceof TalvyCardElement).toBe(false);
+        return foreignEl;
+      }
+      return originalCreateElement.call(this, tagName, options);
+    });
+
+    try {
+      const { container } = render(
+        <TalvyProvider client={client}>
+          <TalvyCard card={card} />
+        </TalvyProvider>,
+      );
+
+      await waitFor(() => {
+        expect(container.querySelector("talvy-card")).not.toBeNull();
+        expect(assignedCards).toHaveLength(1);
+      });
+      expect(assignedCards[0]?.entity).toBe("orders");
+      expect(assignedClients[0]).toBe(client);
+    } finally {
+      createElementSpy.mockRestore();
+    }
   });
 });

@@ -439,7 +439,16 @@ export async function authorizeRelationRead<TCtx extends TalvyContext>(
   target: RelationTarget<TCtx>,
   request: ScopeRequest<TCtx>,
 ): Promise<void> {
-  if (target.authorizeRead && (await request.once(target.authorizeRead)) !== true) {
+  if (target.authorizeRead === undefined) {
+    return;
+  }
+  let allowed = false;
+  try {
+    allowed = (await request.once(target.authorizeRead)) === true;
+  } catch {
+    allowed = false;
+  }
+  if (!allowed) {
     throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${target.name}"`);
   }
 }
@@ -456,6 +465,8 @@ export interface RelationExposeConfig {
 
 export interface CompiledRelationMetadata<TCtx extends TalvyContext = TalvyContext> {
   readonly manyToMany?: true;
+  readonly targetEntity?: string;
+  readonly targetAuthorizeRead?: (ctx: TCtx) => boolean | Promise<boolean>;
   readonly authorizeRead?: (request: ScopeRequest<TCtx>) => Promise<void>;
   readonly name: string;
   readonly expose: readonly string[];
@@ -968,6 +979,15 @@ export function defineEntity<
           `Entity "${config.name}" computed field "${computedName}" mapFilter.column must be a non-empty string`,
         );
       }
+      if (
+        computedConfig.mapFilter !== undefined &&
+        config.privateColumns?.includes(computedConfig.mapFilter.column)
+      ) {
+        throw new TalvyError(
+          "INVALID_ENTITY",
+          `Entity "${config.name}" computed field "${computedName}" cannot map filters onto private column "${computedConfig.mapFilter.column}"`,
+        );
+      }
 
       const unwrapped = unwrapSchema(computedConfig.schema, computedName);
       const info = inferFieldInfo(unwrapped.inner, computedName);
@@ -1243,6 +1263,8 @@ export function defineEntity<
       relationMeta[relationName] = {
         ...(target ? {
           manyToMany: true,
+          targetEntity: target.name,
+          ...(target.authorizeRead !== undefined ? { targetAuthorizeRead: target.authorizeRead } : {}),
           authorizeRead: (request: ScopeRequest<TCtx>) => authorizeRelationRead(target, request),
         } : {}),
         name: relationName,
@@ -1456,7 +1478,10 @@ export function defineEntity<
         return resolved;
       }
     }
-    const exposedPaths = fieldList.map((field) => field.path).join(", ");
+    const exposedPaths = fieldList
+      .filter(isSortableOrAggregatable)
+      .map((field) => field.path)
+      .join(", ");
     throw new TalvyError(
       "INVALID_INPUT",
       `Invalid orderBy specification for entity "${config.name}"`,
@@ -1676,6 +1701,36 @@ export function defineEntity<
         );
       }
 
+      const dotIndex = entry.indexOf(".");
+      if (dotIndex > 0) {
+        const relName = entry.slice(0, dotIndex);
+        const relCol = entry.slice(dotIndex + 1);
+        const relMeta = getOwnProperty(relationMeta, relName);
+        if (relMeta !== undefined && relMeta.lazy && relMeta.expose.includes(relCol)) {
+          let set = relFieldSets.get(relName);
+          let list = relFieldLists.get(relName);
+          if (set === undefined || list === undefined) {
+            set = new Set<string>();
+            list = [];
+            relFieldSets.set(relName, set);
+            relFieldLists.set(relName, list);
+          }
+          if (set.has(relCol)) {
+            throw new TalvyError(
+              "INVALID_INPUT",
+              `Duplicate field "${entry}" in "fields" for entity "${config.name}"`,
+            );
+          }
+          set.add(relCol);
+          list.push(relCol);
+          if (!seenAutoInclude.has(relName)) {
+            seenAutoInclude.add(relName);
+            autoInclude.push(relName);
+          }
+          continue;
+        }
+      }
+
       if (getOwnProperty(fields, entry) !== undefined) {
         if (seenBase.has(entry)) {
           throw new TalvyError(
@@ -1705,36 +1760,6 @@ export function defineEntity<
           }
         }
         continue;
-      }
-
-      const dotIndex = entry.indexOf(".");
-      if (dotIndex > 0) {
-        const relName = entry.slice(0, dotIndex);
-        const relCol = entry.slice(dotIndex + 1);
-        const relMeta = getOwnProperty(relationMeta, relName);
-        if (relMeta !== undefined && relMeta.lazy && relMeta.expose.includes(relCol)) {
-          let set = relFieldSets.get(relName);
-          let list = relFieldLists.get(relName);
-          if (set === undefined || list === undefined) {
-            set = new Set<string>();
-            list = [];
-            relFieldSets.set(relName, set);
-            relFieldLists.set(relName, list);
-          }
-          if (set.has(relCol)) {
-            throw new TalvyError(
-              "INVALID_INPUT",
-              `Duplicate field "${entry}" in "fields" for entity "${config.name}"`,
-            );
-          }
-          set.add(relCol);
-          list.push(relCol);
-          if (!seenAutoInclude.has(relName)) {
-            seenAutoInclude.add(relName);
-            autoInclude.push(relName);
-          }
-          continue;
-        }
       }
 
       throw new TalvyError(
@@ -1896,13 +1921,32 @@ export function defineEntity<
     // A card repeats its query, and `patchQuery` replaces the flat names. What has no free flat name stays in `where`.
     const where: Record<string, Record<string, unknown>> = {};
     for (const [path, spec] of Object.entries(rawWhere ?? {})) {
+      const field = filterField(path);
       for (const [operator, value] of Object.entries(isPlainObjectRecord(spec) && !(spec instanceof Date) ? spec : { eq: spec })) {
         if (value === undefined) continue;
         const flatName = isFilterOperatorKey(operator) ? filterParamNameForOp(path, operator) : operator;
-        if (getOwnProperty(filterRules, flatName)?.path === path && !(flatName in filters)) {
-          filters[flatName] = value;
+        const isNullEquality = operator === "eq" && value === null;
+        let normalizedVal: unknown = value;
+        if (!isNullEquality && field !== undefined && isFilterOperatorKey(operator)) {
+          const parsedVal = filterValueSchemaForOp(field, operator).safeParse(
+            normalizeFilterValueForField(field.kind, operator, value),
+          );
+          if (parsedVal.success) {
+            normalizedVal = parsedVal.data;
+          }
+        }
+        const flatSchema = getOwnProperty(filterShape, flatName);
+        const flatCheck =
+          !isNullEquality &&
+          getOwnProperty(filterRules, flatName)?.path === path &&
+          !(flatName in filters) &&
+          flatSchema !== undefined
+            ? flatSchema.safeParse(normalizedVal)
+            : undefined;
+        if (flatCheck?.success === true) {
+          filters[flatName] = flatCheck.data;
         } else {
-          where[path] = { ...where[path], [operator]: value };
+          where[path] = { ...where[path], [operator]: isNullEquality ? null : normalizedVal };
         }
       }
     }

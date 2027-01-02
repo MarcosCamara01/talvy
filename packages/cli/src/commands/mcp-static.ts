@@ -46,8 +46,8 @@ export function loadStaticSiteFromDir(dir: string): LoadedStaticSite {
   }
   const rootReal = realpathSync(resolved);
 
-  const indexPath = resolveContainedPath(rootReal, "talvy/index.json", false);
-  if (!statSync(indexPath).isFile()) {
+  const indexPath = resolveContainedPath(rootReal, "talvy/index.json", true);
+  if (!existsSync(indexPath) || !statSync(indexPath).isFile()) {
     throw new TalvyError(
       "INVALID_INPUT",
       `Expected a file at "${dir}/talvy/index.json". Run "talvy build --static ${dir}" first.`,
@@ -73,7 +73,19 @@ export function loadStaticSiteFromDir(dir: string): LoadedStaticSite {
       normalizedBasePath !== "" && safeUrl.startsWith(`${normalizedBasePath}/`)
         ? safeUrl.slice(normalizedBasePath.length)
         : safeUrl;
-    const relativeMdPath = withoutBasePath.replace(/^\/+/, "");
+    const rawRelativeMdPath = withoutBasePath.replace(/^\/+/, "");
+    let relativeMdPath: string;
+    try {
+      relativeMdPath = rawRelativeMdPath
+        .split("/")
+        .map((segment) => decodeURIComponent(segment))
+        .join("/");
+    } catch {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Unsafe static page markdownUrl: "${page.markdownUrl}"`,
+      );
+    }
 
     if (!relativeMdPath.toLowerCase().endsWith(".md")) {
       throw new TalvyError(

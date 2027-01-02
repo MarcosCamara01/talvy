@@ -179,6 +179,11 @@ export function hasEntityAuthorizeRead<TCtx extends TalvyContext>(
     if (entity.authorizeRead !== undefined) {
       return true;
     }
+    for (const rel of Object.values(entity.relationMeta)) {
+      if (rel.manyToMany === true && rel.targetAuthorizeRead !== undefined) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -205,7 +210,70 @@ export async function resolveReadableEntities<TCtx extends TalvyContext>(
       // Fail closed when authorizeRead throws.
     }
   }
+  // Evaluate unregistered many-to-many targets so relation filtering honors target.authorizeRead.
+  for (const entity of runtime.entities.values()) {
+    for (const rel of Object.values(entity.relationMeta)) {
+      if (
+        rel.manyToMany !== true ||
+        rel.targetEntity === undefined ||
+        runtime.entities.has(rel.targetEntity) ||
+        allowed.has(rel.targetEntity)
+      ) {
+        continue;
+      }
+      if (rel.targetAuthorizeRead === undefined) {
+        allowed.add(rel.targetEntity);
+        continue;
+      }
+      if (!validSession) {
+        continue;
+      }
+      try {
+        if ((await rel.targetAuthorizeRead(ctx)) === true) {
+          allowed.add(rel.targetEntity);
+        }
+      } catch {
+        // Fail closed when target authorizeRead throws.
+      }
+    }
+  }
   return allowed;
+}
+
+function isManyToManyRelationVisible<TCtx extends TalvyContext>(
+  rel: AnyCompiledEntity<TCtx>["relationMeta"][string] | undefined,
+  ctx: TCtx | null,
+  allowedEntities?: ReadonlySet<string>,
+): boolean {
+  if (rel?.manyToMany !== true) {
+    return true;
+  }
+  if (allowedEntities !== undefined) {
+    return rel.targetEntity !== undefined && allowedEntities.has(rel.targetEntity);
+  }
+  if (rel.targetAuthorizeRead === undefined) {
+    return true;
+  }
+  if (!hasSession(ctx)) {
+    return false;
+  }
+  try {
+    const verdict = rel.targetAuthorizeRead(ctx);
+    if (verdict === true) {
+      return true;
+    }
+    if (typeof verdict === "object" && verdict !== null && typeof verdict.then === "function") {
+      // Async authorizeRead cannot be awaited synchronously; fail closed and suppress unhandled rejections.
+      void verdict.then(undefined, () => {});
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function escapeMarkdownLinkLabel(label: string): string {
+  return label.replace(/[\r\n]+/g, " ").replace(/[\\[\]]/g, "\\$&");
 }
 
 function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -438,10 +506,47 @@ interface ParsedMediaRange {
   readonly q: number;
 }
 
+function stripQuotedStrings(input: string): string {
+  if (!input.includes('"')) {
+    return input;
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  let i = 0;
+  while (i < input.length) {
+    if (input.charCodeAt(i) !== 34) {
+      i += 1;
+      continue;
+    }
+    if (i > cursor) {
+      parts.push(input.slice(cursor, i));
+    }
+    parts.push('""');
+    i += 1;
+    while (i < input.length) {
+      const code = input.charCodeAt(i);
+      if (code === 92) {
+        i += 2;
+        continue;
+      }
+      if (code === 34) {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
+    cursor = i;
+  }
+  if (cursor < input.length) {
+    parts.push(input.slice(cursor));
+  }
+  return parts.join("");
+}
+
 function parseAcceptMediaRanges(acceptHeader: string): readonly ParsedMediaRange[] {
   const ranges: ParsedMediaRange[] = [];
   // Quoted parameter values can contain commas, semicolons and escaped quotes.
-  const unquoted = acceptHeader.replace(/"(?:[^"\\]|\\.)*(?:"|$)/g, '""');
+  const unquoted = stripQuotedStrings(acceptHeader);
   for (const part of unquoted.split(",")) {
     const segments = part
       .split(";")
@@ -645,7 +750,7 @@ function readActionParamsSummary(
   readonly signature: string;
   readonly sampleParams: Record<string, unknown>;
 } {
-  const raw = z.toJSONSchema(paramSchema);
+  const raw = z.toJSONSchema(paramSchema, { io: "input", unrepresentable: "any" });
   const props = isPlainRecord(raw["properties"]) ? raw["properties"] : {};
   const required = new Set(
     Array.isArray(raw["required"])
@@ -704,13 +809,19 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
     readonly sampleParams: Record<string, unknown>;
   }[],
   rpcPath: string,
+  ctx: TCtx | null,
+  allowedEntities?: ReadonlySet<string>,
 ): readonly string[] {
   const primary =
     entities.find((entity) =>
       entity.aggregateNames.some((agg) => isMeaningfulSumAggregate(agg, entity.key)),
     ) ?? entities[0];
   const secondary = entities.find((entity) => entity.name !== primary?.name) ?? primary;
-  const lazyEntity = entities.find((entity) => entity.lazyRelationNames.length > 0);
+  const visibleLazyOf = (entity: AnyCompiledEntity<TCtx>): readonly string[] =>
+    entity.lazyRelationNames.filter((relName) =>
+      isManyToManyRelationVisible(entity.relationMeta[relName], ctx, allowedEntities),
+    );
+  const lazyEntity = entities.find((entity) => visibleLazyOf(entity).length > 0);
   const firstAction = actions[0];
 
   const examples: string[] = [];
@@ -767,7 +878,7 @@ function buildDynamicExamples<TCtx extends TalvyContext>(
     examples.push(`- Grouped aggregate: \`${JSON.stringify(groupedPayload)}\``);
 
     if (lazyEntity !== undefined) {
-      const lazyRel = lazyEntity.lazyRelationNames[0];
+      const lazyRel = visibleLazyOf(lazyEntity)[0];
       if (lazyRel !== undefined) {
         const includePayload = {
           entity: lazyEntity.name,
@@ -895,14 +1006,28 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
           ? `${field.column}[${field.enumValues.join("|")}]`
           : field.column,
       );
-    const relations = Object.entries(entity.relationMeta).map(([relName, meta]) =>
+    const visibleRelations = Object.entries(entity.relationMeta).filter(([, meta]) =>
+      isManyToManyRelationVisible(meta, ctx, options.allowedEntities),
+    );
+    const visibleRelationSet = new Set(visibleRelations.map(([relName]) => relName));
+    const relations = visibleRelations.map(([relName, meta]) =>
       meta.lazy
         ? `include:["${relName}"]{${meta.expose.join(",")}}`
         : `${relName}.{${meta.expose.join(",")}}`,
     );
     const relSuffix = relations.length > 0 ? `; rel: ${relations.join(", ")}` : "";
-    const filters = entity.filterablePaths.map((path) =>
-      `${path}(${entity.filterOperators[path]?.join("|")})`);
+    const filters = entity.filterablePaths
+      .filter((path) => {
+        const dot = path.indexOf(".");
+        if (dot <= 0) {
+          return true;
+        }
+        const relName = path.slice(0, dot);
+        return (
+          entity.relationMeta[relName]?.manyToMany !== true || visibleRelationSet.has(relName)
+        );
+      })
+      .map((path) => `${path}(${entity.filterOperators[path]?.join("|")})`);
     const filterSuffix = filters.length > 0 ? `; filters: ${filters.join(", ")}` : "";
     const aggSuffix =
       entity.aggregateNames.length > 0 ? `; aggregates: ${entity.aggregateNames.join("|")}` : "";
@@ -948,6 +1073,8 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     visibleEntities,
     isStatic ? [] : exampleActions,
     paths.rpc,
+    ctx,
+    options.allowedEntities,
   );
 
   const endpointLines = isStatic
@@ -971,7 +1098,7 @@ export function renderLlmsMarkdown<TCtx extends TalvyContext>(
     isStatic && options.staticPages !== undefined && options.staticPages.length > 0
       ? options.staticPages.map(
           (page) =>
-            `- [${page.title}](${page.markdownUrl}) | ${page.kind}${page.date ? ` | ${page.date}` : ""}${page.category ? ` | ${page.category}` : ""}${page.tags.length ? ` | tags: ${page.tags.join(", ")}` : ""} | ${page.wordCount} words`,
+            `- [${escapeMarkdownLinkLabel(page.title)}](${page.markdownUrl}) | ${page.kind}${page.date ? ` | ${page.date}` : ""}${page.category ? ` | ${page.category}` : ""}${page.tags.length ? ` | tags: ${page.tags.join(", ")}` : ""} | ${page.wordCount} words`,
         )
       : [];
 
@@ -1259,7 +1386,7 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
           name: actionName,
           ...(action.description !== undefined ? { description: action.description } : {}),
           risk: action.risk,
-          paramsSchema: z.toJSONSchema(action.paramSchema),
+          paramsSchema: z.toJSONSchema(action.paramSchema, { io: "input", unrepresentable: "any" }),
         },
       ];
     });
@@ -1277,7 +1404,9 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
       continue;
     }
 
-    const lazyRelations = [...entity.lazyRelationNames];
+    const lazyRelations = entity.lazyRelationNames.filter((relName) =>
+      isManyToManyRelationVisible(entity.relationMeta[relName], null, options.allowedEntities),
+    );
     if (lazyRelations.length > 0) {
       hasLazyRelations = true;
     }
@@ -1290,13 +1419,33 @@ export function createDiscoveryManifest<TCtx extends TalvyContext>(
         ? options.viewsByEntity[entity.name]
         : undefined;
 
+    const visibleFields = entity.fieldList.filter(
+      (field) =>
+        field.relationName === null || entity.relationMeta[field.relationName]?.lazy !== true,
+    );
+    const sortableFields = visibleFields.filter(
+      (field) =>
+        field.computed !== true || entity.computedFields[field.path]?.mapFilter !== undefined,
+    );
+    const visibleFilters = Object.entries(entity.filterRules)
+      .filter(([, rule]) =>
+        rule.relationName === null
+          ? true
+          : isManyToManyRelationVisible(
+              entity.relationMeta[rule.relationName],
+              null,
+              options.allowedEntities,
+            ),
+      )
+      .map(([paramName]) => paramName);
+
     entities.push({
       name: entity.name,
       ...(entity.description !== undefined ? { description: entity.description } : {}),
       key: entity.key,
-      exposedFields: entity.fieldList.map((field) => field.path),
-      filters: Object.keys(entity.filterRules),
-      orderBy: entity.fieldList.flatMap((field) => [
+      exposedFields: visibleFields.map((field) => field.path),
+      filters: visibleFilters,
+      orderBy: sortableFields.flatMap((field) => [
         `${field.path}:asc`,
         `${field.path}:desc`,
       ]),

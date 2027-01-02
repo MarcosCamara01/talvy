@@ -43,7 +43,7 @@ describe("UI state rules", () => {
     },
   );
 
-  it.each(["", "1abc", "_private", "__proto__", "has space", "é", "a".repeat(65), "a/b", "a\nb"])(
+  it.each(["", "1abc", "_private", "__proto__", "constructor", "prototype", "has space", "é", "a".repeat(65), "a/b", "a\nb"])(
     "rejects the key %j",
     async (key) => {
       const store = createInMemoryTestStore();

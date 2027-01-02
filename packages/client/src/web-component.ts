@@ -10,7 +10,7 @@ import {
 } from "@talvy/core/client";
 import { z } from "zod";
 import { createCardController, type CardController } from "./controller.js";
-import { isReservedKey } from "./input.js";
+import { isReservedKey, parseUrlSafe } from "./input.js";
 import { createMcpAppTransport } from "./mcp-bridge.js";
 import {
   getTalvyView,
@@ -36,6 +36,7 @@ export interface TalvyCardElementInstance extends HTMLElement {
   webMcpDeclarative: boolean;
   approvalBaseUrl: string | null;
   inlineConfirm: boolean;
+  targetOrigin: string | null;
 }
 
 type TalvyTransportMode = "http" | "mcp-app";
@@ -214,9 +215,45 @@ function stripBidiControls(value: string): string {
   return value.replace(/\p{Bidi_Control}/gu, "");
 }
 
+function hashTokenParts(parts: readonly string[]): string {
+  let hash = 0x811c9dc5;
+  const text = parts.join("\0");
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36).padStart(7, "0").slice(0, 7);
+}
+
 function sanitizeToolToken(raw: string): string {
   const token = raw.replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_|_$/g, "");
   return token === "" ? "item" : token;
+}
+
+function buildUniqueToolName(
+  rawParts: readonly string[],
+  baseCounts: ReadonlyMap<string, number>,
+  usedNames: Set<string>,
+): string {
+  const sanitizedParts = rawParts.map((part) => sanitizeToolToken(part));
+  const base = sanitizedParts.join("_");
+  const isExact = rawParts.every((part, index) => part === sanitizedParts[index]);
+  let candidate =
+    (baseCounts.get(base) ?? 0) > 1 && !isExact
+      ? `${base}_${hashTokenParts(rawParts)}`
+      : base;
+  if (usedNames.has(candidate)) {
+    const hashed = `${base}_${hashTokenParts(rawParts)}`;
+    candidate = usedNames.has(hashed) ? candidate : hashed;
+  }
+  let suffix = 2;
+  const stem = candidate;
+  while (usedNames.has(candidate)) {
+    candidate = `${stem}_${suffix}`;
+    suffix += 1;
+  }
+  usedNames.add(candidate);
+  return candidate;
 }
 
 function toSafeApprovalHref(raw: string, doc: Document): string | null {
@@ -224,7 +261,7 @@ function toSafeApprovalHref(raw: string, doc: Document): string | null {
   if (CONTROL_CHAR_PATTERN.test(value) || value.includes("\\") || value.startsWith("//")) {
     return null;
   }
-  const parsed = value.startsWith("/") ? URL.parse(value, doc.baseURI) : URL.parse(value);
+  const parsed = value.startsWith("/") ? parseUrlSafe(value, doc.baseURI) : parseUrlSafe(value);
   if (!parsed || !["http:", "https:"].includes(parsed.protocol) ||
       parsed.username || parsed.password || parsed.origin !== doc.location?.origin) {
     return null;
@@ -341,6 +378,9 @@ function readParamValue(control: BoundParamControl): unknown {
 
   const schemaType = field.schema["type"];
   if (schemaType === "integer" || schemaType === "number") {
+    if (raw === "") {
+      return undefined;
+    }
     const parsed = Number(raw);
     return Number.isFinite(parsed) ? parsed : raw;
   }
@@ -356,6 +396,9 @@ function buildActionFormElement(
   rowIndex: number,
   webMcpDeclarative: boolean,
   cleanups: Array<() => void>,
+  toolNameCounts: ReadonlyMap<string, number>,
+  usedToolNames: Set<string>,
+  usedInputIds: Set<string>,
 ): HTMLFormElement {
   const entityName = stripBidiControls(props.card.entity);
   const actionLabel = stripBidiControls(action.name);
@@ -370,12 +413,12 @@ function buildActionFormElement(
   form.setAttribute("aria-label", `${actionLabel}${rowSuffix}`);
 
   if (webMcpDeclarative) {
-    const tokenParts = [
-      sanitizeToolToken(entityName),
-      sanitizeToolToken(action.name),
-      ...(rowId !== undefined ? [sanitizeToolToken(String(rowId))] : []),
+    const rawParts = [
+      entityName,
+      action.name,
+      ...(rowId !== undefined ? [String(rowId)] : []),
     ];
-    form.setAttribute("toolname", tokenParts.join("_"));
+    form.setAttribute("toolname", buildUniqueToolName(rawParts, toolNameCounts, usedToolNames));
     const baseDescription =
       action.description !== undefined && action.description.trim() !== ""
         ? stripBidiControls(action.description.trim())
@@ -386,13 +429,30 @@ function buildActionFormElement(
   }
 
   const paramFields = extractActionParamFields(action);
+  const paramBaseCounts = new Map<string, number>();
+  for (const field of paramFields) {
+    const baseId = `talvy-${sanitizeToolToken(entityName)}-${sanitizeToolToken(action.name)}-${rowIndex}-${sanitizeToolToken(field.name)}`;
+    paramBaseCounts.set(baseId, (paramBaseCounts.get(baseId) ?? 0) + 1);
+  }
   const boundControls: BoundParamControl[] = [];
 
   for (const field of paramFields) {
     const group = doc.createElement("span");
     group.className = "talvy-param-group";
 
-    const inputId = `talvy-${sanitizeToolToken(entityName)}-${sanitizeToolToken(action.name)}-${rowIndex}-${sanitizeToolToken(field.name)}`;
+    const sanitizedFieldToken = sanitizeToolToken(field.name);
+    const baseInputId = `talvy-${sanitizeToolToken(entityName)}-${sanitizeToolToken(action.name)}-${rowIndex}-${sanitizedFieldToken}`;
+    let inputId =
+      (paramBaseCounts.get(baseInputId) ?? 0) > 1 && field.name !== sanitizedFieldToken
+        ? `${baseInputId}-${hashTokenParts([entityName, action.name, String(rowIndex), field.name])}`
+        : baseInputId;
+    let idSuffix = 2;
+    const idStem = inputId;
+    while (usedInputIds.has(inputId)) {
+      inputId = `${idStem}-${idSuffix}`;
+      idSuffix += 1;
+    }
+    usedInputIds.add(inputId);
     const label = doc.createElement("label");
     label.className = "talvy-param-label";
     label.setAttribute("for", inputId);
@@ -640,6 +700,27 @@ function renderDefaultCardView(
     table.appendChild(thead);
 
     const tbody = doc.createElement("tbody");
+    const entityName = stripBidiControls(props.card.entity);
+    const toolNameCounts = new Map<string, number>();
+    if (hasActions && options.webMcpDeclarative) {
+      props.card.rows.forEach((row, rowIndex) => {
+        const rowId = resolveRowId(row, props.card.ids, rowIndex);
+        for (const action of options.actions) {
+          if (!isActionAvailable(row, action.name)) {
+            continue;
+          }
+          const base = [
+            sanitizeToolToken(entityName),
+            sanitizeToolToken(action.name),
+            ...(rowId !== undefined ? [sanitizeToolToken(String(rowId))] : []),
+          ].join("_");
+          toolNameCounts.set(base, (toolNameCounts.get(base) ?? 0) + 1);
+        }
+      });
+    }
+    const usedToolNames = new Set<string>();
+    const usedInputIds = new Set<string>();
+
     props.card.rows.forEach((row, rowIndex) => {
       const tr = doc.createElement("tr");
       for (const column of columns) {
@@ -667,6 +748,9 @@ function renderDefaultCardView(
               rowIndex,
               options.webMcpDeclarative,
               cleanups,
+              toolNameCounts,
+              usedToolNames,
+              usedInputIds,
             ),
           );
         }
@@ -733,6 +817,7 @@ function createTalvyCardElementClass():
       "endpoint",
       "entity",
       "transport",
+      "target-origin",
       "card",
       "actions",
       "webmcp-declarative",
@@ -745,6 +830,7 @@ function createTalvyCardElementClass():
 
     #connected = false;
     #loadVersion = 0;
+    #cardSource: "none" | "explicit" | "entity" = "none";
     #bridge: AbortController | null = null;
     #externalClient: TalvyClient | null = null;
     #activeClient: TalvyClient | null = null;
@@ -842,6 +928,18 @@ function createTalvyCardElementClass():
       }
     }
 
+    get targetOrigin(): string | null {
+      return this.getAttribute("target-origin");
+    }
+
+    set targetOrigin(value: string | null) {
+      if (value === null) {
+        this.removeAttribute("target-origin");
+      } else {
+        this.setAttribute("target-origin", value);
+      }
+    }
+
     get client(): TalvyClient | null {
       return this.#externalClient ?? this.#activeClient;
     }
@@ -868,6 +966,7 @@ function createTalvyCardElementClass():
       this.#parseError = null;
       this.#loadVersion++;
       this.#pendingCard = next;
+      this.#cardSource = next === null ? "none" : "explicit";
 
       if (next === null) {
         this.#teardownController();
@@ -971,7 +1070,7 @@ function createTalvyCardElementClass():
         return;
       }
 
-      if (name === "endpoint" || name === "transport") {
+      if (name === "endpoint" || name === "transport" || name === "target-origin") {
         if (this.#externalClient === null) {
           if (this.#connected) {
             this.#rebindClient();
@@ -985,14 +1084,26 @@ function createTalvyCardElementClass():
 
       if (name === "entity") {
         this.#loadVersion++;
-        if (
-          this.#connected &&
-          this.#controller === null &&
-          this.#pendingCard === null &&
-          newValue !== null &&
-          newValue.trim() !== ""
-        ) {
-          void this.#loadInitialEntity(newValue.trim());
+        const nextEntity = newValue?.trim() ?? "";
+        if (!this.#connected) {
+          if (this.#cardSource === "entity") {
+            this.#teardownController();
+            this.#pendingCard = null;
+            this.#cardSource = "none";
+          }
+          return;
+        }
+        if (this.hasAttribute("card")) {
+          return;
+        }
+        this.#parseError = null;
+        this.#teardownController();
+        this.#pendingCard = null;
+        this.#cardSource = "none";
+        if (nextEntity !== "") {
+          void this.#loadInitialEntity(nextEntity);
+        } else {
+          this.#render();
         }
       }
     }
@@ -1040,11 +1151,17 @@ function createTalvyCardElementClass():
 
       if (this.#activeClient === null) {
         this.#bridge = this.#transportMode() === "mcp-app" ? new AbortController() : null;
+        const explicitTargetOrigin = this.getAttribute("target-origin")?.trim();
         const created =
           this.#bridge
             ? createTalvyClient({
                 endpoint: this.endpoint,
-                transport: createMcpAppTransport({ signal: this.#bridge.signal }),
+                transport: createMcpAppTransport({
+                  signal: this.#bridge.signal,
+                  ...(explicitTargetOrigin !== undefined && explicitTargetOrigin !== ""
+                    ? { targetOrigin: explicitTargetOrigin }
+                    : {}),
+                }),
               })
             : createTalvyClient({
                 endpoint: this.endpoint,
@@ -1159,6 +1276,7 @@ function createTalvyCardElementClass():
           return;
         }
         this.#parseError = null;
+        this.#cardSource = "entity";
         this.#mountController(response.card);
         this.dispatchEvent(
           new CustomEvent<TalvyCardChangeDetail>("talvy-card-change", {

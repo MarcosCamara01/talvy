@@ -41,6 +41,29 @@ interface ControllerEpoch {
   readonly controller: CardController;
 }
 
+const emptySubscribe = (): (() => void) => () => {};
+
+function getClientSupportsCustomElements(): boolean {
+  return (
+    typeof customElements !== "undefined" &&
+    (TalvyCardElement !== undefined || customElements.get("talvy-card") !== undefined)
+  );
+}
+
+function getServerSupportsCustomElements(): boolean {
+  return false;
+}
+
+function isTalvyCardElementInstance(
+  element: HTMLElement,
+): element is TalvyCardElementInstance {
+  return (
+    element.tagName === "TALVY-CARD" &&
+    "card" in element &&
+    "client" in element
+  );
+}
+
 function TalvyWebComponentFallback({
   client,
   card,
@@ -58,23 +81,22 @@ function TalvyWebComponentFallback({
     onCardChangeRef.current = onCardChange;
   }, [onCardChange]);
 
-  const supportsCustomElements =
-    typeof customElements !== "undefined" && TalvyCardElement !== undefined;
+  const supportsCustomElements = useSyncExternalStore(
+    emptySubscribe,
+    getClientSupportsCustomElements,
+    getServerSupportsCustomElements,
+  );
 
   useEffect(() => {
     const host = hostRef.current;
-    if (
-      host === null ||
-      !supportsCustomElements ||
-      TalvyCardElement === undefined
-    ) {
+    if (host === null || !supportsCustomElements) {
       return;
     }
 
     let active = true;
     defineTalvyCardElement();
     const element = host.ownerDocument.createElement("talvy-card");
-    if (!(element instanceof TalvyCardElement)) {
+    if (!isTalvyCardElementInstance(element)) {
       return;
     }
 
@@ -129,12 +151,22 @@ function TalvyWebComponentFallback({
   }, [client]);
 
   useEffect(() => {
+    const nextData = safeCanonicalizeJson(card);
     latestCardRef.current = card;
-    latestCardDataRef.current = safeCanonicalizeJson(card);
-    if (elementRef.current !== null && elementRef.current.card !== card) {
+    latestCardDataRef.current = nextData;
+    const element = elementRef.current;
+    if (element === null) {
+      return;
+    }
+    const currentElementCard = element.card;
+    const currentElementData =
+      currentElementCard !== null
+        ? safeCanonicalizeJson(sanitizeCardDescriptor(currentElementCard))
+        : null;
+    if (currentElementData !== nextData) {
       isSyncingElementRef.current = true;
       try {
-        elementRef.current.card = card;
+        element.card = card;
       } finally {
         isSyncingElementRef.current = false;
       }

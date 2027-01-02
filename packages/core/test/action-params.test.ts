@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   STANDALONE_ENTITY,
+  canonicalizeJson,
   createMemorySessionStore,
   createSourceEntity,
   createTalvyRuntime,
@@ -69,5 +70,93 @@ describe("a parameter that its schema converts", () => {
     await expect(
       outer.executeAction(ana, STANDALONE_ENTITY, "relay", { params: { cents: "many" } }),
     ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+  });
+
+  it("canonicalizes Date instances via toISOString matching JSON.stringify", () => {
+    const valid = new Date("2026-05-01T12:34:56.789Z");
+    expect(canonicalizeJson({ at: valid })).toBe(JSON.stringify({ at: valid }));
+    expect(canonicalizeJson({ at: new Date(Number.NaN) })).toBe('{"at":null}');
+  });
+
+  it("confirms irreversible entity and standalone actions with Zod string-to-number and string-to-Date transforms", async () => {
+    const seen: { stage: string; amount: unknown; dueAt: unknown; isDate: boolean }[] = [];
+    const params = {
+      amount: z.string().transform((v) => Number(v)),
+      dueAt: z.string().transform((s) => new Date(s)),
+    };
+
+    const invoices = createSourceEntity({
+      name: "invoices",
+      schema: z.object({ id: z.string(), code: z.string() }),
+      expose: ["id", "code"],
+      source: { list: async () => [{ id: "inv1", code: "INV-1" }] },
+      actions: {
+        schedule: defineAction({
+          risk: "irreversible",
+          params,
+          authorize: ({ params: p }) => {
+            seen.push({ stage: "authorize", amount: p.amount, dueAt: p.dueAt, isDate: p.dueAt instanceof Date });
+            return typeof p.amount === "number" && p.dueAt instanceof Date;
+          },
+          guard: ({ params: p }) => {
+            seen.push({ stage: "guard", amount: p.amount, dueAt: p.dueAt, isDate: p.dueAt instanceof Date });
+            return p.dueAt instanceof Date && p.amount === 42
+              ? { ok: true }
+              : { ok: false, reason: "Wrong transformed types" };
+          },
+          execute: async ({ params: p }) => {
+            seen.push({ stage: "execute", amount: p.amount, dueAt: p.dueAt, isDate: p.dueAt instanceof Date });
+            return { amount: p.amount, iso: p.dueAt.toISOString() };
+          },
+        }),
+      },
+    });
+
+    const standaloneSeen: { amount: unknown; isDate: boolean }[] = [];
+    const runtime = createTalvyRuntime({
+      entities: [invoices],
+      actions: {
+        scheduleGlobal: defineStandaloneAction({
+          risk: "irreversible",
+          params,
+          authorize: ({ params: p }) => typeof p.amount === "number" && p.dueAt instanceof Date,
+          guard: ({ params: p }) => (p.dueAt instanceof Date ? { ok: true } : { ok: false, reason: "Not Date" }),
+          execute: async ({ params: p }) => {
+            standaloneSeen.push({ amount: p.amount, isDate: p.dueAt instanceof Date });
+            return { ok: true };
+          },
+        }),
+      },
+      store: createMemorySessionStore(),
+    });
+
+    // Entity action via where + expect:"unique"
+    const stagedEntity = await runtime.executeAction(ana, "invoices", "schedule", {
+      where: { code: "INV-1" },
+      expect: "unique",
+      params: { amount: "42", dueAt: "2026-05-01T00:00:00.000Z" },
+    });
+    expect(stagedEntity.status).toBe("awaiting_human_confirmation");
+    if (stagedEntity.status !== "awaiting_human_confirmation") throw new Error("Expected confirmation");
+
+    seen.length = 0;
+    const confirmedEntity = await runtime.confirmAction(ana, stagedEntity.confirmation.confirmationId);
+    expect(confirmedEntity).toMatchObject({
+      status: "executed",
+      data: { amount: 42, iso: "2026-05-01T00:00:00.000Z" },
+    });
+    expect(seen.every((entry) => entry.amount === 42 && entry.isDate)).toBe(true);
+    expect(seen.map((entry) => entry.stage)).toContain("execute");
+
+    // Standalone action
+    const stagedStandalone = await runtime.executeAction(ana, STANDALONE_ENTITY, "scheduleGlobal", {
+      params: { amount: "42", dueAt: "2026-05-01T00:00:00.000Z" },
+    });
+    expect(stagedStandalone.status).toBe("awaiting_human_confirmation");
+    if (stagedStandalone.status !== "awaiting_human_confirmation") throw new Error("Expected confirmation");
+
+    const confirmedStandalone = await runtime.confirmAction(ana, stagedStandalone.confirmation.confirmationId);
+    expect(confirmedStandalone).toMatchObject({ status: "executed", done: true });
+    expect(standaloneSeen).toEqual([{ amount: 42, isDate: true }]);
   });
 });

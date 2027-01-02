@@ -9,9 +9,9 @@ const EMBEDDING_CHARACTERS = /[\u202A-\u202E]/gu;
 const ISOLATE_CHARACTERS = /[\u2066-\u2069]/gu;
 const CLOSE_ISOLATE = "\u2069";
 const ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+const HAS_ASCII_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const UNSAFE_SCRIPT_SCHEME = /^(?:javascript|vbscript):/i;
-const UNSAFE_DATA_URI =
-  /^data:\s*(?:[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)?(?:\s*;\s*[a-z0-9_.+-]+(?:=[^,;\s]+)?)*\s*,/i;
+const UNSAFE_DATA_URI = /^data:(?:\s*,|[^,;/]*[;/][^,]*,)/i;
 
 /** Removes bidi overrides/embeddings and unmatched isolates while preserving closed isolates and RTL text. */
 export function stripUnsafeBidi(text: string): string {
@@ -98,9 +98,42 @@ function sanitizeRecord(
   return {};
 }
 
+function sanitizeApprovalUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const bounded = value.length > MAX_STRING_LENGTH ? value.slice(0, MAX_STRING_LENGTH) : value;
+  const cleaned = stripUnsafeBidi(bounded).trim();
+  if (
+    cleaned === "" ||
+    HAS_ASCII_CONTROL_CHARS.test(cleaned) ||
+    cleaned.includes("\\") ||
+    isUnsafeUrlString(cleaned)
+  ) {
+    return undefined;
+  }
+  if (cleaned.startsWith("/")) {
+    return cleaned.startsWith("//") ? undefined : cleaned;
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 function sanitizePendingConfirmation(
   pending: CardPendingConfirmation,
 ): CardPendingConfirmation {
+  const approvalUrl = sanitizeApprovalUrl(pending.approvalUrl);
   return {
     confirmationId: typeof pending.confirmationId === "string" ? sanitizeString(pending.confirmationId) : "",
     entity: typeof pending.entity === "string" ? sanitizeString(pending.entity) : "",
@@ -111,6 +144,45 @@ function sanitizePendingConfirmation(
       : [],
     total: pending.total,
     expiresAt: typeof pending.expiresAt === "string" ? sanitizeString(pending.expiresAt) : "",
+    ...(approvalUrl !== undefined ? { approvalUrl } : {}),
+  };
+}
+
+type CardDiscoveryAction = NonNullable<CardDescriptor["actions"]>[number];
+
+function sanitizeDiscoveryAction(
+  action: CardDiscoveryAction,
+  seen: WeakSet<object>,
+): CardDiscoveryAction {
+  const paramsSchema =
+    typeof action.paramsSchema === "object" &&
+    action.paramsSchema !== null &&
+    !Array.isArray(action.paramsSchema)
+      ? sanitizeRecord(action.paramsSchema, seen)
+      : {};
+  return {
+    ...action,
+    name: typeof action.name === "string" ? sanitizeString(action.name) : "",
+    ...(typeof action.description === "string"
+      ? { description: sanitizeString(action.description) }
+      : {}),
+    paramsSchema,
+  };
+}
+
+function sanitizeAggregate(
+  aggregate: CardDescriptor["aggregate"],
+): CardDescriptor["aggregate"] {
+  if (
+    typeof aggregate !== "object" ||
+    aggregate === null ||
+    aggregate.kind === "count"
+  ) {
+    return aggregate;
+  }
+  return {
+    ...aggregate,
+    field: typeof aggregate.field === "string" ? sanitizeString(aggregate.field) : "",
   };
 }
 
@@ -128,6 +200,11 @@ export function sanitizeCardDescriptor<TRow>(
     typeof card.query === "object" && card.query !== null && !Array.isArray(card.query)
       ? sanitizeRecord(card.query, seen)
       : {};
+  const aggregate =
+    card.aggregate !== undefined ? sanitizeAggregate(card.aggregate) : card.aggregate;
+  const actions = Array.isArray(card.actions)
+    ? card.actions.map((action) => sanitizeDiscoveryAction(action, seen))
+    : undefined;
 
   return {
     ...card,
@@ -135,10 +212,12 @@ export function sanitizeCardDescriptor<TRow>(
     query,
     rows,
     ids,
+    aggregate,
     ...(typeof card.ref === "string" ? { ref: sanitizeString(card.ref) } : {}),
     ...(card.pendingConfirmation !== undefined
       ? { pendingConfirmation: sanitizePendingConfirmation(card.pendingConfirmation) }
       : {}),
+    ...(actions !== undefined ? { actions } : {}),
   };
 }
 

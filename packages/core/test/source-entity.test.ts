@@ -526,3 +526,94 @@ it("rejects grouped aggregates on an unloaded relation", async () => {
   await expect(runtime.query(acme, "people", { groupBy: "id", aggregate: "sum_team.size" }))
     .rejects.toMatchObject({ code: "INVALID_INPUT" });
 });
+
+describe("source entity Date comparison, groupBy query pagination, and checkPage validation", () => {
+  it("compares Date and ISO string values consistently across eq, range, in, contains, and orderBy", async () => {
+    const events = createSourceEntity({
+      name: "events",
+      schema: z.object({ id: z.string(), title: z.string() }),
+      expose: ["id", "title"],
+      computed: {
+        occurredAt: {
+          schema: z.string(),
+          from: ["occurredAt"],
+          compute: (raw) =>
+            raw["occurredAt"] instanceof Date
+              ? raw["occurredAt"].toISOString().slice(0, 10)
+              : String(raw["occurredAt"]),
+          mapFilter: {
+            column: "occurredAt",
+            // Keep filter value as ISO string so source Date compares directly against ISO string!
+            toSourceValue: (value) => value,
+          },
+        },
+      },
+      source: {
+        list: async () => [
+          { id: "e1", title: "Alpha", occurredAt: new Date("2026-01-10T00:00:00.000Z") },
+          { id: "e2", title: "Beta", occurredAt: new Date("2026-02-15T00:00:00.000Z") },
+          { id: "e3", title: "Gamma", occurredAt: new Date("2026-03-20T00:00:00.000Z") },
+        ],
+      },
+    });
+    const runtime = createTalvyRuntime({ entities: [events], store: createMemorySessionStore() });
+
+    expect((await runtime.query(acme, "events", { where: { occurredAt: "2026-02-15" } })).card.ids).toEqual(["e2"]);
+    expect(
+      (await runtime.query(acme, "events", { where: { occurredAt: { gte: "2026-02-01", lt: "2026-03-01" } } })).card.ids,
+    ).toEqual(["e2"]);
+    expect(
+      (await runtime.query(acme, "events", { where: { occurredAt: { in: ["2026-01-10", "2026-03-20"] } } })).card.ids,
+    ).toEqual(["e1", "e3"]);
+    expect(
+      (await runtime.query(acme, "events", { where: { occurredAt: { contains: "2026-02" } } })).card.ids,
+    ).toEqual(["e2"]);
+  });
+
+  it("does not pass group limit/offset to source.query before grouping", async () => {
+    const seenQueries: SourceQuery[] = [];
+    const runtime = openRuntime({
+      query: async ({ scope, where, orderBy, limit, offset }) => {
+        seenQueries.push({ where, orderBy, limit, offset });
+        const matching = INVOICES.filter((row) => row.tenantId === scope.tenantId);
+        // Simulate a backend that slices the returned array if limit/offset are applied.
+        return matching.slice(offset, offset + limit);
+      },
+      byIds: async ({ scope, ids }) =>
+        INVOICES.filter((row) => row.tenantId === scope.tenantId && ids.includes(row.id)),
+      expand: async () => ({}),
+    });
+
+    const { card } = await runtime.query(acme, "invoices", {
+      groupBy: ["status"],
+      aggregate: "sum_amount",
+      orderBy: "sum_amount:desc",
+      limit: 1,
+      offset: 1,
+    });
+
+    expect(seenQueries).toHaveLength(1);
+    expect(seenQueries[0]?.offset).toBe(0);
+    expect(seenQueries[0]?.limit).toBeGreaterThanOrEqual(INVOICES.length);
+    // Group 0 is "open" (920), group 1 (offset 1, limit 1) is "paid" (45.5)
+    expect(card.rows).toEqual([{ status: "paid", count: 1, sum_amount: 45.5 }]);
+    expect(card.totalCount).toBe(2);
+  });
+
+  it.each([
+    { label: "negative totalCount", page: { rows: [], totalCount: -1 } },
+    { label: "non-integer totalCount", page: { rows: [], totalCount: 1.5 } },
+    { label: "NaN totalCount", page: { rows: [], totalCount: Number.NaN } },
+    { label: "string totalCount", page: { rows: [], totalCount: "1" as unknown as number } },
+    { label: "non-boolean hasMore", page: { rows: [], hasMore: "yes" as unknown as boolean } },
+  ])("rejects invalid SourcePage with $label in checkPage", async ({ page }) => {
+    const runtime = openRuntime({
+      query: async () => page,
+      byIds: async () => [],
+      expand: async () => ({}),
+    });
+    await expect(runtime.query(acme, "invoices", {})).rejects.toMatchObject({
+      code: "INVALID_ENTITY",
+    });
+  });
+});

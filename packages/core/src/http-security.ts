@@ -135,12 +135,16 @@ function isTrustedOrigin(
         return true;
       }
     }
+    return false;
   }
 
   return resolveRequestOwnOrigins(req).has(candidateOrigin);
 }
 
-/** Whether a state-changing request comes from the server's own origin or an allowed one. */
+/**
+ * Whether a state-changing request comes from a trusted origin. When `allowedOrigins` is supplied, it acts as an
+ * exclusive allowlist (blocking DNS rebinding via `Host`); when omitted, the server's own origin is accepted.
+ */
 export function validateOrigin(
   req: Request,
   allowedOrigins?: readonly string[],

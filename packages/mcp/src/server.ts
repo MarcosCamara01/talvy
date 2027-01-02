@@ -3,14 +3,18 @@ import {
   ErrorCode,
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
+  ListToolsRequestSchema,
   McpError,
   ReadResourceRequestSchema,
   type CallToolResult,
+  type Tool,
   type ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
   STANDALONE_ENTITY,
+  TalvyError,
+  describeIssues,
   extractCard,
   omitCard,
   strictArguments,
@@ -123,10 +127,83 @@ function toToolErrorResult(error: unknown): CallToolResult {
   };
 }
 
+const mcpInputSchemaValidator = z.looseObject({
+  type: z.literal("object"),
+  properties: z
+    .record(z.string(), z.custom<object>((value) => typeof value === "object" && value !== null))
+    .exactOptional(),
+  required: z.array(z.string()).exactOptional(),
+});
+
+function toMcpInputSchema(schema: z.ZodObject<z.ZodRawShape>): Tool["inputSchema"] {
+  return mcpInputSchemaValidator.parse(z.toJSONSchema(schema, { target: "draft-7", io: "input" }));
+}
+
+interface AuthorizedToolScope {
+  readonly readableEntityNames: readonly string[];
+  readonly readableEntitySet: ReadonlySet<string>;
+  readonly descriptors: readonly TalvyToolDescriptor[];
+  readonly hasIrreversibleAction: boolean;
+}
+
+async function resolveAuthorizedToolScope<TCtx extends TalvyContext>(
+  runtime: TalvyRuntime<TCtx>,
+  ctx: TCtx,
+): Promise<AuthorizedToolScope> {
+  const readableEntityNames: string[] = [];
+  for (const entity of runtime.entities.values()) {
+    if (entity.authorizeRead === undefined) {
+      readableEntityNames.push(entity.name);
+      continue;
+    }
+    try {
+      if ((await entity.authorizeRead(ctx)) === true) {
+        readableEntityNames.push(entity.name);
+      }
+    } catch {
+      // Fail closed when authorizeRead throws.
+    }
+  }
+  const readableEntitySet = new Set(readableEntityNames);
+  const descriptorEntities =
+    runtime.actions.size > 0
+      ? [...readableEntityNames, STANDALONE_ENTITY]
+      : readableEntityNames;
+  const descriptors = runtime.getToolDescriptors({ entities: descriptorEntities });
+
+  let hasIrreversibleAction = false;
+  for (const entityName of readableEntityNames) {
+    const entity = runtime.getEntity(entityName);
+    if (
+      entity !== undefined &&
+      Object.values(entity.actions).some((action) => action.risk === "irreversible")
+    ) {
+      hasIrreversibleAction = true;
+      break;
+    }
+  }
+  if (!hasIrreversibleAction) {
+    for (const action of runtime.actions.values()) {
+      if (action.risk === "irreversible") {
+        hasIrreversibleAction = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    readableEntityNames,
+    readableEntitySet,
+    descriptors,
+    hasIrreversibleAction,
+  };
+}
+
 /** Clients such as ChatGPT ask the person before they run a tool, unless it says that it only reads. */
 function describeEffects<TCtx extends TalvyContext>(
   runtime: TalvyRuntime<TCtx>,
   { entity, kind }: TalvyToolDescriptor,
+  readableEntitySet?: ReadonlySet<string>,
 ): ToolAnnotations {
   switch (kind) {
     case "query":
@@ -139,7 +216,11 @@ function describeEffects<TCtx extends TalvyContext>(
     case "apply_selection": {
       const isGlobal = entity === "*";
       const actions = [...runtime.entities.values()]
-        .filter(({ name }) => isGlobal || name === entity)
+        .filter(({ name }) =>
+          isGlobal
+            ? readableEntitySet === undefined || readableEntitySet.has(name)
+            : name === entity,
+        )
         .flatMap((item) => Object.values(item.actions));
       if (isGlobal || entity === STANDALONE_ENTITY) {
         actions.push(...runtime.actions.values());
@@ -161,10 +242,17 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
     ? (id: string) => "/approvals/" + encodeURIComponent(id)
     : undefined);
   const mcpAppsMode: McpAppsMode = config.mcpApps ?? "auto";
-  const server = new McpServer({
-    name: config.name,
-    version: config.version,
-  });
+  const server = new McpServer(
+    {
+      name: config.name,
+      version: config.version,
+    },
+    {
+      capabilities: {
+        tools: { listChanged: true },
+      },
+    },
+  );
 
   const shouldIncludeUiCard = (ctx: TCtx): boolean => {
     if (mcpAppsMode === "always") {
@@ -236,18 +324,48 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
       descriptor.name,
       {
         description: descriptor.description,
-        // The schema itself, not its shape. From a shape the SDK builds a schema that silently drops unknown arguments.
-        inputSchema: descriptor.inputSchema,
+        // Validate against the caller's authorized descriptor inside the handler so validation errors cannot leak restricted entity schemas.
+        inputSchema: z.looseObject({}),
         annotations: describeEffects(config.runtime, descriptor),
         ...(isEntityScoped ? { _meta: staticToolMeta } : {}),
       },
       async (args): Promise<CallToolResult> => {
         try {
           const ctx = await config.resolveContext();
+          const scope = await resolveAuthorizedToolScope(config.runtime, ctx);
+          const authorizedDescriptor = scope.descriptors.find((item) => item.name === descriptor.name);
+          const authorizedParse = authorizedDescriptor?.inputSchema.safeParse(args);
+          let validatedArgs: Readonly<Record<string, unknown>>;
+
+          if (authorizedParse?.success) {
+            validatedArgs = authorizedParse.data;
+          } else {
+            const fullParse = descriptor.inputSchema.safeParse(args);
+            if (fullParse.success) {
+              validatedArgs = fullParse.data;
+            } else if (authorizedParse !== undefined) {
+              throw new TalvyError("INVALID_INPUT", describeIssues(authorizedParse.error));
+            } else {
+              throw new TalvyError("FORBIDDEN", "Not authorized to access this tool");
+            }
+          }
+
+          if (descriptor.kind === "describe") {
+            const requested = validatedArgs["entities"];
+            if (Array.isArray(requested)) {
+              const denied = requested.find(
+                (name): name is string => typeof name === "string" && !scope.readableEntitySet.has(name),
+              );
+              if (denied !== undefined) {
+                throw new TalvyError("FORBIDDEN", `Not authorized to read entity "${denied}"`);
+              }
+            }
+          }
+
           const result = await config.runtime.callTool(
             ctx,
             descriptor.name,
-            args,
+            validatedArgs,
           );
           const includeUiCard = shouldIncludeUiCard(ctx);
           const card = includeUiCard ? extractCard(result) : undefined;
@@ -291,6 +409,39 @@ export function createTalvyMcpServer<TCtx extends TalvyContext = TalvyContext>(
       },
     );
   }
+
+  // Filter tools/list per caller via authorizeRead(ctx) so restricted entity metadata never leaks.
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    let ctx: TCtx;
+    try {
+      ctx = await config.resolveContext();
+    } catch (error) {
+      throw new McpError(ErrorCode.InternalError, toPublicError(error).message);
+    }
+
+    const scope = await resolveAuthorizedToolScope(config.runtime, ctx);
+    const tools: Tool[] = scope.descriptors.map((descriptor) => {
+      const isEntityScoped = config.runtime.getEntity(descriptor.entity) !== undefined;
+      return {
+        name: descriptor.name,
+        description: descriptor.description,
+        inputSchema: toMcpInputSchema(descriptor.inputSchema),
+        annotations: describeEffects(config.runtime, descriptor, scope.readableEntitySet),
+        ...(isEntityScoped ? { _meta: { ui: { resourceUri: entityResourceUri(descriptor.entity) } } } : {}),
+      };
+    });
+
+    if (scope.hasIrreversibleAction) {
+      tools.push({
+        name: TALVY_CHECK_TOOL,
+        description: "Tell what became of a [confirm] action, by its confirmationId. It never approves anything.",
+        inputSchema: toMcpInputSchema(checkInputSchema),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      });
+    }
+
+    return { tools };
+  });
 
   return server;
 }

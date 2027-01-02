@@ -1057,4 +1057,53 @@ describe("createTalvyRuntime epoch-scoped deduplication and response budgeting",
         decodeColumnarRows({ cols: afterCompaction.cols, rows: afterCompaction.rows }),
     ).toEqual(dbRows);
   });
+
+  it("handles LEFT JOIN null group keys safely and converts invalid grouped row values into TalvyError INVALID_INPUT", async () => {
+    let groupedRows: Record<string, unknown>[] = [
+      { "customer.name": null, count: 2 },
+      { "customer.name": "Acme", count: 1 },
+    ];
+    const entity = defineEntity({
+      name: "orders",
+      schema: z.object({
+        id: z.number().int(),
+        customer: z.object({ name: z.string() }),
+      }),
+      expose: ["id"],
+      relations: {
+        customer: { expose: ["name"], cardinality: "one" },
+      },
+      adapter: {
+        async select() {
+          return { grouped: true, rows: groupedRows, ids: [], total: null, sqlQueries: 1, offset: 0 };
+        },
+        async loadByIds() {
+          return [];
+        },
+        async transaction(fn) {
+          return fn({});
+        },
+      },
+    });
+    const runtime = createTalvyRuntime({
+      entities: [entity],
+      store: createInMemoryTestStore(),
+    });
+
+    const leftJoinGrouped = await runtime.query(buyerCtx, "orders", { groupBy: ["customer.name"] });
+    expect(leftJoinGrouped.card.rows).toEqual([
+      { "customer.name": null, count: 2 },
+      { "customer.name": "Acme", count: 1 },
+    ]);
+
+    groupedRows = [{ "customer.name": 12345, count: 1 }];
+    await expect(
+      runtime.query(buyerCtx, "orders", { groupBy: ["customer.name"] }),
+    ).rejects.toSatisfy((err: unknown) => isTalvyError(err) && err.code === "INVALID_INPUT");
+
+    groupedRows = [{ "customer.name": "Acme", count: -1 }];
+    await expect(
+      runtime.query(buyerCtx, "orders", { groupBy: ["customer.name"] }),
+    ).rejects.toSatisfy((err: unknown) => isTalvyError(err) && err.code === "INVALID_INPUT");
+  });
 });

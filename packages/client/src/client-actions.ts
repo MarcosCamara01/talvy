@@ -3,6 +3,7 @@ import {
   registerTalvyAgentSurface,
   type TalvyAgentSurfaceMode,
   type TalvyAgentSurfaceRegistration,
+  type TalvyAgentSurfaceState,
 } from "./agent-surface.js";
 import {
   CLIENT_TALVY_RPC_PREFIX,
@@ -110,6 +111,29 @@ function hasHumanOverride(paramName: string): boolean {
 
 function isAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
+}
+
+function createDelegatedSurfaceHandle(
+  getCurrent: () => TalvyAgentSurfaceRegistration | null,
+): TalvyAgentSurfaceRegistration {
+  const disposedState: TalvyAgentSurfaceState = Object.freeze({
+    kind: "inactive",
+    reason: "disposed",
+  });
+  return {
+    get state() {
+      return getCurrent()?.state ?? disposedState;
+    },
+    get api() {
+      return getCurrent()?.api ?? null;
+    },
+    switchToStandardUi() {
+      getCurrent()?.switchToStandardUi();
+    },
+    dispose() {
+      getCurrent()?.dispose();
+    },
+  };
 }
 
 function createInactiveClientActionsRegistration(
@@ -246,26 +270,17 @@ export async function registerClientActions(
     createdStandaloneHost = true;
     const hostController = new AbortController();
     let resolvedRegistration: TalvyAgentSurfaceRegistration | null = null;
+    let entryRef: RegistrySurfaceHost<TalvyAgentSurfaceRegistration> | null = null;
 
-    const entry: RegistrySurfaceHost<TalvyAgentSurfaceRegistration> = {
-      kind: "client-standalone",
-      activeTokens: new Set<symbol>([token]),
-      ...(options.name !== undefined ? { name: options.name } : {}),
-      ...(options.description !== undefined ? { description: options.description } : {}),
-      surfacePromise: null as unknown as Promise<TalvyAgentSurfaceRegistration>,
-      disposeSurface(): void {
-        hostController.abort();
-        resolvedRegistration?.dispose();
-        resolvedRegistration = null;
-      },
-    };
-
-    const buildManifest = () =>
-      createClientActionDiscoveryManifest(registry, {
-        ...(entry.name !== undefined ? { name: entry.name } : {}),
-        ...(entry.description !== undefined ? { description: entry.description } : {}),
+    const buildManifest = () => {
+      const name = entryRef !== null ? entryRef.name : options.name;
+      const description = entryRef !== null ? entryRef.description : options.description;
+      return createClientActionDiscoveryManifest(registry, {
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
         rpcPrefix: CLIENT_TALVY_RPC_PREFIX,
       });
+    };
 
     const surfacePromise = registerTalvyAgentSurface({
       mode: options.mode ?? "surface",
@@ -290,12 +305,35 @@ export async function registerClientActions(
       resolvedRegistration = reg;
       if (hostController.signal.aborted) {
         reg.dispose();
+        if (entryRef !== null && entryRef.currentRegistration === reg) {
+          entryRef.currentRegistration = null;
+        }
+      } else if (entryRef !== null) {
+        entryRef.currentRegistration = reg;
       }
       return reg;
     });
 
-    (entry as { surfacePromise: Promise<TalvyAgentSurfaceRegistration> }).surfacePromise =
-      surfacePromise;
+    const entry: RegistrySurfaceHost<TalvyAgentSurfaceRegistration> = {
+      kind: "client-standalone",
+      activeTokens: new Set<symbol>([token]),
+      currentRegistration: null,
+      handle: createDelegatedSurfaceHandle(() => entry.currentRegistration),
+      ...(options.name !== undefined ? { name: options.name } : {}),
+      ...(options.description !== undefined ? { description: options.description } : {}),
+      surfacePromise,
+      disposeSurface(): void {
+        hostController.abort();
+        const current = resolvedRegistration;
+        resolvedRegistration = null;
+        if (entry.currentRegistration === current) {
+          entry.currentRegistration = null;
+        }
+        current?.dispose();
+      },
+    };
+    entryRef = entry;
+
     setRegistrySurfaceHost(registry, globalName, entry);
     hostEntry = entry;
   } else {
@@ -336,7 +374,12 @@ export async function registerClientActions(
   options.signal?.addEventListener("abort", dispose, { once: true });
 
   try {
-    const surfaceReg = await currentHostEntry.surfacePromise;
+    let awaitedPromise = currentHostEntry.surfacePromise;
+    let surfaceReg = await awaitedPromise;
+    while (currentHostEntry.surfacePromise !== awaitedPromise) {
+      awaitedPromise = currentHostEntry.surfacePromise;
+      surfaceReg = await awaitedPromise;
+    }
     if (disposed || isAborted(options.signal)) {
       dispose();
       return createInactiveClientActionsRegistration("disposed");
@@ -350,13 +393,13 @@ export async function registerClientActions(
     }
     return {
       kind: "agent-surface",
-      registration: surfaceReg,
+      registration: currentHostEntry.handle,
       registeredActions: addedNames,
       dispose,
     };
   } catch (error) {
     dispose();
-    if (createdStandaloneHost) {
+    if (createdStandaloneHost && currentHostEntry.activeTokens.size === 0) {
       deleteRegistrySurfaceHost(registry, globalName, currentHostEntry);
     }
     throw error;

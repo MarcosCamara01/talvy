@@ -11,11 +11,15 @@ describe("an action that ran is reported as run", () => {
   afterEach(() => logged.mockRestore());
 
   it("when the card to show afterwards may not be read", async () => {
-    const { runtime, refunds } = openShop({ risk: "reversible", authorizeRead: (ctx) => ctx.roles.includes("admin") });
+    let canRead = true;
+    const { runtime, refunds } = openShop({ risk: "reversible", authorizeRead: () => canRead });
     const handler = createTalvyFetchHandler({
       runtime,
       getContext: () => ana,
-      afterActionCard: async (ctx, entity) => (await runtime.query(ctx, entity, {}, { recordUiEvent: false })).card,
+      afterActionCard: async (ctx, entity) => {
+        canRead = false;
+        return (await runtime.query(ctx, entity, {}, { recordUiEvent: false })).card;
+      },
     });
     const response = await handler(post("action", { entity: "orders", action: "refund", ids: ["o1"], params: { cents: 500 } }));
 

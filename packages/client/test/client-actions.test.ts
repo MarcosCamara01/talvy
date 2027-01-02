@@ -755,6 +755,66 @@ describe("combined static site + client actions", () => {
     expect(Reflect.get(window, "talvy")).toBeUndefined();
   });
 
+  it("keeps window.talvy alive when static registration disposes while client actions remain active and keeps superseded handles consistent", async () => {
+    setWebdriver(true);
+    const fetchMock = createStaticFetchMock();
+
+    // Order A: registerClientAction first, superseded by registerStaticTalvyBrowser, then static disposes first.
+    const actionReg = track(await registerClientAction(readTheme));
+    expect(actionReg.kind).toBe("agent-surface");
+    if (actionReg.kind !== "agent-surface") throw new Error("Expected agent-surface");
+
+    const staticReg = track(
+      await registerStaticTalvyBrowser({ baseUrl: ORIGIN, fetch: fetchMock }),
+    );
+    expect(staticReg.kind).toBe("agent-surface");
+    if (staticReg.kind !== "agent-surface") throw new Error("Expected agent-surface");
+
+    // Earlier ClientActionsRegistration surface handle remains consistent with the active static surface.
+    expect(actionReg.registration.api).toBe(Reflect.get(window, "talvy"));
+    expect(actionReg.registration.api).toBe(staticReg.registration.api);
+    expect(actionReg.registration.state.kind).toBe("surface-active");
+
+    // Disposing static registration MUST NOT destroy window.talvy while actionReg is still active.
+    staticReg.dispose();
+    const liveApi = Reflect.get(window, "talvy") as typeof actionReg.registration.api;
+    expect(liveApi).not.toBeUndefined();
+    expect(actionReg.registration.api).toBe(liveApi);
+    expect((await liveApi!.describe()).transport).toBe("client");
+    expect((await liveApi!.describe()).actions?.map((a) => a.name)).toEqual(["readTheme"]);
+    await expect(liveApi!.query({ entity: "pages", where: {} })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(
+      ((await liveApi!.act({ action: "readTheme" }))["result"] as Record<string, unknown>)["data"],
+    ).toEqual({ theme: "dark" });
+
+    // Once the last client action disposes, window.talvy and the agent surface are cleaned up.
+    actionReg.dispose();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+    expect(document.querySelector('[data-talvy-agent-surface="js-pure"]')).toBeNull();
+
+    // Order B: registerStaticTalvyBrowser first, registerClientAction second, static disposes first.
+    const staticFirst = track(
+      await registerStaticTalvyBrowser({ baseUrl: ORIGIN, fetch: fetchMock, actions: [clearStorage] }),
+    );
+    const actionSecond = track(await registerClientAction(toggleTheme));
+    expect(staticFirst.kind).toBe("agent-surface");
+    expect(actionSecond.kind).toBe("agent-surface");
+
+    staticFirst.dispose();
+    const survivingApi = Reflect.get(window, "talvy") as typeof actionReg.registration.api;
+    expect(survivingApi).not.toBeUndefined();
+    // Inline action from staticFirst was unregistered; toggleTheme from actionSecond remains active.
+    expect((await survivingApi!.describe()).actions?.map((a) => a.name)).toEqual(["toggleTheme"]);
+    expect(
+      ((await survivingApi!.act({ action: "toggleTheme", params: { theme: "dark" } }))["result"] as Record<string, unknown>)["data"],
+    ).toEqual({ theme: "dark" });
+
+    actionSecond.dispose();
+    expect(Reflect.get(window, "talvy")).toBeUndefined();
+  });
+
   it("exposes talvy_query plus typed client actions on WebMCP in inline mode and in BOTH registration orders without talvy_check", async () => {
     const { context, tools } = createMockModelContext();
     setModelContext(context);

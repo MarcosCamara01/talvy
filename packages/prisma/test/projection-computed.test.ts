@@ -422,4 +422,65 @@ describe("@talvy/prisma projection, computed pushdown, and operators on real Pri
       await real.client.$executeRawUnsafe("DELETE FROM products WHERE tenant_id = 'acme_avg'");
     }
   });
+
+  it("matches literal % and _ contains filters on an unexposed computed.mapFilter.column without leaking it", async () => {
+    await real.client.$executeRawUnsafe(
+      "INSERT INTO tickets (id, tenant_id, title, assignee_name) VALUES (201, 'acme_wild', 'Promo 50% off', 'Nora'), (202, 'acme_wild', 'Promo 500 off', 'Nora'), (203, 'acme_wild', 'Code foo_bar ready', 'Nora'), (204, 'acme_wild', 'Code fooxbar ready', 'Nora')",
+    );
+    try {
+      const wildCtx: TalvyContext = { ...acme, tenantId: "acme_wild" };
+      const tickets = createPrismaEntity({
+        name: "tickets",
+        prisma: real.client,
+        model: "ticket",
+        schema: z.object({ id: z.number().int() }),
+        expose: ["id"],
+        computed: {
+          headline: {
+            schema: z.string(),
+            from: ["id"],
+            compute: (row) => `Ticket #${String(row["id"])}`,
+            mapFilter: {
+              column: "title",
+              toSourceValue: (v) => v,
+            },
+          },
+        },
+        scope: (ctx) => ({ tenantId: ctx.tenantId }),
+      });
+
+      const pctQuery = tickets.parseFilter({ where: { headline: { contains: "50%" } } });
+      const pctRes = await tickets.adapter.select({
+        ctx: wildCtx,
+        filters: pctQuery.filters,
+        ...(pctQuery.conditions !== undefined ? { conditions: pctQuery.conditions } : {}),
+        orderBy: pctQuery.orderBy,
+        limit: pctQuery.limit,
+        offset: pctQuery.offset,
+        aggregate: pctQuery.aggregate,
+      });
+      expect(pctRes.ids).toEqual([201]);
+      expect(pctRes.rows).toEqual([{ id: 201, headline: "Ticket #201" }]);
+      expect(pctRes.rows[0]).not.toHaveProperty("title");
+
+      const underQuery = tickets.parseFilter({
+        where: { headline: { contains: "foo_bar" } },
+        fields: ["id"],
+      });
+      const underRes = await tickets.adapter.select({
+        ctx: wildCtx,
+        filters: underQuery.filters,
+        ...(underQuery.conditions !== undefined ? { conditions: underQuery.conditions } : {}),
+        ...(underQuery.fields !== undefined ? { fields: underQuery.fields } : {}),
+        orderBy: underQuery.orderBy,
+        limit: underQuery.limit,
+        offset: underQuery.offset,
+        aggregate: underQuery.aggregate,
+      });
+      expect(underRes.ids).toEqual([203]);
+      expect(underRes.rows).toEqual([{ id: 203 }]);
+    } finally {
+      await real.client.$executeRawUnsafe("DELETE FROM tickets WHERE tenant_id = 'acme_wild'");
+    }
+  });
 });

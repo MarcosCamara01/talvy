@@ -287,7 +287,13 @@ describe("talvyToAiTools", () => {
     const { runtime } = await createFixture();
     const output = {
       status: "executed" as const, done: true as const, entity: "products", action: "restock", ids: [1],
-      receiptId: "rcpt", data: { updated: 1, _talvyCard: { rows: ["private"] }, stack: "private" },
+      receiptId: "rcpt",
+      data: {
+        updated: 1,
+        stack: "warehouse-a",
+        _talvyCard: { rows: ["private"] },
+        cause: { name: "Error", message: "boom", stack: "Error: boom\n    at private.ts:1" },
+      },
     };
     const convert = talvyToAiTools({ runtime, ctx: adminCtx })["talvy_act"]?.toModelOutput;
     if (!convert) throw new Error("Missing model output converter");
@@ -295,6 +301,7 @@ describe("talvyToAiTools", () => {
     const model = await convert(options);
     expect(JSON.stringify(model)).not.toContain("private");
     expect(JSON.stringify(model)).toContain("updated");
+    expect(JSON.stringify(model)).toContain("warehouse-a");
     const circular = { ...output, data: {} };
     Object.assign(circular.data, { self: circular });
     expect(await convert({ ...options, output: circular })).toMatchObject({

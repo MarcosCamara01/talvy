@@ -20,7 +20,12 @@ import {
   type TalvyRoutePath,
   type TalvyStateResponse,
 } from "@talvy/client";
-import { canonicalizeJson } from "@talvy/core/client";
+import {
+  STANDALONE_ENTITY,
+  TalvyError,
+  TalvyPostCommitError,
+  canonicalizeJson,
+} from "@talvy/core/client";
 
 export interface NextTalvyRequestOptions extends TalvyRequestOptions {
   readonly signal?: AbortSignal;
@@ -153,6 +158,12 @@ export function createNextTalvyClient(
     ...(clientOptions.transport === undefined
       ? {
           fetch: (input, init) => {
+            if (typeof underlyingFetch !== "function") {
+              throw new TalvyError(
+                "INTERNAL_ERROR",
+                "Global fetch is unavailable; provide a custom fetch or transport",
+              );
+            }
             const signal = pendingFetchSignal ?? init?.signal;
             const nextInit = signal !== undefined ? { ...init, signal } : init;
             return underlyingFetch(input, nextInit);
@@ -204,10 +215,18 @@ export function createNextTalvyClient(
       }
 
       const sharedPromise = basePromise
-        .then((response) => {
-          notifyMutation(response);
-          return response;
-        })
+        .then(
+          (response) => {
+            notifyMutation(response);
+            return response;
+          },
+          (error: unknown) => {
+            if (error instanceof TalvyPostCommitError) {
+              onMutation?.();
+            }
+            throw error;
+          },
+        )
         .finally(() => {
           if (inFlightMutations.get(key) === entry) {
             inFlightMutations.delete(key);
@@ -269,7 +288,16 @@ export function createNextTalvyClient(
     request: TalvyActionInput,
     requestOptions?: NextTalvyRequestOptions,
   ): Promise<TalvyActionResponse> {
-    const key = buildDedupeKey("act", request, requestOptions?.headers);
+    const normalizedRequest: TalvyActionRequest = {
+      entity: request.entity ?? STANDALONE_ENTITY,
+      action: request.action,
+      ...(request.ids !== undefined ? { ids: [...request.ids] } : {}),
+      ...(request.ref !== undefined ? { ref: request.ref } : {}),
+      ...(request.where !== undefined ? { where: { ...request.where } } : {}),
+      ...(request.expect !== undefined ? { expect: request.expect } : {}),
+      ...(request.params !== undefined ? { params: { ...request.params } } : {}),
+    };
+    const key = buildDedupeKey("act", normalizedRequest, requestOptions?.headers);
     return runDeduplicatedMutation(key, requestOptions?.signal, () =>
       baseClient.act(request, stripSignal(requestOptions)),
     );

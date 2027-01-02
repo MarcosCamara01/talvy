@@ -7,6 +7,11 @@ export const MAX_UI_STATE_KEYS = 16;
 export const MAX_UI_STATE_VALUE_BYTES = 4096;
 
 const UI_STATE_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/;
+const RESERVED_UI_STATE_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 const uiStateKeySchema = z.string().regex(UI_STATE_KEY_PATTERN, {
   error: "Use 1 to 64 letters, digits or _ . : - and start with a letter",
@@ -37,10 +42,12 @@ export interface UiStateMethods {
 
 function parseUiStateKey(stateKey: string): string {
   const parsed = uiStateKeySchema.safeParse(stateKey);
-  if (!parsed.success) {
+  if (!parsed.success || RESERVED_UI_STATE_KEYS.has(parsed.data)) {
     throw new TalvyError("INVALID_INPUT", `Invalid UI state key ${JSON.stringify(stateKey)}`, {
-      hint: `${parsed.error.issues[0]?.message ?? "Use a shorter key"}.`,
-      details: parsed.error.issues,
+      hint: RESERVED_UI_STATE_KEYS.has(stateKey)
+        ? "Choose a key name that is not a reserved JavaScript object property."
+        : `${parsed.success ? "Use a different key" : (parsed.error.issues[0]?.message ?? "Use a shorter key")}.`,
+      ...(parsed.success ? {} : { details: parsed.error.issues }),
     });
   }
   return parsed.data;
@@ -85,6 +92,9 @@ function toUiState(rows: readonly UiStateRow[]): UiState {
   const sorted = [...rows].sort((a, b) => (a.stateKey < b.stateKey ? -1 : 1));
   const state: Record<string, unknown> = {};
   for (const row of sorted.slice(0, MAX_UI_STATE_KEYS)) {
+    if (RESERVED_UI_STATE_KEYS.has(row.stateKey)) {
+      continue;
+    }
     state[row.stateKey] = decodeUiStateValue(row);
   }
   return state;

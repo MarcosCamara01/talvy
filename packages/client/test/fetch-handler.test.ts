@@ -134,15 +134,37 @@ describe("createTalvyFetchHandler", () => {
   });
 
   it.each([
-    { label: "its own origin", headers: { origin: "https://helpdesk.test" }, status: 200 },
-    { label: "the origin of its Host header", headers: { origin: "https://www.helpdesk.test", host: "www.helpdesk.test" }, status: 200 },
-    { label: "an allowed origin", headers: { origin: "https://admin.test" }, status: 200 },
-    { label: "no origin", headers: {}, status: 200 },
-    { label: "another origin", headers: { origin: "https://evil.test" }, status: 403 },
-    { label: "an opaque origin", headers: { origin: "null" }, status: 403 },
-    { label: "its own host over plain HTTP", headers: { origin: "http://helpdesk.test" }, status: 403 },
-  ])("answers $status to a POST from $label", async ({ headers, status }) => {
-    const { app, handler } = openApp({ allowedOrigins: ["https://admin.test"] });
+    { label: "its own origin (default)", headers: { origin: "https://helpdesk.test" }, options: {}, status: 200 },
+    {
+      label: "the origin of its Host header (default)",
+      headers: { origin: "https://www.helpdesk.test", host: "www.helpdesk.test" },
+      options: {},
+      status: 200,
+    },
+    { label: "no origin (default)", headers: {}, options: {}, status: 200 },
+    { label: "another origin (default)", headers: { origin: "https://evil.test" }, options: {}, status: 403 },
+    { label: "an opaque origin (default)", headers: { origin: "null" }, options: {}, status: 403 },
+    { label: "its own host over plain HTTP (default)", headers: { origin: "http://helpdesk.test" }, options: {}, status: 403 },
+    {
+      label: "an allowed origin (explicit allowlist)",
+      headers: { origin: "https://admin.test" },
+      options: { allowedOrigins: ["https://admin.test"] },
+      status: 200,
+    },
+    {
+      label: "unlisted same-origin (explicit allowlist)",
+      headers: { origin: "https://helpdesk.test" },
+      options: { allowedOrigins: ["https://admin.test"] },
+      status: 403,
+    },
+    {
+      label: "unlisted Host header origin (explicit allowlist)",
+      headers: { origin: "https://www.helpdesk.test", host: "www.helpdesk.test" },
+      options: { allowedOrigins: ["https://admin.test"] },
+      status: 403,
+    },
+  ])("answers $status to a POST from $label", async ({ headers, options, status }) => {
+    const { app, handler } = openApp(options);
     const response = await handler(post("/api/talvy/action", { action: "sendDigest", params: { channel: "chat" } }, headers));
     expect(response.status).toBe(status);
     expect(app.services.digests).toEqual(status === 200 ? ["chat"] : []);

@@ -484,6 +484,9 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(prefersMarkdown("text/markdown;q")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=1;q=0")).toBe(false);
     expect(prefersMarkdown('text/html;note="a, text/markdown, b"')).toBe(false);
+    expect(prefersMarkdown('text/html;note="a \\"quoted\\", text/markdown"')).toBe(false);
+    expect(prefersMarkdown('text/html;note="trail\\\\", text/markdown;q=1')).toBe(true);
+    expect(prefersMarkdown('text/markdown;note="a \\"b\\";q=0, text/html"')).toBe(true);
     expect(prefersMarkdown('text/markdown;note="a;q=0;b"')).toBe(true);
     expect(prefersMarkdown("text/markdown;q=0.1, text/*;q=1")).toBe(false);
     expect(prefersMarkdown("text/markdown;q=0.1, */*;q=1, text/html;q=0")).toBe(true);
@@ -506,6 +509,12 @@ describe("auth-safe zero-context discovery helpers", () => {
     });
     expect(prefersMarkdown(req)).toBe(true);
     expect(prefersMarkdown(new Headers({ accept: "text/html" }))).toBe(false);
+
+    // Adversarial quoted-escape Accept header stays linear-time (no ReDoS).
+    const adversarial = '\\"'.repeat(25_000) + "\\";
+    const start = performance.now();
+    expect(prefersMarkdown(adversarial)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(25);
   });
 
   it("renders zero entity, action, column, or tenant leakage when ctx is null and rich Markdown v2 when authenticated", () => {
@@ -1297,5 +1306,148 @@ describe("auth-safe zero-context discovery helpers", () => {
     expect(keyOnlyGroupedLine).toContain('"groupBy":["role"]');
     expect(keyOnlyGroupedLine).not.toContain("sum_id");
     expect(keyOnlyGroupedLine).not.toContain("sum_orgId");
+  });
+
+  it("strips restricted manyToMany target relation metadata from manifests, /llms.txt, and tool descriptions", async () => {
+    const secretTags = createSourceEntity({
+      name: "secretTags",
+      schema: z.object({ id: z.number().int(), code: z.string(), secretNote: z.string() }),
+      expose: ["id", "code"],
+      filters: { code: ["eq"] },
+      authorizeRead: async (ctx) => ctx.roles.includes("admin"),
+      source: { list: async () => [] },
+    });
+    const publicTags = createSourceEntity({
+      name: "publicTags",
+      schema: z.object({ id: z.number().int(), label: z.string() }),
+      expose: ["id", "label"],
+      filters: { label: ["eq"] },
+      source: { list: async () => [] },
+    });
+    const docs = createSourceEntity({
+      name: "documents",
+      schema: z.object({ id: z.number().int(), title: z.string() }),
+      expose: ["id", "title"],
+      relations: {
+        secretTags: { kind: "manyToMany", target: secretTags, through: async () => [] },
+        publicTags: { kind: "manyToMany", target: publicTags, through: async () => [] },
+      },
+      source: { list: async () => [] },
+    });
+
+    const memberCtx: TalvyContext = { tenantId: "t1", userId: "m1", sessionId: "s1", roles: ["member"] };
+    const adminCtx: TalvyContext = { tenantId: "t1", userId: "a1", sessionId: "s2", roles: ["admin"] };
+
+    // Test both when secretTags is registered AND when it is only referenced as a manyToMany target.
+    for (const entities of [
+      [docs, secretTags, publicTags],
+      [docs],
+    ]) {
+      const runtime = createTalvyRuntime<TalvyContext>({
+        entities,
+        store: createInMemoryTestStore(),
+      });
+      const discovery = createDiscoveryHandler(runtime, {
+        name: "Docs",
+        getContext: (req) =>
+          req.headers.get("authorization") === "Bearer admin" ? adminCtx : memberCtx,
+      });
+
+      const memberManifest = talvyDiscoveryManifestSchema.parse(
+        await (await discovery(new Request("https://docs.example/.well-known/talvy.json")))!.json(),
+      );
+      const memberDocs = memberManifest.entities.find((e) => e.name === "documents");
+      expect(memberDocs?.lazyRelations).toEqual(["publicTags"]);
+      expect(JSON.stringify(memberManifest)).not.toContain("secretTags");
+
+      const memberLlms = await (await discovery(new Request("https://docs.example/llms.txt")))!.text();
+      expect(memberLlms).toContain("publicTags");
+      expect(memberLlms).not.toContain("secretTags");
+
+      const adminManifest = talvyDiscoveryManifestSchema.parse(
+        await (
+          await discovery(
+            new Request("https://docs.example/.well-known/talvy.json", {
+              headers: { authorization: "Bearer admin" },
+            }),
+          )
+        )!.json(),
+      );
+      const adminDocs = adminManifest.entities.find((e) => e.name === "documents");
+      expect(adminDocs?.lazyRelations).toEqual(["secretTags", "publicTags"]);
+
+      const adminLlms = await (
+        await discovery(
+          new Request("https://docs.example/llms.txt", {
+            headers: { authorization: "Bearer admin" },
+          }),
+        )
+      )!.text();
+      expect(adminLlms).toContain("secretTags");
+      expect(adminLlms).toContain("secretTags.code");
+    }
+
+    // Tool descriptions filtered by allowed entities strip restricted manyToMany relations in compact and entity modes.
+    for (const toolMode of ["compact", "entity"] as const) {
+      const runtime = createTalvyRuntime<TalvyContext>({
+        entities: [docs, secretTags, publicTags],
+        toolMode,
+        store: createInMemoryTestStore(),
+      });
+      const memberTools = runtime.getToolDescriptors({ entities: ["documents", "publicTags"] });
+      const memberDesc = memberTools.map((t) => t.description).join("\n");
+      expect(memberDesc).toContain("publicTags");
+      expect(memberDesc).not.toContain("secretTags");
+
+      const adminTools = runtime.getToolDescriptors({
+        entities: ["documents", "publicTags", "secretTags"],
+      });
+      const adminDesc = adminTools.map((t) => t.description).join("\n");
+      expect(adminDesc).toContain("secretTags");
+    }
+  });
+
+  it("excludes lazy one-relations from exposedFields/orderBy and non-mapFilter computed fields from orderBy in discovery manifests", () => {
+    const items = createSourceEntity({
+      name: "items",
+      schema: z.object({
+        id: z.string(),
+        priceCents: z.number().int(),
+        details: z.object({ body: z.string() }),
+      }),
+      expose: ["id"],
+      computed: {
+        priceUsd: {
+          schema: z.number(),
+          from: ["priceCents"],
+          compute: (raw) => Number(raw["priceCents"]) / 100,
+          mapFilter: {
+            column: "priceCents",
+            toSourceValue: (v) => Math.round(Number(v) * 100),
+          },
+        },
+        summary: {
+          schema: z.string(),
+          from: ["id"],
+          compute: (raw) => `Item ${String(raw["id"])}`,
+        },
+      },
+      relations: {
+        details: { expose: ["body"], cardinality: "one", lazy: true },
+      },
+      source: { list: async () => [], expand: async () => ({}) },
+    });
+    const runtime = createTalvyRuntime({
+      entities: [items],
+      store: createInMemoryTestStore(),
+    });
+    const manifest = createDiscoveryManifest(runtime, { name: "Items" });
+    const entity = manifest.entities[0];
+    expect(entity?.exposedFields).toEqual(["id", "priceUsd", "summary"]);
+    expect(entity?.exposedFields).not.toContain("details.body");
+    expect(entity?.orderBy).toEqual(["id:asc", "id:desc", "priceUsd:asc", "priceUsd:desc"]);
+    expect(entity?.orderBy).not.toContain("summary:asc");
+    expect(entity?.orderBy).not.toContain("details.body:asc");
+    expect(entity?.lazyRelations).toEqual(["details"]);
   });
 });

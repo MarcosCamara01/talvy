@@ -113,6 +113,23 @@ describe("static-site schemas and sanitization", () => {
     expect(assertSafeStaticSitePath("markdownUrl", "/posts/edge-caching.md")).toBe(
       "/posts/edge-caching.md",
     );
+    expect(assertSafeStaticSitePath("url", "/hello%20world.html")).toBe("/hello%20world.html");
+    expect(assertSafeStaticSitePath("url", "/c%23%20guide.html")).toBe("/c%23%20guide.html");
+    expect(assertSafeStaticSitePath("url", "/faq%3F.html")).toBe("/faq%3F.html");
+    expect(assertSafeStaticSitePath("markdownUrl", "/c%23%20guide.md")).toBe("/c%23%20guide.md");
+
+    for (const encodedSafePath of [
+      "/hello%20world.html",
+      "/c%23%20guide.html",
+      "/faq%3F.html",
+    ]) {
+      const parsed = staticPageRecordSchema.safeParse({
+        ...createSampleIndex().pages[0],
+        url: encodedSafePath,
+        markdownUrl: encodedSafePath.replace(/\.html$/, ".md"),
+      });
+      expect(parsed.success, `schema should accept ${encodedSafePath}`).toBe(true);
+    }
 
     const unsafePaths = [
       "",
@@ -136,7 +153,18 @@ describe("static-site schemas and sanitization", () => {
       "/posts/null\u0000byte.md",
       "/posts/crlf\r\nheader.md",
       "/posts/bidi\u202Eoverride.md",
+      "/posts/zwsp\u200Bfile.md",
+      "/posts/tag\u{E0041}file.md",
+      "/posts/vs\u{E0100}file.md",
+      "/posts/ls\u2028file.md",
+      "/posts/ps\u2029file.md",
       "/posts/%00.md",
+      "/posts/%09.md",
+      "/posts/%0a.md",
+      "/posts/%0d.md",
+      "/posts/%E2%80%8B.md",
+      "/posts/%E2%80%A8.md",
+      "/posts/%F3%A0%80%81.md",
       "/posts/%E0%A4%A.md",
     ];
 
@@ -225,6 +253,25 @@ describe("static-site schemas and sanitization", () => {
     expect(
       sanitizeStaticMarkdown("# Title\r\n\t- Item\u202E 1\u0000\r\n\nBody\u2066 text\u0007"),
     ).toBe("# Title\n\t- Item 1\n\nBody text");
+
+    // Strips Unicode Tag characters, Variation Selectors Supplement, and invisible format characters
+    // while preserving ZWNJ (\u200C) and ZWJ (\u200D) for emoji and scripts.
+    const hiddenTagSmuggle = "\u{E0001}\u{E0049}\u{E0047}\u{E004E}\u{E007F}";
+    const variationSupp = "\u{E0100}\u{E01EF}";
+    const zwjFamily = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    const zwnjScript = "a\u200Cb";
+
+    expect(
+      sanitizeStaticInlineText(
+        `Safe${hiddenTagSmuggle}${variationSupp}\u200B\u2060\u2064\uFEFF\u00AD\u2028\u2029 ${zwjFamily} ${zwnjScript}`,
+      ),
+    ).toBe(`Safe ${zwjFamily} ${zwnjScript}`);
+
+    expect(
+      sanitizeStaticMarkdown(
+        `# Heading${hiddenTagSmuggle}\nBody\u200B\u2060\uFEFF\u00AD${variationSupp} ${zwjFamily} ${zwnjScript}`,
+      ),
+    ).toBe(`# Heading\nBody ${zwjFamily} ${zwnjScript}`);
   });
 
   it("validates full static site index with strict schema", () => {
@@ -508,5 +555,55 @@ describe("createStaticDiscoveryManifest and renderStaticLlmsMarkdown", () => {
     expect(md).toContain(
       "- [About Field Notes](/about.md) | page | 240 words",
     );
+  });
+
+  it("escapes brackets and backslashes in static page titles inside llms.txt markdown links", () => {
+    const sample = createSampleIndex();
+    const index: StaticSiteIndex = {
+      ...sample,
+      pages: [
+        {
+          ...sample.pages[0]!,
+          title: "Click [here](https://evil.example) \\] now",
+        },
+      ],
+    };
+
+    const md = renderStaticLlmsMarkdown(index);
+    expect(md).toContain(
+      "- [Click \\[here\\](https://evil.example) \\\\\\] now](/posts/edge-caching.md)",
+    );
+  });
+
+  it("supports projecting lazy content.markdown via fields and excludes lazy content fields from manifest exposedFields and orderBy", async () => {
+    const loadMarkdown = vi.fn(async () => "# Projected Markdown");
+    const sample = createSampleIndex();
+    const runtime = createStaticSiteRuntime({ index: sample, loadMarkdown });
+
+    const projected = await executeStaticSiteQuery(runtime, {
+      entity: "pages",
+      where: { id: "post-caching" },
+      fields: ["id", "content.markdown"],
+    });
+    expect(loadMarkdown).toHaveBeenCalledTimes(1);
+    expect(columnarRowsToObjects(projected)).toEqual([
+      {
+        id: "post-caching",
+        content: { markdown: "# Projected Markdown" },
+      },
+    ]);
+
+    await expect(
+      executeStaticSiteQuery(runtime, {
+        entity: "pages",
+        orderBy: "content.markdown:asc",
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
+
+    const manifest = createStaticDiscoveryManifest(sample);
+    const pagesManifest = manifest.entities[0];
+    expect(pagesManifest?.exposedFields).not.toContain("content.markdown");
+    expect(pagesManifest?.orderBy).not.toContain("content.markdown:asc");
+    expect(pagesManifest?.lazyRelations).toEqual(["content"]);
   });
 });

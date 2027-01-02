@@ -14,10 +14,15 @@ import type { TalvyContext } from "./types.js";
 
 const BIDI_CONTROL_PATTERN = /\p{Bidi_Control}/gu;
 const BIDI_CONTROL_TEST_PATTERN = /\p{Bidi_Control}/u;
-const INLINE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f]/g;
-const INLINE_CONTROL_TEST_PATTERN = /[\u0000-\u001f\u007f-\u009f]/;
+const INVISIBLE_FORMAT_PATTERN =
+  /[\u00ad\u200b\u2060-\u2064\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const INVISIBLE_FORMAT_TEST_PATTERN =
+  /[\u00ad\u200b\u2060-\u2064\ufeff\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
+const INLINE_CONTROL_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+const INLINE_CONTROL_TEST_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const MARKDOWN_CONTROL_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const WHITESPACE_PATTERN = /\s/;
+const DECODED_DISALLOWED_WHITESPACE_PATTERN = /[^\S ]/;
 
 export const STATIC_SITE_INDEX_VERSION = "1.0" as const;
 
@@ -28,21 +33,23 @@ export const STATIC_PUBLIC_CONTEXT: TalvyContext = Object.freeze({
   roles: Object.freeze([]),
 });
 
-/** Strips Unicode Bidi and ASCII/C1 control characters, collapses whitespace, and trims. */
+/** Strips Unicode Bidi, invisible format/tag characters, and ASCII/C1/line control characters, collapses whitespace, and trims. */
 export function sanitizeStaticInlineText(value: string): string {
   return value
     .replace(BIDI_CONTROL_PATTERN, "")
+    .replace(INVISIBLE_FORMAT_PATTERN, "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(INLINE_CONTROL_PATTERN, "")
     .replace(/\s+/g, " ")
     .trim();
 }
 
-/** Strips Unicode Bidi and ASCII/C1 control characters (preserving `\n` and `\t`) and normalizes `\r\n` to `\n`. */
+/** Strips Unicode Bidi, invisible format/tag characters, and ASCII/C1 control characters (preserving `\n` and `\t`) and normalizes `\r\n` to `\n`. */
 export function sanitizeStaticMarkdown(value: string): string {
   return value
     .replace(/\r\n/g, "\n")
     .replace(BIDI_CONTROL_PATTERN, "")
+    .replace(INVISIBLE_FORMAT_PATTERN, "")
     .replace(MARKDOWN_CONTROL_PATTERN, "");
 }
 
@@ -58,6 +65,7 @@ export function assertSafeStaticSitePath(label: string, value: string): string {
     value.includes("#") ||
     WHITESPACE_PATTERN.test(value) ||
     BIDI_CONTROL_TEST_PATTERN.test(value) ||
+    INVISIBLE_FORMAT_TEST_PATTERN.test(value) ||
     INLINE_CONTROL_TEST_PATTERN.test(value)
   ) {
     throw new TalvyError("INVALID_INPUT", `Unsafe static site path for "${label}"`);
@@ -78,8 +86,9 @@ export function assertSafeStaticSitePath(label: string, value: string): string {
       decoded === ".." ||
       decoded.includes("/") ||
       decoded.includes("\\") ||
-      WHITESPACE_PATTERN.test(decoded) ||
+      DECODED_DISALLOWED_WHITESPACE_PATTERN.test(decoded) ||
       BIDI_CONTROL_TEST_PATTERN.test(decoded) ||
+      INVISIBLE_FORMAT_TEST_PATTERN.test(decoded) ||
       INLINE_CONTROL_TEST_PATTERN.test(decoded)
     ) {
       throw new TalvyError("INVALID_INPUT", `Unsafe static site path for "${label}"`);

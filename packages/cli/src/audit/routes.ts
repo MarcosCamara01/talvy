@@ -83,7 +83,9 @@ const PRISMA_READS = new Set([
 const PRISMA_WRITES = new Set(["create", "delete", "update", "upsert"]);
 const MANIFEST_PATH = "/.well-known/talvy.json";
 const MANIFEST_FUNCTIONS = new Set([
+  "createDiscoveryHandler",
   "createDiscoveryManifest",
+  "createStaticDiscoveryManifest",
   "createTalvyWellKnownFetchHandler",
   "createTalvyWellKnownHandler",
 ]);
@@ -226,8 +228,22 @@ function drizzleFilters(index: CodeIndex, from: ts.CallExpression, table: Intros
 
 type FilterValueTrust = "trusted" | "untrusted" | "unknown";
 
+function expressionPathText(index: CodeIndex, expr: ts.Expression, depth = 0): string {
+  const inner = depth < 6 ? index.resolveExpression(expr) : unwrapExpression(expr);
+  if (ts.isIdentifier(inner)) return inner.text;
+  if (ts.isAwaitExpression(inner)) return expressionPathText(index, inner.expression, depth + 1);
+  if (ts.isPropertyAccessExpression(inner)) {
+    const optional = inner.questionDotToken !== undefined ? "?." : ".";
+    return `${expressionPathText(index, inner.expression, depth + 1)}${optional}${inner.name.text}`;
+  }
+  if (ts.isCallExpression(inner)) {
+    return `${expressionPathText(index, inner.expression, depth + 1)}()`;
+  }
+  return inner.getText();
+}
+
 function classifyFilterValue(index: CodeIndex, value: ts.Expression): FilterValueTrust {
-  const expr = index.resolve(value) ?? unwrapExpression(value);
+  const expr = index.resolveExpression(value);
   if (
     ts.isLiteralExpression(expr) ||
     expr.kind === ts.SyntaxKind.TrueKeyword ||
@@ -240,15 +256,16 @@ function classifyFilterValue(index: CodeIndex, value: ts.Expression): FilterValu
     return /^(?:tenant|org|user|owner|account|workspace|team|member)Id$/i.test(expr.text) ? "trusted" : "unknown";
   }
   if (ts.isPropertyAccessExpression(expr)) {
-    const text = expr.getText();
-    if (/\.(?:params|body|query|headers|cookies|req)\b/.test(text)) return "untrusted";
+    const text = expressionPathText(index, expr);
+    if (/\.(?:params|body|query|headers|cookies|req|input)\b/.test(text)) return "untrusted";
+    if (/\.(?:param|query|header|json|parseBody|text|formData)\(\)/.test(text)) return "untrusted";
     if (/^(?:ctx|context|c|req|request|session|auth|user|res\.locals)\./.test(text) && !text.includes("?.")) {
       return "trusted";
     }
     return "unknown";
   }
   if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
-    const callee = expr.expression.getText();
+    const callee = expressionPathText(index, expr.expression);
     if (/^(?:c|ctx|context)\.get$/.test(callee)) return "trusted";
     if (/\.(?:param|query|header|json|parseBody|text|formData)$/.test(callee)) return "untrusted";
   }

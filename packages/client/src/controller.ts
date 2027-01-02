@@ -141,7 +141,15 @@ function createCardControllerInternal<TRow>(
     { result, card: responseCard, approvalUrl }: TalvyActionResponse,
     confirmedId?: string,
   ): void {
-    if (responseCard !== undefined) {
+    const resultCard =
+      result.status === "executed" || result.status === "awaiting_human_confirmation"
+        ? result.card
+        : undefined;
+    if (
+      responseCard !== undefined ||
+      resultCard !== undefined ||
+      result.status === "outcome_unknown"
+    ) {
       supersededUntil = lastStarted;
     }
     if (result.status === "outcome_unknown") {

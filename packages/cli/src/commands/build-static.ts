@@ -33,11 +33,30 @@ import {
 import { extractStaticPageFromHtml } from "../static/html-to-markdown.js";
 import { isPathInsideRoot, resolveContainedPath } from "../static/path-safety.js";
 
-const IGNORED_DIRECTORIES = new Set(["node_modules", ".git", "talvy", ".well-known"]);
+const IGNORED_DIRECTORIES = new Set([
+  "node_modules",
+  ".git",
+  ".next",
+  ".vercel",
+  ".astro",
+  ".svelte-kit",
+  "coverage",
+  "playwright-report",
+  "talvy",
+  ".well-known",
+]);
+const EXCLUDED_ERROR_HTML_PATTERN = /(?:^|\/)(?:404\.html?|_not-found\.html?|_not-found\/index\.html?)$/i;
+const SPA_MOUNT_PATTERN = /<div\b[^>]*\bid\s*=\s*["'](?:root|app|__next|__nuxt)["'][^>]*>/i;
+const SCRIPT_TAG_PATTERN = /<script\b/i;
 const HEAD_START_MARKER = "<!-- talvy:static:start -->";
 const HEAD_END_MARKER = "<!-- talvy:static:end -->";
-const EXISTING_HEAD_BLOCK_PATTERN =
-  /<!-- talvy:static:start -->[\s\S]*?<!-- talvy:static:end -->/g;
+const RAW_TEXT_HEAD_SCAN_TAGS = new Set([
+  "script",
+  "style",
+  "textarea",
+  "title",
+  "noscript",
+]);
 
 export type StaticHeadersTarget = "cloudflare" | "vercel" | "both";
 
@@ -63,6 +82,7 @@ export interface BuildStaticResult {
   readonly articlesCount: number;
   readonly written: boolean;
   readonly files: readonly string[];
+  readonly warnings?: readonly string[];
 }
 
 function escapeHtmlAttribute(value: string): string {
@@ -170,32 +190,247 @@ function walkStaticSourceDir(
   return { htmlFiles, assetFiles };
 }
 
-function injectTalvyHeadBlock(html: string, block: string): string {
-  if (EXISTING_HEAD_BLOCK_PATTERN.test(html)) {
-    EXISTING_HEAD_BLOCK_PATTERN.lastIndex = 0;
-    let replaced = false;
-    return html.replace(EXISTING_HEAD_BLOCK_PATTERN, () => {
-      if (replaced) {
-        return "";
+function findHtmlCommentEnd(html: string, lt: number): number {
+  const len = html.length;
+  const bodyStart = lt + 4;
+  if (html[bodyStart] === ">") {
+    return bodyStart + 1;
+  }
+  if (html[bodyStart] === "-" && html[bodyStart + 1] === ">") {
+    return bodyStart + 2;
+  }
+  let searchPos = bodyStart;
+  while (searchPos < len) {
+    const dashDash = html.indexOf("--", searchPos);
+    if (dashDash === -1) {
+      return len;
+    }
+    const after = html[dashDash + 2];
+    if (after === ">") {
+      return dashDash + 3;
+    }
+    if (after === "!" && html[dashDash + 3] === ">") {
+      return dashDash + 4;
+    }
+    searchPos = dashDash + 1;
+  }
+  return len;
+}
+
+function findQuoteAwareTagEnd(html: string, start: number): number {
+  let quote: string | null = null;
+  for (let i = start; i < html.length; i += 1) {
+    const ch = html[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
       }
-      replaced = true;
-      return block;
-    });
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ">") {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function findRawTextElementClose(html: string, tag: string, fromIndex: number): number {
+  const needle = `</${tag}`;
+  const needleLen = needle.length;
+  const len = html.length;
+  let pos = fromIndex;
+
+  while (pos < len) {
+    const idx = html.indexOf("</", pos);
+    if (idx === -1) {
+      return len;
+    }
+    const afterTag = idx + needleLen;
+    if (afterTag <= len && html.slice(idx, afterTag).toLowerCase() === needle) {
+      const delim = html[afterTag];
+      if (
+        delim === ">" ||
+        delim === "/" ||
+        delim === " " ||
+        delim === "\t" ||
+        delim === "\n" ||
+        delim === "\r" ||
+        delim === "\f"
+      ) {
+        const closeGt = html.indexOf(">", afterTag);
+        return closeGt === -1 ? len : closeGt + 1;
+      }
+    }
+    pos = idx + 2;
+  }
+  return len;
+}
+
+function isTagNameChar(code: number): boolean {
+  return (
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x3a ||
+    code === 0x2d
+  );
+}
+
+function isTagDelimiter(ch: string | undefined): boolean {
+  return (
+    ch === ">" ||
+    ch === "/" ||
+    ch === " " ||
+    ch === "\t" ||
+    ch === "\n" ||
+    ch === "\r" ||
+    ch === "\f"
+  );
+}
+
+interface HeadInjectionScan {
+  readonly existingBlocks: readonly { readonly start: number; readonly end: number }[];
+  readonly headCloseIdx: number;
+  readonly bodyOpenIdx: number;
+}
+
+/** Single-pass, quote-aware HTML5 scanner that skips comments, raw-text elements, and `<template>` subtrees. */
+function scanHtmlForHeadInjection(html: string): HeadInjectionScan {
+  const existingBlocks: Array<{ readonly start: number; readonly end: number }> = [];
+  let headCloseIdx = -1;
+  let bodyOpenIdx = -1;
+  let templateDepth = 0;
+  let openMarkerStart: number | null = null;
+  let cursor = 0;
+  const len = html.length;
+
+  while (cursor < len) {
+    const lt = html.indexOf("<", cursor);
+    if (lt === -1) {
+      break;
+    }
+
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = findHtmlCommentEnd(html, lt);
+      if (templateDepth === 0) {
+        const comment = html.slice(lt, commentEnd);
+        if (comment === HEAD_START_MARKER) {
+          if (openMarkerStart === null) {
+            openMarkerStart = lt;
+          }
+        } else if (comment === HEAD_END_MARKER) {
+          if (openMarkerStart !== null) {
+            existingBlocks.push({ start: openMarkerStart, end: commentEnd });
+            openMarkerStart = null;
+          }
+        }
+      }
+      cursor = commentEnd;
+      continue;
+    }
+
+    const nextChar = html[lt + 1];
+    if (nextChar === "!" || nextChar === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        break;
+      }
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (nextChar === "/") {
+      const gt = html.indexOf(">", lt + 2);
+      if (gt === -1) {
+        break;
+      }
+      const closeMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)(?:[\s/]|$)/.exec(html.slice(lt + 2, gt));
+      const closeTag = closeMatch?.[1]?.toLowerCase() ?? "";
+      if (closeTag === "template") {
+        if (templateDepth > 0) {
+          templateDepth -= 1;
+        }
+      } else if (templateDepth === 0 && closeTag === "head" && headCloseIdx === -1) {
+        headCloseIdx = lt;
+      }
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (nextChar === undefined || !/[a-zA-Z]/.test(nextChar)) {
+      cursor = lt + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 2;
+    while (nameEnd < len && isTagNameChar(html.charCodeAt(nameEnd))) {
+      nameEnd += 1;
+    }
+    if (!isTagDelimiter(html[nameEnd])) {
+      cursor = lt + 1;
+      continue;
+    }
+
+    const tag = html.slice(lt + 1, nameEnd).toLowerCase();
+    const gt = findQuoteAwareTagEnd(html, nameEnd);
+    if (gt === -1) {
+      break;
+    }
+
+    if (RAW_TEXT_HEAD_SCAN_TAGS.has(tag)) {
+      cursor = findRawTextElementClose(html, tag, gt + 1);
+      continue;
+    }
+
+    if (tag === "template") {
+      templateDepth += 1;
+      cursor = gt + 1;
+      continue;
+    }
+
+    if (templateDepth === 0 && tag === "body" && bodyOpenIdx === -1) {
+      bodyOpenIdx = lt;
+    }
+
+    cursor = gt + 1;
   }
 
-  const headCloseMatch = /<\/head\s*>/i.exec(html);
-  if (headCloseMatch !== null) {
-    const idx = headCloseMatch.index;
-    const prefix = html.slice(0, idx);
-    const suffix = html.slice(idx);
+  return {
+    existingBlocks,
+    headCloseIdx,
+    bodyOpenIdx,
+  };
+}
+
+function injectTalvyHeadBlock(html: string, block: string): string {
+  const scan = scanHtmlForHeadInjection(html);
+
+  if (scan.existingBlocks.length > 0) {
+    let out = "";
+    let lastEnd = 0;
+    for (let i = 0; i < scan.existingBlocks.length; i += 1) {
+      const range = scan.existingBlocks[i]!;
+      out += html.slice(lastEnd, range.start);
+      if (i === 0) {
+        out += block;
+      }
+      lastEnd = range.end;
+    }
+    out += html.slice(lastEnd);
+    return out;
+  }
+
+  if (scan.headCloseIdx !== -1) {
+    const prefix = html.slice(0, scan.headCloseIdx);
+    const suffix = html.slice(scan.headCloseIdx);
     const separator = prefix.endsWith("\n") ? "" : "\n";
     return `${prefix}${separator}${block}\n${suffix}`;
   }
 
-  const bodyOpenMatch = /<body\b[^>]*>/i.exec(html);
-  if (bodyOpenMatch !== null) {
-    const idx = bodyOpenMatch.index;
-    return `${html.slice(0, idx)}<head>\n${block}\n</head>\n${html.slice(idx)}`;
+  if (scan.bodyOpenIdx !== -1) {
+    return `${html.slice(0, scan.bodyOpenIdx)}<head>\n${block}\n</head>\n${html.slice(scan.bodyOpenIdx)}`;
   }
 
   return `${block}\n${html}`;
@@ -203,7 +438,10 @@ function injectTalvyHeadBlock(html: string, block: string): string {
 
 function renderCloudflareHeaders(linkHeader: string, basePath: string): string {
   const prefix = basePath;
+  const rootRules =
+    prefix !== "" ? [prefix, `  Link: ${linkHeader}`] : [];
   return [
+    ...rootRules,
     `${prefix}/*`,
     `  Link: ${linkHeader}`,
     `${prefix}/*.md`,
@@ -220,8 +458,18 @@ function renderCloudflareHeaders(linkHeader: string, basePath: string): string {
 
 function renderVercelHeadersJson(linkHeader: string, basePath: string): string {
   const prefix = basePath;
+  const rootHeaders =
+    prefix !== ""
+      ? [
+          {
+            source: prefix,
+            headers: [{ key: "Link", value: linkHeader }],
+          },
+        ]
+      : [];
   const config = {
     headers: [
+      ...rootHeaders,
       {
         source: `${prefix}/(.*)`,
         headers: [{ key: "Link", value: linkHeader }],
@@ -308,7 +556,9 @@ export async function runBuildStaticCommand(
       ? new URL(options.origin).origin
       : undefined;
 
-  const { htmlFiles, assetFiles } = walkStaticSourceDir(sourceRoot, skipOutDuringWalk);
+  const { htmlFiles: allHtmlFiles, assetFiles } = walkStaticSourceDir(sourceRoot, skipOutDuringWalk);
+  const errorHtmlFiles = allHtmlFiles.filter((rel) => EXCLUDED_ERROR_HTML_PATTERN.test(rel));
+  const htmlFiles = allHtmlFiles.filter((rel) => !EXCLUDED_ERROR_HTML_PATTERN.test(rel));
   if (htmlFiles.length === 0) {
     throw new TalvyError(
       "INVALID_INPUT",
@@ -352,6 +602,9 @@ export async function runBuildStaticCommand(
     readonly page: StaticPageRecord;
     readonly markdown: string;
   }[] = [];
+  const warnings: string[] = [];
+  const seenPageIds = new Map<string, string>();
+  const seenMdPaths = new Map<string, string>();
 
   for (const relHtmlPath of htmlFiles) {
     const rawHtml = htmlContents.get(relHtmlPath) ?? "";
@@ -362,6 +615,31 @@ export async function runBuildStaticCommand(
       siteName,
     });
     const relMdPath = `${relHtmlPath.replace(/\.html?$/i, "")}.md`;
+    const previousIdSource = seenPageIds.get(extracted.page.id);
+    if (previousIdSource !== undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Duplicate static page id "${extracted.page.id}" produced by "${previousIdSource}" and "${relHtmlPath}"`,
+      );
+    }
+    const previousMdSource = seenMdPaths.get(relMdPath.toLowerCase());
+    if (previousMdSource !== undefined) {
+      throw new TalvyError(
+        "INVALID_INPUT",
+        `Duplicate static Markdown output "${relMdPath}" produced by "${previousMdSource}" and "${relHtmlPath}"`,
+      );
+    }
+    seenPageIds.set(extracted.page.id, relHtmlPath);
+    seenMdPaths.set(relMdPath.toLowerCase(), relHtmlPath);
+    if (
+      extracted.page.wordCount === 0 &&
+      SPA_MOUNT_PATTERN.test(rawHtml) &&
+      SCRIPT_TAG_PATTERN.test(rawHtml)
+    ) {
+      warnings.push(
+        `"${relHtmlPath}" looks like an empty client-rendered SPA shell (0 words). Prerender HTML or wire registerClientActions from "@talvy/client".`,
+      );
+    }
     extractedPages.push({
       relHtmlPath,
       relMdPath,
@@ -425,16 +703,20 @@ export async function runBuildStaticCommand(
   const generatedMdSet = new Set(extractedPages.map((entry) => entry.relMdPath));
   const plannedFiles: string[] = [];
 
-  // Copy non-HTML static assets when building into a separate output directory
+  // Copy non-HTML static assets (and non-indexed error HTML pages) when building into a separate output directory
   if (!inPlace) {
+    const skipCloudflareHeaders =
+      options.headers === "cloudflare" || options.headers === "both";
+    const skipVercelHeaders =
+      options.headers === "vercel" || options.headers === "both";
     const skipCloudflareEdge = options.edge === "cloudflare" || options.edge === "both";
     const skipVercelEdge = options.edge === "vercel" || options.edge === "both";
-    for (const relAssetPath of assetFiles) {
+    for (const relAssetPath of [...assetFiles, ...errorHtmlFiles]) {
       if (
         generatedMdSet.has(relAssetPath) ||
         relAssetPath === "llms.txt" ||
-        (options.headers !== undefined &&
-          (relAssetPath === "_headers" || relAssetPath === "vercel.json")) ||
+        (skipCloudflareHeaders && relAssetPath === "_headers") ||
+        (skipVercelHeaders && relAssetPath === "vercel.json") ||
         (skipCloudflareEdge && relAssetPath === "functions/_middleware.js") ||
         (skipVercelEdge && relAssetPath === "middleware.js")
       ) {
@@ -570,5 +852,6 @@ export async function runBuildStaticCommand(
     articlesCount,
     written: !dryRun,
     files: plannedFiles.sort((a, b) => a.localeCompare(b)),
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

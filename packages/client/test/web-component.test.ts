@@ -623,6 +623,175 @@ describe("<talvy-card> Web Component", () => {
     el.inlineConfirm = true;
     expect(el.shadowRoot?.querySelector('button[data-talvy-confirm="conf_gate_1"]')).not.toBeNull();
   });
+
+  it("validates approval URLs without relying on URL.parse", () => {
+    const originalParse = Object.getOwnPropertyDescriptor(URL, "parse");
+    Object.defineProperty(URL, "parse", {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const el = createCardElement();
+      el.card = makeCard({
+        pendingConfirmation: {
+          confirmationId: "conf_compat_1",
+          entity: "invoices",
+          action: "approve",
+          summary: "Approve invoice",
+          ids: ["inv-1"],
+          total: 250,
+          expiresAt: "2099-01-01T00:00:00.000Z",
+          approvalUrl: "/approvals/conf_compat_1",
+        },
+      });
+      document.body.appendChild(el);
+      expect(el.shadowRoot?.querySelector("a[data-talvy-approval-link]")?.getAttribute("href")).toBe(
+        "/approvals/conf_compat_1",
+      );
+    } finally {
+      if (originalParse !== undefined) {
+        Object.defineProperty(URL, "parse", originalParse);
+      } else {
+        Reflect.deleteProperty(URL, "parse");
+      }
+    }
+  });
+
+  it("reloads the card when the entity attribute changes after mount", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { entity: string };
+      return jsonResponse({
+        card: makeCard({
+          entity: body.entity,
+          rows: [{ id: `${body.entity}-1`, label: body.entity }],
+          ids: [`${body.entity}-1`],
+          count: 1,
+        }),
+        sqlQueries: 1,
+      });
+    });
+
+    const el = createCardElement();
+    el.client = createTalvyClient({ fetch: fetchMock });
+    el.setAttribute("entity", "invoices");
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.card?.entity).toBe("invoices");
+      expect(el.shadowRoot?.textContent).toContain("invoices-1");
+    });
+
+    el.setAttribute("entity", "orders");
+    await vi.waitFor(() => {
+      expect(el.card?.entity).toBe("orders");
+      expect(el.shadowRoot?.textContent).toContain("orders-1");
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not coerce an empty required numeric input to 0 on submit", async () => {
+    const fetchMock = vi.fn<typeof globalThis.fetch>(async () =>
+      jsonResponse({
+        result: {
+          status: "executed",
+          done: true,
+          receiptId: "rcpt_1",
+          entity: "invoices",
+          action: "refund",
+          ids: ["inv-1"],
+        },
+        sqlQueries: 1,
+      }),
+    );
+
+    const el = createCardElement();
+    el.client = createTalvyClient({ fetch: fetchMock });
+    el.card = makeCard({
+      rows: [{ id: "inv-1", vendor: "Acme", amount: 250 }],
+      ids: ["inv-1"],
+      count: 1,
+      actions: [
+        {
+          name: "refund",
+          risk: "reversible",
+          paramsSchema: {
+            type: "object",
+            required: ["amount"],
+            properties: {
+              amount: { type: "number" },
+            },
+          },
+        },
+      ],
+    });
+    document.body.appendChild(el);
+
+    const form = el.shadowRoot!.querySelector("form")!;
+    const amountInput = form.querySelector<HTMLInputElement>('input[name="amount"]')!;
+    amountInput.value = "";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      params?: Record<string, unknown>;
+    };
+    expect(sentBody.params).toBeUndefined();
+  });
+
+  it("avoids toolname and input id collisions between a-b and a_b", () => {
+    const el = createCardElement();
+    el.webMcpDeclarative = true;
+    el.actions = [
+      {
+        name: "update",
+        description: "Update row",
+        risk: "reversible",
+        paramsSchema: {
+          type: "object",
+          properties: {
+            "a-b": { type: "string" },
+            a_b: { type: "string" },
+          },
+        },
+      },
+    ];
+    el.card = makeCard({
+      entity: "items",
+      rows: [
+        { id: "a-b", label: "hyphen" },
+        { id: "a_b", label: "underscore" },
+      ],
+      ids: ["a-b", "a_b"],
+      count: 2,
+    });
+    document.body.appendChild(el);
+
+    const forms = [...(el.shadowRoot?.querySelectorAll("form.talvy-action-form") ?? [])];
+    expect(forms).toHaveLength(2);
+    const toolNames = forms.map((f) => f.getAttribute("toolname"));
+    expect(new Set(toolNames).size).toBe(2);
+
+    const firstFormInputs = [...forms[0]!.querySelectorAll("input")];
+    expect(firstFormInputs).toHaveLength(2);
+    const inputIds = firstFormInputs.map((input) => input.id);
+    expect(new Set(inputIds).size).toBe(2);
+  });
+
+  it("forwards target-origin attribute when transport is mcp-app", () => {
+    const postSpy = vi.spyOn(window, "postMessage").mockImplementation(() => {});
+    const el = createCardElement();
+    el.setAttribute("transport", "mcp-app");
+    el.setAttribute("target-origin", "https://mcp-host.example");
+    el.entity = "invoices";
+    document.body.appendChild(el);
+
+    expect(el.targetOrigin).toBe("https://mcp-host.example");
+    expect(postSpy).toHaveBeenCalledWith(expect.anything(), "https://mcp-host.example");
+    el.remove();
+  });
 });
 
 describe("createMcpAppTransport", () => {

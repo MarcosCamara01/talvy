@@ -188,8 +188,12 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
       var host = document.defaultView.parent;
       var hostOrigin = host === document.defaultView ? location.origin : null;
       if (!hostOrigin && document.referrer) {
-        var referrerOrigin = new URL(document.referrer).origin;
-        if (referrerOrigin !== "null") hostOrigin = referrerOrigin;
+        try {
+          var referrerOrigin = new URL(document.referrer).origin;
+          if (referrerOrigin !== "null") hostOrigin = referrerOrigin;
+        } catch (_err) {
+          // Ignore malformed referrer strings; hostOrigin can still be pinned on the first card.
+        }
       }
 
       function isRecord(value) {
@@ -316,6 +320,39 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
         return new Error(message);
       }
 
+      function parseResponseBody(response) {
+        var contentType =
+          response && response.headers && typeof response.headers.get === "function"
+            ? String(response.headers.get("content-type") || "")
+            : "";
+        var expectsJson = contentType === "" || /\\bjson\\b/i.test(contentType);
+
+        if (typeof response.text === "function") {
+          return response.text().then(function (text) {
+            if (!text || !expectsJson) {
+              return { ok: false, body: null };
+            }
+            try {
+              return { ok: true, body: JSON.parse(text) };
+            } catch (_err) {
+              return { ok: false, body: null };
+            }
+          }, function () {
+            return { ok: false, body: null };
+          });
+        }
+
+        if (typeof response.json === "function" && expectsJson) {
+          return response.json().then(function (body) {
+            return { ok: true, body: body };
+          }, function () {
+            return { ok: false, body: null };
+          });
+        }
+
+        return Promise.resolve({ ok: false, body: null });
+      }
+
       function callViaHttp(endpoint, method, params) {
         var route = routeForMethod(method);
         var url = endpoint + "/" + route;
@@ -328,15 +365,18 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           credentials: "same-origin",
           body: JSON.stringify(params)
         }).then(function (response) {
-          return response.json().then(function (body) {
+          return parseResponseBody(response).then(function (parsed) {
             if (!response.ok) {
               var message =
-                isRecord(body) && isRecord(body.error) && typeof body.error.message === "string"
-                  ? body.error.message
+                parsed.ok && isRecord(parsed.body) && isRecord(parsed.body.error) && typeof parsed.body.error.message === "string"
+                  ? parsed.body.error.message
                   : "Request failed with status " + String(response.status);
-              throw rpcError(message, isRecord(body) ? body.error : null);
+              throw rpcError(message, parsed.ok && isRecord(parsed.body) ? parsed.body.error : null);
             }
-            return body;
+            if (!parsed.ok) {
+              throw new Error("Unexpected non-JSON response (status " + String(response.status) + ")");
+            }
+            return parsed.body;
           });
         });
       }
@@ -394,6 +434,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           this._error = null;
           this._status = null;
           this._writeWarning = false;
+          this._pendingConfirmation = null;
         }
 
         connectedCallback() {
@@ -409,6 +450,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           this._busy = false;
           this._card = isCardDescriptor(nextCard) ? nextCard : null;
           this._status = null;
+          this._pendingConfirmation = null;
           // Only the person can dismiss this warning, by starting something else.
           if (!this._writeWarning) {
             this._error = null;
@@ -446,15 +488,28 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           if (nextCard !== null) {
             this._card = nextCard;
           }
-          if (isRecord(response) && isRecord(response.result)) {
-            var status = response.result.status;
+          var actionResult = isRecord(response)
+            ? (isRecord(response.result) ? response.result : (typeof response.status === "string" ? response : null))
+            : null;
+          if (actionResult !== null) {
+            var status = actionResult.status;
             if (status === "executed") {
-              this._status = "Action executed (" + String(response.result.action || "done") + ").";
+              this._status = "Action executed (" + String(actionResult.action || "done") + ").";
+              this._pendingConfirmation = null;
             } else if (status === "outcome_unknown") {
-              this._error = String(response.result.reason);
+              this._error = String(actionResult.reason);
               this._writeWarning = true;
+              this._pendingConfirmation = null;
             } else if (status === "guard_rejected") {
-              this._error = String(response.result.reason || "Action was rejected by guard.");
+              this._error = String(actionResult.reason || "Action was rejected by guard.");
+            } else if (status === "no_match") {
+              this._error = String(actionResult.reason || "No matching record found.");
+            } else if (status === "ambiguous_match") {
+              this._error = String(actionResult.reason || "Multiple matching records found.");
+            } else if (status === "awaiting_human_confirmation") {
+              this._pendingConfirmation = isRecord(actionResult.confirmation)
+                ? actionResult.confirmation
+                : { summary: "Confirmation required." };
             }
             if ((status === "executed" || status === "outcome_unknown") && this._card && this._card.pendingConfirmation) {
               this._card = Object.assign({}, this._card, { pendingConfirmation: undefined });
@@ -469,6 +524,7 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
           this._error = null;
           this._status = null;
           this._writeWarning = false;
+          this._pendingConfirmation = null;
           this.render();
           return invokeTalvy(method, params)
             .then(function (response) {
@@ -552,8 +608,10 @@ export function renderMcpAppHtml(config: McpAppResourceConfig): string {
             root.appendChild(statusBox);
           }
 
-          if (card !== null && isRecord(card.pendingConfirmation)) {
-            var pending = card.pendingConfirmation;
+          var pending = this._pendingConfirmation !== null
+            ? this._pendingConfirmation
+            : (card !== null && isRecord(card.pendingConfirmation) ? card.pendingConfirmation : null);
+          if (pending !== null) {
             var banner = document.createElement("div");
             banner.className = "talvy-confirmation";
 

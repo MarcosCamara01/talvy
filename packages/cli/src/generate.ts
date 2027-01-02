@@ -267,7 +267,11 @@ function renderEntity(shownTable: ShownTable, relations: readonly ShownRelation[
     return `    ${renderKey(relation.name)}: ${relation.cardinality === "many" ? `z.array(${row})` : `${row}.nullable()`},\n`;
   });
   const leftOut = review.excluded.filter(({ reason }) => !reason.startsWith("owner")).map(({ column }) => column);
-  const isCaseSensitive = table.prismaProvider === "postgresql" && filters.some(([, names]) => names.includes("contains"));
+  const isCaseSensitive =
+    (table.prismaProvider === "postgresql" ||
+      table.prismaProvider === "postgres" ||
+      table.prismaProvider === "cockroachdb") &&
+    filters.some(([, names]) => names.includes("contains"));
 
   return [
     ...(leftOut.length > 0 ? [`// Left out: ${leftOut.map(toCommentText).join(", ")}.`] : []),
@@ -532,7 +536,8 @@ const pages = createTalvyFetchHandler({
   runtime: talvyRuntime,
   getContext: getTalvyContext,
   approvalUrl: (id) => "/approvals/" + encodeURIComponent(id),
-  afterActionCard: async (ctx, entity) => (await talvyRuntime.query(ctx, entity, {}, { recordUiEvent: false })).card,
+  afterActionCard: async (ctx, entity) =>
+    (await talvyRuntime.query(ctx, entity, {}, { actor: "human", recordUiEvent: false })).card,
 });
 
 const agents = createTalvyMcpHttpHandler({
@@ -594,7 +599,8 @@ approvals.get("/:id", async (c) => {
 approvals.post("/:id", async (c) => {
   const ctx = await getTalvyContext(c.req.raw);
   if (ctx === null) return c.notFound();
-  if (!validateOrigin(c.req.raw, undefined, { requireOrigin: true })) {
+  const allowedOrigins = process.env["APP_URL"] ? [process.env["APP_URL"]] : undefined;
+  if (!validateOrigin(c.req.raw, allowedOrigins, { requireOrigin: true })) {
     return c.text("This request needs a matching origin.", 403);
   }
   const id = c.req.param("id");
@@ -691,7 +697,7 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     if (outcome !== "done" && (await talvyRuntime.checkApproval(caller, id)).status === "waiting") {
       await talvyRuntime.cancelConfirmation(caller, id);
     }
-    redirect(\`/approvals/\${id}?result=\${outcome}\`);
+    redirect(\`/approvals/\${encodeURIComponent(id)}?result=\${outcome}\`);
   }
 
   async function refuse() {
@@ -699,7 +705,7 @@ async function Approval({ params, searchParams }: ApprovalProps) {
     const caller = await getApprover();
     if (caller === null) notFound();
     await talvyRuntime.cancelConfirmation(caller, id);
-    redirect(\`/approvals/\${id}?result=refused\`);
+    redirect(\`/approvals/\${encodeURIComponent(id)}?result=refused\`);
   }
 
   const message = describeState(report, result);

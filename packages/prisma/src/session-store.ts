@@ -14,6 +14,7 @@ import {
   ledgerSelectionEntrySchema,
   ledgerSnapshotSchema,
   nextShortRefSequence,
+  sessionRefScopePrefix,
   type AppendUiEventInput,
   type ConfirmationStatus,
   type ConsumeConfirmationResult,
@@ -185,6 +186,7 @@ function toSessionRecord(raw: unknown): SessionRecord {
 }
 
 const MAX_SHORT_REF_RETRIES = 16;
+const MAX_CACHED_REF_SCOPES = 1000;
 
 function toRefRecord(raw: unknown): SelectionRefRecord {
   const parsed = storedRefRowSchema.safeParse(raw);
@@ -350,6 +352,20 @@ export function createPrismaSessionStore(
   options?: PrismaSessionStoreOptions,
 ): SessionStore {
   const now = options?.now ?? Date.now;
+  const nextSeqByScope = new Map<string, number>();
+
+  const rememberNextSeq = (scopePrefix: string, nextSeq: number): void => {
+    const existing = nextSeqByScope.get(scopePrefix);
+    const updated = existing !== undefined ? Math.max(existing, nextSeq) : nextSeq;
+    nextSeqByScope.delete(scopePrefix);
+    nextSeqByScope.set(scopePrefix, updated);
+    if (nextSeqByScope.size > MAX_CACHED_REF_SCOPES) {
+      const oldest = nextSeqByScope.keys().next().value;
+      if (oldest !== undefined) {
+        nextSeqByScope.delete(oldest);
+      }
+    }
+  };
   const getOrCreateSession = async (key: SessionKey): Promise<SessionRecord> => {
     const timestamp = now();
     const row = await invokeUpsert(prisma.talvySession, {
@@ -470,17 +486,21 @@ export function createPrismaSessionStore(
       );
       const candidates = await keys(prisma.talvySession, { updatedAt: old });
       if (!candidates.length) return;
+      const uiStateModel: PrismaUiStateModelDelegate | undefined = prisma.talvyUiState;
+      const liveExpiry = { gt: cutoff };
       const active = [
-        ...await keys(prisma.talvyConfirmation, { expiresAt: recent }),
-        ...await keys(prisma.talvyRef, { expiresAt: recent }),
+        ...await keys(prisma.talvyConfirmation, { expiresAt: liveExpiry }),
+        ...await keys(prisma.talvyRef, { expiresAt: liveExpiry }),
         ...await keys(prisma.talvyLedgerEntry, { createdAt: recent }),
         ...await keys(prisma.talvyUiEvent, { createdAt: recent }),
-        ...await keys(prisma.talvyUiState, { updatedAt: recent }),
+        ...(uiStateModel !== undefined ? await keys(uiStateModel, { updatedAt: recent }) : []),
       ];
       for (const key of idleSessions(candidates, active)) {
         await invokeDeleteMany(prisma.talvyLedgerEntry, { where: { ...key, createdAt: old } });
         await invokeDeleteMany(prisma.talvyUiEvent, { where: { ...key, createdAt: old } });
-        await invokeDeleteMany(prisma.talvyUiState, { where: { ...key, updatedAt: old } });
+        if (uiStateModel !== undefined) {
+          await invokeDeleteMany(uiStateModel, { where: { ...key, updatedAt: old } });
+        }
         await invokeDeleteMany(prisma.talvySession, { where: { ...key, updatedAt: old } });
       }
     },
@@ -554,6 +574,7 @@ export function createPrismaSessionStore(
     async saveRef(key: SessionKey, input: SaveRefInput) {
       const createdAt = now();
       const expiresAt = createdAt + input.ttlMs;
+      const scopePrefix = await sessionRefScopePrefix(key);
       const readNextSeqFromDb = async (): Promise<number> => {
         const existingRows = await invokeFindMany(prisma.talvyRef, {
           where: {
@@ -568,11 +589,12 @@ export function createPrismaSessionStore(
           .filter((id) => id.length > 0);
         return nextShortRefSequence(existingIds);
       };
-      let seq = await readNextSeqFromDb();
+      const cachedSeq = nextSeqByScope.get(scopePrefix);
+      let seq = cachedSeq ?? (await readNextSeqFromDb());
 
       for (let attempt = 0; attempt < MAX_SHORT_REF_RETRIES; attempt += 1) {
         const shortRef = formatShortRef(seq);
-        const storedRefId = await encodeScopedRefId(key, shortRef);
+        const storedRefId = `${scopePrefix}${shortRef}`;
         try {
           await invokeCreate(prisma.talvyRef, {
             data: {
@@ -589,6 +611,7 @@ export function createPrismaSessionStore(
               createdAt,
             },
           });
+          rememberNextSeq(scopePrefix, seq + 1);
           return {
             refId: shortRef,
             entity: input.entity,
@@ -602,6 +625,7 @@ export function createPrismaSessionStore(
           if (isPrismaUniqueError(error) && attempt + 1 < MAX_SHORT_REF_RETRIES) {
             const refreshed = await readNextSeqFromDb();
             seq = Math.max(seq + 1, refreshed);
+            rememberNextSeq(scopePrefix, seq);
             continue;
           }
           throw error;

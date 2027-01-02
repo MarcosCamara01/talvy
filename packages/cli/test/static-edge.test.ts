@@ -14,6 +14,7 @@ import { TalvyError, prefersMarkdown } from "@talvy/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatHelpText, parseCliArgs, runCli } from "../src/cli.js";
 import {
+  buildStaticEdgeRouteTable,
   renderCloudflareEdgeMiddleware,
   renderVercelEdgeMiddleware,
   runBuildStaticCommand,
@@ -73,7 +74,10 @@ interface CloudflareMiddlewareModule {
 
 interface VercelMiddlewareModule {
   readonly config: { readonly matcher: readonly string[] };
-  readonly default: (request: RequestLike) => Response;
+  readonly default: (
+    request: RequestLike,
+    upstream?: Response | Headers | { readonly headers?: HeadersInit },
+  ) => Response;
 }
 
 async function importCloudflareMiddleware(
@@ -814,7 +818,7 @@ describe("Vercel Routing Middleware runtime integration", () => {
     );
     expect(htmlRes.headers.get("x-middleware-next")).toBe("1");
     expect(htmlRes.headers.get("x-middleware-rewrite")).toBeNull();
-    expect(htmlRes.headers.get("vary")).toBe("Accept");
+    expect(htmlRes.headers.get("vary")).toBe("Accept-Encoding, Accept");
     const linkHeader = htmlRes.headers.get("link") ?? "";
     expect(linkHeader).toContain('</.well-known/talvy.json>; rel="describedby"; type="application/json"');
     expect(linkHeader).toContain('</llms.txt>; rel="alternate"; type="text/markdown"');
@@ -830,7 +834,7 @@ describe("Vercel Routing Middleware runtime integration", () => {
       );
       expect(rootMdRes.headers.get("x-middleware-next")).toBeNull();
       expect(rootMdRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-      expect(rootMdRes.headers.get("vary")).toBe("Accept");
+      expect(rootMdRes.headers.get("vary")).toBe("Accept-Encoding, Accept");
       expect(rootMdRes.headers.get("link")).toBe(linkHeader);
       expect(rootMdRes.headers.get("x-content-type-options")).toBe("nosniff");
     }
@@ -850,7 +854,7 @@ describe("Vercel Routing Middleware runtime integration", () => {
         "https://blog.example.com/posts/postgres-autovacuum-tuning.md",
       );
       expect(articleRes.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-      expect(articleRes.headers.get("vary")).toBe("Accept");
+      expect(articleRes.headers.get("vary")).toBe("Accept-Encoding, Accept");
       expect(articleRes.headers.get("link")).toBe(linkHeader);
       expect(articleRes.headers.get("x-content-type-options")).toBe("nosniff");
     }
@@ -1142,6 +1146,146 @@ describe("static edge security boundaries and basePath support", () => {
     );
     expect(vercelOutside.headers.get("x-middleware-next")).toBe("1");
     expect(vercelOutside.headers.get("x-middleware-rewrite")).toBeNull();
+  });
+
+  it("excludes reserved discovery routes (llms.txt, .well-known, talvy) from clean-URL shadowing in buildStaticEdgeRouteTable", () => {
+    const baseRecord = {
+      kind: "page" as const,
+      title: "Page",
+      date: null,
+      author: null,
+      category: null,
+      tags: [] as string[],
+      wordCount: 10,
+      readingTimeMin: 1,
+      headings: [] as string[],
+      excerpt: "Excerpt",
+    };
+
+    const routes = buildStaticEdgeRouteTable({
+      pages: [
+        { ...baseRecord, id: "index", url: "/", markdownUrl: "/index.md" },
+        { ...baseRecord, id: "llms.txt", url: "/llms.txt.html", markdownUrl: "/llms.txt.md" },
+        { ...baseRecord, id: "talvy", url: "/talvy.html", markdownUrl: "/talvy.md" },
+        {
+          ...baseRecord,
+          id: "talvy/index",
+          url: "/talvy/index.html",
+          markdownUrl: "/talvy/index.md",
+        },
+        {
+          ...baseRecord,
+          id: ".well-known/talvy.json",
+          url: "/.well-known/talvy.json.html",
+          markdownUrl: "/.well-known/talvy.json.md",
+        },
+        { ...baseRecord, id: "about", url: "/about.html", markdownUrl: "/about.md" },
+      ],
+    });
+
+    expect(routes["/llms.txt"]).toBeUndefined();
+    expect(routes["/llms.txt/"]).toBeUndefined();
+    expect(routes["/talvy"]).toBeUndefined();
+    expect(routes["/talvy/"]).toBeUndefined();
+    expect(routes["/talvy/index.html"]).toBeUndefined();
+    expect(routes["/.well-known"]).toBeUndefined();
+    expect(routes["/.well-known/talvy.json"]).toBeUndefined();
+    expect(routes["/"]).toBe("/llms.txt");
+    expect(routes["/about"]).toBe("/about.md");
+
+    const scopedRoutes = buildStaticEdgeRouteTable({
+      basePath: "/blog",
+      pages: [
+        { ...baseRecord, id: "index", url: "/blog/", markdownUrl: "/blog/index.md" },
+        {
+          ...baseRecord,
+          id: "llms.txt",
+          url: "/blog/llms.txt.html",
+          markdownUrl: "/blog/llms.txt.md",
+        },
+      ],
+    });
+    expect(scopedRoutes["/blog/llms.txt"]).toBeUndefined();
+    expect(scopedRoutes["/blog/llms.txt/"]).toBeUndefined();
+    expect(scopedRoutes["/blog/"]).toBe("/blog/llms.txt");
+  });
+
+  it("excludes api/ in Vercel matcher, preserves Vary/Link headers across middleware composition, and handles adversarial Accept headers linearly", async () => {
+    const outDir = await createTempDir("talvy-edge-p16e-");
+    await runBuildStaticCommand({
+      dir: staticBlogDir,
+      outDir,
+      edge: "both",
+    });
+
+    const { onRequest } = await importCloudflareMiddleware(outDir);
+    const { config, default: vercelMiddleware } = await importVercelMiddleware(outDir);
+
+    // Matcher excludes /api/* while matching normal pages
+    const matcherRegex = new RegExp(`^${config.matcher[0]}$`);
+    expect(matcherRegex.test("/api/health")).toBe(false);
+    expect(matcherRegex.test("/api/v1/users")).toBe(false);
+    expect(matcherRegex.test("/_vercel/insights/script.js")).toBe(false);
+    expect(matcherRegex.test("/talvy/index.json")).toBe(false);
+    expect(matcherRegex.test("/.well-known/talvy.json")).toBe(false);
+    expect(matcherRegex.test("/posts/postgres-autovacuum-tuning")).toBe(true);
+    expect(matcherRegex.test("/about")).toBe(true);
+
+    // Vercel middleware merges upstream Vary and Link without clobbering or duplicating
+    const upstreamResponse = new Response(null, {
+      headers: {
+        vary: "Origin, Accept-Encoding",
+        link: '</feed.xml>; rel="alternate"; type="application/rss+xml"',
+        "x-upstream": "preserved",
+      },
+    });
+    const mergedHtmlRes = vercelMiddleware(
+      new Request("https://blog.example.com/", { headers: { accept: "text/html" } }),
+      upstreamResponse,
+    );
+    expect(mergedHtmlRes.headers.get("vary")).toBe("Origin, Accept-Encoding, Accept");
+    expect(mergedHtmlRes.headers.get("link")).toContain('</feed.xml>; rel="alternate"');
+    expect(mergedHtmlRes.headers.get("link")).toContain("/.well-known/talvy.json");
+    expect(mergedHtmlRes.headers.get("x-upstream")).toBe("preserved");
+
+    // Passing wildcard Vary: * stays *
+    const wildcardRes = vercelMiddleware(
+      new Request("https://blog.example.com/about", { headers: { accept: "text/markdown" } }),
+      { headers: { vary: "*" } },
+    );
+    expect(wildcardRes.headers.get("vary")).toBe("*");
+    expect(wildcardRes.headers.get("x-middleware-rewrite")).toBe(
+      "https://blog.example.com/about.md",
+    );
+
+    // Re-applying LINK_HEADER does not duplicate it
+    const existingLink = mergedHtmlRes.headers.get("link") ?? "";
+    const dedupedLinkRes = vercelMiddleware(
+      new Request("https://blog.example.com/", { headers: { accept: "text/html" } }),
+      new Headers({ link: existingLink }),
+    );
+    expect(dedupedLinkRes.headers.get("link")).toBe(existingLink);
+
+    // Adversarial Accept header with thousands of escaped quotes finishes linearly (< 50ms)
+    const hostileAccept = `"${'\\"'.repeat(1900)}, text/markdown`;
+    const host = createDiskStaticHost(outDir);
+    const start = performance.now();
+    const cfRes = await onRequest(
+      host.createContext(
+        new Request("https://blog.example.com/about", {
+          headers: { accept: hostileAccept },
+        }),
+      ),
+    );
+    const vercelRes = vercelMiddleware(
+      new Request("https://blog.example.com/about", {
+        headers: { accept: hostileAccept },
+      }),
+    );
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(50);
+    expect(cfRes.status).toBe(200);
+    expect(vercelRes.headers.get("x-middleware-next")).toBe("1");
   });
 });
 

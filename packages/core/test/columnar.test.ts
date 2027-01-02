@@ -51,7 +51,7 @@ describe("columnar row encoding and decoding", () => {
     ]);
     expect(decodeColumnarRows(encoded)).toEqual([
       { id: 1, name: "A", supplier: { name: "Acme" }, reviews: [{ id: 10, rating: 5 }] },
-      { id: 2, name: "B", supplier: { name: null }, reviews: [], _actions: ["view"] },
+      { id: 2, name: "B", supplier: null, reviews: [], _actions: ["view"] },
     ]);
   });
 
@@ -65,5 +65,23 @@ describe("columnar row encoding and decoding", () => {
     expect(isColumnarTable({ cols: [123], rows: [[1]] })).toBe(false);
     expect(isColumnarTable({ cols: ["id"], rows: [{ id: 1 }] })).toBe(false);
     expect(isColumnarTable(null)).toBe(false);
+  });
+
+  it("handles mixed-null relation rows without duplicating columns and preserves null relations on decode", () => {
+    const rows = [
+      { id: 1, customer: null },
+      { id: 2, customer: { id: 10, name: "Acme" } },
+      { id: 3, customer: { id: 11, name: null } },
+    ];
+    const encoded = encodeColumnarRows(rows);
+    expect(encoded).toEqual({
+      cols: ["id", "customer.id", "customer.name"],
+      rows: [
+        [1, null, null],
+        [2, 10, "Acme"],
+        [3, 11, null],
+      ],
+    });
+    expect(decodeColumnarRows(encoded)).toEqual(rows);
   });
 });
