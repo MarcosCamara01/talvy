@@ -52,8 +52,8 @@ const STEPS = [
   {
     id: "audit",
     label: "1. Audit first",
-    command: "npx talvy audit --fail-under 80",
-    ariaLabel: "Output of npx talvy audit on the schema behind this page",
+    command: "npx @talvy/cli audit --fail-under 80",
+    ariaLabel: "Output of npx @talvy/cli audit on the schema behind this page",
     output: AUDIT_OUTPUT,
   },
   {
@@ -76,7 +76,7 @@ export function Start(): ReactElement {
         <header className="section-head">
           <h2>Start with one command.</h2>
           <p className="lead">
-            Run <code>npx talvy audit</code> first to see what an agent could read or break today. When you are ready, <code>npx @talvy/cli init --dry-run</code> scaffolds scoped entities from your Drizzle or Prisma schema without touching your database.
+            Run <code>npx @talvy/cli audit</code> first to see what an agent could read or break today. When you are ready, <code>npx @talvy/cli init --dry-run</code> scaffolds scoped entities from your Drizzle or Prisma schema without touching your database.
           </p>
           <div className="row" role="group" aria-label="Start commands">
             {STEPS.map((step, i) => (
@@ -94,7 +94,7 @@ export function Start(): ReactElement {
         </header>
         <div className="terminal">
           {index === 0 ? (
-            <CopyCommand command="npx talvy audit --fail-under 80" longest={LONGEST_COMMAND} />
+            <CopyCommand command="npx @talvy/cli audit --fail-under 80" longest={LONGEST_COMMAND} />
           ) : (
             <CopyCommand command="npx @talvy/cli init --dry-run" longest={LONGEST_COMMAND} />
           )}

@@ -41,7 +41,7 @@ app.all("/api/talvy/*", (c) => handleTalvyRequest(c.req.raw));
 app.get("/.well-known/talvy.json", (c) => manifest(c.req.raw));
 ```
 
-The last part of the path is the call, such as `query` or `confirm`, so mount it on everything below `/api/talvy`. The bodies are in [nextjs.md](nextjs.md#rpc-route).
+The last part of the path is the call, such as `query`, `action`, `expand`, or `confirmations`, so mount it on everything below `/api/talvy`. Irreversible action approvals never go through the built-in RPC endpoint because `POST /confirm` always returns `403 FORBIDDEN`. Serve a dedicated server-rendered HTML confirmation route, such as `/approvals/<id>`, that calls `runtime.confirmAction` or `runtime.cancelConfirmation`. The request bodies are in [nextjs.md](nextjs.md#rpc-route).
 
 - **Behind a proxy that ends TLS, set `allowedOrigins: ["https://app.example.com"]`.** The server sees plain HTTP and would refuse every POST from a browser with a 403. List only origins the team owns.
 - Express has its own request. Mount `getRequestListener(handleTalvyRequest)` from `@hono/node-server` with `app.use("/api/talvy", ...)`, above `express.json()`.
@@ -74,7 +74,7 @@ The import needs a bundler such as Vite. It is safe to import during server rend
 | Attribute | `endpoint` | RPC base URL, default `/api/talvy` |
 | Attribute | `webmcp-declarative` | Opt in to W3C WebMCP `toolname`, `tooldescription`, and `toolparamdescription` attributes on default action forms (off by default) |
 | Attribute | `approval-base-url` | Base URL for `/approvals/<id>` review links in pending confirmation banners |
-| Attribute | `inline-confirm` | Opt in to showing an inline `Confirm` button even when an approval link is present (off by default to prevent accidental auto-approval) |
+| Attribute | `inline-confirm` | Opt in to showing an inline `Confirm` button when an approval link is present. Off by default. The built-in RPC handler always rejects `/confirm` with `403 FORBIDDEN`, so `inline-confirm` only works with a custom transport. Put irreversible approvals on the dedicated server HTML route. |
 | Property | `actions` | Action descriptors (`TalvyDiscoveryAction[]`) rendered as accessible `<form>` controls in the default view |
 | Property | `card` | Read the current card, or show one you already have |
 | Property | `client` | Share a `createTalvyClient({ headers })` between cards |
@@ -165,7 +165,7 @@ registerTalvyView("products", (container, { card, busy, error, patchQuery, runAc
 
 - **Never put row data in `innerHTML`.** Rows contain text written by users. `append` and `textContent` are safe.
 - **Always render `pendingConfirmation`,** or irreversible actions can't be approved from the page.
-- **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it ran, the card shows what the server sent back. If your view has filters, keep them in a variable outside the view function and pass them to `patchQuery` after the action and on Cancel.
+- **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it runs, the card shows what the server sent back. If your view has filters, keep them in a variable outside the view function and pass them to `patchQuery` after the action completes.
 - The view lives in a shadow root, so page CSS doesn't reach it. Add a `<style>` as above, use CSS variables, or set `el.part` and style it with `talvy-card::part(name)`.
 - To use a framework component, mount it into `container` and return a function that unmounts it.
 - To tell the assistant what a person picked, call `client.setUiState("products.selected", ids)`. The next chat message carries it, as described in [nextjs.md](nextjs.md#selections-the-agent-can-see).

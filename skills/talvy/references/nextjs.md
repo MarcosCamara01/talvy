@@ -273,7 +273,7 @@ export const productsView = defineEntityView("products", ProductsView);
 ```
 
 - **Always render `pendingConfirmation`.** Irreversible actions are staged for clicks too, so a view without a review link leaves them stuck.
-- **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it ran, the card shows what `afterActionCard` returned. If your view has filters, keep them in `useState` and call `patchQuery(filters)` after the action and on Cancel.
+- **An action replaces the card, including its query.** While an irreversible action waits, the card holds only the affected rows. After it runs, the card shows what `afterActionCard` returned. If your view has filters, keep them in `useState` and call `patchQuery(filters)` after the action completes.
 - A refused or failed action leaves the rows alone and puts the reason in `error`.
 - `EntityViewProps<ProductRow>` types the rows and checks nothing at run time. The rows come from your own server, so that is enough unless the entity and the page are deployed apart. Then parse them with Zod.
 - Pass `isActionAvailable` the row from `card.rows`. A schema that drops unknown fields also drops `_actions`.
@@ -299,6 +299,7 @@ archive these
 - Store ids, not records. A session holds 16 keys of up to 4 KB each, and the prompt cuts each value at 1,000 characters.
 - Components that use the same key share the value. It belongs to the session, so it survives a reload.
 - Server code can write it with `talvyRuntime.store.setUiState(ctx, "products.selected", [])`, for example after an action has used the selection. An open page shows that after `client.getUiState()`.
+- On unauthenticated public pages in hybrid apps, `useAgentState` degrades to local React state when the session endpoint returns `UNAUTHORIZED`, with no sticky error.
 
 ## Several conversations per login
 

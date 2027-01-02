@@ -36,7 +36,7 @@ export async function getTalvyContext(_req: { headers: Headers }): Promise<Talvy
 }
 ```
 
-`null` answers with a 401. Take the caller from a cookie or a token of the request, and never from its body.
+Returning `null` answers `401` on authenticated-only runtimes. On hybrid runtimes with `access: "public"` entities or actions, returning `null` serves only the public subset when no `Authorization` header was sent, while any invalid `Authorization` header returns `401`. Take the caller from a cookie or a token on the request, never from its body.
 
 ## 3. Mount the handlers
 
@@ -90,12 +90,12 @@ npx tsx server.ts
 | `/api/mcp` | Claude, Cursor and other MCP clients |
 | `/.well-known/talvy.json` | Signed-in agents that need to know what the app offers. It has the names of entities, fields and actions, and never a row |
 
-Try each one from a second terminal.
+Try each one from a second terminal (pass your session cookie or bearer token once auth is wired):
 
 ```bash
 curl http://localhost:3000/api/talvy/query --json '{"entity":"tasks","params":{"status":"open"}}'
 curl http://localhost:3000/.well-known/talvy.json
-claude mcp add --transport http tasks http://localhost:3000/api/mcp
+claude mcp add --transport http tasks http://localhost:3000/api/mcp --header "Authorization: Bearer $TOKEN"
 claude "Which tasks are open?"
 ```
 
@@ -110,7 +110,6 @@ import { validateOrigin } from "@talvy/core/http";
 import { Hono } from "hono";
 import { html } from "hono/html";
 import { getTalvyContext } from "./talvy/context";
-import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 export const approvals = new Hono();
@@ -180,26 +179,27 @@ The page only finds requests of the same `tenantId`, `userId` and `sessionId`. O
 
 ## Behind a proxy
 
-A browser says which site a POST comes from, in the `Origin` header. The handler refuses other sites with a 403, because the browser adds the cookie of yours to their requests too.
+A browser sends the calling origin in the `Origin` header. The HTTP RPC handler (`createTalvyFetchHandler`) rejects untrusted cross-origin `POST` requests with `403 FORBIDDEN` because browsers attach your site's cookies automatically. `createTalvyMcpHttpHandler` also checks `Origin`, `Referer`, and cross-site `Sec-Fetch-Site` on both `POST` and `GET` requests, returning `403 FORBIDDEN` on untrusted origins.
 
-It knows its own address from the request. When a proxy such as nginx or a load balancer ends TLS, that address is wrong. The browser is on `https://tasks.example.com`, and your server gets plain HTTP and takes itself for `http://tasks.example.com`. Every card then answers `Cross-origin request rejected`. List the public address.
+When a reverse proxy such as nginx or a load balancer terminates TLS, the server sees plain HTTP and computes its own origin as `http://tasks.example.com` instead of `https://tasks.example.com`. Browser requests then fail with `Cross-origin request rejected`. Configure `allowedOrigins` with your public origin on both `createTalvyFetchHandler` and `createTalvyMcpHttpHandler` (and pass the same list to `validateOrigin` on approval `POST` routes).
 
 ```ts
-// server.ts, inside createTalvyFetchHandler
+// server.ts, inside createTalvyFetchHandler and createTalvyMcpHttpHandler
   allowedOrigins: ["https://tasks.example.com"],
 ```
 
-You can see both answers without a proxy.
+You can test both results without a proxy:
 
 ```bash
 curl http://localhost:3000/api/talvy/query --json '{"entity":"tasks","params":{}}' \
   --header "Host: tasks.example.com" --header "Origin: https://tasks.example.com"
 ```
 
-- Write the scheme and the host, without a path. A port counts, unless it is the default one.
-- List only sites that you run. Each one can act as whoever is signed in on yours.
-- The option doesn't add CORS headers. A page on another domain also needs those, from your server.
-- The MCP route doesn't check `Origin`. Agents don't send cookies, so its `getContext` should only accept a token.
+- Write the scheme and the host, without a path. Include the port unless it is the default port for that scheme.
+- When `allowedOrigins` is configured, Talvy treats it as an exclusive allowlist and does not fall back to the request `Host` header. That blocks DNS rebinding behind a TLS-terminating proxy.
+- List only sites that you control. Every listed origin can act as whoever is signed in on yours.
+- `allowedOrigins` does not add CORS headers. A page on another domain still needs CORS headers from your server.
+- Non-browser MCP clients that omit the `Origin` header continue to work on `createTalvyMcpHttpHandler` by default. Set `requireOrigin: true` only if you want to reject non-`GET` MCP requests that omit `Origin`. Keep MCP `getContext` accepting only verified agent tokens, never browser cookies.
 
 ## Express
 
@@ -211,7 +211,6 @@ import { getRequestListener } from "@hono/node-server";
 import { createTalvyFetchHandler } from "@talvy/core/http";
 import express from "express";
 import { getTalvyContext } from "./talvy/context";
-import { getMcpContext } from "./talvy/mcp-context";
 import { talvyRuntime } from "./talvy/runtime";
 
 const pages = createTalvyFetchHandler({ runtime: talvyRuntime, getContext: getTalvyContext });

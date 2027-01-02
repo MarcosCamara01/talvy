@@ -69,9 +69,8 @@ describe("packages on npm", () => {
   it.each(packages)("$manifest.name declares exactly the packages that it needs", ({ dir, manifest }) => {
     const declared = Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies });
     const needed = new Set([...findImportedPackages(join(dir, "dist")), ...findInheritedPeers(manifest)]);
-    // The umbrella finds the command through import.meta.resolve and repeats the optional peers of the libraries.
+    // The umbrella imports @talvy/cli statically from dist/cli.js and repeats the optional peers of its libraries.
     if (manifest.name === "talvy") {
-      needed.add("@talvy/cli");
       for (const name of Object.keys(manifest.peerDependenciesMeta ?? {})) needed.add(name);
     }
     expect(declared.sort()).toEqual([...needed].sort());

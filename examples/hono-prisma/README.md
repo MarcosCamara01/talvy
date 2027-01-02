@@ -6,7 +6,7 @@ A multi-tenant billing API built with Hono, Prisma SQLite, `@talvy/mcp`, and `@t
 
 - Multi-tenant schema (`Workspace`, `Customer`, `Invoice`) with private columns (`billingSecret`, `taxIdHash`, `email`) excluded by explicit `expose` allowlists.
 - Row-level tenant scoping by `workspaceId` and role-gated reads via `authorizeRead`.
-- Irreversible `voidInvoice` action staged for human approval and executed once via `POST /api/talvy/confirm`. The Refuse button sends a same-origin `POST /approvals/:id/refuse` and consumes the request without running it.
+- Irreversible `voidInvoice` action staged for human approval and executed once via same-origin `POST /approvals/:id/approve` (calling `runtime.confirmAction`). The Refuse button sends a same-origin `POST /approvals/:id/refuse` and consumes the request without running it.
 - MCP accepts only a bearer token issued by `signSessionToken(ctx, "mcp")`. RPC and approval routes require a cookie issued by `signSessionToken(ctx, "browser")`. Sign both for the same tenant, user and session. The signed audience prevents an agent token from authorizing a human decision.
 - Plain HTML `/approvals` and `/approvals/:id` pages rendering the `<talvy-card>` Web Component served from `/assets/talvy-client.js`.
 

@@ -142,7 +142,7 @@ export function Audit(): ReactElement {
       <header className="section-head">
         <h2>Audit your repo before an agent touches it.</h2>
         <p className="lead">
-          Run <code>npx talvy audit</code> to check Drizzle or Prisma code for missing owner filters and exposed credentials. The audit withholds the score if it can judge fewer than 80% of tables, routes, allowlists or ownership checks.
+          Run <code>npx @talvy/cli audit</code> to check Drizzle or Prisma code, static sites, and client actions for missing owner filters and exposed credentials. The audit withholds the score if it can judge fewer than 80% of tables, routes, allowlists or ownership checks.
         </p>
       </header>
       <div className="audit-toolbar">

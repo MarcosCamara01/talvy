@@ -1,6 +1,6 @@
 # @talvy/client
 
-The browser side of [Talvy](https://www.npmjs.com/package/@talvy/core). It queries entities, runs actions and approves them with plain requests to your server, so a click never costs a model call. It also has the `<talvy-card>` element and the WebMCP tools for agents built into a browser.
+The browser side of [Talvy](https://www.npmjs.com/package/@talvy/core). It queries entities and runs or stages actions with plain requests to your server, so a click never costs a model call. Irreversible action approvals never go through the built-in RPC endpoint (which always returns `403 FORBIDDEN`) and require a dedicated server-rendered HTML confirmation page, such as `/approvals/<id>`. It also provides the `<talvy-card>` element, WebMCP tools, `window.talvy` browser composition, and zero-backend client actions.
 
 ```bash
 npm install @talvy/client
@@ -84,7 +84,7 @@ In standard human browsers where `navigator.webdriver !== true` and WebMCP is ab
 
 | Name | Use |
 | --- | --- |
-| `createTalvyClient({ endpoint, headers })` | `query`, `expand`, `act`, `confirm`, `setUiState`, `getUiState`, `flushUiState`, `subscribe` |
+| `createTalvyClient({ endpoint, headers })` | `query`, `expand`, `act`, `setUiState`, `getUiState`, `flushUiState`, `subscribe`, plus `confirm` for custom transports only (the built-in RPC `/confirm` route always returns `403 FORBIDDEN`) |
 | `createCardController(client, card)` | The state of one card, for frameworks without a Talvy package |
 | `isActionAvailable(row, action)` | Whether the server says that the action applies to this row |
 | `defineClientAction(config)` | Defines a typed client action with a strict Zod `inputSchema`, `readOnly` or `destructive` metadata, and a pure-JSON `execute` handler |
@@ -93,6 +93,7 @@ In standard human browsers where `navigator.webdriver !== true` and WebMCP is ab
 | `createClientActionRegistry(initialActions)` | Creates an isolated in-memory registry for client actions |
 | `createClientActionsFetch(options)` | In-memory Fetch wrapper executing client actions over `/__talvy_client__/action` |
 | `registerStaticTalvyBrowser(options)` | Zero-overhead static-site loader wiring WebMCP or `window.talvy` to `/talvy/index.json` and optional `actions` only in automated or WebMCP browsers |
+| `registerTalvyAgentSurface(options)` | Automated-browser `window.talvy` API and optional zero-input interface with live `refresh()` on SPA sign-in or sign-out. Composes with `registerStaticTalvyBrowser` and `registerClientActions` on one document host |
 | `createStaticTalvyFetch(options)` | In-memory Fetch wrapper executing static Talvy queries over `/talvy/index.json` and lazy `.md` fetches |
 | `@talvy/client/protocol` | Zod schemas of every request and response |
 | `@talvy/client/webmcp` | `registerTalvyWebMcp` without the element |

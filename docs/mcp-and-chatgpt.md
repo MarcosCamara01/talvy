@@ -146,7 +146,7 @@ After you deploy, connect ChatGPT:
 
 ChatGPT reads on its own and asks before it runs an action. The same sign-in works in Claude and Claude Code. Add the server there without a header.
 
-Keep the agent endpoint authenticated. For a public catalog, serve a separate read-only discovery manifest that includes only public fields.
+Keep private agent endpoints authenticated. For sites that combine a public catalog with signed-in user data, mark only the public catalog entities, relations, and reversible actions with `access: "public"` in one hybrid runtime (or serve a separate read-only manifest for a fully public catalog). Behind a TLS-terminating reverse proxy, pass `allowedOrigins` to `createTalvyMcpHttpHandler`. It validates `Origin`, `Referer`, and cross-site `Sec-Fetch-Site` on both `POST` and `GET`, and treats `allowedOrigins` as an exclusive allowlist without falling back to `Host`.
 
 ## Approvals
 
@@ -168,7 +168,7 @@ An irreversible action changes nothing by itself. The agent gets a link to `app/
 
 If your files are from an older version, run `npx @talvy/cli init` again. It only writes the ones that are missing.
 
-The handler requires a session by default. Set `requireAuthForCatalog: false` only for an intentionally public catalog. It lists entities, fields, filters and actions, never rows. An action with `discoverable: false` stays out.
+The handler defaults `requireAuthForCatalog` to `!runtime.hasPublicSurface`. On authenticated-only runtimes, unauthenticated requests receive `401`. On hybrid runtimes with at least one `access: "public"` entity or standalone action, anonymous callers without an `Authorization` header receive only the public entities, public relations, and public reversible actions (with `Cache-Control: private, no-store`), while any non-empty invalid `Authorization` header fails closed with `401`. Set `requireAuthForCatalog: false` only for an intentionally public catalog without per-entity `access` flags. The manifest lists entities, fields, filters, and actions, never rows. An action with `discoverable: false` stays out.
 
 ## WebMCP
 

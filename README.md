@@ -8,12 +8,12 @@
 
 # Talvy
 
-Talvy is an agent-native TypeScript framework for Drizzle (SQLite, PostgreSQL, MySQL), Prisma, custom APIs, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity once with an explicit `expose` allowlist and get five fail-closed surfaces from one contract:
+Talvy is an agent-native TypeScript framework for static HTML sites, zero-backend browser apps, hybrid public-and-private storefronts, Drizzle (SQLite, PostgreSQL, MySQL), Prisma, custom APIs, Web Components, React, Next.js App Router, Vercel AI SDK, MCP, and WebMCP. Define an entity or client action once with an explicit allowlist and get five fail-closed channels from one contract:
 
 1. **Interactive UI cards at zero extra LLM turns.** `<talvy-card>` and React cards filter, page, and run actions directly against your server.
 2. **Compact static tool contracts.** `talvy_query` and `talvy_act` (plus `talvy_describe` above 12 entities) for Vercel AI SDK (`@talvy/ai-sdk`), MCP (`@talvy/mcp`), and browser WebMCP (`@talvy/client/webmcp`), with SQL-pushed column projection, `groupBy` aggregates, short session refs, and batch reads.
-3. **Zero-context agent discovery.** Session-protected `/.well-known/talvy.json`, `/llms.txt` and `Accept: text/markdown` negotiation, RFC 8288 `Link` headers, RFC 9728 `401` challenges, compact WebMCP, and an opt-in automated-browser JS surface (`registerTalvyAgentSurface`).
-4. **Two-tier write safety.** Real tool receipt verification (`confirmedAction`) for reversible writes and server-bound single-use human confirmation (with `cancelConfirmation` refusal and opt-in MCP Elicitation) for irreversible writes.
+3. **Zero-context agent discovery.** Fail-closed `/.well-known/talvy.json` (with opt-in `access: "public"` hybrid catalogs), `/llms.txt` and `Accept: text/markdown` negotiation (including Cloudflare, Vercel, and Netlify static edge middleware), RFC 8288 `Link` headers, RFC 9728 `401` challenges, compact WebMCP, and a composable automated-browser JS API (`registerTalvyAgentSurface`, `registerStaticTalvyBrowser`, and `registerClientActions`).
+4. **Two-tier write safety.** Real tool receipt verification (`confirmedAction`) for reversible writes and server-bound single-use human confirmation (with `cancelConfirmation` refusal and signed-in `/approvals/[id]` pages) for irreversible writes.
 5. **Stateless session memory.** KV-cacheable session state in SQLite, PostgreSQL, MySQL, Prisma (`SessionStore`), or in memory (`createMemorySessionStore`), with `pruneExpired` retention.
 
 ## Quick start
@@ -77,6 +77,7 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 
 | Guide | What you get |
 | --- | --- |
+| [Use Talvy on any website](docs/any-website.md) | Pick the right setup for static sites, zero-backend SPAs, hybrid public+private storefronts, SaaS databases, or headless APIs |
 | [Next.js and Drizzle](docs/quickstart-drizzle.md) | A shop on SQLite or PostgreSQL that Claude Code can read, and change after you approve it |
 | [Next.js and Prisma](docs/quickstart-prisma.md) | The same shop with Prisma 7 |
 | [Try it without a migration](docs/try-in-memory.md) | Talvy in an existing Next.js app with `createMemorySessionStore` |
@@ -105,16 +106,16 @@ See [Full benchmarks and methodology](docs/benchmarks.md) (store, 15-entity scal
 - `@talvy/prisma` (`packages/prisma`): Structural Prisma adapter (`createPrismaEntity`, `definePrismaAction`, `createPrismaSessionStore`) with strict projected `select` and transactional writes.
 - `@talvy/client` (`packages/client`): Zero-inference RPC client, canonical wire schemas (`@talvy/client/protocol`), `<talvy-card>` Web Component (`registerTalvyView`), WebMCP adapter (`@talvy/client/webmcp`, `registerTalvyWebMcp`), automated-browser JS API (`registerTalvyAgentSurface`), and client-side actions (`defineClientAction`, `registerClientAction`).
 - `@talvy/react` (`packages/react`): Thin React 19 wrapper (`TalvyProvider`, `useTalvy`, `useAgentState`, `TalvyCard`, `defineEntityView`).
-- `@talvy/next` (`packages/next`): Next.js App Router handlers (`createTalvyHandler`, `createTalvyWellKnownHandler`, `createDiscoveryHandler`) and `@talvy/next/client`.
+- `@talvy/next` (`packages/next`): Next.js App Router handlers (`createTalvyHandler`, `createTalvyWellKnownHandler`, `createNextDiscoveryHandler`, `withTalvyDiscoveryHeaders`) and `@talvy/next/client`.
 - `@talvy/ai-sdk` (`packages/ai-sdk`): Vercel AI SDK bridge (`talvyToAiTools`, `buildPromptMessages`, `commitAssistantTurn`, `verifyAiSdkResult`).
-- `@talvy/mcp` (`packages/mcp`): Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`) MCP server, placing UI cards in `_meta.talvyCard` and including cards when capabilities are unknown in `mcpApps: "auto"` mode, with `ui://talvy/entity/{name}` resources and server-bound approval links.
-- `@talvy/cli` (`packages/cli`): `talvy init`, `talvy build --static`, `talvy mcp --static`, `talvy audit`, `talvy call`, `talvy benchmark`, and `talvy skill print` / `install`.
+- `@talvy/mcp` (`packages/mcp`): Streamable HTTP (`createTalvyMcpHttpHandler`) and stdio (`startTalvyMcpStdio`) MCP server, placing UI cards in `_meta.talvyCard` and including cards when capabilities are unknown in `mcpApps: "auto"` mode, with `ui://talvy/entity/{name}` resources and server-bound `approvalUrl` links.
+- `@talvy/cli` (`packages/cli`): `talvy init` (including `--static`, `--client`, `--source`, `--database`), `talvy build --static` (with Cloudflare, Vercel, and Netlify `--headers`/`--edge`), `talvy mcp --static`, multi-mode `talvy audit`, `talvy call`, `talvy benchmark`, and `talvy skill print` / `install`.
 - `@talvy/benchmark` (`packages/benchmark`): Repeatable benchmark runner (`defineBenchmark`, `runBenchmark`, `inspectPage`) comparing Playwright browsers, hand-written MCP servers, and Talvy.
 - Runnable examples: `examples/next-store`, `examples/hono-prisma`, `examples/express-drizzle`, `examples/static-blog`, and `examples/static-calculator`.
 
 ## Audit an app
 
-`talvy audit` inspects Drizzle tables, Prisma models, Talvy entities, and API routes statically without running your code, returning a 0 to 100 score (`schemaVersion: 2`). Every case the audit finds and cannot judge counts as not passed, and the report returns `not judged` when coverage falls below 80% of the tables, API routes, exposed field lists, or owner-scoped tables. See [Audit in CI](docs/audit-in-ci.md) for JSON/Markdown reports, `--url` checks, and the reusable GitHub Action.
+`talvy audit` statically scans database apps (Drizzle tables, Prisma models, Talvy entities, API routes, Server Actions, tRPC procedures, and loaders), static HTML sites (no `package.json` required), browser client-action apps, and hybrid apps without running your code, returning a 0 to 100 score (`schemaVersion: 2`). Every case the audit finds and cannot judge counts as not passed, and the report returns `not judged` when coverage falls below 80% of the tables, API routes, exposed field lists, or owner-scoped tables. See [Audit in CI](docs/audit-in-ci.md) for JSON and Markdown reports, `--url` checks, and the reusable GitHub Action.
 
 ## Coding-agent skill
 

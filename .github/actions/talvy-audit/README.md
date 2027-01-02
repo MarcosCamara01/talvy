@@ -2,7 +2,7 @@
 
 Run `talvy audit` in pull requests and CI workflows, render a Markdown summary, keep a single sticky PR comment up to date, and fail the job when findings meet your severity threshold.
 
-The action works with both Talvy v0.6 and v0.7. When the installed `@talvy/cli` supports `--format markdown`, the action uses that output directly and adds the sticky comment marker and CI policy status. On versions without `--format markdown`, it formats the `--json` report into Markdown automatically.
+The action works with Talvy v0.6 through 0.9.0, including database apps, static HTML sites, client-action apps, and hybrid apps. When the installed `@talvy/cli` supports `--format markdown`, the action uses that output directly and adds the sticky comment marker and CI policy status. On older versions without `--format markdown`, it formats the `--json` report into Markdown automatically.
 
 ## Quick start
 
@@ -60,7 +60,7 @@ jobs:
         uses: MarcosCamara01/talvy/.github/actions/talvy-audit@main
         with:
           working-directory: ${{ matrix.app }}
-          talvy-version: "0.6.0"
+          talvy-version: "0.9.0"
           fail-on: high
 ```
 
@@ -80,8 +80,8 @@ Set `fail-on: none` to post the audit summary on pull requests without blocking 
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `working-directory` | `.` | Path to the application directory passed to `talvy audit --dir`. |
-| `talvy-version` | `latest` | Version or npm dist-tag of `@talvy/cli` to install (for example `0.6.0`, `0.7.0`, `latest`, or `next`). |
+| `working-directory` | `.` | Path to the application, static site, or client-action directory passed to `talvy audit --dir`. |
+| `talvy-version` | `latest` | Version or npm dist-tag of `@talvy/cli` to install (for example `0.9.0`, `0.8.1`, `latest`, or `next`). |
 | `fail-on` | `critical` | Minimum finding severity that fails the job: `none`, `critical`, `high`, or `medium`. |
 | `url` | `""` | Optional live page URL passed to `talvy audit --url`. |
 | `comment` | `true` | Post or update a sticky pull request comment when running on a pull request. |

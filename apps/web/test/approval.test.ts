@@ -16,16 +16,18 @@ describe("approval state machine", () => {
     expect(receiptFor(replayed, "org_acme").code).toBe("409 CONFIRMATION_CONSUMED");
   });
 
-  it("cancels cleanly and rejects replaying a cancelled confirmation", () => {
+  it("refuses cleanly and rejects replaying a refused confirmation", () => {
     const cancelled: ApprovalState = { kind: "cancelled", actionId: "void_invoice" };
     expect(boardPhaseFor(cancelled, "org_acme")).toBe("refused");
     expect(receiptFor(cancelled, "org_acme")).toMatchObject({
-      code: "200 cancelled",
+      code: "200 refused",
       tone: "bad",
     });
 
     const replayed: ApprovalState = { kind: "cancelled_refused", actionId: "void_invoice" };
-    expect(receiptFor(replayed, "org_acme").code).toBe("400 CONFIRMATION_INVALID");
+    const replayedReceipt = receiptFor(replayed, "org_acme");
+    expect(replayedReceipt.code).toBe("400 CONFIRMATION_INVALID");
+    expect(replayedReceipt.detail).toContain("was refused");
   });
 
   it("enforces fail-closed tenant isolation for another organization", () => {
@@ -39,7 +41,7 @@ describe("approval state machine", () => {
     const denied: ApprovalState = { kind: "tenant_denied", actionId: "place_order", callerTenant: "org_globex" };
     expect(boardPhaseFor(denied, "org_globex")).toBe("refused");
     expect(receiptFor(denied, "org_globex")).toMatchObject({
-      code: "403 FORBIDDEN",
+      code: "404 NOT_FOUND",
       tone: "bad",
     });
     expect(receiptFor(denied, "org_globex").detail).toContain(spec.ownerTenant);

@@ -7,7 +7,8 @@ npx @talvy/cli audit           # score how ready an app is for agents
 npx @talvy/cli init --dry-run  # show what it would write from your schema
 npx @talvy/cli init
 npx @talvy/cli build --static ./site --out ./dist-site  # generate static discovery, .md, and /talvy/index.json
-npx @talvy/cli build --static ./site --out ./dist-site --edge cloudflare|vercel|both  # also emit edge Accept: text/markdown middleware
+npx @talvy/cli build --static ./site --out ./dist-site --edge cloudflare|vercel|netlify|both|all  # also emit edge Accept: text/markdown middleware
+npx @talvy/cli init --client                           # scaffold zero-backend client-side actions
 npx @talvy/cli mcp --static ./dist-site                 # serve a built static site over local stdio MCP
 npx @talvy/cli skill install   # teach your coding agent to use Talvy
 ```
@@ -28,7 +29,8 @@ Reads your Drizzle tables or Prisma models and drafts entities and a runtime. If
 | `--memory` | Default. No migration. A restart loses references and pending approvals |
 | `--database` | Generate shared session storage and migration steps. Existing runtimes are skipped, so merge the store change before deploying |
 | `--source` | For an app without tables. Writes an entity with sample rows that you replace with calls to your API, and keeps sessions in memory |
-| `--static` | For a pure HTML/CSS site with no backend. Generates static Markdown, `/llms.txt`, `/.well-known/talvy.json`, `/talvy/index.json`, and `/talvy/browser.js`. Pass `--edge` (`cloudflare`, `vercel`, or `both`) for edge `Accept: text/markdown` negotiation |
+| `--static` | For a pure HTML/CSS site with no backend. Generates static Markdown, `/llms.txt`, `/.well-known/talvy.json`, `/talvy/index.json`, and `/talvy/browser.js`. Pass `--headers` and `--edge` (`cloudflare`, `vercel`, `netlify`, `both`, or `all`) for host headers and edge `Accept: text/markdown` negotiation |
+| `--client` | For a zero-backend interactive web app or SPA. Writes a typed `defineClientAction` and `registerClientActions` starter file |
 | `--no-skill` | Skip installing the project skill and references under `.agents/skills/talvy` |
 | `--dry-run` | Prints what it would write |
 
@@ -51,7 +53,7 @@ npx @talvy/cli audit --format markdown
 npx -p @talvy/cli -p playwright talvy audit --dir . --url https://shop.example
 ```
 
-It scores exposure of private columns, isolation between owners, the size of what agents read, and discovery. A score from 0 to 100 comes with a list of what to fix first. With `--url` it also opens the page in headless Chromium.
+It scores exposure of private columns, isolation between owners, the size of what agents read, and discovery across database apps, static HTML sites, client-action apps, and hybrid projects. A score from 0 to 100 comes with a list of what to fix first. With `--url` it also opens the page in headless Chromium.
 
 The report starts with what the audit found and how much of it it could judge. What it can't judge counts as not passed. When it can't see enough of the tables, the exposed fields or the owners, it gives no total and says why, and `--fail-under` exits with 1. A page alone never gets a total.
 

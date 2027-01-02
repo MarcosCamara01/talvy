@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const ROOT = process.cwd();
-const INCLUDE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".md", ".json"]);
+const INCLUDE_EXT = new Set([".ts", ".tsx", ".js", ".mjs", ".md", ".json", ".html"]);
 const IGNORE_DIRS = new Set([
   "node_modules",
   "dist",
@@ -36,8 +36,11 @@ function walk(dir, out = []) {
 }
 
 function checkHygiene() {
-  const folders = ["apps", "docs", "examples", "packages", "skills"];
-  const files = [join(ROOT, "README.md"), ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
+  const folders = ["apps", "docs", "examples", "packages", "scripts", "skills"];
+  const rootFiles = ["README.md", "AGENTS.md", "CONTRIBUTING.md", "CHANGELOG.md"]
+    .map((name) => join(ROOT, name))
+    .filter((file) => existsSync(file));
+  const files = [...rootFiles, ...folders.flatMap((dir) => walk(join(ROOT, dir)))];
   const violations = [];
   try {
     const tracked = execSync("git ls-files", { cwd: ROOT, encoding: "utf8" })
@@ -52,12 +55,15 @@ function checkHygiene() {
     // Skip git-only check outside a git checkout.
   }
   for (const file of files) {
-    const rel = relative(ROOT, file);
+    const rel = relative(ROOT, file).replaceAll("\\", "/");
     const lines = readFileSync(file, "utf8").split("\n");
     lines.forEach((line, idx) => {
-      for (const re of SPANISH_PATTERNS) {
-        if (re.test(line)) {
-          violations.push(`${rel}:${idx + 1}: non-English text detected`);
+      // Skip Spanish regex literals defined in this script; still check narrating comments and home paths.
+      if (rel !== "scripts/verify-all.mjs") {
+        for (const re of SPANISH_PATTERNS) {
+          if (re.test(line)) {
+            violations.push(`${rel}:${idx + 1}: non-English text detected`);
+          }
         }
       }
       if (NARRATING_COMMENT.test(line)) {
@@ -94,10 +100,16 @@ if (hasPackages) {
   run("pnpm test");
   run("pnpm --filter @talvy/example-hono-prisma --filter @talvy/example-express-drizzle test");
   if (existsSync(join(ROOT, "packages", "cli", "dist", "cli.js"))) {
+    run("node scripts/bump-version.mjs --check");
     run("node packages/cli/dist/cli.js --version");
     run("node packages/cli/dist/cli.js init --dir examples/next-store --dry-run");
     run("node packages/cli/dist/cli.js audit --dir examples/next-store --fail-under 100");
+    run("node packages/cli/dist/cli.js audit --dir examples/static-blog");
+    run("node packages/cli/dist/cli.js audit --dir examples/static-calculator --fail-under 100");
     run("node packages/cli/dist/cli.js skill print >/dev/null");
+  }
+  if (existsSync(join(ROOT, "scripts", "compare-freight.mjs"))) {
+    run("node scripts/compare-freight.mjs --check");
   }
 } else {
   console.log("No packages yet; scaffold check passed.");

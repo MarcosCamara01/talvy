@@ -140,12 +140,12 @@ export function Gate(): ReactElement {
       : state.kind === "confirmed"
         ? "1 consumed confirmation"
         : state.kind === "cancelled" || state.kind === "cancelled_refused"
-          ? "1 cancelled confirmation"
+          ? "1 refused confirmation"
           : "0 staged (ready to trigger)";
 
   const stateBadge = isCrossTenant
     ? state.kind === "tenant_denied"
-      ? "403 FORBIDDEN"
+      ? "404 NOT_FOUND"
       : "Isolated (0 rows)"
     : state.kind === "idle"
       ? "Ready to stage"
@@ -154,7 +154,7 @@ export function Gate(): ReactElement {
         : state.kind === "confirmed"
           ? "Executed (spent)"
           : state.kind === "cancelled" || state.kind === "cancelled_refused"
-            ? "Cancelled"
+            ? "Refused"
             : "Replay refused";
 
   return (
@@ -332,7 +332,7 @@ export function Gate(): ReactElement {
                       className="button"
                       onClick={() => transition({ kind: "cancelled_refused", actionId: state.actionId })}
                     >
-                      Replay cancelled token
+                      Replay refused token
                     </button>
                     <button
                       key="reset-cancelled"
