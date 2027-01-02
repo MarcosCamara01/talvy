@@ -11,10 +11,6 @@ import {
   type TalvyDiscoveryManifest,
 } from "@talvy/core/client";
 import { z } from "zod";
-import type {
-  TalvyAgentSurfaceRegistration,
-  TalvyAgentSurfaceState,
-} from "./agent-surface.js";
 import {
   createAbortError,
   extractRequestInfo,
@@ -785,13 +781,32 @@ export function resolveClientActionRegistry(
   return isClientActionRegistry(source) ? source : createClientActionRegistry(source);
 }
 
-let defaultClientActionRegistry: ClientActionRegistry | null = null;
+const DEFAULT_CLIENT_ACTION_REGISTRY_KEY = Symbol.for("talvy.defaultClientActionRegistry.v1");
+const MOUNTED_REGISTRY_ACTIONS_KEY = Symbol.for("talvy.mountedRegistryActions.v1");
+
+function getDefaultRegistryAnchor(): object {
+  return globalThis.window ?? globalThis.document ?? globalThis;
+}
+
+function getDefaultRegistriesMap(): WeakMap<object, ClientActionRegistry> {
+  const existing: unknown = Reflect.get(globalThis, DEFAULT_CLIENT_ACTION_REGISTRY_KEY);
+  if (existing instanceof WeakMap) {
+    return existing as WeakMap<object, ClientActionRegistry>;
+  }
+  const created = new WeakMap<object, ClientActionRegistry>();
+  Reflect.set(globalThis, DEFAULT_CLIENT_ACTION_REGISTRY_KEY, created);
+  return created;
+}
 
 export function getDefaultClientActionRegistry(): ClientActionRegistry {
-  if (defaultClientActionRegistry === null) {
-    defaultClientActionRegistry = createClientActionRegistry();
+  const anchor = getDefaultRegistryAnchor();
+  const byAnchor = getDefaultRegistriesMap();
+  let registry = byAnchor.get(anchor);
+  if (registry === undefined) {
+    registry = createClientActionRegistry();
+    byAnchor.set(anchor, registry);
   }
-  return defaultClientActionRegistry;
+  return registry;
 }
 
 export function createClientActionDiscoveryManifest(
@@ -1002,69 +1017,24 @@ export function createClientActionsFetch(
   }) as typeof globalThis.fetch;
 }
 
-export interface RegistrySurfaceHost<TSurfaceRegistration = unknown> {
-  kind: "client-standalone" | "static-combined";
-  surfacePromise: Promise<TSurfaceRegistration>;
-  readonly activeTokens: Set<symbol>;
-  currentRegistration: TSurfaceRegistration | null;
-  readonly handle: TSurfaceRegistration;
-  name?: string;
-  description?: string;
-  disposeSurface(): void;
-}
-
-const surfaceHostsByRegistry = new WeakMap<
-  ClientActionRegistry,
-  Map<string, RegistrySurfaceHost>
->();
-
-export function getRegistrySurfaceHost<TSurfaceRegistration = unknown>(
-  registry: ClientActionRegistry,
-  globalName: string,
-): RegistrySurfaceHost<TSurfaceRegistration> | undefined {
-  return surfaceHostsByRegistry.get(registry)?.get(globalName) as
-    | RegistrySurfaceHost<TSurfaceRegistration>
-    | undefined;
-}
-
-export function setRegistrySurfaceHost<TSurfaceRegistration = unknown>(
-  registry: ClientActionRegistry,
-  globalName: string,
-  host: RegistrySurfaceHost<TSurfaceRegistration>,
-): void {
-  let byGlobal = surfaceHostsByRegistry.get(registry);
-  if (byGlobal === undefined) {
-    byGlobal = new Map<string, RegistrySurfaceHost>();
-    surfaceHostsByRegistry.set(registry, byGlobal);
-  }
-  byGlobal.set(globalName, host as RegistrySurfaceHost);
-}
-
-export function deleteRegistrySurfaceHost(
-  registry: ClientActionRegistry,
-  globalName: string,
-  expected?: RegistrySurfaceHost,
-): void {
-  const byGlobal = surfaceHostsByRegistry.get(registry);
-  if (byGlobal === undefined) {
-    return;
-  }
-  if (expected !== undefined && byGlobal.get(globalName) !== expected) {
-    return;
-  }
-  byGlobal.delete(globalName);
-}
-
-const mountedRegistryActionsByContext = new WeakMap<
+function getMountedRegistryActionsMap(): WeakMap<
   object,
   WeakMap<ClientActionRegistry, Set<string>>
->();
+> {
+  const existing: unknown = Reflect.get(globalThis, MOUNTED_REGISTRY_ACTIONS_KEY);
+  if (existing instanceof WeakMap) {
+    return existing as WeakMap<object, WeakMap<ClientActionRegistry, Set<string>>>;
+  }
+  const created = new WeakMap<object, WeakMap<ClientActionRegistry, Set<string>>>();
+  Reflect.set(globalThis, MOUNTED_REGISTRY_ACTIONS_KEY, created);
+  return created;
+}
 
 export function getMountedRegistryActionNames(
   modelContext: object,
   registry: ClientActionRegistry,
 ): ReadonlySet<string> {
-  return mountedRegistryActionsByContext.get(modelContext)?.get(registry) ?? new Set<string>();
+  return getMountedRegistryActionsMap().get(modelContext)?.get(registry) ?? new Set<string>();
 }
 
 export function markRegistryActionsMounted(
@@ -1073,10 +1043,11 @@ export function markRegistryActionsMounted(
   names: readonly string[],
 ): void {
   if (names.length === 0) return;
-  let byRegistry = mountedRegistryActionsByContext.get(modelContext);
+  const mountedByContext = getMountedRegistryActionsMap();
+  let byRegistry = mountedByContext.get(modelContext);
   if (byRegistry === undefined) {
     byRegistry = new WeakMap<ClientActionRegistry, Set<string>>();
-    mountedRegistryActionsByContext.set(modelContext, byRegistry);
+    mountedByContext.set(modelContext, byRegistry);
   }
   let set = byRegistry.get(registry);
   if (set === undefined) {
@@ -1120,35 +1091,12 @@ export function registerClientActionBatch(
   return added;
 }
 
-export function createDelegatedSurfaceHandle(
-  getCurrent: () => TalvyAgentSurfaceRegistration | null,
-): TalvyAgentSurfaceRegistration {
-  const disposedState: TalvyAgentSurfaceState = Object.freeze({
-    kind: "inactive",
-    reason: "disposed",
-  });
-  return {
-    get state() {
-      return getCurrent()?.state ?? disposedState;
-    },
-    get api() {
-      return getCurrent()?.api ?? null;
-    },
-    switchToStandardUi() {
-      getCurrent()?.switchToStandardUi();
-    },
-    dispose() {
-      getCurrent()?.dispose();
-    },
-  };
-}
-
 export function unmarkRegistryActionsMounted(
   modelContext: object,
   registry: ClientActionRegistry,
   names: readonly string[],
 ): void {
-  const set = mountedRegistryActionsByContext.get(modelContext)?.get(registry);
+  const set = getMountedRegistryActionsMap().get(modelContext)?.get(registry);
   if (set === undefined) return;
   for (const name of names) {
     set.delete(name);

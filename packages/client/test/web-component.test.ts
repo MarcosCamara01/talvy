@@ -789,7 +789,10 @@ describe("<talvy-card> Web Component", () => {
     document.body.appendChild(el);
 
     expect(el.targetOrigin).toBe("https://mcp-host.example");
-    expect(postSpy).toHaveBeenCalledWith(expect.anything(), "https://mcp-host.example");
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ jsonrpc: "2.0", method: "talvy/query" }),
+      "https://mcp-host.example",
+    );
     el.remove();
   });
 });
@@ -898,5 +901,29 @@ describe("createMcpAppTransport", () => {
     window.dispatchEvent(new MessageEvent("message", { source: null, data: { jsonrpc: "2.0", id, result } }));
 
     await expect(call).rejects.toThrow("timed out");
+  });
+
+  it("rejects non-canonical, credentialed, or non-http(s) targetOrigin values without calling postMessage", async () => {
+    const postMessage = vi.fn();
+    const invalidOrigins = [
+      "file://",
+      "chrome-extension://abc",
+      "https://host.example/",
+      "https://host.example/app",
+      "https://user:pass@host.example",
+      "*",
+      "null",
+    ];
+    for (const targetOrigin of invalidOrigins) {
+      const transport = createMcpAppTransport({
+        targetWindow: { postMessage },
+        targetOrigin,
+      });
+      await expect(transport.query({ entity: "invoices" })).rejects.toMatchObject({
+        name: "TalvyError",
+        code: "INVALID_INPUT",
+      });
+    }
+    expect(postMessage).not.toHaveBeenCalled();
   });
 });
